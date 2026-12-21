@@ -24,6 +24,9 @@ set(VENTURE_QUEST_LAYER_EXTENSIONS
   XR_META_headset_id:2
   XR_META_spatial_entity_discovery:1
   XR_KHR_locate_spaces:1)
+if(ANDROID)
+  list(APPEND VENTURE_QUEST_LAYER_EXTENSIONS XR_FB_hand_tracking_aim:2)
+endif()
 set(venture_quest_layer_name XR_APILAYER_VENTURE_quest_compat)
 
 set(venture_quest_layer_code "")
@@ -55,9 +58,17 @@ if(TARGET Vulkan::Headers)
   target_link_libraries(venture_quest_layer_core PRIVATE Vulkan::Headers)
 endif()
 if(ANDROID)
-  target_sources(venture_quest_layer_core PRIVATE android_overlay.cpp
+  target_sources(venture_quest_layer_core PRIVATE android_overlay.cpp unity_pause_bridge.cpp pico_hand_pinch.cpp
     ${PROJECT_SOURCE_DIR}/src/runtime/xr/stats_panel.cpp)
   target_link_libraries(venture_quest_layer_core PUBLIC log EGL GLESv3 vulkan)
+  option(VENTURE_ANDROID_INPUT_DEBUG "Enable ADB right controller diagnostics (development only)" OFF)
+  if(VENTURE_ANDROID_INPUT_DEBUG)
+    target_sources(venture_quest_layer_core PRIVATE input_debug.cpp ${PROJECT_SOURCE_DIR}/src/runtime/xr/hands.cpp)
+    target_compile_definitions(venture_quest_layer_core PRIVATE VENTURE_ANDROID_INPUT_DEBUG)
+    if(TARGET venture_launcher_core)
+      target_compile_definitions(venture_launcher_core PRIVATE VENTURE_ANDROID_INPUT_DEBUG)
+    endif()
+  endif()
   option(VENTURE_TEST_XR_FALLBACKS "Exercise Android OpenXR fallbacks on capable hardware (test builds only)" OFF)
   if(VENTURE_TEST_XR_FALLBACKS)
     target_compile_definitions(venture_quest_layer_core PRIVATE VENTURE_TEST_XR_FALLBACKS)

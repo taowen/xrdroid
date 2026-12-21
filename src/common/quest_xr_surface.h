@@ -70,6 +70,7 @@ inline constexpr std::array kExtensions{
     Extension{"XR_FB_spatial_entity_container", 2, Kind::emulated, Isa::a64},
     Extension{"XR_FB_scene", 4, Kind::emulated, Isa::a64},
     Extension{"XR_FB_scene_capture", 1, Kind::emulated, Isa::a64},
+    Extension{"XR_FB_hand_tracking_aim", 2, Kind::emulated, Isa::a64},
     Extension{"XR_META_spatial_entity_discovery", 1, Kind::emulated, Isa::a64},
     // The room's global mesh: its box, floor, walls and ceiling.
     Extension{"XR_META_spatial_entity_mesh", 1, Kind::emulated, Isa::a64},

@@ -106,11 +106,21 @@ final class Installer {
      * Installs (or updates over, keeping its data) `apk` for `packageName`. The
      * system asks the user to confirm; this waits for the answer.
      */
-    static String install(String apk, String packageName) {
+    static synchronized String install(String apk, String packageName) {
         Context context = Native.appContext;
         PackageManager packages = context.getPackageManager();
         if (!packages.canRequestPackageInstalls()) return askInstallPermission(context);
         PackageInstaller installer = packages.getPackageInstaller();
+        // A result receiver belongs to this process. A previous process can
+        // leave a sealed install waiting forever for its confirmation UI.
+        for (PackageInstaller.SessionInfo old : installer.getMySessions()) {
+            if (!packageName.equals(old.getAppPackageName()) || !old.isSealed()) continue;
+            try {
+                installer.abandonSession(old.getSessionId());
+            } catch (SecurityException | IllegalStateException ignored) {
+                // Already finalized by the system.
+            }
+        }
         PackageInstaller.SessionParams params =
                 new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(packageName);
@@ -126,6 +136,7 @@ final class Installer {
         }
         final String action = context.getPackageName() + ".INSTALL_RESULT." + sessions.incrementAndGet();
         final CountDownLatch done = new CountDownLatch(1);
+        final java.util.concurrent.atomic.AtomicBoolean asked = new java.util.concurrent.atomic.AtomicBoolean();
         final int[] status = {PackageInstaller.STATUS_FAILURE};
         final String[] message = {null};
         BroadcastReceiver receiver = new BroadcastReceiver() {
@@ -136,7 +147,7 @@ final class Installer {
                     Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
                     if (confirm != null) {
                         try {
-                            Device.start(confirm);
+                            if (asked.compareAndSet(false, true)) Device.start(confirm);
                             return;
                         } catch (Exception ignored) {
                         }
@@ -147,6 +158,27 @@ final class Installer {
                 done.countDown();
             }
         };
+        // PICO may defer both PendingIntent broadcasts even while we are
+        // foreground. The installer reports completion independently over Binder.
+        PackageInstaller.SessionCallback completion = new PackageInstaller.SessionCallback() {
+            @Override public void onCreated(int sessionId) {}
+            @Override public void onBadgingChanged(int sessionId) {}
+            @Override public void onActiveChanged(int sessionId, boolean active) {}
+            @Override public void onProgressChanged(int sessionId, float progress) {}
+            @Override public void onFinished(int sessionId, boolean success) {
+                if (sessionId != id || done.getCount() == 0) return;
+                if (success) {
+                    status[0] = PackageInstaller.STATUS_SUCCESS;
+                    done.countDown();
+                } else {
+                    // Let the normal broadcast provide the specific failure first.
+                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                        @Override public void run() { done.countDown(); }
+                    }, 1000);
+                }
+            }
+        };
+        installer.registerSessionCallback(completion, new android.os.Handler(android.os.Looper.getMainLooper()));
         IntentFilter filter = new IntentFilter(action);
         if (Build.VERSION.SDK_INT >= 33)
             context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
@@ -158,13 +190,27 @@ final class Installer {
                 copy(in, out);
                 session.fsync(out);
             }
-            Intent intent = new Intent(action).setPackage(context.getPackageName());
+            Intent intent = new Intent(action).setPackage(context.getPackageName())
+                    .addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
             int flags = PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0);
             PendingIntent pending = PendingIntent.getBroadcast(context, id, intent, flags);
             // Updating Venture itself: it opens again once the new version is in place (Updated).
             if (packageName.equals(context.getPackageName())) Updated.restartAfterInstall(context);
             session.commit(pending.getIntentSender());
-            if (!done.await(CONFIRM_MINUTES, TimeUnit.MINUTES)) return "The install was not confirmed.";
+            if (!done.await(6, TimeUnit.SECONDS) && "Pico".equalsIgnoreCase(Build.MANUFACTURER)
+                    && installer.getSessionInfo(id) != null && asked.compareAndSet(false, true)) {
+                try {
+                    Device.start(new Intent("android.content.pm.action.CONFIRM_INSTALL")
+                            .setPackage("com.android.packageinstaller")
+                            .putExtra(PackageInstaller.EXTRA_SESSION_ID, id));
+                } catch (RuntimeException ignored) {
+                    asked.set(false);
+                }
+            }
+            if (!done.await(CONFIRM_MINUTES, TimeUnit.MINUTES)) {
+                session.abandon();
+                return "The install was not confirmed.";
+            }
         } catch (Exception e) {
             try {
                 installer.abandonSession(id);
@@ -172,6 +218,7 @@ final class Installer {
             }
             return "The install failed: " + e.getMessage();
         } finally {
+            installer.unregisterSessionCallback(completion);
             context.unregisterReceiver(receiver);
             if (status[0] != PackageInstaller.STATUS_SUCCESS)
                 context.getSharedPreferences(Updated.PREFS, Context.MODE_PRIVATE).edit().remove(Updated.RESTART).commit();

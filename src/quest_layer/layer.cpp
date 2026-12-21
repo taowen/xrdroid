@@ -1,11 +1,16 @@
 #include "quest_layer/layer.h"
 
+#ifdef VENTURE_ANDROID_INPUT_DEBUG
+#include "quest_layer/input_debug.h"
+#endif
 #include "quest_layer/frame_timing.h"
 #include "quest_layer/stereo_images.h"
 #include "quest_layer/records.h"
 #ifdef __ANDROID__
+#include "quest_layer/pico_hand_pinch.h"
 #include "quest_layer/android_overlay.h"
 #include "quest_layer/projection_depth.h"
+#include "quest_layer/unity_pause_bridge.h"
 #define XR_USE_PLATFORM_ANDROID
 #include <jni.h>
 #endif
@@ -49,6 +54,7 @@ XRAPI_ATTR XrResult XRAPI_CALL initialize_android(const XrLoaderInitInfoBaseHead
   const auto& init = *reinterpret_cast<const XrLoaderInitInfoAndroidKHR*>(info);
   if (!init.applicationVM || !init.applicationContext) return XR_ERROR_VALIDATION_FAILURE;
   std::lock_guard lock(android_init_mutex);
+  installUnityPauseBridge(static_cast<JavaVM*>(init.applicationVM));
   android_init = init;
   android_init.next = nullptr;
   return XR_SUCCESS;
@@ -62,6 +68,12 @@ constexpr Extension kEmulated[] = {
 // the layer answers it on every platform, so its one function is spelled out.
 using PFN_setAndroidThread = XrResult(XRAPI_PTR*)(XrSession, std::int32_t, std::uint32_t);
 
+#ifdef __ANDROID__
+PicoHandPinch pinch;
+struct Tracker {XrInstance instance; XrSession session; XrHandEXT hand; PFN_xrLocateHandJointsEXT locate; PFN_xrDestroyHandTrackerEXT destroy;};
+std::mutex trackerMutex;
+std::unordered_map<XrHandTrackerEXT,Tracker> trackers;
+#endif
 struct Instance {
   XrInstance handle = XR_NULL_HANDLE;
   PFN_xrGetInstanceProcAddr next = nullptr;
@@ -88,6 +100,10 @@ struct Instance {
   std::mutex metric_mutex;
   std::vector<XrPath> metric_paths;  // Interned by this instance's runtime.
   PFN_xrDestroySwapchain destroy_chain = nullptr;
+#ifdef __ANDROID__
+  PFN_xrCreateSwapchainAndroidSurfaceKHR create_surface = nullptr;
+  bool pico_sampler = false;
+#endif
   PFN_xrUpdateSwapchainFB update_chain = nullptr;
   PFN_xrGetSwapchainStateFB read_chain = nullptr;
   bool runtime_space_warp = false;
@@ -274,6 +290,8 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_instance(XrInstance handle) {
     last = instances.empty();
   }
 #ifdef __ANDROID__
+  pinch.removeInstance(handle);
+  {std::lock_guard lock(trackerMutex);std::erase_if(trackers,[&](auto& t){return t.second.instance==handle;});}
   owned->stats.reset();
 #endif
   const auto result = owned->destroy_instance(handle);
@@ -333,6 +351,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_session(XrInstance handle, const XrSession
       hot_session.store(*session, std::memory_order_release);
     }
 #ifdef __ANDROID__
+    pinch.addSession(*session, handle);
     if (instance->show_stats && info)
       instance->stats.reset(new (std::nothrow) AndroidOverlay(handle, instance->next, *session, *info));
 #endif
@@ -351,6 +370,10 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_session(XrSession session) {
 #endif
   const auto result = instance->destroy_session(session);
   if (XR_SUCCEEDED(result)) {
+#ifdef __ANDROID__
+    pinch.removeSession(session);
+    {std::lock_guard lock(trackerMutex);std::erase_if(trackers,[&](auto& t){return t.second.session==session;});}
+#endif
     std::unique_ptr<FrameTiming> timing;  // its final summary, outside the lock
     std::lock_guard lock(mutex);
     forget_session(session);
@@ -428,9 +451,44 @@ void collect_spaces(Instance& instance, XrSession session, const XrFrameEndInfo&
   for (auto space : finished) instance.destroy_space(space);
 }
 
+#ifdef __ANDROID__
+// A decoder may submit an uninitialized sub-image during a stream change.
+// Reject only that overlay, otherwise the compositor drops the entire frame.
+bool invalid_overlay(const XrCompositionLayerBaseHeader* layer) {
+  if (!layer) return false;
+  const XrSwapchainSubImage* image;
+  switch (layer->type) {
+    case XR_TYPE_COMPOSITION_LAYER_QUAD:
+      image = &reinterpret_cast<const XrCompositionLayerQuad*>(layer)->subImage;
+      break;
+    case XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR:
+      image = &reinterpret_cast<const XrCompositionLayerCylinderKHR*>(layer)->subImage;
+      break;
+    case XR_TYPE_COMPOSITION_LAYER_EQUIRECT2_KHR:
+      image = &reinterpret_cast<const XrCompositionLayerEquirect2KHR*>(layer)->subImage;
+      break;
+    case XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR:
+      image = &reinterpret_cast<const XrCompositionLayerEquirectKHR*>(layer)->subImage;
+      break;
+    default:
+      return false;
+  }
+  const auto& r = image->imageRect;
+  if (r.offset.x < 0 || r.offset.y < 0 || r.extent.width <= 0 || r.extent.height <= 0) return true;
+  std::lock_guard lock(mutex);
+  const auto it = chains.find(image->swapchain);
+  return it != chains.end() &&
+         (int64_t(r.offset.x) + r.extent.width > it->second.width ||
+          int64_t(r.offset.y) + r.extent.height > it->second.height);
+}
+#endif
+
 XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession session, const XrFrameEndInfo* info) {
   auto* instance = frame_instance(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
+#ifdef VENTURE_ANDROID_INPUT_DEBUG
+  if (info && info->layers) input_debug::layers(*info);
+#endif
   if (instance->retired_spaces.load(std::memory_order_relaxed) && info && (!info->layerCount || info->layers))
     collect_spaces(*instance, session, *info);
 #ifdef __ANDROID__
@@ -441,6 +499,17 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession session, const XrFrameEndInfo
   if (compatible != info)
     VENTURE_QUEST_RECORD_ONCE("Forwarding color projection without incomplete depth test");
   info = compatible;
+  XrFrameEndInfo filtered{};
+  thread_local std::vector<const XrCompositionLayerBaseHeader*> visible;
+  if (info && info->layers && std::any_of(info->layers, info->layers + info->layerCount, invalid_overlay)) {
+    VENTURE_QUEST_RECORD_ONCE("Discarded overlay with invalid swapchain rectangle");
+    visible.assign(info->layers, info->layers + info->layerCount);
+    std::erase_if(visible, invalid_overlay);
+    filtered = *info;
+    filtered.layerCount = static_cast<uint32_t>(visible.size());
+    filtered.layers = visible.data();
+    info = &filtered;
+  }
 #endif
   const auto result = instance->end_frame(session, info);
   if (XR_FAILED(result)) VENTURE_QUEST_RECORD_ONCE("Frame rejected: " + std::to_string(result));
@@ -758,6 +827,20 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_swapchain(XrSwapchain swapchain) {
   return result;
 }
 
+#ifdef __ANDROID__
+XRAPI_ATTR XrResult XRAPI_CALL create_surface(XrSession session, const XrSwapchainCreateInfo* info,
+                                              XrSwapchain* out, jobject* surface) {
+  auto* instance = find_session(session);
+  if (!instance || !instance->create_surface) return XR_ERROR_HANDLE_INVALID;
+  const auto result = instance->create_surface(session, info, out, surface);
+  if (XR_SUCCEEDED(result) && out && info) {
+    std::lock_guard lock(mutex);
+    chains[*out] = {instance, session, info->width, info->height};
+  }
+  return result;
+}
+#endif
+
 XRAPI_ATTR XrResult XRAPI_CALL update_swapchain(XrSwapchain swapchain, const XrSwapchainStateBaseHeaderFB* state) {
   std::unique_lock lock(mutex);
   auto found = chains.find(swapchain);
@@ -783,6 +866,24 @@ XRAPI_ATTR XrResult XRAPI_CALL update_swapchain(XrSwapchain swapchain, const XrS
         if (!xr::valid_sampler(sampler)) return XR_ERROR_VALIDATION_FAILURE;
         chain.vulkan = sampler;
         return XR_SUCCESS;
+      }
+    }
+#endif
+#if defined(__ANDROID__) && defined(XR_USE_GRAPHICS_API_VULKAN)
+    // Oculus sends an unset sampler on some Unity layers. PICO interprets
+    // its four ZERO selectors literally, including the alpha channel.
+    XrSwapchainStateSamplerVulkanFB normalized{};
+    if (chain.instance->pico_sampler && state->type == XR_TYPE_SWAPCHAIN_STATE_SAMPLER_VULKAN_FB) {
+      normalized = *reinterpret_cast<const XrSwapchainStateSamplerVulkanFB*>(state);
+      if (normalized.maxAnisotropy == 0 && normalized.swizzleRed == VK_COMPONENT_SWIZZLE_ZERO &&
+          normalized.swizzleGreen == VK_COMPONENT_SWIZZLE_ZERO && normalized.swizzleBlue == VK_COMPONENT_SWIZZLE_ZERO &&
+          normalized.swizzleAlpha == VK_COMPONENT_SWIZZLE_ZERO) {
+        normalized.swizzleRed = VK_COMPONENT_SWIZZLE_R;
+        normalized.swizzleGreen = VK_COMPONENT_SWIZZLE_G;
+        normalized.swizzleBlue = VK_COMPONENT_SWIZZLE_B;
+        normalized.swizzleAlpha = VK_COMPONENT_SWIZZLE_A;
+        state = reinterpret_cast<const XrSwapchainStateBaseHeaderFB*>(&normalized);
+        VENTURE_QUEST_RECORD_ONCE("Restored RGBA for unset Oculus Vulkan sampler");
       }
     }
 #endif
@@ -927,6 +1028,9 @@ XRAPI_ATTR XrResult XRAPI_CALL current_profile(XrSession session, XrPath user, X
       instance->next, instance->handle, "xrGetCurrentInteractionProfile");
   if (!get) return XR_ERROR_FUNCTION_UNSUPPORTED;
   const auto result = get(session, user, out);
+#ifdef VENTURE_ANDROID_INPUT_DEBUG
+  if (result == XR_SUCCESS && out && input_debug::profile(user, *out)) return result;
+#endif
   if (XR_SUCCEEDED(result) && out && out->interactionProfile != XR_NULL_PATH) {
     std::lock_guard lock(instance->profile_mutex);
     if (auto it = instance->translated_profiles.find(out->interactionProfile);
@@ -949,6 +1053,9 @@ XRAPI_ATTR XrResult XRAPI_CALL suggest_simple(XrInstance handle, const XrInterac
   XrPath simple = XR_NULL_PATH;
   const auto result = path(handle, "/interaction_profiles/khr/simple_controller", &simple);
   if (XR_FAILED(result)) return result;
+#ifdef VENTURE_ANDROID_INPUT_DEBUG
+  input_debug::bindings(handle, *info);
+#endif
   if (info->interactionProfile == simple) {
     const auto direct = suggest(handle, info);
     if (XR_SUCCEEDED(direct)) {
@@ -970,6 +1077,10 @@ XRAPI_ATTR XrResult XRAPI_CALL suggest_simple(XrInstance handle, const XrInterac
     return {};
   };
   const auto source = describe(info->interactionProfile);
+#ifdef __ANDROID__
+  if (source == "/interaction_profiles/ext/hand_interaction_ext" && instance->emulates("XR_FB_hand_tracking_aim"))
+    return pinch.suggest(handle,info,suggest);
+#endif
   // Prefer a selected Touch variant only if the game actually supplied its
   // bindings. Never replace bindings it supplied for a native host profile.
   bool translated = false;
@@ -1175,6 +1286,9 @@ XRAPI_ATTR XrResult XRAPI_CALL poll_event(XrInstance handle, XrEventDataBuffer* 
   }
   const auto result = instance->poll(handle, out);
   if (result != XR_EVENT_UNAVAILABLE) return result;
+#ifdef VENTURE_ANDROID_INPUT_DEBUG
+  if (input_debug::poll(*out)) return XR_SUCCESS;
+#endif
   std::lock_guard lock(instance->discovery_mutex);
   for (auto& item : instance->discoveries) {
     if (item.events == 2) continue;
@@ -1192,8 +1306,28 @@ XRAPI_ATTR XrResult XRAPI_CALL poll_event(XrInstance handle, XrEventDataBuffer* 
   return XR_EVENT_UNAVAILABLE;
 }
 
+#ifdef __ANDROID__
+#include "hand_dispatch.inc"
+#endif
 PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
   const auto fn = [](auto pointer) { return reinterpret_cast<PFN_xrVoidFunction>(pointer); };
+#ifdef VENTURE_ANDROID_INPUT_DEBUG
+  if (name == "xrPollEvent" && instance.poll) return fn(&poll_event);
+  if (auto hook = input_debug::intercept(name)) return hook;
+#endif
+#ifdef __ANDROID__
+  if(instance.emulates("XR_FB_hand_tracking_aim")){
+    if(name=="xrAttachSessionActionSets")return fn(&attachHands);
+    if(name=="xrCreateHandTrackerEXT")return fn(&createTracker);
+    if(name=="xrDestroyHandTrackerEXT")return fn(&destroyTracker);
+    if(name=="xrLocateHandJointsEXT")return fn(&locateHand);
+  }
+  if(name=="xrSyncActions" && (instance.emulates("XR_FB_hand_tracking_aim")
+#ifdef VENTURE_ANDROID_INPUT_DEBUG
+      || true
+#endif
+      ))return fn(&syncHands);
+#endif
   if (name == "xrEnumerateViewConfigurationViews" && instance.display.resizes()) return fn(&enumerate_views);
   if (name == "xrGetCurrentInteractionProfile") return fn(&current_profile);
   if (name == "xrSuggestInteractionProfileBindings") return fn(&suggest_simple);
@@ -1207,6 +1341,10 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
   }
   if (name == "xrDestroyInstance") return fn(&destroy_instance);
   if (name == "xrCreateSession") return fn(&create_session);
+#ifdef __ANDROID__
+  if (instance.create_surface && name == "xrCreateSwapchainAndroidSurfaceKHR") return fn(&create_surface);
+  if (instance.pico_sampler && name == "xrUpdateSwapchainFB") return fn(&update_swapchain);
+#endif
   if (name == "xrCreateSwapchain") return fn(&create_swapchain);
   if (instance.destroy_chain && name == "xrDestroySwapchain") return fn(&destroy_swapchain);
   if (name == "xrGetRecommendedLayerResolutionMETA" && instance.emulates("XR_META_recommended_layer_resolution"))
@@ -1380,6 +1518,9 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
       names.push_back(extension);
     return true;
   };
+#ifdef __ANDROID__
+  if(state->emulates("XR_FB_hand_tracking_aim"))enable("XR_EXT_hand_interaction");
+#endif
   for (const auto& profile : controls::kProfiles) {
     if (controls::is_touch(profile.path)) continue;
     if (profile.extension.empty() || enable(profile.extension.data()))
@@ -1440,6 +1581,9 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   state->handle = *handle;
   const auto next = state->next;
   if (state->emulates("XR_FB_foveation") || state->emulates("XR_FB_swapchain_update_state") ||
+#ifdef __ANDROID__
+      available.contains("XR_BD_controller_interaction") ||
+#endif
       state->emulates("XR_META_recommended_layer_resolution")) {
     state->destroy_chain = resolve<PFN_xrDestroySwapchain>(next, *handle, "xrDestroySwapchain");
     if (!state->emulates("XR_FB_swapchain_update_state") && requested_extension("XR_FB_swapchain_update_state")) {
@@ -1447,6 +1591,13 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
       state->read_chain = resolve<PFN_xrGetSwapchainStateFB>(next, *handle, "xrGetSwapchainStateFB");
     }
   }
+#ifdef __ANDROID__
+  if (available.contains("XR_BD_controller_interaction") && state->destroy_chain) {
+    state->pico_sampler = state->update_chain && requested_extension("XR_FB_swapchain_update_state_vulkan");
+    if (requested_extension("XR_KHR_android_surface_swapchain"))
+      state->create_surface = resolve<PFN_xrCreateSwapchainAndroidSurfaceKHR>(next, *handle, "xrCreateSwapchainAndroidSurfaceKHR");
+  }
+#endif
   state->destroy_space = resolve<PFN_xrDestroySpace>(next, *handle, "xrDestroySpace");
   state->destroy_instance = resolve<PFN_xrDestroyInstance>(next, *handle, "xrDestroyInstance");
   state->create_session = resolve<PFN_xrCreateSession>(next, *handle, "xrCreateSession");
@@ -1454,6 +1605,12 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   state->poll = resolve<PFN_xrPollEvent>(next, *handle, "xrPollEvent");
   state->wait_frame = resolve<PFN_xrWaitFrame>(next, *handle, "xrWaitFrame");
   state->end_frame = resolve<PFN_xrEndFrame>(next, *handle, "xrEndFrame");
+#ifdef VENTURE_ANDROID_INPUT_DEBUG
+  input_debug::init(*handle, next);
+#endif
+#ifdef __ANDROID__
+  if(state->emulates("XR_FB_hand_tracking_aim"))pinch.addInstance(*handle,next);
+#endif
   state->locate_space = resolve<PFN_xrLocateSpace>(next, *handle, "xrLocateSpace");
   state->create_reference_space = resolve<PFN_xrCreateReferenceSpace>(next, *handle, "xrCreateReferenceSpace");
   state->enumerate_reference_spaces =
