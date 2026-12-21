@@ -8,10 +8,13 @@ import java.util.concurrent.Executor;
 import android.content.ContextWrapper;
 import android.content.SharedPreferences;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.view.Display;
 import android.content.res.loader.ResourcesLoader;
 import android.content.res.loader.ResourcesProvider;
 import android.os.ParcelFileDescriptor;
@@ -28,11 +31,12 @@ public final class XrGuestContext extends ContextWrapper {
     final PackageInfo archive;
     final XrServices services;
     final XrProviders providers;
-    final XrIntentFilters activities, receivers;
+    final XrIntentFilters<ActivityInfo> activities, receivers;
     private final File folder, root, image;
     private final PackageManager packages;
     private final ApplicationInfo applicationInfo;
     private final ResourcesLoader loader;
+    private final Resources resources;
 
     XrGuestContext(Context base, XrGuestContext app) {
         super(base);
@@ -44,9 +48,18 @@ public final class XrGuestContext extends ContextWrapper {
         providers = app.providers;
         receivers = app.receivers;
         activities = app.activities;
-        packages = app.packages;
         applicationInfo = app.applicationInfo;
         loader = app.loader;
+        resources = installResources(base);
+        packages = new XrPackageManager(this, base.getPackageManager());
+    }
+
+    @Override public Context createConfigurationContext(Configuration override) {
+        return new XrGuestContext(super.createConfigurationContext(override), this);
+    }
+
+    @Override public Context createDisplayContext(Display display) {
+        return new XrGuestContext(super.createDisplayContext(display), this);
     }
 
     XrGuestContext(Context base, File folder, XrComponentSlots slots) {
@@ -59,7 +72,8 @@ public final class XrGuestContext extends ContextWrapper {
         image = apk;
         archive = base.getPackageManager().getPackageArchiveInfo(apk.getPath(),
                 PackageManager.GET_ACTIVITIES | PackageManager.GET_META_DATA | PackageManager.GET_PROVIDERS
-                        | PackageManager.GET_SERVICES | PackageManager.GET_RECEIVERS);
+                        | PackageManager.GET_SERVICES | PackageManager.GET_RECEIVERS
+                        | PackageManager.MATCH_DISABLED_COMPONENTS);
         if (archive == null || !folder.getName().equals(archive.packageName))
             throw new IllegalStateException("Invalid private application image");
         ApplicationInfo info = base.getApplicationInfo();
@@ -71,12 +85,12 @@ public final class XrGuestContext extends ContextWrapper {
         try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(apk, ParcelFileDescriptor.MODE_READ_ONLY)) {
             loader.addProvider(ResourcesProvider.loadFromApk(fd));
         } catch (IOException e) { throw new IllegalStateException(e); }
-        installResources(base.getResources());
-        XrProcesses processes = new XrProcesses(archive);
+        resources = installResources(base);
+        XrProcesses processes = new XrProcesses();
         services = new XrServices(base.getPackageName(), archive, slots, processes);
         slots.workers.joinWorker(services);
-        receivers = new XrIntentFilters(archive.receivers);
-        activities = new XrIntentFilters(archive.activities);
+        receivers = new XrIntentFilters<>(XrComponents.Kind.RECEIVER, archive.receivers);
+        activities = new XrIntentFilters<>(XrComponents.Kind.ACTIVITY, archive.activities);
         XrIntentFilters.read(this);
         providers = new XrProviders(archive, base, processes);
         packages = new XrPackageManager(this, base.getPackageManager());
@@ -153,15 +167,37 @@ public final class XrGuestContext extends ContextWrapper {
         info.dataDir = getDataDir().getPath();
         info.className = guest.className;
         info.theme = guest.theme;
+        info.labelRes = guest.labelRes;
+        info.nonLocalizedLabel = guest.nonLocalizedLabel;
+        info.descriptionRes = guest.descriptionRes;
+        info.icon = guest.icon;
+        info.logo = guest.logo;
+        info.banner = guest.banner;
         return info;
     }
 
     @Override public ApplicationInfo getApplicationInfo() { return applicationInfo; }
     @Override public String getPackageResourcePath() { return image.getPath(); }
 
-    void installResources(Resources resources) {
-        resources.addLoaders(loader);
+    // Loading two APKs with the same package ID into one AssetManager lets
+    // Android resolve numeric IDs but hides the second package from getIdentifier.
+    // Keep the framework loader for installed windows and use an archive-only
+    // resource table for guest lookups, including configuration overrides.
+    private Resources installResources(Context base) {
+        base.getResources().addLoaders(loader);
+        ApplicationInfo info = new ApplicationInfo(archive.applicationInfo);
+        info.sourceDir = info.publicSourceDir = image.getPath();
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 31)
+                return base.getPackageManager().getResourcesForApplication(info, base.getResources().getConfiguration());
+            return base.getPackageManager().getResourcesForApplication(info);
+        } catch (PackageManager.NameNotFoundException e) {
+            throw new IllegalStateException("Cannot load private application resources", e);
+        }
     }
+
+    @Override public Resources getResources() { return resources; }
+    @Override public android.content.res.AssetManager getAssets() { return resources.getAssets(); }
 
     private File directory(String name) {
         File dir = new File(root, name);

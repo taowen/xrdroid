@@ -6,45 +6,72 @@ import android.app.ActivityManager;
 import android.app.Application;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
-import android.content.res.Resources;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
 import android.util.Log;
 import java.io.IOException;
 
 /** One main-thread owner for the lifetime of the private guest process. */
 final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
     private static final String TAG = "XrGame";
-    private static final long STOP_TIMEOUT_MS = 5000;
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable close = this::closeIfIdle;
     private XrGuestContext context;
     private String selected;
-    private final java.util.Set<Activity> activities =
-            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
-    private boolean exiting;
-    private long shutdownDeadline;
+    private int gameTheme;
+    // Only Android object references stay here. Native handles are unique even
+    // when the same task recreates an Activity during configuration changes.
+    private final java.util.IdentityHashMap<Activity, Integer> handles = new java.util.IdentityHashMap<>();
+    private int nextHandle;
+    private static final int RETRY_MS = 500;
+    private final Runnable retryTasks = this::retrySnapshot;
+    private int retryDelay = RETRY_MS;
+
+    private void retrySnapshot() {
+        try {
+            XrRuntime.flushTasks();
+            retryDelay = RETRY_MS;
+            // A stale ledger may have left the last idle check at CHECK_TASK.
+            if (XrRuntime.live() == 0) main.post(close);
+        } catch (IOException e) {
+            retryDelay = Math.min(10000, retryDelay * 2);
+            retrySnapshot(e);
+        }
+    }
+
+    private void retrySnapshot(IOException e) {
+        Log.w(TAG, "Cannot save task snapshot, retrying", e);
+        main.removeCallbacks(retryTasks);
+        main.postDelayed(retryTasks, retryDelay);
+    }
 
     // A guest may be waiting for a worker on its main thread. Stop admitting
     // new requests on the provider's Binder thread before queuing UI teardown.
-    void requestExit() {
-        if (context.services.beginClose()) main.post(this::exit);
+    boolean requestExit(String id) {
+        if (!context.services.beginClose(id)) return false;
+        main.post(this::exit);
+        return true;
     }
 
     private void exit() {
-        if (exiting) return;
-        exiting = true;
-        Log.i(TAG, "Closing private task: " + selected + " live=" + activities.size());
+        if (!XrRuntime.beginExit()) return;
+        Log.i(TAG, "Closing private task: " + selected + " live=" + XrRuntime.live());
         try {
             java.util.List<ActivityManager.AppTask> tasks = XrComponentFactory.tasks(context.getBaseContext(), selected);
-            for (ActivityManager.AppTask task : tasks) task.finishAndRemoveTask();
+            Log.i(TAG, "Closing visible app tasks=" + tasks.size());
+            for (ActivityManager.AppTask task : tasks) {
+                try { task.finishAndRemoveTask(); }
+                catch (IllegalArgumentException gone) { /* Already removed by Android. */ }
+            }
         } catch (IOException e) {
             Log.e(TAG, "Cannot read the private task selection", e);
-            for (Activity activity : activities) activity.finishAndRemoveTask();
         }
-        if (activities.isEmpty()) closeIfIdle();
+        // AppTask can omit a background task on a different PICO display.
+        // Close every live instance even when enumeration succeeded.
+        for (Activity a : new java.util.ArrayList<>(handles.keySet()))
+            if (!a.isFinishing()) a.finishAndRemoveTask();
+        main.post(close);
     }
 
     void receiverStarted() {
@@ -57,7 +84,6 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
     private boolean awaitingReceiver() {
         // A user-requested exit holds our startup provider from the foreground
         // library. That alone raises importance, even with no pending receiver.
-        if (exiting) return false;
         ActivityManager.RunningAppProcessInfo state = new ActivityManager.RunningAppProcessInfo();
         ActivityManager.getMyMemoryState(state);
         return state.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE;
@@ -65,31 +91,36 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
 
     private void closeIfIdle() {
         main.removeCallbacks(close);
-        if (!activities.isEmpty()) return;
-        try {
-            if (!exiting && XrComponentFactory.activeTask(context.getBaseContext(), selected) != null) return;
-        } catch (IOException e) {
-            Log.e(TAG, "Cannot determine private task state", e);
-            return;
-        }
-        if (exiting && shutdownDeadline == 0) {
-            shutdownDeadline = SystemClock.uptimeMillis() + STOP_TIMEOUT_MS;
-            context.services.disconnect();
-        }
-        if (context.services.running(context.getBaseContext(), exiting) || awaitingReceiver()) {
-            // Only an explicit exit can terminate an uncooperative guest.
-            if (!exiting || SystemClock.uptimeMillis() < shutdownDeadline) {
-                main.postDelayed(close, exiting ? 250 : 2000);
+        int action = XrRuntime.pollShutdown();
+        if (action == XrRuntime.CHECK_TASK) {
+            try {
+                action = XrRuntime.taskChecked(XrComponentFactory.activeTask(context.getBaseContext(), selected) != null);
+            } catch (IOException e) {
+                Log.e(TAG, "Cannot determine private task state", e);
                 return;
             }
-            Log.w(TAG, "Timed out waiting for private components: " + selected);
         }
+        if (action == XrRuntime.IDLE) return;
+        if (action == XrRuntime.DISCONNECT) {
+            context.services.disconnect(null);
+            action = XrRuntime.pollShutdown();
+        }
+        boolean busy = action == XrRuntime.WAIT_ACTIVITY
+                || context.services.running(context.getBaseContext(), action == XrRuntime.STOP_SERVICES);
+        if (action == XrRuntime.CHECK_SERVICES && !busy) busy = awaitingReceiver();
+        int delay = XrRuntime.componentsChecked(busy);
+        if (delay > 0) {
+            main.postDelayed(close, delay);
+            return;
+        }
+        if (delay < 0) Log.w(TAG, "Timed out waiting for private components: " + selected);
+        main.removeCallbacks(retryTasks);
+        try { XrRuntime.flushTasks(); }
+        catch (IOException e) { Log.w(TAG, "Unable to persist final task snapshot", e); }
         XrLaunchStatus.ready();
         Log.i(TAG, "Private task closed: " + selected);
         android.os.Process.killProcess(android.os.Process.myPid());
     }
-    private Resources applicationResources;
-    private int gameTheme;
 
     void install(Application app, XrGuestContext context, String activity) {
         this.context = context;
@@ -99,17 +130,17 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
         if (game.activities != null) for (ActivityInfo entry : game.activities) {
             if (entry.name.equals(activity)) gameTheme = entry.getThemeResource();
         }
-        applicationResources = app.getResources();
         app.registerActivityLifecycleCallbacks(this);
-        context.receivers.registerReceivers(app);
+        XrIntentFilters.registerReceivers(app, context.receivers);
         XrLaunchStatus.enter("初始化 Provider");
         context.providers.install(app);
     }
     @Override public void onActivityPreCreated(Activity a, Bundle state) {
-        main.removeCallbacks(close);
-        activities.add(a);
-        Log.i(TAG, "Creating " + a.getLocalClassName() + " live=" + activities.size());
-        if (a.getResources() != applicationResources) context.installResources(a.getResources());
+        if (!XrRuntime.exiting()) main.removeCallbacks(close);
+        handles.put(a, ++nextHandle);
+        try { XrRuntime.created(nextHandle, XrComponentFactory.owns(a) ? a.getTaskId() : -1); }
+        catch (IOException e) { retrySnapshot(e); }
+        Log.i(TAG, "Creating " + a.getLocalClassName() + " live=" + XrRuntime.live());
         ActivityInfo target = XrComponentFactory.hostedActivity(a.getComponentName().getClassName());
         android.content.Intent delivered = XrComponentFactory.deliver(a, a.getIntent());
         if (delivered != null) a.setIntent(delivered);
@@ -117,21 +148,37 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
         if (theme != 0) a.setTheme(theme);
     }
     @Override public void onActivityCreated(Activity a, Bundle state) {
-        if (exiting) a.finishAndRemoveTask();
+        if (XrRuntime.exiting()) a.finishAndRemoveTask();
     }
     @Override public void onActivityPostResumed(Activity a) {
         if (!a.isFinishing() && XrComponentFactory.hostedActivity(a.getComponentName().getClassName()) != null)
             XrLaunchStatus.ready();
     }
-    @Override public void onActivityResumed(Activity a) {}
+    @Override public void onActivityResumed(Activity a) {
+        Integer handle = handles.get(a);
+        if (handle == null) return;
+        try { XrRuntime.resumed(handle); }
+        catch (IOException e) { retrySnapshot(e); }
+    }
     @Override public void onActivityStarted(Activity a) {}
-    @Override public void onActivityPaused(Activity a) {}
+    @Override public void onActivityPaused(Activity a) {
+        Integer handle = handles.get(a);
+        if (handle == null) return;
+        try { XrRuntime.paused(handle); }
+        catch (IOException e) { retrySnapshot(e); }
+    }
     @Override public void onActivityStopped(Activity a) {}
     @Override public void onActivitySaveInstanceState(Activity a, Bundle state) {}
     @Override public void onActivityDestroyed(Activity a) {
-        activities.remove(a);
-        Log.i(TAG, "Destroyed " + a.getLocalClassName() + " remaining=" + activities.size());
-        if (activities.isEmpty() && (exiting || !a.isChangingConfigurations()))
-            main.post(close);
+        Integer handle = handles.remove(a);
+        if (handle == null) return;
+        boolean idle;
+        try { idle = XrRuntime.destroyed(handle, a.isChangingConfigurations(), a.isFinishing()); }
+        catch (IOException e) {
+            retrySnapshot(e);
+            idle = XrRuntime.live() == 0 && (XrRuntime.exiting() || !a.isChangingConfigurations());
+        }
+        Log.i(TAG, "Destroyed " + a.getLocalClassName() + " remaining=" + XrRuntime.live());
+        if (idle) main.post(close);
     }
 }

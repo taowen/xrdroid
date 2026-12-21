@@ -5,67 +5,45 @@ import android.app.AppComponentFactory;
 import android.app.Application;
 import android.content.ContentProvider;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
 import android.util.Log;
-import java.util.ArrayList;
-import java.util.Comparator;
-import java.util.HashMap;
-import java.util.Map;
 
 /** Process-local provider declarations. Nothing here publishes an authority to other apps. */
-final class XrProviders {
-    private final ArrayList<ProviderInfo> startup = new ArrayList<>();
-    private final Map<String, ProviderInfo> authorities = new HashMap<>();
-    private final Map<String, String> attachedNames = new HashMap<>();
+final class XrProviders extends XrComponents<ProviderInfo> {
+    private final int[] startup;
     final android.content.ContentResolver resolver;
     final boolean observers;
     final XrProcesses processes;
 
     XrProviders(PackageInfo archive, android.content.Context base, XrProcesses processes) {
+        super(Kind.PROVIDER, archive.providers);
         this.processes = processes;
         resolver = archive.providers == null ? base.getContentResolver() : XrContentResolver.create(base, this);
-        String host = base.getPackageName();
-        if (archive.providers == null) {
-            observers = false;
-            return;
-        }
-        for (ProviderInfo info : archive.providers) {
-            if (!info.enabled || info.authority == null) continue;
-            for (String name : info.authority.split(";")) authorities.put(name, info);
-            if (info.multiprocess || processes.local(info))
-                startup.add(info);
-        }
-        // Apps commonly compute authorities using Context.getPackageName().
-        // Only add aliases for actual declarations, never for external packages.
-        String prefix = archive.packageName + ".";
-        for (ProviderInfo info : archive.providers) {
-            if (!info.enabled || info.authority == null) continue;
-            String names = info.authority;
-            for (String name : info.authority.split(";")) {
-                if (!name.startsWith(prefix)) continue;
-                String alias = host + name.substring(prefix.length() - 1);
-                if (authorities.putIfAbsent(alias, info) == null) names += ";" + alias;
-            }
-            // Some providers resolve the complete ProviderInfo.authority value
-            // during attachInfo, before splitting the individual authorities.
-            attachedNames.put(info.name, names);
-            authorities.putIfAbsent(names, info);
-        }
+        startup = entries == null ? new int[0] : XrRuntime.registerProviders(base.getPackageName(), entries);
         observers = resolver instanceof XrContentResolver && XrContentObservers.install(this);
-        startup.sort(Comparator.comparingInt((ProviderInfo p) -> p.initOrder).reversed());
     }
 
-    ProviderInfo resolve(String authority) { return authorities.get(authority); }
+    ProviderInfo resolve(String authority, long flags) {
+        if (entries == null || authority == null || (flags & PackageManager.MATCH_SYSTEM_ONLY) != 0)
+            return null;
+        int index = XrRuntime.providerIndex(authority,
+                (flags & PackageManager.MATCH_DISABLED_COMPONENTS) != 0);
+        return index < 0 ? null : entries[index];
+    }
+
+    ProviderInfo resolve(String authority) { return resolve(authority, 0); }
 
     // Called from the bootstrap provider, after Application.attach and before
     // Application.onCreate. attachInfo dispatches onCreate itself.
     void install(Application app) {
         AppComponentFactory factory = new AppComponentFactory();
-        for (ProviderInfo info : startup) {
+        for (int index : startup) {
+            ProviderInfo info = entries[index];
             try {
                 ContentProvider provider = factory.instantiateProvider(app.getClassLoader(), info.name);
                 ProviderInfo attached = new ProviderInfo(info);
-                attached.authority = attachedNames.get(info.name);
+                attached.authority = XrRuntime.providerAuthorities(index);
                 provider.attachInfo(app, attached);
                 if (resolver instanceof XrContentResolver)
                     ((XrContentResolver) resolver).publish(info.name, provider);

@@ -11,11 +11,12 @@ import java.util.function.BiConsumer;
 /** A connection owns one result. Closing it invalidates every pending callback. */
 final class XrInspection implements ServiceConnection {
     static final class Entry {
-        final String name, implementation;
+        final String name, implementation, matchedCategory;
         final boolean panel;
-        Entry(String name, String implementation, boolean panel) {
+        Entry(String name, String implementation, String matchedCategory, boolean panel) {
             this.name = name;
             this.implementation = implementation;
+            this.matchedCategory = matchedCategory;
             this.panel = panel;
         }
     }
@@ -71,13 +72,15 @@ final class XrInspection implements ServiceConnection {
                 String error = result.getData().getString("error");
                 String name = result.getData().getString("component");
                 String implementation = result.getData().getString("implementation");
-                if (error != null || name == null || implementation == null || !result.getData().containsKey("panel")) {
+                String category = result.getData().getString("matchedCategory");
+                if (error != null || name == null || implementation == null || category == null ||
+                        !result.getData().containsKey("panel")) {
                     finish(error == null ? "缺少应用入口" : error);
                     return true;
                 }
                 boolean panel = result.getData().getBoolean("panel");
                 android.util.Log.i("XrGame", "Inspected " + game.packageName + " " + name + (panel ? " PANEL" : " XR"));
-                finish(new Entry(name, implementation, panel), null);
+                finish(new Entry(name, implementation, category, panel), null);
                 return true;
             }));
             new Messenger(service).send(msg);

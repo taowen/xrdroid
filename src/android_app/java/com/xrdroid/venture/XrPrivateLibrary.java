@@ -8,7 +8,7 @@ import java.util.ArrayList;
 final class XrPrivateLibrary {
     private XrPrivateLibrary() {}
 
-    static void prepare(PackageInfo game, boolean panel) throws java.io.IOException {
+    static String prepare(PackageInfo game, boolean panel) throws java.io.IOException {
         ArrayList<String> activities = new ArrayList<>(), receivers = new ArrayList<>(), services = new ArrayList<>();
         if (game.activities != null) for (android.content.pm.ActivityInfo info : game.activities)
             activities.add(info.targetActivity == null ? info.name : info.targetActivity);
@@ -16,11 +16,11 @@ final class XrPrivateLibrary {
             if (info.enabled) receivers.add(info.name);
         if (game.services != null) for (android.content.pm.ServiceInfo info : game.services)
             if ((info.flags & android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS) == 0) services.add(info.name);
-        prepareGame(game.packageName, game.getLongVersionCode(), game.applicationInfo.className,
+        return prepareGame(game.packageName, game.getLongVersionCode(), game.applicationInfo.className,
                 activities.toArray(new String[0]), receivers.toArray(new String[0]), services.toArray(new String[0]), panel);
     }
 
-    private static native void prepareGame(String name, long version, String application, String[] activities,
+    private static native String prepareGame(String name, long version, String application, String[] activities,
             String[] receivers, String[] services, boolean panel) throws java.io.IOException;
 
     // DEX header integrity fields for the private ART image, not an APK signature.

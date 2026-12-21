@@ -141,7 +141,7 @@ LaunchTarget resolve_entry(const android::Manifest& manifest) {
       auto declared = qualify(best->activity);
       auto actual = best->alias ? qualify(best->target) : declared;
       const bool panel = !manifest.vr_only && !best->immersive && actual != "android.app.NativeActivity";
-      return {std::move(declared), panel, std::move(actual)};
+      return {std::move(declared), panel, std::move(actual), std::string(category)};
     }
   }
   throw std::runtime_error("No launcher Activity");
@@ -236,8 +236,14 @@ static void bind_components(JNIEnv* env, jclass owner, const ComponentTypes& des
 
 // Prepare a disposable, read-only runtime image using the same adaptation as
 // system installs. It never passes through PackageInstaller or signs an APK.
-static void prepare(JNIEnv* env, jclass owner, const ComponentTypes& descriptors, const std::string& name,
-                    jlong version, bool panel) {
+// The verified stamp binds the source, adaptation inputs and all published
+// outputs. Workers only need to check its identity under the directory lock.
+static std::string image_id(const fs::path& runtime) {
+  return hash_file(runtime / "image.json");
+}
+
+static std::string prepare(JNIEnv* env, jclass owner, const ComponentTypes& descriptors,
+                           const std::string& name, jlong version, bool panel) {
   namespace nh = android::native_host;
   if (!paths::safe_package(name)) throw std::runtime_error("Invalid package");
   const auto root = library();
@@ -257,7 +263,7 @@ static void prepare(JNIEnv* env, jclass owner, const ComponentTypes& descriptors
   auto key = image_key(source, version, plan);
   key["components"] = descriptors;
   key["panel"] = panel;
-  if (reusable(runtime, key)) return;
+  if (reusable(runtime, key)) return image_id(runtime);
   try {
     fs::create_directories(stage / "lib");
     const auto apk = stage / "game.apk";
@@ -302,28 +308,43 @@ static void prepare(JNIEnv* env, jclass owner, const ComponentTypes& descriptors
     throw;
   }
   log::info("xrdroid", "Prepared {} {} layer={} replacements={}", name, version, plan.quest_layer, plan.replace.size());
+  return image_id(runtime);
 }
 
-extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrPrivateLibrary_prepareGame(
+extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_XrPrivateLibrary_prepareGame(
     JNIEnv* env, jclass owner, jstring package, jlong version, jstring application,
     jobjectArray activities, jobjectArray receivers, jobjectArray services, jboolean panel) {
   try {
     const auto components = component_descriptors(env, application, activities, receivers, services);
     const auto name = android::utf8(env, package);
-    if (!env->ExceptionCheck()) prepare(env, owner, components, name, version, panel);
+    if (env->ExceptionCheck()) return nullptr;
+    const auto id = prepare(env, owner, components, name, version, panel);
+    return env->ExceptionCheck() ? nullptr : android::java_string(env, id);
   } catch (const std::exception& e) {
     if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/io/IOException"), e.what());
   }
+  return nullptr;
 }
 
 // Held until the dedicated game process exits. A private import/update or
 // removal must never invalidate the image backing a live class loader.
 extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_pinGame(
-    JNIEnv* env, jclass, jstring path) {
+    JNIEnv* env, jclass, jstring path, jstring expected) {
   try {
-    static const DirectoryLock pin(paths::from_utf8(android::utf8(env, path)), LOCK_SH);
+    const auto folder = paths::from_utf8(android::utf8(env, path));
+    if (env->ExceptionCheck()) return;
+    const auto id = android::utf8(env, expected);
+    if (env->ExceptionCheck()) return;
+    // Take locks in the same order as import/prepare. A publisher must not
+    // swap the folder between opening its lock file and acquiring the lock.
+    DirectoryLock library_guard(folder.parent_path(), LOCK_SH);
+    static const fs::path pinned_folder = folder;
+    if (folder != pinned_folder) throw std::runtime_error("Private process already assigned");
+    static const DirectoryLock pin(pinned_folder, LOCK_SH);
+    if (id.empty() || image_id(folder / ".runtime") != id)
+      throw std::runtime_error("Private application changed. Relaunch from the library.");
   } catch (const std::exception& e) {
-    env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), e.what());
+    if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), e.what());
   }
 }
 

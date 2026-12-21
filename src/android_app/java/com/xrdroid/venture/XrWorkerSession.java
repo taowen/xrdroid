@@ -34,11 +34,9 @@ final class XrWorkerSession {
         args.putBinder("worker", owner);
         ResultReceiver callback = new ResultReceiver(null) {
             @Override protected void onReceiveResult(int code, Bundle data) {
-                if (!services.beginClose()) return;
-                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
-                    services.disconnect();
-                    request("drained", null);
-                });
+                if (!services.beginClose(session)) return;
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                        services.disconnect(() -> request("drained", null)));
             }
         };
         // ContentProvider.call() unmarshals using the framework class loader.

@@ -135,7 +135,7 @@ public final class XrLibraryActivity extends Activity {
                     String apk = new File(folder, "base.apk").getAbsolutePath();
                     PackageInfo info = getPackageManager().getPackageArchiveInfo(apk,
                             PackageManager.GET_ACTIVITIES | PackageManager.GET_SERVICES
-                                    | PackageManager.GET_RECEIVERS | PackageManager.GET_META_DATA);
+                                    | PackageManager.GET_RECEIVERS | PackageManager.GET_PROVIDERS | PackageManager.GET_META_DATA);
                     if (info == null || !folder.getName().equals(info.packageName)) continue;
                     info.applicationInfo.sourceDir = info.applicationInfo.publicSourceDir = apk;
                     games.add(info);
@@ -171,15 +171,15 @@ public final class XrLibraryActivity extends Activity {
         tile.addView(title, -1, dp(50));
         tile.setOnLongClickListener(v -> {
             try {
-                android.app.ActivityManager.AppTask task = XrComponentFactory.activeTask(this, game.packageName);
-                if (task != null || (XrComponentFactory.guestRunning(this)
-                        && game.packageName.equals(XrComponentFactory.selectedPackage(this)))) {
+                XrRuntime.Session current = XrComponentFactory.selection(this);
+                if (current != null && game.packageName.equals(current.pkg)
+                        && (XrComponentFactory.activeTask(this, current.pkg) != null || XrComponentFactory.guestRunning(this))) {
                     new AlertDialog.Builder(this).setTitle(name)
                             .setMessage(game.packageName + "\n\n退出会关闭当前窗口，未保存的进度可能丢失。")
                             .setNegativeButton("取消", null)
                             .setPositiveButton("退出应用", (dialog, which) -> worker.execute(() -> {
                                 try {
-                                    getContentResolver().call(XrComponentFactory.STARTUP, "exit", game.packageName, null);
+                                    getContentResolver().call(XrComponentFactory.STARTUP, "exit", current.id, null);
                                 } catch (RuntimeException e) {
                                     android.util.Log.w("XrGame", "Private task unavailable", e);
                                 }
@@ -235,8 +235,9 @@ public final class XrLibraryActivity extends Activity {
                     launch.setEnabled(false);
                     message.setText("正在为头显准备游戏…");
                     worker.execute(() -> {
+                        final String imageId;
                         try {
-                            XrPrivateLibrary.prepare(game, entry.panel);
+                            imageId = XrPrivateLibrary.prepare(game, entry.panel);
                         } catch (java.io.IOException e) {
                             runOnUiThread(() -> {
                                 if (!dialog.isShowing()) return;
@@ -248,7 +249,7 @@ public final class XrLibraryActivity extends Activity {
                         runOnUiThread(() -> {
                             if (isDestroyed() || !dialog.isShowing()) return;
                             try {
-                                XrComponentFactory.launch(this, game, entry);
+                                XrComponentFactory.launch(this, game, entry, imageId);
                                 dialog.dismiss();
                             } catch (Exception e) {
                                 message.setText(e.toString());

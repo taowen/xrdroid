@@ -1,0 +1,91 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.xrdroid.venture;
+
+import android.content.Context;
+import android.content.pm.PackageInfo;
+import android.content.pm.ResolveInfo;
+import java.io.IOException;
+
+/** Typed boundary. A library process can publish/read a selection, never own its slots. */
+final class XrRuntime {
+    static { System.loadLibrary("venture"); }
+    private XrRuntime() {}
+
+    static native int[] rankCandidates(ResolveInfo[] matches, int[] components);
+    static native boolean preferredActivity(ResolveInfo first, ResolveInfo second);
+    static native void publishComponents(int kind, String[] names, boolean[] enabled);
+    static native int componentIndex(int kind, String name, boolean includeDisabled);
+
+    static native int[] registerProviders(String host, android.content.pm.ProviderInfo[] providers);
+    static native int providerIndex(String authority, boolean includeDisabled);
+    static native String providerAuthorities(int index);
+
+    static final class Session {
+        final String pkg, entry, implementation, application, category, imageId, id, root;
+
+        private Session(String pkg, String entry, String implementation, String application,
+                        String category, String imageId, String id, String root) {
+            this.pkg = pkg;
+            this.entry = entry;
+            this.implementation = implementation;
+            this.application = application;
+            this.category = category;
+            this.imageId = imageId;
+            this.id = id;
+            this.root = root;
+        }
+    }
+
+    static Session publish(Context host, PackageInfo game, XrInspection.Entry launch,
+                           String imageId, int mode) throws IOException {
+        String app = game.applicationInfo.className;
+        String primary = game.applicationInfo.processName;
+        return select(host.getFilesDir().getPath(), game.packageName, launch.name, launch.implementation,
+                app == null ? "" : app, launch.matchedCategory, imageId, launch.panel, mode,
+                primary == null ? game.packageName : primary, XrProcesses.providers(game),
+                XrProcesses.services(game, false), XrProcesses.services(game, true));
+    }
+
+    private static native Session select(String files, String pkg, String entry, String implementation,
+            String application, String category, String imageId, boolean panel, int mode, String primary,
+            String[] providers, String[] regular, String[] stopWithTask) throws IOException;
+
+    private static final int READ_ONLY = -2;
+    static Session selected(Context host) throws IOException {
+        return read(host.getFilesDir().getPath(), READ_ONLY);
+    }
+    static native Session read(String files, int worker) throws IOException;
+    static native int processIndex(String process);
+    static native String activity(String name, int mode);
+    static native String service(String name, boolean stopWithTask, int worker);
+    static native String assigned(String name);
+    static native String target(String slot);
+    static native int[] taskIds(String files, String pkg) throws IOException;
+    static native boolean requestExit(String session);
+    // RuntimeDispatcher::Action
+    static final int IDLE = 0, CHECK_TASK = 1, DISCONNECT = 2, CHECK_SERVICES = 3, STOP_SERVICES = 4,
+            WAIT_ACTIVITY = 5;
+    static native int pollShutdown();
+    static native int taskChecked(boolean exists);
+    static native int componentsChecked(boolean busy);
+    static native void flushTasks() throws IOException;
+    static native void created(int instance, int task) throws IOException;
+    static native void resumed(int instance) throws IOException;
+    static native void paused(int instance) throws IOException;
+    static native boolean destroyed(int instance, boolean changing, boolean finishing) throws IOException;
+    static native boolean beginExit();
+    static native boolean exiting();
+    static native int live();
+
+    static native boolean servicesClosing();
+    static native boolean reserveStart();
+    static native long beginBind(long existing);
+    static native boolean bindingActive(long id);
+    // ServiceManager::Completion
+    static final int RETAIN = 0, FORGET = 1, DETACH = 2;
+    static native int finishBind(long id, boolean returned);
+    static native boolean releaseBinding(long id, boolean countRequest);
+    static native void bindingCollected(long id);
+    static native boolean completeService();
+    static native int pendingServices();
+}

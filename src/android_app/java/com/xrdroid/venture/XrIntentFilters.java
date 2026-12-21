@@ -9,7 +9,8 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ResolveInfo;
 import android.content.pm.ActivityInfo;
-import android.content.pm.ApplicationInfo;
+import android.content.pm.ComponentInfo;
+import android.content.pm.ServiceInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.content.res.XmlResourceParser;
@@ -18,52 +19,60 @@ import android.os.PatternMatcher;
 import android.util.Log;
 import java.io.IOException;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import org.xmlpull.v1.XmlPullParserException;
 
 /** Manifest filters shared by package queries and component dispatch. */
-final class XrIntentFilters {
+final class XrIntentFilters<T extends ComponentInfo> extends XrComponents<T> {
     private static final String ANDROID = "http://schemas.android.com/apk/res/android";
-    // Match quality orders the list but cannot break a resolver tie by itself.
-    private static final Comparator<ResolveInfo> PREFERENCE =
-            Comparator.comparingInt((ResolveInfo r) -> r.priority)
-                    .thenComparingInt(r -> r.preferredOrder)
-                    .thenComparing(r -> r.isDefault);
-    static final Comparator<ResolveInfo> ORDER = PREFERENCE.thenComparingInt(r -> r.match).reversed();
+    static Intent target(Intent intent) {
+        return intent.getComponent() == null && intent.getSelector() != null ? intent.getSelector() : intent;
+    }
+
+    // Each declaration contributes adjacent matches, all sharing its Framework
+    // object. Distinct aliases always have distinct objects, even for one class.
+    static void rank(ArrayList<ResolveInfo> results) {
+        if (results.size() < 2) return;
+        ResolveInfo[] matches = results.toArray(new ResolveInfo[0]);
+        int[] components = new int[matches.length];
+        ComponentInfo previous = null;
+        for (int i = 0; i < matches.length; i++) {
+            ResolveInfo match = matches[i];
+            ComponentInfo current = match.activityInfo != null ? match.activityInfo : match.serviceInfo;
+            components[i] = i > 0 && current == previous ? components[i - 1] : i;
+            previous = current;
+        }
+        int[] order = XrRuntime.rankCandidates(matches, components);
+        results.clear();
+        for (int index : order) results.add(matches[index]);
+    }
 
     static ResolveInfo resolve(List<ResolveInfo> ordered) {
         if (ordered.isEmpty()) return null;
         ResolveInfo best = ordered.get(0);
-        return ordered.size() == 1 || PREFERENCE.compare(best, ordered.get(1)) > 0 ? best : null;
+        return ordered.size() == 1 || XrRuntime.preferredActivity(best, ordered.get(1)) ? best : null;
     }
 
-    private final Map<String, ActivityInfo> declarations = new LinkedHashMap<>();
-    private volatile Map<String, ArrayList<IntentFilter>> filters = new LinkedHashMap<>();
+    private final Map<ComponentInfo, ArrayList<IntentFilter>> filters = new LinkedHashMap<>();
 
-    XrIntentFilters(ActivityInfo[] entries) {
-        if (entries != null) for (ActivityInfo info : entries)
-            if (info.enabled) declarations.put(info.name, info);
-    }
+    XrIntentFilters(Kind kind, T[] entries) { super(kind, entries); }
 
     static void read(XrGuestContext context) {
-        // The installed host and the import each contain AndroidManifest.xml.
-        // Use only the archived resource table, not the merged app assets.
-        ApplicationInfo info = new ApplicationInfo(context.archive.applicationInfo);
-        info.sourceDir = info.publicSourceDir = context.getPackageCodePath();
-        try {
-            Resources resources = context.getBaseContext().getPackageManager().getResourcesForApplication(info);
-            try (XmlResourceParser xml = resources.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
-                parse(resources, xml, info.packageName, context);
-            }
-        } catch (PackageManager.NameNotFoundException | IOException | XmlPullParserException e) {
+        // XrGuestContext owns the archive-only table, including its manifest.
+        Resources resources = context.getResources();
+        try (XmlResourceParser xml = resources.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+            parse(resources, xml, context.archive.packageName, context);
+        } catch (IOException | XmlPullParserException e) {
             throw new IllegalStateException("Cannot read private component declarations", e);
         }
     }
 
-    ActivityInfo declared(String name) { return declarations.get(name); }
+    private static void setComponent(ResolveInfo result, ComponentInfo info) {
+        if (info instanceof ServiceInfo) result.serviceInfo = (ServiceInfo) info;
+        else result.activityInfo = (ActivityInfo) info;
+    }
 
     // PackageManager queries describe manifest components only. An explicit
     // component ignores filters, and multiple matching filters yield one result.
@@ -71,16 +80,17 @@ final class XrIntentFilters {
         ArrayList<ResolveInfo> results = new ArrayList<>();
         if ((flags & PackageManager.MATCH_SYSTEM_ONLY) != 0) return results;
         if (intent.getComponent() != null) {
-            ActivityInfo info = declared(intent.getComponent().getClassName());
+            T info = lookup(intent.getComponent().getClassName(), flags);
             if (info != null) {
                 ResolveInfo result = new ResolveInfo();
-                result.activityInfo = info;
+                setComponent(result, info);
                 results.add(result);
             }
             return results;
         }
-        for (Map.Entry<String, ArrayList<IntentFilter>> entry : filters.entrySet()) {
-            ResolveInfo best = null;
+        for (Map.Entry<ComponentInfo, ArrayList<IntentFilter>> entry : filters.entrySet()) {
+            ComponentInfo info = entry.getKey();
+            if (!info.enabled && (flags & PackageManager.MATCH_DISABLED_COMPONENTS) == 0) continue;
             for (IntentFilter filter : entry.getValue()) {
                 boolean defaultFilter = filter.hasCategory(Intent.CATEGORY_DEFAULT);
                 if ((flags & PackageManager.MATCH_DEFAULT_ONLY) != 0 && !defaultFilter) continue;
@@ -88,27 +98,25 @@ final class XrIntentFilters {
                         intent.getCategories(), "XrGame");
                 if (match < 0) continue;
                 ResolveInfo candidate = new ResolveInfo();
-                candidate.activityInfo = declarations.get(entry.getKey());
+                setComponent(candidate, info);
                 candidate.match = match;
                 candidate.priority = filter.getPriority();
                 candidate.isDefault = defaultFilter;
-                if (best != null && ORDER.compare(candidate, best) >= 0) continue;
                 if ((flags & PackageManager.GET_RESOLVED_FILTER) != 0) candidate.filter = new IntentFilter(filter);
-                best = candidate;
+                results.add(candidate);
             }
-            if (best != null) results.add(best);
         }
-        results.sort(ORDER);
+        rank(results);
         return results;
     }
 
-    void registerReceivers(Application app) {
+    static void registerReceivers(Application app, XrIntentFilters<ActivityInfo> receivers) {
         final String permission = "com.xrdroid.venture.permission.PRIVATE_BROADCAST";
-        Map<String, ArrayList<IntentFilter>> registered = new LinkedHashMap<>();
         AppComponentFactory factory = new AppComponentFactory();
         int count = 0;
-        for (Map.Entry<String, ArrayList<IntentFilter>> entry : filters.entrySet()) {
-            ActivityInfo info = declarations.get(entry.getKey());
+        for (Map.Entry<ComponentInfo, ArrayList<IntentFilter>> entry : receivers.filters.entrySet()) {
+            ActivityInfo info = (ActivityInfo) entry.getKey();
+            if (!info.enabled) continue;
             try {
                 BroadcastReceiver receiver = factory.instantiateReceiver(app.getClassLoader(), info.name, null);
                 for (IntentFilter filter : entry.getValue()) {
@@ -120,20 +128,18 @@ final class XrIntentFilters {
                         if (info.permission != null) continue;
                         app.registerReceiver(receiver, filter, permission, null);
                     }
-                    registered.computeIfAbsent(info.name, key -> new ArrayList<>()).add(filter);
                     count++;
                 }
             } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
                 Log.w("XrGame", "Unavailable private receiver " + info.name, e);
             }
         }
-        filters = registered;
-        Log.i("XrGame", "Private receiver filters registered=" + count + " declared=" + declarations.size());
+        Log.i("XrGame", "Private receiver filters registered=" + count);
     }
 
     private static void parse(Resources res, XmlResourceParser xml, String pkg, XrGuestContext context) throws IOException, XmlPullParserException {
-        XrIntentFilters index = null;
-        String component = null;
+        XrIntentFilters<?> index = null;
+        ComponentInfo component = null;
         IntentFilter filter = null;
         while (xml.next() != XmlResourceParser.END_DOCUMENT) {
             int depth = xml.getDepth();
@@ -152,13 +158,14 @@ final class XrIntentFilters {
                 throw new IOException("Unexpected private manifest package");
             if (depth == 3) {
                 if ("receiver".equals(tag)) index = context.receivers;
+                else if ("service".equals(tag)) index = context.services.filters;
                 else if ("activity".equals(tag) || "activity-alias".equals(tag)) index = context.activities;
                 else continue;
                 String name = attribute(res, xml, "name");
                 if (name == null) continue;
                 if (name.startsWith(".")) name = pkg + name;
                 else if (!name.contains(".")) name = pkg + "." + name;
-                if (index.declarations.containsKey(name)) component = name;
+                component = index.lookup(name, PackageManager.MATCH_DISABLED_COMPONENTS);
             } else if (component != null && depth == 4 && "intent-filter".equals(tag)) {
                 filter = new IntentFilter();
                 filter.setPriority(xml.getAttributeIntValue(ANDROID, "priority", 0));

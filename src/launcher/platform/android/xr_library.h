@@ -9,6 +9,7 @@ struct LaunchTarget {
   std::string name;  // Declared launcher, including an activity-alias.
   bool panel;
   std::string implementation;
+  std::string matched_category;
 };
 LaunchTarget resolve_entry(const android::Manifest& manifest);
 void open_library();

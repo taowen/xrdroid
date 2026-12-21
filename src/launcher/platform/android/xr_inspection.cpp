@@ -89,7 +89,8 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_xrdroid_venture_XrInspector_inspe
       env->CallVoidMethod(result, put, key, value);
       return !env->ExceptionCheck();
     };
-    if (!write("component", entry.name) || !write("implementation", entry.implementation)) return JNI_FALSE;
+    if (!write("component", entry.name) || !write("implementation", entry.implementation) ||
+        !write("matchedCategory", entry.matched_category)) return JNI_FALSE;
     return entry.panel;
   } catch (const std::exception& e) {
     if (!env->ExceptionCheck()) {

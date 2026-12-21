@@ -4,6 +4,10 @@ package com.xrdroid.venture;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
+import android.content.res.Resources;
+import android.content.res.XmlResourceParser;
+import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.content.ComponentName;
 import android.content.Intent;
@@ -41,6 +45,48 @@ final class XrPackageManager extends ForwardingPackageManager {
         return context.getPackageName().equals(name) || context.archive.packageName.equals(name);
     }
 
+    @Override public Resources getResourcesForApplication(String name) throws NameNotFoundException {
+        return self(name) ? context.getResources() : super.getResourcesForApplication(name);
+    }
+
+    @Override public Resources getResourcesForApplication(ApplicationInfo info) throws NameNotFoundException {
+        return self(info.packageName) ? context.getResources() : super.getResourcesForApplication(info);
+    }
+
+    @Override public Resources getResourcesForApplication(ApplicationInfo info, Configuration config)
+            throws NameNotFoundException {
+        if (!self(info.packageName)) return super.getResourcesForApplication(info, config);
+        return config == null ? context.getResources() : context.createConfigurationContext(config).getResources();
+    }
+
+    @Override public Resources getResourcesForActivity(ComponentName name) throws NameNotFoundException {
+        if (!self(name.getPackageName())) return super.getResourcesForActivity(name);
+        getActivityInfo(name, 0);
+        return context.getResources();
+    }
+
+    @Override public CharSequence getApplicationLabel(ApplicationInfo info) {
+        return self(info.packageName) ? info.loadLabel(this) : super.getApplicationLabel(info);
+    }
+
+    @Override public CharSequence getText(String name, int id, ApplicationInfo info) {
+        if (!self(name)) return super.getText(name, id, info);
+        try { return context.getResources().getText(id); }
+        catch (Resources.NotFoundException ignored) { return null; }
+    }
+
+    @Override public Drawable getDrawable(String name, int id, ApplicationInfo info) {
+        if (!self(name)) return super.getDrawable(name, id, info);
+        try { return context.getResources().getDrawable(id, null); }
+        catch (Resources.NotFoundException ignored) { return null; }
+    }
+
+    @Override public XmlResourceParser getXml(String name, int id, ApplicationInfo info) {
+        if (!self(name)) return super.getXml(name, id, info);
+        try { return context.getResources().getXml(id); }
+        catch (Resources.NotFoundException ignored) { return null; }
+    }
+
     @Override public ApplicationInfo getApplicationInfo(String name, int flags) throws NameNotFoundException {
         if (!self(name)) return super.getApplicationInfo(name, flags);
         return context.describeApplication(super.getApplicationInfo(context.getPackageName(), flags), flags);
@@ -59,11 +105,11 @@ final class XrPackageManager extends ForwardingPackageManager {
         return result;
     }
 
-    private <T extends ComponentInfo> T component(ComponentName name, T[] items, long flags,
+    private <T extends ComponentInfo> T component(ComponentName name, XrComponents<T> index, long flags,
             java.util.function.Function<T,T> clone) throws NameNotFoundException {
         if (!self(name.getPackageName())) return null;
-        if (items != null) for (T item : items)
-            if (name.getClassName().equals(item.name)) return copy(item, flags, clone);
+        T item = index.lookup(name.getClassName(), flags);
+        if (item != null) return copy(item, flags, clone);
         if (context.archive.packageName.equals(name.getPackageName())) throw new NameNotFoundException(name.toString());
         return null;
     }
@@ -71,34 +117,39 @@ final class XrPackageManager extends ForwardingPackageManager {
     private <T extends ComponentInfo> T[] components(T[] items, long flags,
             java.util.function.Function<T,T> clone, java.util.function.IntFunction<T[]> array) {
         if (items == null) return null;
-        return java.util.Arrays.stream(items).map(item -> copy(item, flags, clone)).toArray(array);
+        if ((flags & MATCH_SYSTEM_ONLY) != 0) return null;
+        T[] visible = java.util.Arrays.stream(items)
+                .filter(item -> item.enabled || (flags & MATCH_DISABLED_COMPONENTS) != 0)
+                .map(item -> copy(item, flags, clone)).toArray(array);
+        return visible.length == 0 ? null : visible;
     }
 
     // NativeActivity reads lib_name and func_name through its installed slot.
-    // Keep Android's component identity, swapping only the guest's metadata.
+    // Keep the installed component identity alongside the guest application and metadata.
     private ActivityInfo slotMetadata(ComponentName name, ActivityInfo system, long flags) {
-        if ((flags & GET_META_DATA) == 0 || !context.getPackageName().equals(name.getPackageName())) return system;
+        if (!context.getPackageName().equals(name.getPackageName())) return system;
         ActivityInfo target = XrComponentFactory.hostedActivity(name.getClassName());
         if (target == null) return system;
         ActivityInfo copy = new ActivityInfo(system);
-        copy.metaData = target.metaData == null ? null : new Bundle(target.metaData);
+        copy.applicationInfo = context.describeApplication(system.applicationInfo, flags);
+        copy.metaData = (flags & GET_META_DATA) != 0 && target.metaData != null ? new Bundle(target.metaData) : null;
         return copy;
     }
 
     @Override public ActivityInfo getActivityInfo(ComponentName name, int flags) throws NameNotFoundException {
-        ActivityInfo info = component(name, context.archive.activities, Integer.toUnsignedLong(flags), ActivityInfo::new);
+        ActivityInfo info = component(name, context.activities, Integer.toUnsignedLong(flags), ActivityInfo::new);
         return info != null ? info : slotMetadata(name, super.getActivityInfo(name, flags), flags);
     }
     @Override public ActivityInfo getActivityInfo(ComponentName name, ComponentInfoFlags flags) throws NameNotFoundException {
-        ActivityInfo info = component(name, context.archive.activities, flags.getValue(), ActivityInfo::new);
+        ActivityInfo info = component(name, context.activities, flags.getValue(), ActivityInfo::new);
         return info != null ? info : slotMetadata(name, super.getActivityInfo(name, flags), flags.getValue());
     }
     @Override public ServiceInfo getServiceInfo(ComponentName name, int flags) throws NameNotFoundException {
-        ServiceInfo info = component(name, context.archive.services, Integer.toUnsignedLong(flags), ServiceInfo::new);
+        ServiceInfo info = component(name, context.services.filters, Integer.toUnsignedLong(flags), ServiceInfo::new);
         return info != null ? info : super.getServiceInfo(name, flags);
     }
     @Override public ServiceInfo getServiceInfo(ComponentName name, ComponentInfoFlags flags) throws NameNotFoundException {
-        ServiceInfo info = component(name, context.archive.services, flags.getValue(), ServiceInfo::new);
+        ServiceInfo info = component(name, context.services.filters, flags.getValue(), ServiceInfo::new);
         return info != null ? info : super.getServiceInfo(name, flags);
     }
     private boolean internal(Intent intent) {
@@ -108,25 +159,49 @@ final class XrPackageManager extends ForwardingPackageManager {
     }
 
     @Override public List<ResolveInfo> queryIntentActivities(Intent intent, int flags) {
-        if (!internal(intent)) return super.queryIntentActivities(intent, flags);
-        return queryComponents(context.activities, intent, Integer.toUnsignedLong(flags),
+        if (!internal(XrIntentFilters.target(intent))) return super.queryIntentActivities(intent, flags);
+        return queryComponents(context.activities, XrIntentFilters.target(intent), Integer.toUnsignedLong(flags),
                 () -> super.queryIntentActivities(intent, flags));
     }
 
     @Override public List<ResolveInfo> queryIntentActivities(Intent intent, ResolveInfoFlags flags) {
-        if (!internal(intent)) return super.queryIntentActivities(intent, flags);
-        return queryComponents(context.activities, intent, flags.getValue(),
+        if (!internal(XrIntentFilters.target(intent))) return super.queryIntentActivities(intent, flags);
+        return queryComponents(context.activities, XrIntentFilters.target(intent), flags.getValue(),
                 () -> super.queryIntentActivities(intent, flags));
     }
 
     @Override public ResolveInfo resolveActivity(Intent intent, int flags) {
-        if (!internal(intent)) return super.resolveActivity(intent, flags);
+        if (!internal(XrIntentFilters.target(intent))) return super.resolveActivity(intent, flags);
         return XrIntentFilters.resolve(queryIntentActivities(intent, flags));
     }
 
     @Override public ResolveInfo resolveActivity(Intent intent, ResolveInfoFlags flags) {
-        if (!internal(intent)) return super.resolveActivity(intent, flags);
+        if (!internal(XrIntentFilters.target(intent))) return super.resolveActivity(intent, flags);
         return XrIntentFilters.resolve(queryIntentActivities(intent, flags));
+    }
+
+    @Override public List<ResolveInfo> queryIntentServices(Intent intent, int flags) {
+        if (!internal(intent)) return super.queryIntentServices(intent, flags);
+        return queryComponents(context.services.filters, intent, Integer.toUnsignedLong(flags),
+                () -> super.queryIntentServices(intent, flags));
+    }
+
+    @Override public List<ResolveInfo> queryIntentServices(Intent intent, ResolveInfoFlags flags) {
+        if (!internal(intent)) return super.queryIntentServices(intent, flags);
+        return queryComponents(context.services.filters, intent, flags.getValue(),
+                () -> super.queryIntentServices(intent, flags));
+    }
+
+    @Override public ResolveInfo resolveService(Intent intent, int flags) {
+        if (!internal(intent)) return super.resolveService(intent, flags);
+        List<ResolveInfo> matches = queryIntentServices(intent, flags);
+        return matches.isEmpty() ? null : matches.get(0);
+    }
+
+    @Override public ResolveInfo resolveService(Intent intent, ResolveInfoFlags flags) {
+        if (!internal(intent)) return super.resolveService(intent, flags);
+        List<ResolveInfo> matches = queryIntentServices(intent, flags);
+        return matches.isEmpty() ? null : matches.get(0);
     }
 
     @Override public List<ResolveInfo> queryBroadcastReceivers(Intent intent, int flags) {
@@ -137,20 +212,22 @@ final class XrPackageManager extends ForwardingPackageManager {
         return queryComponents(context.receivers, intent, flags.getValue(), () -> super.queryBroadcastReceivers(intent, flags));
     }
 
-    private List<ResolveInfo> queryComponents(XrIntentFilters index, Intent intent, long flags,
+    private List<ResolveInfo> queryComponents(XrIntentFilters<?> index, Intent intent, long flags,
                                              java.util.function.Supplier<List<ResolveInfo>> installed) {
         ComponentName target = intent.getComponent();
         String pkg = target == null ? intent.getPackage() : target.getPackageName();
         if (pkg != null && !self(pkg)) return installed.get();
         String mime = target == null ? intent.resolveTypeIfNeeded(context.getContentResolver()) : null;
         ArrayList<ResolveInfo> results = index.query(intent, mime, flags);
-        for (ResolveInfo result : results)
-            result.activityInfo = copy(result.activityInfo, flags, ActivityInfo::new);
+        for (ResolveInfo result : results) {
+            if (result.serviceInfo != null) result.serviceInfo = copy(result.serviceInfo, flags, ServiceInfo::new);
+            else result.activityInfo = copy(result.activityInfo, flags, ActivityInfo::new);
+        }
 
         if (pkg == null) {
             for (ResolveInfo result : installed.get())
                 if (result.activityInfo != null && !self(result.activityInfo.packageName)) results.add(result);
-            results.sort(XrIntentFilters.ORDER);
+            XrIntentFilters.rank(results);
         } else if (results.isEmpty() && pkg.equals(context.getPackageName())) {
             return installed.get();
         }
@@ -158,29 +235,29 @@ final class XrPackageManager extends ForwardingPackageManager {
     }
 
     @Override public ActivityInfo getReceiverInfo(ComponentName name, int flags) throws NameNotFoundException {
-        ActivityInfo info = component(name, context.archive.receivers, Integer.toUnsignedLong(flags), ActivityInfo::new);
+        ActivityInfo info = component(name, context.receivers, Integer.toUnsignedLong(flags), ActivityInfo::new);
         return info != null ? info : super.getReceiverInfo(name, flags);
     }
     @Override public ActivityInfo getReceiverInfo(ComponentName name, ComponentInfoFlags flags) throws NameNotFoundException {
-        ActivityInfo info = component(name, context.archive.receivers, flags.getValue(), ActivityInfo::new);
+        ActivityInfo info = component(name, context.receivers, flags.getValue(), ActivityInfo::new);
         return info != null ? info : super.getReceiverInfo(name, flags);
     }
     @Override public ProviderInfo resolveContentProvider(String name, int flags) {
-        ProviderInfo info = context.providers.resolve(name);
+        ProviderInfo info = context.providers.resolve(name, Integer.toUnsignedLong(flags));
         return info == null ? super.resolveContentProvider(name, flags)
                 : copy(info, Integer.toUnsignedLong(flags), ProviderInfo::new);
     }
     @Override public ProviderInfo resolveContentProvider(String name, ComponentInfoFlags flags) {
-        ProviderInfo info = context.providers.resolve(name);
+        ProviderInfo info = context.providers.resolve(name, flags.getValue());
         return info == null ? super.resolveContentProvider(name, flags)
                 : copy(info, flags.getValue(), ProviderInfo::new);
     }
     @Override public ProviderInfo getProviderInfo(ComponentName name, int flags) throws NameNotFoundException {
-        ProviderInfo info = component(name, context.archive.providers, Integer.toUnsignedLong(flags), ProviderInfo::new);
+        ProviderInfo info = component(name, context.providers, Integer.toUnsignedLong(flags), ProviderInfo::new);
         return info != null ? info : super.getProviderInfo(name, flags);
     }
     @Override public ProviderInfo getProviderInfo(ComponentName name, ComponentInfoFlags flags) throws NameNotFoundException {
-        ProviderInfo info = component(name, context.archive.providers, flags.getValue(), ProviderInfo::new);
+        ProviderInfo info = component(name, context.providers, flags.getValue(), ProviderInfo::new);
         return info != null ? info : super.getProviderInfo(name, flags);
     }
 

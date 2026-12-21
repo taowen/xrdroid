@@ -55,7 +55,7 @@ final class XrComponentLoader {
     }
 
     private static <T> void serviceCallback(DexMaker dex, TypeId<Object> guest, TypeId<Object> parent,
-            Class<?> type, String method, TypeId<T> resultType, Class<?>... parameters) {
+            Class<?> type, String method, TypeId<T> resultType, T rejected, Class<?>... parameters) {
         if (!overridable(type, method, parameters)) return;
         TypeId<?>[] types = new TypeId<?>[parameters.length];
         for (int i = 0; i < parameters.length; i++) types[i] = TypeId.get(parameters[i]);
@@ -68,6 +68,17 @@ final class XrComponentLoader {
         Local<Object> self = code.getThis(guest);
         code.invokeStatic(TypeId.get(XrComponentFactory.class).getMethod(intent, "deliverService", intent),
                 delivered, args[0]);
+        // A null input is a legitimate sticky restart. A non-null envelope
+        // rejected by the dispatcher must never become a sticky restart.
+        Label forward = new Label();
+        code.compareZ(Comparison.EQ, forward, args[0]);
+        code.compareZ(Comparison.NE, forward, delivered);
+        if (result == null) code.returnVoid();
+        else {
+            code.loadConstant(result, rejected);
+            code.returnValue(result);
+        }
+        code.mark(forward);
         args[0] = delivered;
         code.invokeSuper(parent.getMethod(resultType, method, types), result, self, args);
         if (result == null) code.returnVoid();
@@ -134,10 +145,11 @@ final class XrComponentLoader {
             receive.returnVoid();
         }
         if (android.app.Service.class.isAssignableFrom(type)) {
-            serviceCallback(dex, guest, parent, type, "onStartCommand", TypeId.INT, Intent.class, int.class, int.class);
-            serviceCallback(dex, guest, parent, type, "onBind", TypeId.get(android.os.IBinder.class), Intent.class);
-            serviceCallback(dex, guest, parent, type, "onUnbind", TypeId.BOOLEAN, Intent.class);
-            serviceCallback(dex, guest, parent, type, "onRebind", TypeId.VOID, Intent.class);
+            serviceCallback(dex, guest, parent, type, "onStartCommand", TypeId.INT,
+                    android.app.Service.START_NOT_STICKY, Intent.class, int.class, int.class);
+            serviceCallback(dex, guest, parent, type, "onBind", TypeId.get(android.os.IBinder.class), null, Intent.class);
+            serviceCallback(dex, guest, parent, type, "onUnbind", TypeId.BOOLEAN, false, Intent.class);
+            serviceCallback(dex, guest, parent, type, "onRebind", TypeId.VOID, null, Intent.class);
         }
         if (navigation) {
             TypeId<Intent> intent = TypeId.get(Intent.class);

@@ -244,12 +244,18 @@ def main() -> None:
     linked = work / "linked.apk"
     # In ActivityInfo.LAUNCH_* order. A distinct component lets ActivityTaskManager
     # deliver onNewIntent and activity results without simulating a task stack.
-    modes = [("standard", 128), ("singleTop", 64), ("singleTask", 32),
-             ("singleInstance", 8), ("singleInstancePerTask", 8)]
-    # stopWithTask is fixed by Android at install time. Reserve the full
-    # service budget in each pool so a guest can use any mix of policies.
-    services = 256
-    workers, worker_services = 8, 16
+    limits = Path(__file__).resolve().parents[2] / "src/runtime/android/core/slot_limits.h"
+    slot_definitions = limits.read_text(encoding="utf-8")
+    capacities = {name: int(value) for name, value in re.findall(
+        r"inline constexpr int (\w+) = (\d+);", slot_definitions)}
+    modes = [(name, capacities[name]) for name in
+             ("standard", "singleTop", "singleTask", "singleInstance", "singleInstancePerTask")]
+    services = capacities["services"]
+    worker_slots = re.search(r"worker_services\{([^}]+)\}", slot_definitions)
+    if not worker_slots:
+        raise ValueError("Missing private worker capacity")
+    worker_services = [int(value) for value in worker_slots[1].split(",")]
+    workers = len(worker_services)
     manifest = work / "AndroidManifest.xml"
     android = "http://schemas.android.com/apk/res/android"
     ET.register_namespace("android", android)
@@ -274,8 +280,8 @@ def main() -> None:
                 component.set(f"{{{android}}}launchMode", label)
             app.append(component)
         if name.endswith("__SLOT__"):
-            for worker in range(workers):
-                for index in range(worker_services):
+            for worker, count in enumerate(worker_services):
+                for index in range(count):
                     component = copy.deepcopy(template)
                     component.set(name_key, name.split("__", 1)[0] + f"W{worker}_{index}")
                     component.set(f"{{{android}}}process", f":xr_worker{worker}")
@@ -287,12 +293,12 @@ def main() -> None:
             f"{{{android}}}process": f":xr_worker{worker}",
             f"{{{android}}}exported": "false",
         })
+    if len(app.findall("service")) > 1000:
+        raise ValueError("Too many services in the generated Android manifest")
     tree.write(manifest, encoding="utf-8", xml_declaration=True)
-    counts = ", ".join(str(count) for _, count in modes)
     (work / "gen" / "XrSlots.java").write_text(
         "package com.xrdroid.venture; final class XrSlots {"
-        f" static final int WORKERS = {workers}, WORKER_SERVICES = {worker_services};"
-        f" static final int SERVICES_PER_POLICY = {services}; static final int[] ACTIVITIES = {{{counts}}}; }}",
+        f" static final int WORKERS = {workers}; }}",
         encoding="utf-8")
     run([exe(tools, "aapt2"), "link", "-o", linked, "-I", args.android_jar, "--manifest", manifest,
          "--java", work / "gen", "--min-sdk-version", args.min_sdk, "--target-sdk-version", args.target_sdk,

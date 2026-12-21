@@ -6,26 +6,27 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.ServiceConnection;
-import java.lang.ref.WeakReference;
-import java.util.HashMap;
 import android.content.pm.PackageInfo;
+import android.content.pm.ResolveInfo;
 import android.content.pm.ServiceInfo;
+import java.lang.ref.WeakReference;
 import java.util.ArrayList;
+import java.util.List;
 
-/** Only explicit bindings to services declared in this private application are routed. */
+/** Route explicit and package-scoped services within the current import. */
 final class XrServices {
-    private final HashMap<String, ServiceInfo> targets = new HashMap<>();
+    final XrIntentFilters<ServiceInfo> filters;
     private final String host, guest;
     private final XrComponentSlots slots;
 
     private final XrProcesses processes;
 
     String allocate(String name) {
-        ServiceInfo info = targets.get(name);
+        ServiceInfo info = filters.declared(name);
         if (!available(info)) throw new IllegalStateException("Unavailable service " + name);
         if (processes.current >= 0) return slots.service(info, processes.index(info));
         synchronized (bindings) {
-            return closing ? null : slots.service(info, processes.index(info));
+            return XrRuntime.servicesClosing() ? null : slots.service(info, processes.index(info));
         }
     }
 
@@ -34,64 +35,74 @@ final class XrServices {
         this.host = host;
         this.guest = archive.packageName;
         this.slots = slots;
-        if (archive.services != null) for (ServiceInfo service : archive.services)
-            targets.put(service.name, service);
-        android.util.Log.i("XrGame", "Declared private services: " + targets.size());
+        filters = new XrIntentFilters<>(XrComponents.Kind.SERVICE, archive.services);
     }
 
-    private ServiceInfo classify(Intent intent) {
+    private ServiceInfo classify(Context owner, Intent intent) {
         ComponentName component = intent.getComponent();
-        if (component == null) return null;
-        String pkg = component.getPackageName();
+        String pkg = component == null ? intent.getPackage() : component.getPackageName();
         if (!host.equals(pkg) && !guest.equals(pkg)) return null;
-        String name = component.getClassName();
-        ServiceInfo info = targets.get(name);
+        ServiceInfo info;
+        if (component != null) {
+            info = filters.declared(component.getClassName());
+        } else {
+            String mime = intent.resolveTypeIfNeeded(owner.getContentResolver());
+            List<ResolveInfo> matches = filters.query(intent, mime, 0);
+            if (matches.isEmpty()) return null;
+            info = matches.get(0).serviceInfo;
+        }
         if (info == null && pkg.equals(host)) return null;
-        if (!available(info)) throw new SecurityException("Unavailable private service: " + name);
+        if (!available(info)) throw new SecurityException("Unavailable private service: " + intent);
         return info;
+    }
+
+    // A miss in the archive must not start a separately installed copy.
+    private boolean missing(ServiceInfo info, Intent intent) {
+        return info == null && guest.equals(intent.getPackage());
+    }
+
+    private static ComponentName original(Intent source, ServiceInfo info) {
+        return source.getComponent() != null ? source.getComponent() : new ComponentName(info.packageName, info.name);
     }
 
     private Intent route(Intent intent, ServiceInfo info, boolean allocate) {
         String slot = allocate ? allocate(info.name) : slots.assigned(info.name);
         if (slot == null) return null;
-        Intent routed = new Intent(intent).setClassName(host, slot);
-        if (guest.equals(intent.getPackage())) routed.setPackage(host);
-        return routed;
+        return XrComponentFactory.routeComponent(intent, slot, info.name);
     }
 
     private static boolean available(ServiceInfo info) {
         return info != null && info.enabled && (info.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) == 0;
     }
 
-    // Android keys bindings by the actual context and connection. Don't keep
-    // destroyed Activities alive, or interfere with bindings to system services.
-    // Android keeps the dispatcher alive until unbind or component teardown.
-    // Keep only a weak reference here so an abandoned Activity can be collected.
+    // Android holds the dispatcher until unbind or teardown. A new bind after
+    // unbind gets a separate dispatcher, even while an old Binder call returns.
     private static final class Dispatcher implements ServiceConnection {
+        final long id;
         final ServiceConnection client;
         final java.util.concurrent.ConcurrentHashMap<ComponentName, ComponentName> names =
                 new java.util.concurrent.ConcurrentHashMap<>();
 
-        Dispatcher(ServiceConnection client) { this.client = client; }
+        Dispatcher(long id, ServiceConnection client) { this.id = id; this.client = client; }
         private ComponentName original(ComponentName name) { return names.getOrDefault(name, name); }
 
         @Override public void onServiceConnected(ComponentName name, android.os.IBinder binder) {
-            client.onServiceConnected(original(name), binder);
+            if (XrRuntime.bindingActive(id)) client.onServiceConnected(original(name), binder);
         }
         @Override public void onServiceDisconnected(ComponentName name) {
-            client.onServiceDisconnected(original(name));
+            if (XrRuntime.bindingActive(id)) client.onServiceDisconnected(original(name));
         }
-        @Override public void onBindingDied(ComponentName name) { client.onBindingDied(original(name)); }
-        @Override public void onNullBinding(ComponentName name) { client.onNullBinding(original(name)); }
+        @Override public void onBindingDied(ComponentName name) { if (XrRuntime.bindingActive(id)) client.onBindingDied(original(name)); }
+        @Override public void onNullBinding(ComponentName name) { if (XrRuntime.bindingActive(id)) client.onNullBinding(original(name)); }
     }
 
     private static final class Binding {
         final WeakReference<Context> owner;
         final WeakReference<Dispatcher> dispatcher;
         final WeakReference<ServiceConnection> connection;
-        int inflight;
-        boolean registered, released;
+        final long id;
         Binding(Context owner, Dispatcher dispatcher) {
+            id = dispatcher.id;
             this.owner = new WeakReference<>(owner);
             this.dispatcher = new WeakReference<>(dispatcher);
             this.connection = new WeakReference<>(dispatcher.client);
@@ -100,42 +111,39 @@ final class XrServices {
     private final ArrayList<Binding> bindings = new ArrayList<>();
     // Reserve a request before calling Android, but never hold our lock over Binder.
     // The exit path waits for late completions and undoes their effects.
-    private boolean closing;
-    private int pending;
+    private Runnable drained;
 
-    boolean beginClose() {
+    boolean beginClose(String session) {
         synchronized (bindings) {
-            if (closing) return false;
-            closing = true;
-            android.util.Log.i("XrGame", "Closing services: pending=" + pending + " bindings=" + bindings.size());
+            if (!XrRuntime.requestExit(session)) return false;
+            android.util.Log.i("XrGame", "Closing services: pending=" + XrRuntime.pendingServices() + " bindings=" + bindings.size());
         }
         slots.workers.closeWorkers();
         return true;
     }
 
-    private boolean reserve() {
-        synchronized (bindings) {
-            if (closing) return false;
-            ++pending;
-            return true;
-        }
-    }
-
     private void complete() {
-        synchronized (bindings) { --pending; }
+        Runnable notify;
+        synchronized (bindings) {
+            if (!XrRuntime.completeService()) return;
+            notify = drained;
+            drained = null;
+        }
+        if (notify != null) notify.run();
     }
 
     ComponentName start(Context owner, Intent source, boolean foreground) {
-        ServiceInfo info = classify(source);
+        ServiceInfo info = classify(owner, source);
+        if (missing(info, source)) return null;
         if (info == null) return foreground ? owner.startForegroundService(source) : owner.startService(source);
-        if (!reserve()) return null;
+        if (!XrRuntime.reserveStart()) return null;
         try {
             Intent target = route(source, info, true);
             if (target == null) return null;
             ComponentName started = foreground ? owner.startForegroundService(target) : owner.startService(target);
             if (started == null) return null;
             synchronized (bindings) {
-                if (!closing) return source.getComponent();
+                if (!XrRuntime.servicesClosing()) return original(source, info);
             }
             owner.stopService(target);
             return null;
@@ -145,7 +153,8 @@ final class XrServices {
     }
 
     boolean stop(Context owner, Intent source) {
-        ServiceInfo info = classify(source);
+        ServiceInfo info = classify(owner, source);
+        if (missing(info, source)) return false;
         Intent target = info == null ? source : route(source, info, false);
         return target != null && owner.stopService(target);
     }
@@ -155,7 +164,11 @@ final class XrServices {
     // Called under bindings. One Android unbind releases all requests made
     // with the same context/connection pair, including concurrent requests.
     private Binding find(Context owner, ServiceConnection connection) {
-        bindings.removeIf(b -> b.owner.get() == null || b.connection.get() == null);
+        bindings.removeIf(b -> {
+            if (b.owner.get() != null && b.dispatcher.get() != null) return false;
+            XrRuntime.bindingCollected(b.id);
+            return true;
+        });
         for (Binding b : bindings) {
             if (b.owner.get() == owner && b.connection.get() == connection) return b;
         }
@@ -163,54 +176,40 @@ final class XrServices {
     }
 
     boolean bind(Context owner, Intent source, ServiceConnection connection, BindRequest request) {
-        ServiceInfo info = classify(source);
+        ServiceInfo info = classify(owner, source);
+        if (missing(info, source)) return false;
         if (connection == null) throw new IllegalArgumentException("Missing ServiceConnection");
         Binding binding;
         Dispatcher dispatcher;
         synchronized (bindings) {
             binding = find(owner, connection);
             dispatcher = binding == null ? null : binding.dispatcher.get();
+            long id = XrRuntime.beginBind(dispatcher == null ? 0 : dispatcher.id);
+            if (id == 0) return false;
             if (dispatcher == null) {
-                dispatcher = new Dispatcher(connection);
+                dispatcher = new Dispatcher(id, connection);
                 binding = new Binding(owner, dispatcher);
                 bindings.add(binding);
             }
-            if (closing || binding.released) {
-                binding.released = true;
-                return false;
-            }
-            ++binding.inflight;
-            ++pending;
         }
         boolean returned = false;
         try {
             Intent target = info == null ? source : route(source, info, true);
-            if (target == null) return false;
-            if (info != null) dispatcher.names.put(target.getComponent(), source.getComponent());
+            if (target == null || !XrRuntime.bindingActive(binding.id)) return false;
+            if (info != null) dispatcher.names.put(target.getComponent(), original(source, info));
             boolean bound = request.execute(target, dispatcher);
             returned = true;
-            synchronized (bindings) { return bound && !closing && !binding.released; }
+            return bound && XrRuntime.bindingActive(binding.id);
         } finally {
-            boolean detach;
+            int action;
             synchronized (bindings) {
-                // Even a false result may have registered a framework dispatcher.
-                binding.registered |= returned;
-                --binding.inflight;
-                detach = (closing || binding.released) && release(binding);
-                if (!closing && binding.inflight == 0 && !binding.registered) bindings.remove(binding);
+                action = XrRuntime.finishBind(binding.id, returned);
+                if (action != XrRuntime.RETAIN) bindings.remove(binding);
             }
             try {
-                if (detach) detach(binding);
+                if (action == XrRuntime.DETACH) detach(binding);
             } finally { complete(); }
         }
-    }
-
-    // Claim the single unbind under the lock, then issue it outside the lock.
-    private boolean release(Binding binding) {
-        binding.released = true;
-        if (binding.inflight != 0 || !binding.registered) return false;
-        binding.registered = false;
-        return true;
     }
 
     void unbind(Context owner, ServiceConnection connection) {
@@ -218,9 +217,10 @@ final class XrServices {
         synchronized (bindings) {
             binding = find(owner, connection);
             if (binding != null) {
-                if (!release(binding)) return;
-                if (!closing) bindings.remove(binding);
-                ++pending;
+                bindings.remove(binding);
+                if (!XrRuntime.releaseBinding(binding.id, true)) return;
+            } else if (XrRuntime.servicesClosing()) {
+                return;
             }
         }
         if (binding == null) {
@@ -241,19 +241,26 @@ final class XrServices {
         catch (IllegalArgumentException ignored) { /* The owning component was already destroyed. */ }
     }
 
-    void disconnect() {
+    void disconnect(Runnable onDrained) {
         ArrayList<Binding> claimed = new ArrayList<>();
         synchronized (bindings) {
-            closing = true;
-            for (Binding b : bindings) if (release(b)) claimed.add(b);
+            for (Binding b : bindings) if (XrRuntime.releaseBinding(b.id, false)) claimed.add(b);
+            bindings.clear();
         }
         for (Binding b : claimed) detach(b);
+        if (onDrained == null) return;
+        synchronized (bindings) {
+            if (XrRuntime.pendingServices() != 0) {
+                drained = onDrained;
+                return;
+            }
+        }
+        onDrained.run();
     }
 
     @SuppressWarnings("deprecation") // Since API 26 only our own services are returned.
     boolean running(Context context, boolean stop) {
         boolean active = slots.workers.waitingForWorkers();
-        synchronized (bindings) { active |= pending != 0; }
         ActivityManager manager = context.getSystemService(ActivityManager.class);
         for (ActivityManager.RunningServiceInfo info : manager.getRunningServices(Integer.MAX_VALUE)) {
             if (!host.equals(info.service.getPackageName()) || !info.service.getClassName().startsWith(XrComponentSlots.SERVICE))
@@ -261,22 +268,12 @@ final class XrServices {
             if (stop && info.started) context.stopService(new Intent().setComponent(info.service));
             active |= info.started || info.clientCount > 0 || info.restarting != 0;
         }
-        synchronized (bindings) { return active || pending != 0; }
-    }
-
-    Intent deliver(Intent intent) {
-        if (intent == null) return null; // START_STICKY restart
-        ComponentName target = intent.getComponent();
-        if (target == null || !host.equals(target.getPackageName())
-                || !target.getClassName().startsWith(XrComponentSlots.SERVICE)) return intent;
-        String name = slots.target(target.getClassName());
-        if (!available(targets.get(name))) throw new IllegalStateException("Expired private service " + target);
-        return new Intent(intent).setClassName(host, name);
+        return active;
     }
 
     String resolve(String slot) throws ClassNotFoundException {
         String name = slots.target(slot);
-        if (!available(targets.get(name))) throw new ClassNotFoundException("Expired private service " + slot);
+        if (!available(filters.declared(name))) throw new ClassNotFoundException("Expired private service " + slot);
         return name;
     }
 }

@@ -172,6 +172,7 @@ add_custom_command(OUTPUT ${venture_apk}
     ${venture_audit_target} ${venture_audit_java}
     venture_platform_alias venture_game_libraries_a32 ${venture_a32_outputs} ${CMAKE_CURRENT_SOURCE_DIR}/AndroidManifest.xml
     ${dexmaker} ${dalvik_dx} ${venture_app_java} ${venture_app_res} ${venture_sdl_java_files} ${venture_game_java} ${venture_game_meta_java}
+    ${PROJECT_SOURCE_DIR}/src/runtime/android/core/slot_limits.h
     ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py ${PROJECT_SOURCE_DIR}/src/launcher/assets/venture.svg
   COMMENT "Packaging the Venture APK"
   VERBATIM)
