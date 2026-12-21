@@ -830,13 +830,9 @@ Json purchase_fixture(std::string sku, std::string type) {
 }  // namespace
 
 TEST_CASE(
-    "Platform IAP catalog models and next page survive message ownership and "
-    "indexed getters") {
+    "Platform IAP catalog models carry offers, ratings and next page") {
   Server server;
   auto p = service_provider(server);
-  optest::Arena arena;
-  Session session(optest::app(), p, arena.memory());
-  REQUIRE(session.initialize(optest::app().app_id) == InitResult::success);
   const auto next =
       "https://graph.oculus.com/v1.20/application/"
       "available_purchases?after=fixture";
@@ -844,6 +840,60 @@ TEST_CASE(
       {"data", Json::array({product_fixture(), product_fixture("second")})},
       {"paging", {{"next", next}}}}
                   .dump());
+  RequestArgs args;
+  args.values.emplace_back(std::vector<std::string>{"fixture-sku", "second"});
+  args.values.emplace_back(std::int32_t{2});
+  auto result = p->service("ovr_IAP_GetProductsBySKU", args, {});
+  REQUIRE_FALSE(result.error);
+  REQUIRE(result.model.kind == "ProductArray");
+  REQUIRE(result.model.elements.size() == 2);
+  CHECK(std::get<std::string>(result.model.fields.at("NextUrl")) == next);
+  const auto& second = result.model.elements[1];
+  CHECK(std::get<std::string>(second.fields.at("SKU")) == "second");
+  CHECK(std::get<std::int32_t>(second.fields.at("Type")) == 3);
+  const auto& price =
+      *std::get<std::shared_ptr<const Model>>(second.fields.at("Price"));
+  CHECK(std::get<std::uint32_t>(price.fields.at("AmountInHundredths")) == 199);
+  const auto& rating = *std::get<std::shared_ptr<const Model>>(
+      second.fields.at("ContentRating"));
+  const auto& descriptors =
+      std::get<std::vector<std::string>>(rating.fields.at("Descriptors"));
+  CHECK(descriptors.size() == 2);
+  CHECK(descriptors[1] == "Second");
+  const auto& plans =
+      *std::get<std::shared_ptr<const Model>>(second.fields.at("BillingPlans"));
+  REQUIRE(plans.elements.size() == 1);
+  const auto& plan = plans.elements[0];
+  const auto& paid =
+      *std::get<std::shared_ptr<const Model>>(plan.fields.at("PaidOffer"));
+  CHECK(std::get<std::int32_t>(paid.fields.at("SubscriptionTerm")) == 3);
+  const auto& trials =
+      *std::get<std::shared_ptr<const Model>>(plan.fields.at("TrialOffers"));
+  REQUIRE(trials.elements.size() == 1);
+  CHECK(std::get<std::int32_t>(trials.elements[0].fields.at("TrialType")) == 2);
+  CHECK(std::get<std::int32_t>(trials.elements[0].fields.at("MaxTermCount")) == 1);
+  server.push(R"({"data":[]})");
+  RequestArgs page_args;
+  page_args.values.emplace_back(PageSnapshot{"ProductArray", next, {}});
+  auto page = p->service("ovr_IAP_GetNextProductArrayPage", page_args, {});
+  REQUIRE_FALSE(page.error);
+  CHECK(page.model.kind == "ProductArray");
+  CHECK(page.model.elements.empty());
+  auto requests = server.requests();
+  REQUIRE(requests.size() == 4);
+  CHECK(requests[2].find("skus=fixture-sku%2Csecond") != std::string::npos);
+  CHECK(requests[3].starts_with(
+      "GET "
+      "/v1.20/application/available_purchases?after=fixture&app_version=0 "));
+}
+
+TEST_CASE(
+    "Platform local store grants requested SKUs, lists purchases, completes "
+    "checkout and consumes") {
+  optest::Arena arena;
+  auto provider = std::make_shared<optest::FakeProvider>();
+  Session session(optest::app(), provider, arena.memory());
+  REQUIRE(session.initialize(optest::app().app_id) == InitResult::success);
   const char* skus[] = {"fixture-sku", nullptr, "second"};
   optest::invoke(session, "ovr_IAP_GetProductsBySKU", {venture::h2g(skus), 3});
   auto m = optest::wait_pop(session);
@@ -852,44 +902,94 @@ TEST_CASE(
   REQUIRE(native == m);
   auto a = session.get(native, "ovr_Message_GetProductArray");
   CHECK(optest::invoke(session, "ovr_ProductArray_GetSize", {a}) == 2);
-  CHECK(optest::invoke(session, "ovr_ProductArray_HasNextPage", {a}) == 1);
+  CHECK(optest::invoke(session, "ovr_ProductArray_HasNextPage", {a}) == 0);
   auto second = optest::invoke(session, "ovr_ProductArray_GetElement", {a, 1});
   CHECK(std::string(venture::g2h<char>(session.get(second, "ovr_Product_GetSKU"))) ==
         "second");
-  CHECK(session.get(second, "ovr_Product_GetType") == 3);
-  auto price = session.get(second, "ovr_Product_GetPrice");
-  CHECK(session.get(price, "ovr_Price_GetAmountInHundredths") == 199);
-  auto rating = session.get(second, "ovr_Product_GetContentRating");
-  CHECK(optest::invoke(session, "ovr_ContentRating_GetDescriptorsSize",
-                       {rating}) == 2);
+  CHECK(std::string(venture::g2h<char>(session.get(second, "ovr_Product_GetName"))) ==
+        "second");
   CHECK(std::string(venture::g2h<char>(
-            optest::invoke(session, "ovr_ContentRating_GetDescriptor",
-                           {rating, 0xffffffff00000001ull}))) == "Second");
-  CHECK(session.get(rating, "ovr_ContentRating_GetDescriptor", 2) == 0);
-  auto plans = session.get(second, "ovr_Product_GetBillingPlans");
-  auto plan = session.get(plans, "ovr_BillingPlanArray_GetElement", 0);
-  auto paid = session.get(plan, "ovr_BillingPlan_GetPaidOffer");
-  CHECK(session.get(paid, "ovr_PaidOffer_GetSubscriptionTerm") == 3);
-  auto trials = session.get(plan, "ovr_BillingPlan_GetTrialOffers");
-  auto trial = session.get(trials, "ovr_TrialOfferArray_GetElement", 0);
-  CHECK(session.get(trial, "ovr_TrialOffer_GetTrialType") == 2);
-  CHECK(session.get(trial, "ovr_TrialOffer_GetMaxTermCount") == 1);
-  server.push(R"({"data":[]})");
+            session.get(second, "ovr_Product_GetDescription"))) == "second");
+  CHECK(std::string(venture::g2h<char>(
+            session.get(second, "ovr_Product_GetFormattedPrice"))) == "$0.00");
+  CHECK(session.get(second, "ovr_Product_GetType") == 1);
+  auto price = session.get(second, "ovr_Product_GetPrice");
+  CHECK(session.get(price, "ovr_Price_GetAmountInHundredths") == 0);
+  CHECK(std::string(venture::g2h<char>(
+            session.get(price, "ovr_Price_GetCurrency"))) == "USD");
+  CHECK(std::string(venture::g2h<char>(
+            session.get(price, "ovr_Price_GetFormatted"))) == "$0.00");
+  CHECK(session.get(second, "ovr_Product_GetContentRating") == 0);
+  CHECK(session.get(second, "ovr_Product_GetBillingPlans") == 0);
+  // Every catalog SKU is owned as soon as the title asks about it.
+  optest::invoke(session, "ovr_IAP_GetViewerPurchases");
+  auto purchases = optest::wait_pop(session);
+  REQUIRE(session.get(purchases, "ovr_Message_IsError") == 0);
+  auto array = session.get(purchases, "ovr_Message_GetPurchaseArray");
+  CHECK(optest::invoke(session, "ovr_PurchaseArray_GetSize", {array}) == 2);
+  CHECK(std::string(venture::g2h<char>(session.get(
+            optest::invoke(session, "ovr_PurchaseArray_GetElement", {array, 0}),
+            "ovr_Purchase_GetSKU"))) == "fixture-sku");
+  // Checkout owns a new SKU and returns its purchase.
+  const char checkout_sku[] = "checkout-sku";
+  optest::invoke(session, "ovr_IAP_LaunchCheckoutFlow", {venture::h2g(checkout_sku)});
+  auto checkout = optest::wait_pop(session);
+  REQUIRE(session.get(checkout, "ovr_Message_IsError") == 0);
+  auto bought = session.get(checkout, "ovr_Message_GetPurchase");
+  REQUIRE(bought != 0);
+  CHECK(std::string(venture::g2h<char>(
+            session.get(bought, "ovr_Purchase_GetSKU"))) == "checkout-sku");
+  CHECK(session.get(bought, "ovr_Purchase_GetType") == 1);
+  CHECK(session.get(bought, "ovr_Purchase_GetGrantTime") == 1600000000);
+  CHECK(session.get(bought, "ovr_Purchase_GetExpirationTime") == 4102444800);
+  CHECK(session.get(bought, "ovr_Purchase_GetPurchaseID") != 0);
+  CHECK(std::string(venture::g2h<char>(
+            session.get(bought, "ovr_Purchase_GetPurchaseStrID"))) ==
+        std::to_string(session.get(bought, "ovr_Purchase_GetPurchaseID")));
+  CHECK(std::string(venture::g2h<char>(
+            session.get(bought, "ovr_Purchase_GetReportingId"))) ==
+        std::to_string(session.get(bought, "ovr_Purchase_GetPurchaseID")));
+  CHECK(std::string(venture::g2h<char>(
+            session.get(bought, "ovr_Purchase_GetDeveloperPayload"))).empty());
+  session.free_message(checkout);
+  // Durable cache and next-page calls stay local.
+  optest::invoke(session, "ovr_IAP_GetViewerPurchasesDurableCache");
+  auto cached = optest::wait_pop(session);
+  REQUIRE(session.get(cached, "ovr_Message_IsError") == 0);
+  CHECK(session.get(session.get(cached, "ovr_Message_GetPurchaseArray"),
+                    "ovr_PurchaseArray_GetSize") == 3);
+  session.free_message(cached);
+  optest::invoke(session, "ovr_IAP_GetNextPurchaseArrayPage", {array});
+  auto next = optest::wait_pop(session);
+  REQUIRE(session.get(next, "ovr_Message_IsError") == 0);
+  CHECK(session.get(session.get(next, "ovr_Message_GetPurchaseArray"),
+                    "ovr_PurchaseArray_GetSize") == 0);
+  session.free_message(next);
+  // The message keeps its model after later requests and frees with it.
   optest::invoke(session, "ovr_IAP_GetNextProductArrayPage", {a});
-  session.free_message(
-      m);  // next URL was copied before the original graph died
+  session.free_message(m);
   auto page = optest::wait_pop(session);
   REQUIRE(session.get(page, "ovr_Message_IsError") == 0);
   CHECK(session.get(session.get(page, "ovr_Message_GetProductArray"),
                     "ovr_ProductArray_GetSize") == 0);
   session.free_message(page);
+  // Consume returns the consumed purchase and removes it from viewer purchases.
+  optest::invoke(session, "ovr_IAP_ConsumePurchase", {venture::h2g(checkout_sku)});
+  auto consumed = optest::wait_pop(session);
+  REQUIRE(session.get(consumed, "ovr_Message_IsError") == 0);
+  auto consumed_purchase = session.get(consumed, "ovr_Message_GetPurchase");
+  REQUIRE(consumed_purchase != 0);
+  CHECK(std::string(venture::g2h<char>(session.get(
+            consumed_purchase, "ovr_Purchase_GetSKU"))) == "checkout-sku");
+  session.free_message(consumed);
+  session.free_message(purchases);
+  optest::invoke(session, "ovr_IAP_GetViewerPurchases");
+  auto remaining = optest::wait_pop(session);
+  REQUIRE(session.get(remaining, "ovr_Message_IsError") == 0);
+  CHECK(session.get(session.get(remaining, "ovr_Message_GetPurchaseArray"),
+                    "ovr_PurchaseArray_GetSize") == 2);
+  session.free_message(remaining);
   CHECK(arena.live == 0);
-  auto requests = server.requests();
-  REQUIRE(requests.size() == 4);
-  CHECK(requests[2].find("skus=fixture-sku%2Csecond") != std::string::npos);
-  CHECK(requests[3].starts_with(
-      "GET "
-      "/v1.20/application/available_purchases?after=fixture&app_version=0 "));
 }
 
 TEST_CASE(
@@ -970,9 +1070,24 @@ TEST_CASE(
   auto checkout = optest::wait_pop(s);
   CHECK(s.get(checkout, "ovr_Message_GetRequestID") == checkout_request);
   CHECK(s.get(checkout, "ovr_Message_GetType") == 0x3f9b0d0d);
-  CHECK(s.get(checkout, "ovr_Message_IsError") == 1);
+  CHECK(s.get(checkout, "ovr_Message_IsError") == 0);
   CHECK(optest::invoke(s, "ovr_Message_GetNativeMessage", {checkout}) == checkout);
-  CHECK(s.get(checkout, "ovr_Message_GetPurchase") == 0);
+  auto purchase = s.get(checkout, "ovr_Message_GetPurchase");
+  REQUIRE(purchase != 0);
+  CHECK(std::string(venture::g2h<char>(s.get(purchase, "ovr_Purchase_GetSKU"))) ==
+        "fixture-sku");
+  CHECK(s.get(purchase, "ovr_Purchase_GetType") == 1);
+  CHECK(s.get(purchase, "ovr_Purchase_GetGrantTime") == 1600000000);
+  CHECK(s.get(purchase, "ovr_Purchase_GetExpirationTime") == 4102444800);
+  CHECK(s.get(purchase, "ovr_Purchase_GetPurchaseID") != 0);
+  CHECK(std::string(venture::g2h<char>(
+            s.get(purchase, "ovr_Purchase_GetPurchaseStrID"))) ==
+        std::to_string(s.get(purchase, "ovr_Purchase_GetPurchaseID")));
+  CHECK(std::string(venture::g2h<char>(
+            s.get(purchase, "ovr_Purchase_GetReportingId"))) ==
+        std::to_string(s.get(purchase, "ovr_Purchase_GetPurchaseID")));
+  CHECK(std::string(venture::g2h<char>(
+            s.get(purchase, "ovr_Purchase_GetDeveloperPayload"))).empty());
   s.free_message(checkout);
   CHECK(server.requests().size() == 6);
 }

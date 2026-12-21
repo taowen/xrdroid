@@ -221,6 +221,20 @@ TEST_CASE(
   CHECK_FALSE(valid_id("18446744073709551616"));
 }
 
+TEST_CASE("Platform viewer entitlement is granted locally without the Provider") {
+  optest::Arena arena;
+  auto provider = std::make_shared<optest::FakeProvider>();
+  Session session(optest::app(), provider, arena.memory());
+  REQUIRE(session.initialize(optest::app().app_id) == InitResult::success);
+  optest::invoke(session, "ovr_Entitlement_GetIsViewerEntitled");
+  auto entitlement = optest::wait_pop(session);
+  CHECK(session.get(entitlement, "ovr_Message_IsError") == 0);
+  CHECK(session.get(entitlement, "ovr_Message_GetError") == 0);
+  session.free_message(entitlement);
+  CHECK(provider->entitlement_calls == 0);
+  CHECK(arena.live == 0);
+}
+
 TEST_CASE(
     "Platform ABI: version-stable public layouts, initialization and "
     "request enums") {
@@ -439,7 +453,7 @@ TEST_CASE(
   Session session(optest::app(), provider, arena.memory());
   REQUIRE(session.initialize(optest::app().app_id) == InitResult::success);
   auto slow =
-      session.request(optest::spec("ovr_Entitlement_GetIsViewerEntitled"));
+      session.request(optest::spec("ovr_User_GetUserProof"));
   provider->wait_entered();
   auto fast = session.request(optest::spec("ovr_Achievements_Unlock"));
   auto message = optest::wait_pop(session);
@@ -473,7 +487,7 @@ TEST_CASE(
   Session session(optest::app(), provider, arena.memory());
   session.initialize(optest::app().app_id);
   auto request =
-      session.request(optest::spec("ovr_Entitlement_GetIsViewerEntitled"));
+      session.request(optest::spec("ovr_User_GetUserProof"));
   provider->wait_entered();
   session.shutdown();
   provider->unblock();

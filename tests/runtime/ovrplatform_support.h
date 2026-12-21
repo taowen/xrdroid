@@ -51,13 +51,18 @@ class FakeProvider final : public Provider {
   Error prepare() override { return prepare_error; }
   void declare_app_id(std::string_view id) override { declared = std::string(id); }
   std::string declared;
-  Result entitlement(std::stop_token stop) override {
+  Result entitlement(std::stop_token) override {
+    ++entitlement_calls;
+    return {};
+  }
+  std::atomic<int> entitlement_calls{0};
+  Result user_proof(std::stop_token stop) override {
     std::unique_lock lock(mutex);
     entered = true;
     cv.notify_all();
     cv.wait(lock, stop, [&] { return !blocked; });
     return stop.stop_requested() ? Result{failure(ErrorCode::cancelled)}
-                                 : Result{};
+                                 : Result{{}, {}, "fixture-proof"};
   }
   Result logged_in_user(std::stop_token) override {
     ++user_calls;

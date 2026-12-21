@@ -7,7 +7,9 @@ namespace venture::ovrplatform {
 struct ServiceSpec {
   std::string_view name, payload;
 };
-std::span<const ServiceSpec> identity_iap_services();
+// Account services backed by Meta. Quest entitlement and IAP requests are
+// answered locally by local_store.cpp and never reach a Provider.
+std::span<const ServiceSpec> identity_account_services();
 void register_identity_iap_endpoints(HttpTransport&);
 HttpRequest identity_iap_request(std::string_view, const RequestArgs&);
 Model identity_iap_model(std::string_view, const nlohmann::json&);

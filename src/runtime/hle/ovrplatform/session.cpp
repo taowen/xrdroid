@@ -18,6 +18,7 @@
 #include "common/startup_progress.h"
 #include "common/process.h"
 #include "hle/ovrplatform/identity_iap.h"
+#include "hle/ovrplatform/local_store.h"
 #include "common/milestone.h"
 
 namespace venture::ovrplatform {
@@ -120,9 +121,6 @@ struct Graph {
     return node(std::move(n), serial++);
   }
 };
-Result entitlement_handler(Provider& p, const RequestArgs&, std::stop_token stop) {
-  return p.entitlement(stop);
-}
 Result user_handler(Provider& p, const RequestArgs&, std::stop_token stop) {
   auto r = p.logged_in_user(stop);
   if (!r.error && !r.user.id) r.error = failure(ErrorCode::invalid_response);
@@ -267,14 +265,13 @@ struct Session::Impl {
 
   Impl(AppIdentity a, std::shared_ptr<Provider> p, Memory m)
       : app(std::move(a)), provider(std::move(p)), memory(std::move(m)) {
-    handlers.emplace("ovr_Entitlement_GetIsViewerEntitled", HandlerSpec{entitlement_handler, ""});
     handlers.emplace("ovr_User_GetLoggedInUser", HandlerSpec{user_handler, "User"});
     handlers.emplace("ovr_User_GetAccessToken", HandlerSpec{token_handler, "String"});
     handlers.emplace("ovr_User_GetUserProof", HandlerSpec{proof_handler, "UserProof"});
     std::random_device random;
     constexpr char hex[] = "0123456789abcdef";
     for (unsigned i = 0; i < 32; ++i) session_key += hex[random() & 15];
-    for (const auto& spec : identity_iap_services())
+    for (const auto& spec : identity_account_services())
       handlers.emplace(spec.name, HandlerSpec{
           [name = spec.name](Provider& p, const RequestArgs& args, std::stop_token stop) {
             return p.service(name, args, stop);
@@ -627,6 +624,7 @@ struct Session::Impl {
 Session::Session(AppIdentity a, std::shared_ptr<Provider> p, Memory m)
     : impl_(std::make_unique<Impl>(std::move(a), std::move(p), std::move(m))) {
   register_social_handlers(*this);
+  register_local_store_handlers(*this, impl_->app);
 }
 Session::~Session() { shutdown(); }
 StartupPlatformState Session::startup_snapshot() const {

@@ -14,15 +14,7 @@ using Json = nlohmann::json;
 constexpr ServiceSpec services[] = {
     {"ovr_UserAgeCategory_Get", "UserAccountAgeCategory"},
     {"ovr_User_GetOrgScopedID", "OrgScopedID"},
-    {"ovr_User_Get", "User"},
-    {"ovr_IAP_GetProductsBySKU", "ProductArray"},
-    {"ovr_IAP_GetViewerPurchases", "PurchaseArray"},
-    {"ovr_IAP_GetNextProductArrayPage", "ProductArray"},
-    {"ovr_IAP_GetNextPurchaseArrayPage", "PurchaseArray"},
-    {"ovr_IAP_GetViewerPurchasesDurableCache", "PurchaseArray"},
-    {"ovr_IAP_ConsumePurchase", ""}};
-// Checkout intentionally uses Session's immediate unsupported completion; a
-// payment-UI error must not wait behind the HTTP worker queue.
+    {"ovr_User_Get", "User"}};
 // Signed Meta Platform 1.205 builders 0x154fe0/0x155380, fields at
 // 0x8997f0/0x8999c0. POST consume (0x158c50) has an empty body, query sku.
 constexpr auto product_fields =
@@ -227,7 +219,7 @@ bool sku_valid(std::string_view s) {
          s.find_first_of(",\r\n") == s.npos && s.find('\0') == s.npos;
 }
 }  // namespace
-std::span<const ServiceSpec> identity_iap_services() { return services; }
+std::span<const ServiceSpec> identity_account_services() { return services; }
 void register_identity_iap_endpoints(HttpTransport& http) {
   http.register_endpoint({"identity-age", HttpMethod::get, "/me", {"fields"}});
   http.register_endpoint(
