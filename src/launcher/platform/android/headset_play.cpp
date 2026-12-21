@@ -44,7 +44,7 @@ namespace nh = venture::android::native_host;
 namespace {
 // Changes whenever Venture's adaptation of a game changes, so a new Venture
 // reinstalls the games it adapted with the older one.
-constexpr std::string_view kAdaptation = VENTURE_VERSION " android-xr-17";
+constexpr std::string_view kAdaptation = VENTURE_VERSION " android-xr-27";
 
 jmethodID method(JNIEnv* env, const char* name, const char* signature) {
   if (!jni::ready() || !jni::classes().installer) throw std::runtime_error("Venture's installer is unavailable.");
@@ -427,15 +427,26 @@ void play(const library::Install& install, const std::string& account, const fs:
       effective["headset"] = model;
   }
 #endif
-  if (str(effective, "headset").empty()) {
-    // Match the desktop runtime's automatic compatibility mode on every
-    // launch. A manually selected headset always takes precedence.
+  const bool auto_headset = str(effective, "headset").empty();
+  auto identity = str(effective, "identity");
+  if (auto_headset || identity.empty()) {
     try {
       android::Archive archive(apk);
-      if (const auto* entry = archive.find("AndroidManifest.xml")) {
-        const auto xml = archive.read(*entry);
-        const auto supported = manifest_supported_devices(std::as_bytes(std::span(xml)));
-        effective["headset"] = game_headset("", supported).manifest_name;
+      // Unity's OculusLoader checks the manufacturer before initializing
+      // OpenXR. A generic Unity or OpenXR title need not use this loader.
+      if (identity.empty() &&
+          archive.find("assets/bin/Data/UnitySubsystems/OculusXRPlugin/UnitySubsystemsManifest.json") &&
+          (archive.find("lib/arm64-v8a/libOculusXRPlugin.so") ||
+           archive.find("lib/armeabi-v7a/libOculusXRPlugin.so"))) {
+        identity = "headset";
+        log::info("headset", "Unity Oculus XR Plugin detected, using the selected headset profile");
+      }
+      if (auto_headset) {
+        if (const auto* entry = archive.find("AndroidManifest.xml")) {
+          const auto xml = archive.read(*entry);
+          const auto supported = manifest_supported_devices(std::as_bytes(std::span(xml)));
+          effective["headset"] = game_headset("", supported).manifest_name;
+        }
       }
     } catch (const std::exception&) {
       log::warn("headset", "Could not resolve automatic headset from the manifest");
@@ -443,14 +454,10 @@ void play(const library::Install& install, const std::string& account, const fs:
   }
   // A native host keeps its own Android, yet the game's Java asks
   // android.os.Build which headset it runs on: Unreal picks its device profile
-  // by make and model (on a Quest title, the profile that has Vulkan) and Unity's
-  // Oculus plugin checks the maker. The game process presents the headset the
-  // game runs as there (game/PlatformInit.java), the product the desktop runtime
-  // presents through its system properties. Where games already know the
-  // device by its own (a Pico, a Pimax), only a game whose settings ask
-  // (native_host::presents_headset). A Meta headset reports itself.
+  // by make and model. PlatformInit applies the profile in the game process
+  // only. Explicit device preferences and native Meta hosts take precedence.
   if (const auto* device = named_device_identity(str(effective, "headset")))
-    if (const auto product = android_build(host(), str(effective, "identity"), *device)) {
+    if (const auto product = android_build(host(), identity, *device)) {
       effective["androidBuild"] = {{"MANUFACTURER", std::string(product->manufacturer)},
                                    {"BRAND", std::string(product->brand)},
                                    {"MODEL", std::string(product->model)},

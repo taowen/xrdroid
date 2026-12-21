@@ -5,6 +5,9 @@
 #include "quest_layer/records.h"
 #ifdef __ANDROID__
 #include "quest_layer/android_overlay.h"
+#include "quest_layer/projection_depth.h"
+#define XR_USE_PLATFORM_ANDROID
+#include <jni.h>
 #endif
 #include "common/controls.h"
 #include "runtime/core/device_identity.h"
@@ -13,6 +16,9 @@
 #include "runtime/xr/performance_metrics.h"
 #if __has_include(<vulkan/vulkan.h>)
 #include "runtime/xr/sampler_types.h"
+#endif
+#ifdef __ANDROID__
+#include <openxr/openxr_platform.h>
 #endif
 
 #include <algorithm>
@@ -32,6 +38,22 @@
 
 namespace venture::quest_layer {
 namespace {
+#ifdef __ANDROID__
+// The loader supplies its Android initialization data to every API layer.
+// Keep the loader-owned handles together, never the temporary init chain.
+std::mutex android_init_mutex;
+XrLoaderInitInfoAndroidKHR android_init{};
+
+XRAPI_ATTR XrResult XRAPI_CALL initialize_android(const XrLoaderInitInfoBaseHeaderKHR* info) {
+  if (!info || info->type != XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR) return XR_ERROR_VALIDATION_FAILURE;
+  const auto& init = *reinterpret_cast<const XrLoaderInitInfoAndroidKHR*>(info);
+  if (!init.applicationVM || !init.applicationContext) return XR_ERROR_VALIDATION_FAILURE;
+  std::lock_guard lock(android_init_mutex);
+  android_init = init;
+  android_init.next = nullptr;
+  return XR_SUCCESS;
+}
+#endif
 constexpr Extension kEmulated[] = {
 #include "quest_layer/extensions.inc"
 };
@@ -414,8 +436,14 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession session, const XrFrameEndInfo
 #ifdef __ANDROID__
   if (instance->stats && session == instance->timing_session)
     info = instance->stats->append(info, display_rate(*instance));
+  thread_local ProjectionDepth depth;
+  const auto* compatible = depth.prepare(info);
+  if (compatible != info)
+    VENTURE_QUEST_RECORD_ONCE("Forwarding color projection without incomplete depth test");
+  info = compatible;
 #endif
   const auto result = instance->end_frame(session, info);
+  if (XR_FAILED(result)) VENTURE_QUEST_RECORD_ONCE("Frame rejected: " + std::to_string(result));
 #ifdef VENTURE_TEST_XR_FALLBACKS
   VENTURE_QUEST_RECORD_ONCE("Test xrEndFrame result=" + std::to_string(result));
   if (XR_FAILED(result)) {
@@ -1232,6 +1260,12 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
 
 XRAPI_ATTR XrResult XRAPI_CALL get_instance_proc_addr(XrInstance handle, const char* name, PFN_xrVoidFunction* function) {
   if (!name || !function) return XR_ERROR_VALIDATION_FAILURE;
+#ifdef __ANDROID__
+  if (handle == XR_NULL_HANDLE && std::strcmp(name, "xrInitializeLoaderKHR") == 0) {
+    *function = reinterpret_cast<PFN_xrVoidFunction>(&initialize_android);
+    return XR_SUCCESS;
+  }
+#endif
   auto* instance = handle == XR_NULL_HANDLE ? nullptr : find_instance(handle);
   if (!instance) {
     if (handle != XR_NULL_HANDLE) return XR_ERROR_HANDLE_INVALID;
@@ -1357,6 +1391,22 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   XrApiLayerCreateInfo next_info = *layer_info;
   next_info.nextInfo = link->next;
   XrInstanceCreateInfo forwarded = *info;
+#if defined(__ANDROID__) && (!defined(VENTURE_TEST_XR_FALLBACKS) || defined(VENTURE_TEST_FIXED_POSE))
+  // Some clients only pass the Activity at loader initialization. Runtimes
+  // requiring XR_KHR_android_create_instance also need it on the create chain.
+  XrInstanceCreateInfoAndroidKHR android_info{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR, info->next, nullptr, nullptr};
+  auto* item = static_cast<const XrBaseInStructure*>(info->next);
+  while (item && item->type != XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR) item = item->next;
+  if (!item) {
+    std::lock_guard lock(android_init_mutex);
+    if (android_init.applicationContext && enable(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME)) {
+      android_info.applicationVM = android_init.applicationVM;
+      android_info.applicationActivity = android_init.applicationContext;
+      forwarded.next = &android_info;
+      records::write("Forwarding Android loader context to instance creation");
+    }
+  }
+#endif
   forwarded.enabledExtensionCount = static_cast<std::uint32_t>(names.size());
   forwarded.enabledExtensionNames = names.data();
   auto result = link->nextCreateApiLayerInstance(&forwarded, &next_info, handle);
