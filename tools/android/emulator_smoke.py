@@ -14,7 +14,7 @@ import sys
 import time
 from pathlib import Path
 
-PACKAGE = "org.venture_emu.venture"
+PACKAGE = "com.xrdroid.venture"
 ACTIVITY = f"{PACKAGE}/.VentureActivity"
 
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The Venture app's Java side as the C++ core sees it: the process's JavaVM,
 // a JNIEnv for any thread, and global references to the app's helper classes
-// (org.venture_emu.venture.*), resolved once by Native.nativeInit on a thread
+// (com.xrdroid.venture.*), resolved once by Native.nativeInit on a thread
 // that has the app's class loader. Worker threads never call FindClass.
 #pragma once
 #include <jni.h>

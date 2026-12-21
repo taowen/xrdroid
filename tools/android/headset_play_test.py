@@ -67,7 +67,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from tools.android.local_emulator import adb as adb_run  # noqa: E402
 
-VENTURE = "org.venture_emu.venture"
+VENTURE = "com.xrdroid.venture"
 FILES = "/data/local/tmp/venture"
 ARGS = "/data/local/tmp/venture-args"
 SUFFIX = {"arm64-v8a": "a64", "armeabi-v7a": "a32"}

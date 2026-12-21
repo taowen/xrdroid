@@ -64,7 +64,7 @@ Json answer(const android::HeadsetGame& game, const Json& request) {
 }
 }  // namespace
 
-extern "C" JNIEXPORT jstring JNICALL Java_org_venture_1emu_venture_Native_platformRequest(JNIEnv* env, jclass,
+extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_Native_platformRequest(JNIEnv* env, jclass,
                                                                                           jstring package,
                                                                                           jstring request) {
   const auto name = android::utf8(env, package);

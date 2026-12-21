@@ -116,8 +116,8 @@ bool write_controls_document(const std::string& uri, const std::string& json) {
 }
 }  // namespace venture::launcher
 
-// Native.documentsPicked (src/android_app/java/org/venture_emu/venture/Native.java).
-extern "C" JNIEXPORT void JNICALL Java_org_venture_1emu_venture_Native_documentsPicked(JNIEnv* env, jclass,
+// Native.documentsPicked (src/android_app/java/com/xrdroid/venture/Native.java).
+extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_Native_documentsPicked(JNIEnv* env, jclass,
                                                                                        jobjectArray uris) {
   std::vector<std::string> picked;
   const jsize n = uris ? env->GetArrayLength(uris) : 0;

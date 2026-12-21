@@ -41,7 +41,7 @@ class HeadsetInstallerTest(unittest.TestCase):
     def test_only_confirm_ventures_one_active_install(self):
         active = """Active install sessions:
   Session 42:
-    mOriginalInstallerPackageName=org.venture_emu.venture installerPackageName=org.venture_emu.venture
+    mOriginalInstallerPackageName=com.xrdroid.venture installerPackageName=com.xrdroid.venture
     appPackageName=example.g
   ame other=true
     mCommitted=true mDestroyed=false
@@ -50,7 +50,7 @@ class HeadsetInstallerTest(unittest.TestCase):
         self.assertTrue(headset_installer.active_session(active.replace("Session ", "Active Session "), "example.game"))
         for dump, expected in [(active + history, True), (history, False), (active + active, False),
                                (active.replace("mCommitted=true", "mCommitted=false"), False),
-                               (active.replace("org.venture_emu.venture", "another.app"), False),
+                               (active.replace("com.xrdroid.venture", "another.app"), False),
                                (active.replace("example.g", "wrong.g") + history, False)]:
             self.assertEqual(headset_installer.active_session(dump, "example.game"), expected)
         self.assertFalse(headset_installer.active_session(active, "example.g"))
@@ -98,7 +98,7 @@ class HeadsetInstallerTest(unittest.TestCase):
             self.assertFalse(owns(listing, "30", "example.game"))
 
     def test_cleanup_is_scoped_to_exact_apk_and_installer(self):
-        owner = "package:example.game  installer=org.venture_emu.venture"
+        owner = "package:example.game  installer=com.xrdroid.venture"
         path = "package:/data/app/~~abc=/example.game-AbC==/base.apk"
         for installer, digest, expected in [(owner, "abcd", True), (owner, "abce", False),
                                              (owner + ".other", "abcd", False)]:
@@ -259,11 +259,11 @@ class HeadsetSweepTest(unittest.TestCase):
 
     def test_runtime_audit_uses_only_game_bindings(self):
         dump = """  *APP* UID 10130 ProcessRecord{abcdef 643:com.meta.samples.Game/u0a130}
-      - ConnectionRecord{111 u0 CR org.venture_emu.venture/.PlatformService:@aa flags=0x1}
+      - ConnectionRecord{111 u0 CR com.xrdroid.venture/.PlatformService:@aa flags=0x1}
         -> ContentProviderRecord{222 u0 com.meta.samples.Game/org.venture_emu.game.PlatformInit}
   mHomeProcess: ProcessRecord{fe542d5 3215:com.oculus.vrshell/u0a63}"""
         self.assertEqual(headset_sweep.game_connections(dump, 'com.meta.samples.Game', '643'),
-                         (True, {'org.venture_emu.venture'}))
+                         (True, {'com.xrdroid.venture'}))
         self.assertFalse(headset_sweep.game_connections(dump, 'com.meta.samples.Game', '64')[0])
         foreign = "\n - ConnectionRecord{333 u0 CR com.oculus.horizon/.Service:@aa flags=0x1}"
         self.assertIn('com.oculus.horizon',
@@ -833,12 +833,12 @@ class ManifestPermissions(unittest.TestCase):
         self.assertEqual(len(providers), 1)
         self.assertEqual(providers[0].get(ANDROID + "process"), ":expansions")
         self.assertEqual(providers[0].get(ANDROID + "exported"), "false")
-        worker = (ROOT / "src/android_app/java/org/venture_emu/venture/ExpansionFiles.java").read_text(encoding="utf-8")
+        worker = (ROOT / "src/android_app/java/com/xrdroid/venture/ExpansionFiles.java").read_text(encoding="utf-8")
         for check in ("Binder.getCallingUid() != Process.myUid()", "canRequestPackageInstalls()", "GameKey.signs("):
             self.assertLess(worker.index(check), worker.index("Installer.copyFiles("))
 
     def test_obb_access_follows_the_android_version(self):
-        installer = (ROOT / 'src/android_app/java/org/venture_emu/venture/Installer.java').read_text(encoding='utf-8')
+        installer = (ROOT / 'src/android_app/java/com/xrdroid/venture/Installer.java').read_text(encoding='utf-8')
         body = installer[installer.index('static boolean hasObbAccess'):]
         body = body[:body.index('\n    }\n')]
         self.assertIn('SDK_INT >= 30', body)

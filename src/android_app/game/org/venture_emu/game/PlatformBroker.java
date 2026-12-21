@@ -22,8 +22,8 @@ import org.json.JSONObject;
 final class PlatformBroker {
     private PlatformBroker() {}
 
-    private static final String VENTURE = "org.venture_emu.venture";
-    private static final String SERVICE = "org.venture_emu.venture.PlatformService";
+    private static final String VENTURE = "com.xrdroid.venture";
+    private static final String SERVICE = "com.xrdroid.venture.PlatformService";
     private static final String DESCRIPTOR = "org.venture_emu.platform.Broker";
     private static final int CALL = IBinder.FIRST_CALL_TRANSACTION;
     private static final long WAIT_MS = 10000;

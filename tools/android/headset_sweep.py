@@ -746,7 +746,7 @@ def engine_features(apk, abi, xml):
                 continue
             data = source.read(prefix + lib)
             traits = (b"com.oculus.intent.category.VR", b"com.samsung.android.vr.application.mode",
-                      b"com.oculus.systemactivities", b"vrx.oculus.systemactivities", b"org.venture_emu.venture",
+                      b"com.oculus.systemactivities", b"vrx.oculus.systemactivities", b"com.xrdroid.venture",
                       b"oculus.hardware.standalone_vr", b"vrx.oculus.systemdriver", b"com.oculus.vrapi.loader",
                       b"android.hardware.vr.headtracking", b"android.hardware.vr.high_performance",
                       b"com.oculus.vr.focusaware", b"vr_dual", b"vr_only", b"hasSystemFeature",
@@ -937,7 +937,7 @@ def observe(package, activity, dest, adb, shell, restricted, duration=0, *, laun
                                                  package, pid)
                 if seen:
                     service_checks += 1
-                    foreign_services = clients - {"org.venture_emu.venture"}
+                    foreign_services = clients - {"com.xrdroid.venture"}
                     if foreign_services:
                         return "external platform service", ", ".join(sorted(foreign_services))
                     if service_checks == 1 or service_checks % 5 == 0:
@@ -1153,7 +1153,7 @@ def sweep(args, venture_apk, root, adb, shell, sign):
     if staged and re.fullmatch(r"[\w.]+", selected[0]):
         # A game can have a newer store version on the headset or no PC copy.
         # Compare the full manifest when a matching reference is available.
-        folder = "/sdcard/Android/obb/org.venture_emu.venture/venture-test"
+        folder = "/sdcard/Android/obb/com.xrdroid.venture/venture-test"
         pkg = selected[0]
         metadata = json.loads(shell(f"cat {folder}/plan.json"))
         batch = [pair for pair in batch if pair[0].parent.name.split("-")[0] == str(metadata.get("versionCode"))]
@@ -1253,7 +1253,7 @@ def sweep(args, venture_apk, root, adb, shell, sign):
                         status, details = "adapted", info["activity"]
                     else:
                         if staged:
-                            folder = "/sdcard/Android/obb/org.venture_emu.venture/venture-test"
+                            folder = "/sdcard/Android/obb/com.xrdroid.venture/venture-test"
                             adb("pull", folder + "/game.apk", str(signed))
                             catalog = Path(temp) / "plan.json"
                             adb("pull", folder + "/plan.json", str(catalog))
@@ -1276,7 +1276,7 @@ def sweep(args, venture_apk, root, adb, shell, sign):
                 status, details = "tool error", str(error)[:400]
             finally:
                 if staged:
-                    root_dir = "/sdcard/Android/obb/org.venture_emu.venture/venture-test"
+                    root_dir = "/sdcard/Android/obb/com.xrdroid.venture/venture-test"
                     shell(f"cd {root_dir} && test -f game.apk && test -f plan.json && "
                           "rm -f game.apk plan.json venture-settings.json assets/* && "
                           "rmdir assets && cd .. && rmdir venture-test", check=False)

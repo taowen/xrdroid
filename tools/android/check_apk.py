@@ -134,8 +134,8 @@ def google_checks(apk: Path, tools: Path, java_home: Path | None) -> list[str]:
         result = subprocess.run([str(c) for c in command], capture_output=True, text=True)
         if result.returncode:
             problems.append(f"{name} failed: {(result.stderr or result.stdout).strip()[:500]}")
-        elif name == "aapt2 badging" and "package: name='org.venture_emu.venture'" not in result.stdout:
-            problems.append("aapt2: the package is not org.venture_emu.venture")
+        elif name == "aapt2 badging" and "package: name='com.xrdroid.venture'" not in result.stdout:
+            problems.append("aapt2: the package is not com.xrdroid.venture")
     return problems
 
 

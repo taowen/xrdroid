@@ -4,7 +4,7 @@
      section 5). A 2D panel app: no VR launch categories. Version and SDK levels
      come from the build (tools/android/build_apk.py). -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="org.venture_emu.venture"
+    package="com.xrdroid.venture"
     android:installLocation="internalOnly">
 
     <uses-feature android:glEsVersion="0x00030000" android:required="true" />
@@ -109,7 +109,7 @@
         <!-- Only started when the launcher predates the user's installer
              grant and still lacks access to Android/obb. -->
         <provider android:name=".ExpansionFiles"
-            android:authorities="org.venture_emu.venture.expansions"
+            android:authorities="com.xrdroid.venture.expansions"
             android:process=":expansions"
             android:exported="false" />
 

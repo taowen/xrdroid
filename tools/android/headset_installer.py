@@ -9,7 +9,7 @@ import re
 import time
 from xml.etree import ElementTree as ET
 
-VENTURE = "org.venture_emu.venture"
+VENTURE = "com.xrdroid.venture"
 INSTALLER = "com.android.packageinstaller"
 
 

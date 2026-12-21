@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-package org.venture_emu.venture;
+package com.xrdroid.venture;
 
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;

@@ -171,7 +171,7 @@ Plan plan(const ApkProfile& apk, const HostProfile& host);
 std::vector<std::uint8_t> adapt_manifest(std::span<const std::uint8_t> xml, const Plan& plan);
 
 // Names the adapted game and the Venture app share.
-inline constexpr std::string_view kVenturePackage = "org.venture_emu.venture";
+inline constexpr std::string_view kVenturePackage = "com.xrdroid.venture";
 inline constexpr std::string_view kPlatformProvider = "org.venture_emu.game.PlatformInit";
 inline constexpr std::string_view kPlatformXrProvider = "org.venture_emu.game.PlatformInit$WithXr";
 inline constexpr std::string_view kSettingsProvider = "org.venture_emu.game.PlatformInit$SettingsOnly";

@@ -203,16 +203,16 @@ void attach(JNIEnv* env, jobject context, App app) {
   auto& c = g_classes;
   c.http = global_class(env, "org/venture_emu/net/Http");
   c.transfer = global_class(env, "org/venture_emu/net/Http$Transfer");
-  c.keys = global_class(env, "org/venture_emu/venture/Keys");
-  c.device = global_class(env, "org/venture_emu/venture/Device");
-  c.installer = global_class(env, "org/venture_emu/venture/Installer");
-  c.documents = global_class(env, "org/venture_emu/venture/Documents");
+  c.keys = global_class(env, "com/xrdroid/venture/Keys");
+  c.device = global_class(env, "com/xrdroid/venture/Device");
+  c.installer = global_class(env, "com/xrdroid/venture/Installer");
+  c.documents = global_class(env, "com/xrdroid/venture/Documents");
   g_ready.store(true, std::memory_order_release);
 }
 }  // namespace venture::android
 
-// Native.nativeInit (src/android_app/java/org/venture_emu/venture/Native.java).
-extern "C" JNIEXPORT void JNICALL Java_org_venture_1emu_venture_Native_nativeInit(
+// Native.nativeInit (src/android_app/java/com/xrdroid/venture/Native.java).
+extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_Native_nativeInit(
     JNIEnv* env, jclass, jobject context, jstring data, jstring cache, jstring apk, jint sdk, jstring locales) {
   if (android::g_ready.load()) return;
   android::attach(env, context, {android::utf8(env, data), android::utf8(env, cache), android::utf8(env, apk), sdk});

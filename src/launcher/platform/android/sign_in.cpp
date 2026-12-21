@@ -12,10 +12,10 @@
 using namespace venture;
 
 extern "C" {
-JNIEXPORT jboolean JNICALL Java_org_venture_1emu_venture_Native_isCallback(JNIEnv* env, jclass, jstring url) {
+JNIEXPORT jboolean JNICALL Java_com_xrdroid_venture_Native_isCallback(JNIEnv* env, jclass, jstring url) {
   return meta::is_callback(android::utf8(env, url));
 }
-JNIEXPORT void JNICALL Java_org_venture_1emu_venture_Native_signInLink(JNIEnv* env, jclass, jstring url) {
+JNIEXPORT void JNICALL Java_com_xrdroid_venture_Native_signInLink(JNIEnv* env, jclass, jstring url) {
   launcher::sign_in_link::deliver(paths::data_dir(), android::utf8(env, url));
 }
 }
