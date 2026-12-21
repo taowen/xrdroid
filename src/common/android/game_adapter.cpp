@@ -3,6 +3,7 @@
 #include "common/android/archive.h"
 #include "common/android/dex.h"
 #include "common/android/elf.h"
+#include "common/digest.h"
 
 #include <algorithm>
 #include <fstream>
@@ -110,6 +111,21 @@ ApkEdit adapt_game(const fs::path& game, const native_host::Plan& plan, const fs
     edit.files[lib + "libventure_quest_layer.so"] = file(quest_layer);
     edit.bytes["assets/openxr/1/api_layers/implicit.d/venture_quest_layer.json"] =
         bytes("assets/quest_layer/venture_quest_layer.json");
+  }
+
+  // This ARM64 glow bridge takes a second, unbalanced AHardwareBuffer reference
+  // in SendHardwareBufferToNative. Java already owns the frame until the release
+  // callback. Only change this exact build in the adapted APK, never the source.
+  if (a64 && plan.quest_layer) {
+    if (const auto* entry = source.find(lib + "libvulkansurface.so"); entry && entry->size == 302472) {
+      auto data = source.read(*entry, entry->size);
+      if (digest::sha256(data) == "c3a23634eda7eedcd98d76e57a44a67b530d10f2ce1976c3304a1cee4affb5d9") {
+        // BL AHardwareBuffer_acquire at VA 0x20034, executable segment VA - file offset = 0x1000.
+        constexpr std::uint8_t nop[] = {0x1f, 0x20, 0x03, 0xd5};
+        std::copy_n(nop, sizeof(nop), data.data() + 0x1f034);
+        edit.bytes[entry->name] = std::move(data);
+      }
+    }
   }
 
   // Unity's built-in Gear VR provider looks up the package supplying its

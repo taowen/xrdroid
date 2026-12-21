@@ -44,7 +44,7 @@ namespace nh = venture::android::native_host;
 namespace {
 // Changes whenever Venture's adaptation of a game changes, so a new Venture
 // reinstalls the games it adapted with the older one.
-constexpr std::string_view kAdaptation = VENTURE_VERSION " android-xr-34"
+constexpr std::string_view kAdaptation = VENTURE_VERSION " android-xr-35"
 #ifdef VENTURE_ANDROID_INPUT_DEBUG
     "-input-debug-3"
 #endif

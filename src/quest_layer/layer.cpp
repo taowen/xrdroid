@@ -142,6 +142,7 @@ struct Instance {
 std::mutex mutex;
 std::unordered_map<XrInstance, std::unique_ptr<Instance>> instances;
 std::unordered_map<XrSession, Instance*> sessions;
+std::set<XrSession> vulkan_sessions;
 std::set<XrSession> collecting_metrics;  // protected by mutex, cleared in forget_session
 // Where the compositor lacks foveation, keep profile state for the game
 // and render ordinary full-resolution images. A native sampler update
@@ -154,6 +155,7 @@ struct Chain {
   XrSession session;
   std::uint32_t width, height;
   XrFoveationProfileFB profile = XR_NULL_HANDLE;
+  bool flip_external = false;
 #ifdef XR_USE_GRAPHICS_API_VULKAN
   xr::SamplerOpenGLES gles{};
   XrSwapchainStateSamplerVulkanFB vulkan = xr::default_sampler();
@@ -173,6 +175,7 @@ struct Reference {
 std::unordered_map<XrSpace, Reference> references;
 
 void forget_session(XrSession session) {
+  vulkan_sessions.erase(session);
   collecting_metrics.erase(session);
   std::erase_if(references, [&](const auto& entry) {
     if (entry.second.session != session) return false;
@@ -344,6 +347,11 @@ XRAPI_ATTR XrResult XRAPI_CALL create_session(XrInstance handle, const XrSession
     {
       std::lock_guard lock(mutex);
       sessions[*session] = instance;
+#ifdef __ANDROID__
+      if (instance->create_surface && info)
+        for (auto* item = static_cast<const XrBaseInStructure*>(info->next); item; item = item->next)
+          if (item->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) vulkan_sessions.insert(*session);
+#endif
       previous = std::move(instance->timing);
       instance->timing = std::move(timing);
       instance->timing_session = *session;
@@ -454,33 +462,86 @@ void collect_spaces(Instance& instance, XrSession session, const XrFrameEndInfo&
 #ifdef __ANDROID__
 // A decoder may submit an uninitialized sub-image during a stream change.
 // Reject only that overlay, otherwise the compositor drops the entire frame.
-bool invalid_overlay(const XrCompositionLayerBaseHeader* layer) {
-  if (!layer) return false;
-  const XrSwapchainSubImage* image;
-  switch (layer->type) {
-    case XR_TYPE_COMPOSITION_LAYER_QUAD:
-      image = &reinterpret_cast<const XrCompositionLayerQuad*>(layer)->subImage;
-      break;
-    case XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR:
-      image = &reinterpret_cast<const XrCompositionLayerCylinderKHR*>(layer)->subImage;
-      break;
-    case XR_TYPE_COMPOSITION_LAYER_EQUIRECT2_KHR:
-      image = &reinterpret_cast<const XrCompositionLayerEquirect2KHR*>(layer)->subImage;
-      break;
-    case XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR:
-      image = &reinterpret_cast<const XrCompositionLayerEquirectKHR*>(layer)->subImage;
-      break;
-    default:
-      return false;
+// Retain copies through xrEndFrame. PICO uses the opposite image origin for
+// Vulkan Android surfaces. Do not flip ordinary Unity textures or eye crops.
+struct OverlayFrame {
+  std::vector<const XrCompositionLayerBaseHeader*> visible;
+  std::vector<XrCompositionLayerImageLayoutFB> layouts;
+  std::vector<XrCompositionLayerQuad> quads;
+  std::vector<XrCompositionLayerEquirect2KHR> panoramas;
+  XrFrameEndInfo frame{};
+
+  template<class Layer>
+  void flip(size_t index, const Layer& layer, std::vector<Layer>& copies) {
+    const auto* layout = static_cast<const XrCompositionLayerImageLayoutFB*>(layer.next);
+    if (!layout || layout->type != XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB) return;
+    if (copies.empty()) copies.reserve(frame.layerCount);
+    if (layouts.empty()) layouts.reserve(frame.layerCount);
+    auto& converted = layouts.emplace_back(*layout);
+    converted.flags ^= XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB;
+    auto& copy = copies.emplace_back(layer);
+    copy.next = &converted;
+    visible[index] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&copy);
+    VENTURE_QUEST_RECORD_ONCE("Adjusted PICO Vulkan Surface image origin");
   }
-  const auto& r = image->imageRect;
-  if (r.offset.x < 0 || r.offset.y < 0 || r.extent.width <= 0 || r.extent.height <= 0) return true;
-  std::lock_guard lock(mutex);
-  const auto it = chains.find(image->swapchain);
-  return it != chains.end() &&
-         (int64_t(r.offset.x) + r.extent.width > it->second.width ||
-          int64_t(r.offset.y) + r.extent.height > it->second.height);
-}
+
+  const XrFrameEndInfo* prepare(const XrFrameEndInfo* info) {
+    if (!info || !info->layers) return info;
+    visible.clear();
+    layouts.clear();
+    quads.clear();
+    panoramas.clear();
+    for (uint32_t i = 0; i < info->layerCount; ++i) {
+      const auto* layer = info->layers[i];
+      if (!layer) continue;
+      const XrSwapchainSubImage* image;
+      switch (layer->type) {
+        case XR_TYPE_COMPOSITION_LAYER_QUAD:
+          image = &reinterpret_cast<const XrCompositionLayerQuad*>(layer)->subImage;
+          break;
+        case XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR:
+          image = &reinterpret_cast<const XrCompositionLayerCylinderKHR*>(layer)->subImage;
+          break;
+        case XR_TYPE_COMPOSITION_LAYER_EQUIRECT2_KHR:
+          image = &reinterpret_cast<const XrCompositionLayerEquirect2KHR*>(layer)->subImage;
+          break;
+        case XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR:
+          image = &reinterpret_cast<const XrCompositionLayerEquirectKHR*>(layer)->subImage;
+          break;
+        default: continue;
+      }
+      const auto& r = image->imageRect;
+      bool invalid = r.offset.x < 0 || r.offset.y < 0 || r.extent.width <= 0 || r.extent.height <= 0;
+      bool external = false;
+      {
+        std::lock_guard lock(mutex);
+        if (auto it = chains.find(image->swapchain); it != chains.end()) {
+          invalid |= int64_t(r.offset.x) + r.extent.width > it->second.width ||
+                     int64_t(r.offset.y) + r.extent.height > it->second.height;
+          external = it->second.flip_external;
+        }
+      }
+      if (!invalid && !external) continue;
+      if (visible.empty()) {
+        frame = *info;
+        visible.assign(info->layers, info->layers + info->layerCount);
+      }
+      if (invalid) {
+        VENTURE_QUEST_RECORD_ONCE("Discarded overlay with invalid swapchain rectangle");
+        visible[i] = nullptr;
+      } else if (layer->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
+        flip(i, *reinterpret_cast<const XrCompositionLayerQuad*>(layer), quads);
+      } else if (layer->type == XR_TYPE_COMPOSITION_LAYER_EQUIRECT2_KHR) {
+        flip(i, *reinterpret_cast<const XrCompositionLayerEquirect2KHR*>(layer), panoramas);
+      }
+    }
+    if (visible.empty()) return info;
+    std::erase(visible, nullptr);
+    frame.layerCount = static_cast<uint32_t>(visible.size());
+    frame.layers = visible.data();
+    return &frame;
+  }
+};
 #endif
 
 XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession session, const XrFrameEndInfo* info) {
@@ -499,17 +560,8 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession session, const XrFrameEndInfo
   if (compatible != info)
     VENTURE_QUEST_RECORD_ONCE("Forwarding color projection without incomplete depth test");
   info = compatible;
-  XrFrameEndInfo filtered{};
-  thread_local std::vector<const XrCompositionLayerBaseHeader*> visible;
-  if (info && info->layers && std::any_of(info->layers, info->layers + info->layerCount, invalid_overlay)) {
-    VENTURE_QUEST_RECORD_ONCE("Discarded overlay with invalid swapchain rectangle");
-    visible.assign(info->layers, info->layers + info->layerCount);
-    std::erase_if(visible, invalid_overlay);
-    filtered = *info;
-    filtered.layerCount = static_cast<uint32_t>(visible.size());
-    filtered.layers = visible.data();
-    info = &filtered;
-  }
+  thread_local OverlayFrame overlays;
+  info = overlays.prepare(info);
 #endif
   const auto result = instance->end_frame(session, info);
   if (XR_FAILED(result)) VENTURE_QUEST_RECORD_ONCE("Frame rejected: " + std::to_string(result));
@@ -836,6 +888,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_surface(XrSession session, const XrSwapcha
   if (XR_SUCCEEDED(result) && out && info) {
     std::lock_guard lock(mutex);
     chains[*out] = {instance, session, info->width, info->height};
+    chains[*out].flip_external = vulkan_sessions.contains(session);
   }
   return result;
 }
