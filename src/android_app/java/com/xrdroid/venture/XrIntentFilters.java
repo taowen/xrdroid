@@ -118,7 +118,7 @@ final class XrIntentFilters<T extends ComponentInfo> extends XrComponents<T> {
             ActivityInfo info = (ActivityInfo) entry.getKey();
             if (!info.enabled) continue;
             try {
-                BroadcastReceiver receiver = factory.instantiateReceiver(app.getClassLoader(), info.name, null);
+                BroadcastReceiver receiver = XrManifestReceiver.create(factory, app.getClassLoader(), info);
                 for (IntentFilter filter : entry.getValue()) {
                     if (Build.VERSION.SDK_INT >= 33) {
                         app.registerReceiver(receiver, filter, info.permission, null, Context.RECEIVER_NOT_EXPORTED);

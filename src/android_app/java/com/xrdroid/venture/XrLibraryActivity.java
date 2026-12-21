@@ -23,7 +23,7 @@ import java.util.concurrent.Executors;
 public final class XrLibraryActivity extends Activity {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private GridLayout grid;
-    private TextView status, add;
+    private TextView status, add, retained;
     private int generation;
     private boolean importing;
     private XrInspection inspection;
@@ -65,6 +65,13 @@ public final class XrLibraryActivity extends Activity {
         TextView title = label("XRDroid", 26, Color.WHITE);
         title.setTypeface(Typeface.DEFAULT_BOLD);
         bar.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        retained = label("保留的数据包", 15, Color.WHITE);
+        retained.setGravity(Gravity.CENTER);
+        button(retained, 0xff1d2b40, 0xff315570);
+        retained.setVisibility(View.GONE);
+        LinearLayout.LayoutParams dataLayout = new LinearLayout.LayoutParams(dp(136), dp(48));
+        dataLayout.setMarginEnd(dp(12));
+        bar.addView(retained, dataLayout);
         add = label("＋  导入应用", 16, 0xff062e31);
         add.setGravity(Gravity.CENTER);
         button(add, 0xff67e5cd, 0xffb5fff1);
@@ -129,10 +136,16 @@ public final class XrLibraryActivity extends Activity {
         worker.execute(() -> {
             File[] dirs = new File(getFilesDir(), "xrdroid").listFiles(f -> !f.isHidden() && f.isDirectory());
             ArrayList<PackageInfo> games = new ArrayList<>();
+            ArrayList<String> saved = new ArrayList<>();
             if (dirs != null) {
                 Arrays.sort(dirs);
                 for (File folder : dirs) {
-                    String apk = new File(folder, "base.apk").getAbsolutePath();
+                    File source = new File(folder, "base.apk");
+                    if (!source.isFile()) {
+                        if (new File(folder, "retained.json").isFile()) saved.add(folder.getName());
+                        continue;
+                    }
+                    String apk = source.getAbsolutePath();
                     PackageInfo info = getPackageManager().getPackageArchiveInfo(apk,
                             PackageManager.GET_ACTIVITIES | PackageManager.GET_SERVICES
                                     | PackageManager.GET_RECEIVERS | PackageManager.GET_PROVIDERS | PackageManager.GET_META_DATA);
@@ -143,6 +156,8 @@ public final class XrLibraryActivity extends Activity {
             }
             runOnUiThread(() -> {
                 if (isDestroyed() || token != generation) return;
+                retained.setVisibility(saved.isEmpty() ? View.GONE : View.VISIBLE);
+                retained.setOnClickListener(v -> showRetained(saved.toArray(new String[0])));
                 grid.removeAllViews();
                 String failure = XrComponentFactory.takeLaunchError(this);
                 if (failure != null) new AlertDialog.Builder(this).setTitle("应用未能启动")
@@ -152,6 +167,40 @@ public final class XrLibraryActivity extends Activity {
                 for (PackageInfo game : games) tile(game);
             });
         });
+    }
+
+    private void updateLibrary(java.util.function.Supplier<String> operation) {
+        worker.execute(() -> {
+            String error = operation.get();
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                refresh();
+                if (error != null) Toast.makeText(this, error, Toast.LENGTH_LONG).show();
+            });
+        });
+    }
+
+    private void confirmRemoval(PackageInfo game, String name) {
+        new AlertDialog.Builder(this).setTitle("移除 " + name + "？")
+                .setMessage("保留数据包后，重新导入原 APK 即可恢复。删除数据包会清除其中的文件。应用私有数据和系统应用会保留。")
+                .setNegativeButton("取消", null)
+                .setNeutralButton("同时删除数据包", (d, which) -> updateLibrary(() ->
+                        XrPrivateLibrary.removeGame(game.packageName, game.getLongVersionCode(), false)))
+                .setPositiveButton("保留数据包", (d, which) -> updateLibrary(() ->
+                        XrPrivateLibrary.removeGame(game.packageName, game.getLongVersionCode(), true)))
+                .show();
+    }
+
+    private void showRetained(String[] names) {
+        new AlertDialog.Builder(this).setTitle("保留的数据包")
+                .setItems(names, (dialog, index) -> new AlertDialog.Builder(this)
+                        .setTitle(names[index])
+                        .setMessage("通过「导入应用」选择原 APK 即可恢复。删除数据包后需要重新获取。")
+                        .setNegativeButton("返回", null)
+                        .setPositiveButton("删除数据包", (d, which) -> updateLibrary(() ->
+                                XrPrivateLibrary.discardRetained(names[index])))
+                        .show())
+                .setNegativeButton("关闭", null).show();
     }
 
     private void tile(PackageInfo game) {
@@ -194,18 +243,7 @@ public final class XrLibraryActivity extends Activity {
                     ? Long.toString(game.getLongVersionCode()) : game.versionName;
             new AlertDialog.Builder(this).setTitle(name).setMessage(game.packageName + "\n" + version)
                     .setNegativeButton("取消", null)
-                    .setPositiveButton("从私有库移除", (d, which) -> new AlertDialog.Builder(this)
-                            .setTitle("移除 " + name + "？")
-                            .setMessage("只删除 XRDroid 中的安装包和配套数据，系统应用不受影响。")
-                            .setNegativeButton("取消", null)
-                            .setPositiveButton("移除", (confirm, action) -> worker.execute(() -> {
-                                String error = XrPrivateLibrary.removeGame(game.packageName, game.getLongVersionCode());
-                                runOnUiThread(() -> {
-                                    if (isDestroyed()) return;
-                                    refresh();
-                                    if (error != null) Toast.makeText(this, error, Toast.LENGTH_LONG).show();
-                                });
-                            })).show()).show();
+                    .setPositiveButton("从私有库移除", (d, which) -> confirmRemoval(game, name)).show();
             return true;
         });
         tile.setOnClickListener(v -> {

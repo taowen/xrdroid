@@ -6,6 +6,9 @@ import android.content.ComponentName;
 import android.content.ServiceConnection;
 import java.util.concurrent.Executor;
 import android.content.ContextWrapper;
+import android.content.BroadcastReceiver;
+import android.os.Bundle;
+import android.os.Handler;
 import android.content.SharedPreferences;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
@@ -32,7 +35,7 @@ public final class XrGuestContext extends ContextWrapper {
     final XrServices services;
     final XrProviders providers;
     final XrIntentFilters<ActivityInfo> activities, receivers;
-    private final File folder, root, image;
+    private final File folder, root, deviceRoot, image;
     private final PackageManager packages;
     private final ApplicationInfo applicationInfo;
     private final ResourcesLoader loader;
@@ -41,17 +44,36 @@ public final class XrGuestContext extends ContextWrapper {
     XrGuestContext(Context base, XrGuestContext app) {
         super(base);
         folder = app.folder;
-        root = app.root;
+        deviceRoot = app.deviceRoot;
+        root = base.isDeviceProtectedStorage() ? deviceRoot : app.root;
         image = app.image;
         archive = app.archive;
         services = app.services;
         providers = app.providers;
         receivers = app.receivers;
         activities = app.activities;
-        applicationInfo = app.applicationInfo;
+        applicationInfo = root.equals(app.root) ? app.applicationInfo
+                : describeApplication(app.applicationInfo, PackageManager.GET_META_DATA);
         loader = app.loader;
         resources = installResources(base);
         packages = new XrPackageManager(this, base.getPackageManager());
+    }
+
+    boolean isSelf(String name) {
+        return getPackageName().equals(name) || archive.packageName.equals(name);
+    }
+
+    @Override public Context createPackageContext(String name, int flags) throws PackageManager.NameNotFoundException {
+        if (!isSelf(name)) return super.createPackageContext(name, flags);
+        // Android owns the caller identity, code loader and restricted-context flags.
+        Context base = super.createPackageContext(getPackageName(), flags);
+        if (isDeviceProtectedStorage() && !base.isDeviceProtectedStorage())
+            base = base.createDeviceProtectedStorageContext();
+        return new XrGuestContext(base, this);
+    }
+
+    @Override public Context createDeviceProtectedStorageContext() {
+        return new XrGuestContext(super.createDeviceProtectedStorageContext(), this);
     }
 
     @Override public Context createConfigurationContext(Configuration override) {
@@ -66,7 +88,9 @@ public final class XrGuestContext extends ContextWrapper {
         super(base);
         loader = new ResourcesLoader();
         this.folder = folder;
-        root = new File(new File(base.getDataDir(), "app_xrdroid"), folder.getName());
+        deviceRoot = new File(new File(base.getApplicationInfo().deviceProtectedDataDir, "app_xrdroid"), folder.getName());
+        root = base.isDeviceProtectedStorage() ? deviceRoot
+                : new File(new File(base.getDataDir(), "app_xrdroid"), folder.getName());
         File runtime = new File(folder, ".runtime");
         File apk = new File(runtime, "game.apk");
         image = apk;
@@ -106,12 +130,40 @@ public final class XrGuestContext extends ContextWrapper {
     @Override public void sendBroadcast(Intent intent, String permission) {
         super.sendBroadcast(XrComponentFactory.routeBroadcast(intent), permission);
     }
+    // ContextWrapper forwards the options and app-op overloads directly to
+    // its base. Route each once and leave delivery and PendingResult to Android.
+    @Override public void sendBroadcast(Intent intent, String permission, Bundle options) {
+        super.sendBroadcast(XrComponentFactory.routeBroadcast(intent), permission, options);
+    }
+
+    @Override public void sendOrderedBroadcast(Intent intent, String permission, Bundle options) {
+        super.sendOrderedBroadcast(XrComponentFactory.routeBroadcast(intent), permission, options);
+    }
+
+    @Override public void sendOrderedBroadcast(Intent intent, String permission, Bundle options,
+            BroadcastReceiver result, Handler handler, int code, String data, Bundle extras) {
+        super.sendOrderedBroadcast(XrComponentFactory.routeBroadcast(intent), permission, options,
+                result, handler, code, data, extras);
+    }
+
+    @Override public void sendOrderedBroadcast(Intent intent, String permission, String appOp,
+            BroadcastReceiver result, Handler handler, int code, String data, Bundle extras) {
+        super.sendOrderedBroadcast(XrComponentFactory.routeBroadcast(intent), permission, appOp,
+                result, handler, code, data, extras);
+    }
+
+    @Override public void sendOrderedBroadcast(Intent intent, int code, String permission, String appOp,
+            BroadcastReceiver result, Handler handler, String data, Bundle extras, Bundle options) {
+        super.sendOrderedBroadcast(XrComponentFactory.routeBroadcast(intent), code, permission, appOp,
+                result, handler, data, extras, options);
+    }
+
     @Override public void sendOrderedBroadcast(Intent intent, String permission) {
         sendOrderedBroadcast(intent, permission, null, null, 0, null, null);
     }
     @Override public void sendOrderedBroadcast(Intent intent, String permission,
-            android.content.BroadcastReceiver result, android.os.Handler handler,
-            int code, String data, android.os.Bundle extras) {
+            BroadcastReceiver result, Handler handler,
+            int code, String data, Bundle extras) {
         super.sendOrderedBroadcast(XrComponentFactory.routeBroadcast(intent), permission, result, handler, code, data, extras);
     }
 
@@ -165,6 +217,7 @@ public final class XrGuestContext extends ContextWrapper {
         info.splitSourceDirs = info.splitPublicSourceDirs = info.splitNames = null;
         info.nativeLibraryDir = new File(image.getParentFile(), "lib").getPath();
         info.dataDir = getDataDir().getPath();
+        info.deviceProtectedDataDir = deviceRoot.getPath();
         info.className = guest.className;
         info.theme = guest.theme;
         info.labelRes = guest.labelRes;

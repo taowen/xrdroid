@@ -66,12 +66,14 @@ final class XrComponentLoader {
         Local<Intent> delivered = code.newLocal(intent);
         Local<T> result = resultType.equals(TypeId.VOID) ? null : code.newLocal(resultType);
         Local<Object> self = code.getThis(guest);
-        code.invokeStatic(TypeId.get(XrComponentFactory.class).getMethod(intent, "deliverService", intent),
+        boolean task = method.equals("onTaskRemoved");
+        String delivery = task ? "deliverRemovedTask" : "deliverService";
+        code.invokeStatic(TypeId.get(XrComponentFactory.class).getMethod(intent, delivery, intent),
                 delivered, args[0]);
         // A null input is a legitimate sticky restart. A non-null envelope
         // rejected by the dispatcher must never become a sticky restart.
         Label forward = new Label();
-        code.compareZ(Comparison.EQ, forward, args[0]);
+        if (!task) code.compareZ(Comparison.EQ, forward, args[0]);
         code.compareZ(Comparison.NE, forward, delivered);
         if (result == null) code.returnVoid();
         else {
@@ -85,6 +87,24 @@ final class XrComponentLoader {
         else code.returnValue(result);
     }
 
+    private static String loaderId(Class<?> type) {
+        ClassLoader loader = type.getClassLoader();
+        return loader == null ? "boot" : loader.getClass().getSimpleName() + "@"
+                + Integer.toHexString(System.identityHashCode(loader));
+    }
+
+    private static Class<?> record(Class<?> target, Class<?> actual, String outcome) {
+        Class<?> parent = target.getSuperclass();
+        String message = "Binding " + outcome + " target=" + target.getName() + " loader=" + loaderId(target)
+                + " parent=" + parent.getName() + "@" + loaderId(parent)
+                + " actual=" + actual.getName() + " loader=" + loaderId(actual)
+                + " " + XrComponentFactory.trace();
+        if (target == actual) android.util.Log.w("XrGame", message);
+        else android.util.Log.i("XrGame", message);
+        bindings.put(target, actual);
+        return actual;
+    }
+
     static synchronized Class<?> bind(Class<?> type) throws ClassNotFoundException {
         Class<?> cached = bindings.get(type);
         if (cached != null) return cached;
@@ -95,9 +115,7 @@ final class XrComponentLoader {
         // ART checks the actual class flags when linking the generated subclass.
         boolean reportedFinal = Modifier.isFinal(type.getModifiers());
         if (reportedFinal && !type.isMemberClass()) {
-            android.util.Log.w("XrGame", "Framework-only binding for final component " + type);
-            bindings.put(type, type);
-            return type;
+            return record(type, type, "fallback:final-class");
         }
         boolean activity = Activity.class.isAssignableFrom(type);
         String method = "startActivityForResult";
@@ -111,7 +129,9 @@ final class XrComponentLoader {
         boolean newIntent = activity && overridable(type, "onNewIntent", Intent.class);
         boolean newIntentWithCaller = activity && android.os.Build.VERSION.SDK_INT >= 35
                 && overridable(type, "onNewIntent", Intent.class, android.app.ComponentCaller.class);
-        if (!application && !receiver && !navigation && !attachBase && !newIntent && !newIntentWithCaller) return type;
+        if (!application && !receiver && !navigation && !attachBase && !newIntent && !newIntentWithCaller
+                && !android.app.Service.class.isAssignableFrom(type))
+            return record(type, type, "fallback:no-overridable-callback");
         String name = "com.xrdroid.venture.guest.Bound" + bindings.size();
         DexMaker dex = new DexMaker();
         TypeId<Object> guest = TypeId.get("L" + name.replace('.', '/') + ";");
@@ -150,6 +170,7 @@ final class XrComponentLoader {
             serviceCallback(dex, guest, parent, type, "onBind", TypeId.get(android.os.IBinder.class), null, Intent.class);
             serviceCallback(dex, guest, parent, type, "onUnbind", TypeId.BOOLEAN, false, Intent.class);
             serviceCallback(dex, guest, parent, type, "onRebind", TypeId.VOID, null, Intent.class);
+            serviceCallback(dex, guest, parent, type, "onTaskRemoved", TypeId.VOID, null, Intent.class);
         }
         if (navigation) {
             TypeId<Intent> intent = TypeId.get(Intent.class);
@@ -184,9 +205,10 @@ final class XrComponentLoader {
         } catch (IncompatibleClassChangeError e) {
             if (!reportedFinal) throw e;
             android.util.Log.w("XrGame", "Cannot subclass member component " + type, e);
-            bound = type;
+            return record(type, type, "fallback:member-linkage");
         }
-        bindings.put(type, bound);
-        return bound;
+        if (bound.getSuperclass() != type || bound.getClassLoader() != loader)
+            throw new ClassNotFoundException("Unexpected generated component identity: " + name);
+        return record(type, bound, "subclass");
     }
 }

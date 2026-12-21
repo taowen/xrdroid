@@ -57,6 +57,33 @@ void publish_directory(const fs::path& stage, const fs::path& dest) {
   fs::remove_all(stage, ec);
 }
 
+std::string hash_file(const fs::path& file) {
+  std::ifstream stream(file, std::ios::binary);
+  if (!stream) throw std::runtime_error("Cannot hash " + file.filename().string());
+  return digest::sha256(stream);
+}
+
+// The presence of base.apk is the commit point for both removal and restore.
+// Keep OBB in place, including subdirectories written by the guest. An import
+// must not silently attach that data to a different APK with the same name.
+bool retained(const fs::path& game) {
+  return !fs::exists(game / "base.apk") && fs::is_regular_file(game / "retained.json");
+}
+
+void restore_retained(const import::Source& source, const fs::path& stage,
+                      const fs::path& dest, std::stop_token stop) {
+  const auto marker = dest / "retained.json";
+  const auto apk = stage / "base.apk";
+  if (!source.data.empty() || paths::read_json(marker).at("source") != hash_file(apk))
+    throw std::runtime_error("已有保留的数据包。请只导入原 APK，或先在「保留的数据包」中删除旧数据。");
+  if (stop.stop_requested()) throw std::runtime_error("Import cancelled");
+  fs::rename(apk, dest / "base.apk");
+  std::error_code cleanup;
+  fs::remove(marker, cleanup);
+  fs::remove_all(stage, cleanup);
+  log::info("xrdroid", "Restored {} with retained expansion data", source.manifest.package);
+}
+
 void install(const import::Source& source, std::stop_token stop) {
   const auto& name = source.manifest.package;
   if (!paths::safe_package(name)) throw std::runtime_error("Invalid package");
@@ -73,6 +100,10 @@ void install(const import::Source& source, std::stop_token stop) {
     auto manifest = android::read_apk(stage / "base.apk");
     if (manifest.package != name || manifest.version_code != source.manifest.version_code)
       throw std::runtime_error("APK changed during import");
+    if (retained(dest)) {
+      restore_retained(source, stage, dest, stop);
+      return;
+    }
     for (const auto& file : source.data) {
       if (!paths::safe_name(file.name) || file.name == "." || file.name == "..")
         throw std::runtime_error("Invalid expansion filename");
@@ -89,12 +120,6 @@ void install(const import::Source& source, std::stop_token stop) {
 }
 }
 namespace {
-std::string hash_file(const fs::path& file) {
-  std::ifstream stream(file, std::ios::binary);
-  if (!stream) throw std::runtime_error("Cannot hash " + file.filename().string());
-  return digest::sha256(stream);
-}
-
 Json image_key(const fs::path& source, jlong version, const android::native_host::Plan& plan) {
   Json replacements = Json::array();
   for (const auto& item : plan.replace)
@@ -242,6 +267,22 @@ static std::string image_id(const fs::path& runtime) {
   return hash_file(runtime / "image.json");
 }
 
+// Distinguish an Android media scanner marker from expansion content.
+// Do not traverse guest subdirectories or expose filenames in diagnostics.
+static const char* expansion_state(const fs::path& path) {
+  std::error_code ec;
+  fs::directory_iterator item(path, ec);
+  if (ec) return "unavailable";
+  if (item == fs::directory_iterator{}) return "empty";
+  if (item->path().filename() == ".nomedia" && fs::is_regular_file(item->symlink_status(ec)) &&
+      item->file_size(ec) == 0 && !ec) {
+    item.increment(ec);
+    if (ec) return "unavailable";
+    if (item == fs::directory_iterator{}) return "marker-only";
+  }
+  return "present";
+}
+
 static std::string prepare(JNIEnv* env, jclass owner, const ComponentTypes& descriptors,
                            const std::string& name, jlong version, bool panel) {
   namespace nh = android::native_host;
@@ -263,7 +304,15 @@ static std::string prepare(JNIEnv* env, jclass owner, const ComponentTypes& desc
   auto key = image_key(source, version, plan);
   key["components"] = descriptors;
   key["panel"] = panel;
-  if (reusable(runtime, key)) return image_id(runtime);
+  const bool cached = reusable(runtime, key);
+  const auto ready = [&] {
+    auto id = image_id(runtime);
+    log::info("xrdroid", "Private image {} version={} source={} obb={} cache={} image={}", name, version,
+              key.at("source").get<std::string>(), expansion_state(folder / "obb"),
+              cached ? "hit" : "miss", id.substr(0, 12));
+    return id;
+  };
+  if (cached) return ready();
   try {
     fs::create_directories(stage / "lib");
     const auto apk = stage / "game.apk";
@@ -308,7 +357,7 @@ static std::string prepare(JNIEnv* env, jclass owner, const ComponentTypes& desc
     throw;
   }
   log::info("xrdroid", "Prepared {} {} layer={} replacements={}", name, version, plan.quest_layer, plan.replace.size());
-  return image_id(runtime);
+  return ready();
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_XrPrivateLibrary_prepareGame(
@@ -360,8 +409,30 @@ void import_game(std::string_view spec, std::string_view package, std::stop_toke
   auto source = import::reopen(spec, package, {}, stop);
   install(*source, stop);
 }
+static void discard_game(const fs::path& game) {
+  const auto stage = game.parent_path() / ".incoming";
+  fs::remove_all(stage);
+  fs::rename(game, stage);
+  fs::remove_all(stage);
+}
+
+extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_XrPrivateLibrary_discardRetained(
+    JNIEnv* env, jclass, jstring package) {
+  try {
+    const auto name = android::utf8(env, package);
+    if (!paths::safe_package(name)) throw std::runtime_error("Invalid package");
+    const auto root = library();
+    DirectoryLock lock(root);
+    const auto game = root / name;
+    DirectoryLock pin(game);
+    if (!retained(game)) throw std::runtime_error("Package changed. Refresh the library first.");
+    discard_game(game);
+    return nullptr;
+  } catch (const std::exception& e) { return android::java_string(env, e.what()); }
+}
+
 extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_XrPrivateLibrary_removeGame(
-    JNIEnv* env, jclass, jstring package, jlong version) {
+    JNIEnv* env, jclass, jstring package, jlong version, jboolean keep_data) {
   try {
     const auto name = android::utf8(env, package);
     if (!paths::safe_package(name)) throw std::runtime_error("Invalid package");
@@ -372,10 +443,14 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_XrPrivateLibrary_r
     const auto manifest = android::read_apk(game / "base.apk");
     if (manifest.package != name || manifest.version_code != version)
       throw std::runtime_error("Package changed. Refresh the library first.");
-    const auto stage = root / ".incoming";
-    fs::remove_all(stage);
-    fs::rename(game, stage);
-    fs::remove_all(stage);
+    if (keep_data) {
+      const auto apk = game / "base.apk";
+      paths::atomic_write(game / "retained.json", Json{{"source", hash_file(apk)}}.dump());
+      fs::remove_all(game / ".runtime");
+      fs::remove(apk);
+    } else {
+      discard_game(game);
+    }
     return nullptr;
   } catch (const std::exception& e) { return android::java_string(env, e.what()); }
 }

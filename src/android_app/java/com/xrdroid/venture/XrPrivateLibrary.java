@@ -35,6 +35,7 @@ final class XrPrivateLibrary {
         checksum.update(data);
         data.order(java.nio.ByteOrder.LITTLE_ENDIAN).putInt(8, (int) checksum.getValue());
     }
-    static native String removeGame(String name, long version);
+    static native String removeGame(String name, long version, boolean keepData);
+    static native String discardRetained(String name);
     static native String importFiles(String documents);
 }

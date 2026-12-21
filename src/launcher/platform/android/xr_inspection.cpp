@@ -14,6 +14,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <mutex>
 
 namespace {
 // Only in the isolated inspector or dedicated game process. Android's existing filter and UID
@@ -74,7 +75,6 @@ venture::xr_library::LaunchTarget entry_point(JNIEnv* env, int fd, jobject resou
 extern "C" JNIEXPORT jboolean JNICALL Java_com_xrdroid_venture_XrInspector_inspect(
     JNIEnv* env, jclass, jint fd, jobject resources, jobject result) {
   try {
-    restrict_process();
     const auto entry = entry_point(env, fd, resources);
     if (!result) throw std::runtime_error("Missing inspection result");
     const auto type = env->GetObjectClass(result);
@@ -101,11 +101,12 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_xrdroid_venture_XrInspector_inspe
   }
 }
 
-extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_restrictProcess(
+extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrRuntime_restrictProcess(
     JNIEnv* env, jclass) {
-  try { restrict_process(); }
+  static std::once_flag installed;
+  try { std::call_once(installed, restrict_process); }
   catch (const std::exception& e) {
     if (auto type = env->FindClass("java/lang/IllegalStateException"))
-      env->ThrowNew(type, (std::string("Game: ") + e.what()).c_str());
+      env->ThrowNew(type, (std::string("Private process: ") + e.what()).c_str());
   }
 }

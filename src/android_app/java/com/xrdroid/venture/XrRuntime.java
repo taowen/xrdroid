@@ -11,6 +11,17 @@ final class XrRuntime {
     static { System.loadLibrary("venture"); }
     private XrRuntime() {}
 
+    private static native void restrictProcess();
+    static void restrict(String role) {
+        try {
+            restrictProcess();
+        } catch (IllegalStateException error) {
+            android.util.Log.e("XrGame", "Cannot restrict " + role, error);
+            throw error;
+        }
+        android.util.Log.i("XrGame", "seccomp TSYNC installed before guest loading: " + role);
+    }
+
     static native int[] rankCandidates(ResolveInfo[] matches, int[] components);
     static native boolean preferredActivity(ResolveInfo first, ResolveInfo second);
     static native void publishComponents(int kind, String[] names, boolean[] enabled);
@@ -22,6 +33,12 @@ final class XrRuntime {
 
     static final class Session {
         final String pkg, entry, implementation, application, category, imageId, id, root;
+
+        // Log correlation only. Never publish the full session token.
+        String trace() {
+            return "session=" + id.substring(0, Math.min(10, id.length()))
+                    + " image=" + imageId.substring(0, Math.min(12, imageId.length()));
+        }
 
         private Session(String pkg, String entry, String implementation, String application,
                         String category, String imageId, String id, String root) {

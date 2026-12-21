@@ -29,6 +29,7 @@ public final class XrComponentFactory extends AppComponentFactory {
     static final String STARTUP = PROCESS + ".game.init";
     private static XrRuntime.Session active;
     static String sessionId() { return active == null ? null : active.id; }
+    static String trace() { return active == null ? "session=none" : active.trace(); }
     private static final String SESSION = "com.xrdroid.venture.SESSION";
     private static File folder;
     private static XrGuestContext context;
@@ -48,7 +49,6 @@ public final class XrComponentFactory extends AppComponentFactory {
         return base instanceof XrGuestContext ? ((XrGuestContext) base).getBaseContext() : base;
     }
 
-    private static native void restrictProcess();
     private static native void pinGame(String path, String imageId);
 
     private static boolean isRoot(String name) {
@@ -120,6 +120,8 @@ public final class XrComponentFactory extends AppComponentFactory {
             }
         }
         XrRuntime.Session next = XrRuntime.publish(host, game, launch, imageId, mode);
+        Log.i(TAG, "Published " + next.trace() + " package=" + pkg + " entry=" + next.entry
+                + " category=" + next.category);
         Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(host, next.root)
                 .addCategory(panel ? Intent.CATEGORY_LAUNCHER : IMMERSIVE)
                 .putExtra(CATEGORY, next.category)
@@ -137,16 +139,17 @@ public final class XrComponentFactory extends AppComponentFactory {
     }
 
     @Override public ClassLoader instantiateClassLoader(ClassLoader cl, ApplicationInfo info) {
-        boolean worker = XrProcesses.workerIndex(Application.getProcessName()) >= 0;
+        int workerIndex = XrProcesses.workerIndex(Application.getProcessName());
+        boolean worker = workerIndex >= 0;
         if (!worker && !PROCESS.equals(Application.getProcessName())) return cl;
         File files = new File(info.dataDir, "files");
         final XrRuntime.Session current;
-        try { current = XrRuntime.read(files.getPath(), XrProcesses.workerIndex(Application.getProcessName())); }
+        try { current = XrRuntime.read(files.getPath(), workerIndex); }
         catch (IOException e) { throw new IllegalStateException("Cannot read private session", e); }
         if (!worker) XrLaunchStatus.begin(files, current.id);
         try {
             XrLaunchStatus.enter("进程限制");
-            restrictProcess();
+            XrRuntime.restrict(worker ? "worker " + workerIndex : "primary");
             XrLaunchStatus.enter("加载应用");
             ClassLoader guest = loadGuest(cl, files, current);
             XrLaunchStatus.enter("创建 Application");
@@ -179,7 +182,8 @@ public final class XrComponentFactory extends AppComponentFactory {
             File apk = new File(runtime, "game.apk");
             if (!apk.isFile() || apk.canWrite()) throw new IOException("Game image must be read-only");
             String libraries = new File(runtime, "lib").getPath();
-            Log.i(TAG, "Loading " + active.pkg + " " + active.entry + " from " + apk);
+            Log.i(TAG, "Pinned " + current.trace() + " process=" + Application.getProcessName()
+                    + " package=" + current.pkg + " entry=" + current.entry);
             ClassLoader guest = new PathClassLoader(apk.getPath(), libraries, cl);
             XrComponentLoader.bind(Class.forName(current.implementation, false, guest).asSubclass(Activity.class));
             if (!active.application.isEmpty())
@@ -193,9 +197,16 @@ public final class XrComponentFactory extends AppComponentFactory {
         if (folder == null) return super.instantiateApplication(cl, name);
         if (!active.application.isEmpty()) {
             Class<?> bound = XrComponentLoader.bind(cl.loadClass(active.application).asSubclass(Application.class));
-            return super.instantiateApplication(bound.getClassLoader(), bound.getName());
+            return created("Application", name, active.application,
+                    super.instantiateApplication(bound.getClassLoader(), bound.getName()));
         }
-        return new LocalApplication();
+        return created("Application", name, Application.class.getName(), new LocalApplication());
+    }
+
+    private static <T> T created(String kind, String slot, String target, T instance) {
+        Log.i(TAG, "Created " + kind + " slot=" + slot + " target=" + target
+                + " actual=" + instance.getClass().getName() + " " + trace());
+        return instance;
     }
 
     static ActivityInfo declaredActivity(String name) {
@@ -294,6 +305,16 @@ public final class XrComponentFactory extends AppComponentFactory {
         return super.instantiateReceiver(bound.getClassLoader(), bound.getName(), intent);
     }
 
+    // Android notifies started services for tasks from the entire installed
+    // package. Forward only this session's root or child Activity envelopes.
+    public static Intent deliverRemovedTask(Intent intent) {
+        ComponentName component = intent == null ? null : intent.getComponent();
+        if (component == null || active == null) return null;
+        String slot = component.getClassName();
+        if (!slot.equals(active.root) && !slot.startsWith(XrComponentSlots.ACTIVITY)) return null;
+        return deliverActivity(slot, intent, context.getClassLoader());
+    }
+
     public static Intent deliverService(Intent intent) {
         if (intent == null) return null; // START_STICKY restart
         ComponentName target = intent.getComponent();
@@ -311,8 +332,10 @@ public final class XrComponentFactory extends AppComponentFactory {
     @Override public Service instantiateService(ClassLoader cl, String name, Intent intent)
             throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         if (context != null && name.startsWith(XrComponentSlots.SERVICE)) {
-            Class<?> bound = XrComponentLoader.bind(cl.loadClass(context.services.resolve(name)).asSubclass(Service.class));
-            return super.instantiateService(bound.getClassLoader(), bound.getName(), intent);
+            String target = context.services.resolve(name);
+            Class<?> bound = XrComponentLoader.bind(cl.loadClass(target).asSubclass(Service.class));
+            return created("Service", name, target,
+                    super.instantiateService(bound.getClassLoader(), bound.getName(), intent));
         }
         return super.instantiateService(cl, name, intent);
     }
@@ -358,16 +381,19 @@ public final class XrComponentFactory extends AppComponentFactory {
     }
 
     public static Intent deliver(Activity receiver, Intent intent) {
-        String slot = receiver.getComponentName().getClassName();
+        return deliverActivity(receiver.getComponentName().getClassName(), intent, receiver.getClassLoader());
+    }
+
+    private static Intent deliverActivity(String slot, Intent intent, ClassLoader loader) {
         if (intent instanceof DeliveredIntent) {
             DeliveredIntent delivered = (DeliveredIntent) intent;
             return slot.equals(delivered.slot) && active != null && active.id.equals(delivered.sessionId)
                     ? delivered : null;
         }
         if (intent == null) return null;
-        intent.setExtrasClassLoader(receiver.getClassLoader());
+        intent.setExtrasClassLoader(loader);
         if (!matches(slot, intent)) return null;
-        return new DeliveredIntent(slot, intent, receiver.getClassLoader());
+        return new DeliveredIntent(slot, intent, loader);
     }
 
     static boolean owns(Activity activity) {
@@ -394,9 +420,9 @@ public final class XrComponentFactory extends AppComponentFactory {
         ActivityInfo target = hostedActivity(name);
         if (target == null) throw new ActivityNotFoundException("Invalid private target");
         String type = target.targetActivity == null ? target.name : target.targetActivity;
-        Log.i(TAG, "Instantiating " + type);
         Class<?> bound = XrComponentLoader.bind(cl.loadClass(type).asSubclass(Activity.class));
-        return super.instantiateActivity(bound.getClassLoader(), bound.getName(), intent);
+        return created("Activity", name, type,
+                super.instantiateActivity(bound.getClassLoader(), bound.getName(), intent));
     }
 
     // A declared Application always takes precedence. The framework calls

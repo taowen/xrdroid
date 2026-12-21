@@ -86,7 +86,7 @@ struct Reader {
         break;
       case ComponentKind::service:
         if (name != "attachBaseContext" && name != "onStartCommand" && name != "onBind" &&
-            name != "onUnbind" && name != "onRebind") return false;
+            name != "onUnbind" && name != "onRebind" && name != "onTaskRemoved") return false;
         break;
     }
     const auto index = u16(id + 2);
@@ -100,7 +100,7 @@ struct Reader {
     if (name == "onStartCommand")
       return result == "I" && u32(params) == 3 && type(u16(params + 4)) == "Landroid/content/Intent;" &&
              type(u16(params + 6)) == "I" && type(u16(params + 8)) == "I";
-    if (name == "onBind" || name == "onUnbind" || name == "onRebind")
+    if (name == "onBind" || name == "onUnbind" || name == "onRebind" || name == "onTaskRemoved")
       return result == (name == "onBind" ? "Landroid/os/IBinder;" : name == "onUnbind" ? "Z" : "V") &&
              u32(params) == 1 && type(u16(params + 4)) == "Landroid/content/Intent;";
     if (result != "V") return false;

@@ -3,6 +3,7 @@ package com.xrdroid.venture;
 
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.VersionedPackage;
 import android.content.pm.PackageManager;
 import android.content.res.Configuration;
 import android.content.res.Resources;
@@ -42,7 +43,7 @@ final class XrPackageManager extends ForwardingPackageManager {
     }
 
     private boolean self(String name) {
-        return context.getPackageName().equals(name) || context.archive.packageName.equals(name);
+        return context.isSelf(name);
     }
 
     @Override public Resources getResourcesForApplication(String name) throws NameNotFoundException {
@@ -152,6 +153,28 @@ final class XrPackageManager extends ForwardingPackageManager {
         ServiceInfo info = component(name, context.services.filters, flags.getValue(), ServiceInfo::new);
         return info != null ? info : super.getServiceInfo(name, flags);
     }
+    // Search only the archive. Falling back to the installed launcher here
+    // would open the private library when an app tries to restart itself.
+    private Intent launcher(String category) {
+        String pkg = context.archive.packageName;
+        Intent request = new Intent(Intent.ACTION_MAIN).addCategory(category).setPackage(pkg);
+        List<ResolveInfo> matches = context.activities.query(request, null, 0);
+        if (matches.isEmpty()) return null;
+        return request.setClassName(pkg, matches.get(0).activityInfo.name)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+    }
+
+    @Override public Intent getLaunchIntentForPackage(String name) {
+        if (!self(name)) return super.getLaunchIntentForPackage(name);
+        Intent info = launcher(Intent.CATEGORY_INFO);
+        return info != null ? info : launcher(Intent.CATEGORY_LAUNCHER);
+    }
+
+    @Override public Intent getLeanbackLaunchIntentForPackage(String name) {
+        return self(name) ? launcher(Intent.CATEGORY_LEANBACK_LAUNCHER)
+                : super.getLeanbackLaunchIntentForPackage(name);
+    }
+
     private boolean internal(Intent intent) {
         ComponentName target = intent.getComponent();
         String pkg = target == null ? intent.getPackage() : target.getPackageName();
@@ -283,9 +306,26 @@ final class XrPackageManager extends ForwardingPackageManager {
         return system;
     }
 
+    // Keep Android's version selection and signing identity. Only the installed
+    // package name is translated before applying the same archive view as above.
+    private VersionedPackage installed(VersionedPackage requested) {
+        return new VersionedPackage(context.getPackageName(), requested.getLongVersionCode());
+    }
+
+    @Override public PackageInfo getPackageInfo(VersionedPackage pkg, int flags) throws NameNotFoundException {
+        if (!self(pkg.getPackageName())) return super.getPackageInfo(pkg, flags);
+        return describe(super.getPackageInfo(installed(pkg), flags), Integer.toUnsignedLong(flags));
+    }
+
+    @Override public PackageInfo getPackageInfo(VersionedPackage pkg, PackageInfoFlags flags)
+            throws NameNotFoundException {
+        if (!self(pkg.getPackageName())) return super.getPackageInfo(pkg, flags);
+        return describe(super.getPackageInfo(installed(pkg), flags), flags.getValue());
+    }
+
     @Override public PackageInfo getPackageInfo(String name, int flags) throws NameNotFoundException {
         if (!self(name)) return super.getPackageInfo(name, flags);
-        return describe(super.getPackageInfo(context.getPackageName(), flags), flags);
+        return describe(super.getPackageInfo(context.getPackageName(), flags), Integer.toUnsignedLong(flags));
     }
 
     @Override public PackageInfo getPackageInfo(String name, PackageInfoFlags flags) throws NameNotFoundException {

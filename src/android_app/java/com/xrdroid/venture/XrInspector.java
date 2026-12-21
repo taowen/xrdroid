@@ -38,7 +38,7 @@ public final class XrInspector extends Service {
         return new Messenger(new Handler(thread.getLooper(), msg -> {
             Message result = Message.obtain();
             try (ParcelFileDescriptor apk = msg.getData().getParcelable("apk")) {
-                System.loadLibrary("venture");
+                XrRuntime.restrict("inspector");
                 inspectArchive(apk, msg.getData().getParcelable("configuration"), result.getData());
             } catch (Exception | LinkageError e) {
                 result.getData().putString("error", e.toString());
