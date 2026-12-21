@@ -58,7 +58,9 @@ static float ui_scale(SDL_Window *window) {
   int width = 0, height = 0;
   SDL_GetWindowSizeInPixels(window, &width, &height);
   const float fit = width > 0 && height > 0 ? std::min(width / 900.f, height / 620.f) : 1.f;
-  return std::max(1.f, std::min(SDL_GetWindowDisplayScale(window), fit));
+  const float scale = std::max(1.f, std::min(SDL_GetWindowDisplayScale(window), fit));
+  log::info("launcher", "Panel {}x{}, base UI scale {:.2f}", width, height, scale);
+  return scale;
 #else
   return std::max(1.f, SDL_GetWindowDisplayScale(window));
 #endif

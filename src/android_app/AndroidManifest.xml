@@ -68,6 +68,9 @@
              Other headsets have no such library, so it is not required. -->
         <uses-native-library android:name="libopenxr.google.so" android:required="false" />
 
+        <activity android:name=".MetaSignInActivity" android:exported="false"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- Every configuration change, assetsPaths included, reaches the activity
              (onConfigurationChanged) instead of recreating it. SDL cannot recreate
              its activity: the old one's onDestroy quits the launcher's main and the
@@ -77,6 +80,7 @@
              running apps shortly after a first boot (CI's fresh emulator). -->
         <activity android:name=".VentureActivity"
             android:label="@string/app_name"
+            android:screenOrientation="userLandscape"
             android:exported="true"
             android:launchMode="singleTask"
             android:alwaysRetainTaskState="true"

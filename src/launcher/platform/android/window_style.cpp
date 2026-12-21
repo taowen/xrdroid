@@ -8,8 +8,9 @@
 namespace venture::launcher {
 void style_native_window(SDL_Window*, unsigned char, unsigned char, unsigned char) {}
 void prefer_native_video_driver() {
-  // Keep the panel's own orientation; the SDL default would lock it.
-  SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight Portrait PortraitUpsideDown");
+  // Match the launcher's landscape panel so SDL does not restore a narrow
+  // portrait window after Android has negotiated the initial bounds.
+  SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
   // The back button and the controller's menu button stay the system's.
   SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "0");
 }
