@@ -3,7 +3,7 @@
 #include <string_view>
 namespace venture::quest_layer::input_debug {
 void synced(XrSession);
-bool injectHand(XrHandJointLocationsEXT&, XrHandTrackingAimStateFB&);
+bool injectHand(XrHandEXT, XrHandJointLocationsEXT &, XrHandTrackingAimStateFB &);
 bool poll(XrEventDataBuffer &);
 void layers(const XrFrameEndInfo &);
 void init(XrInstance, PFN_xrGetInstanceProcAddr);

@@ -23,16 +23,23 @@ PFN_xrCreateActionSpace createSpace;
 PFN_xrDestroySpace destroySpace;
 PFN_xrLocateSpace locateSpace;
 PFN_xrPathToString pathText;
-XrPath right, touch;
+XrPath leftHand, right, touch;
 XrSession pending{};
 enum class Control { None, Pose, Trigger, Contact, A, B, Grip };
 
 std::unordered_map<XrAction, Control> actions;
 std::unordered_map<XrSpace, XrActionSpaceCreateInfo> spaces;
 std::mutex guard;
+// Wire format shared with tools/android/xr_input.py.
+constexpr int ButtonMask = 0x0f, HandFlag = 0x10, MirrorFlag = 0x20;
+constexpr bool validInput(int bits) {
+  if (bits & HandFlag) return (bits & ~(HandFlag | MirrorFlag | 1)) == 0;
+  return (bits & ~ButtonMask) == 0;
+}
+
 struct Command {
   XrPosef pose{};
-  bool hand = false;
+  bool hand = false, mirror = false;
   int mask = 0, changed = 0;
   XrTime until = 0, release = 0, change[4]{};
   bool live = false;
@@ -57,7 +64,7 @@ void update(XrSession s) {
   auto t = now();
   int old = cmd.mask;
   bool wasLive = cmd.live;
-  bool wasHand = cmd.hand;
+  bool wasHand = cmd.hand, wasMirror = cmd.mirror;
   if (cmd.raw != buf) {
     cmd.raw = buf;
     int pid, seq, duration, bits;
@@ -65,15 +72,16 @@ void update(XrSession s) {
     cmd.live = false;
     if (sscanf(buf, "%d,%d,%f,%f,%f,%f,%f,%d,%d", &pid, &seq, &x, &y, &z,
                &pitch, &yaw, &bits, &duration) == 9 &&
-        pid == getpid() && bits >= 0 && bits <= 31 && duration >= 0 &&
+        pid == getpid() && validInput(bits) && duration >= 0 &&
         duration <= 3000 && fabs(x) <= 10 && fabs(y) <= 10 && fabs(z) <= 10 &&
         fabs(pitch) <= 90 && fabs(yaw) <= 360) {
       float a = pitch * 0.00872664626f, b = yaw * 0.00872664626f;
       cmd.pose = {{sinf(a) * cosf(b), cosf(a) * sinf(b), -sinf(a) * sinf(b),
                    cosf(a) * cosf(b)},
                   {x, y, z}};
-      cmd.hand = bits & 16;
-      cmd.mask = bits & 15;
+      cmd.hand = bits & HandFlag;
+      cmd.mirror = bits & MirrorFlag;
+      cmd.mask = bits & ButtonMask;
       cmd.release = t + duration * 1000000LL;
       cmd.until = t + 20000000000LL;
       cmd.live = true;
@@ -88,7 +96,7 @@ void update(XrSession s) {
     cmd.live = false;
     TRACE("expired");
   }
-  if (wasLive != cmd.live || (cmd.live && wasHand != cmd.hand))
+  if (wasLive != cmd.live || (cmd.live && (wasHand != cmd.hand || wasMirror != cmd.mirror)))
     pending = s;
   if (!cmd.live || t >= cmd.release)
     cmd.mask = 0;
@@ -235,6 +243,7 @@ void init(XrInstance h, PFN_xrGetInstanceProcAddr next) {
   PFN_xrStringToPath path{};
   load("xrStringToPath", path);
   path(h, "/interaction_profiles/ext/hand_interaction_ext", &handProfile);
+  path(h, "/user/hand/left", &leftHand);
   path(h, "/user/hand/right", &right);
   path(h, "/interaction_profiles/oculus/touch_controller", &touch);
   TRACE("ready pid=%d", getpid());
@@ -275,9 +284,10 @@ void bindings(XrInstance h, const XrInteractionProfileSuggestedBinding &b) {
   }
 }
 void synced(XrSession s) { update(s); }
-bool injectHand(XrHandJointLocationsEXT &out, XrHandTrackingAimStateFB &aim) {
+bool injectHand(XrHandEXT hand, XrHandJointLocationsEXT &out, XrHandTrackingAimStateFB &aim) {
   std::lock_guard lock(guard);
-  if (!cmd.live || !cmd.hand)
+  const bool left = hand == XR_HAND_LEFT_EXT;
+  if (!cmd.live || !cmd.hand || (left && !cmd.mirror))
     return false;
   XrSpaceLocation grip{XR_TYPE_SPACE_LOCATION, nullptr,
                        XR_SPACE_LOCATION_POSITION_VALID_BIT |
@@ -285,17 +295,25 @@ bool injectHand(XrHandJointLocationsEXT &out, XrHandTrackingAimStateFB &aim) {
                            XR_SPACE_LOCATION_ORIENTATION_VALID_BIT |
                            XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT,
                        cmd.pose};
-  xr::controller_hand_joints(false, grip, float(cmd.mask & 1), 0, out);
-  aim.aimPose = cmd.pose;
+  if (left) {
+    // Reflect the grip across the YZ plane. The hand model mirrors the bones.
+    grip.pose.position.x *= -1;
+    grip.pose.orientation.y *= -1;
+    grip.pose.orientation.z *= -1;
+  }
+  xr::controller_hand_joints(left, grip, float(cmd.mask & 1), 0, out);
+  aim.aimPose = grip.pose;
   aim.status = XR_HAND_TRACKING_AIM_COMPUTED_BIT_FB |
-               XR_HAND_TRACKING_AIM_VALID_BIT_FB |
-               XR_HAND_TRACKING_AIM_DOMINANT_HAND_BIT_FB;
+               XR_HAND_TRACKING_AIM_VALID_BIT_FB;
+  if (!left)
+    aim.status |= XR_HAND_TRACKING_AIM_DOMINANT_HAND_BIT_FB;
   if (cmd.mask & 1)
     aim.status |= XR_HAND_TRACKING_AIM_INDEX_PINCHING_BIT_FB;
   aim.pinchStrengthIndex = float(cmd.mask & 1);
-  if (!(cmd.reads & 64))
-    TRACE("hand delivered pinch=%d", cmd.mask & 1);
-  cmd.reads |= 64;
+  const unsigned readBit = left ? 128 : 64;
+  if (!(cmd.reads & readBit))
+    TRACE("%s hand delivered pinch=%d active=%d", left ? "left" : "right", cmd.mask & 1, out.isActive);
+  cmd.reads |= readBit;
   return true;
 }
 bool poll(XrEventDataBuffer &out) {
@@ -315,6 +333,17 @@ void layers(const XrFrameEndInfo &info) {
     return;
   for (uint32_t i = 0; i < info.layerCount; i++) {
     auto *b = info.layers[i];
+    if (b && b->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION && !(cmd.reads & 256)) {
+      const auto &layer = *reinterpret_cast<const XrCompositionLayerProjection *>(b);
+      if (layer.views && layer.viewCount == 2) {
+        const auto &a = layer.views[0].pose.position;
+        const auto &z = layer.views[1].pose.position;
+        const auto &q = layer.views[0].pose.orientation;
+        TRACE("stereo center=%.3f %.3f %.3f left rotation=%.3f %.3f %.3f %.3f",
+              (a.x + z.x) / 2, (a.y + z.y) / 2, (a.z + z.z) / 2, q.x, q.y, q.z, q.w);
+        cmd.reads |= 256;
+      }
+    }
     if (!b || b->type != XR_TYPE_COMPOSITION_LAYER_QUAD)
       continue;
     auto *q = reinterpret_cast<const XrCompositionLayerQuad *>(b);
@@ -328,9 +357,9 @@ void layers(const XrFrameEndInfo &info) {
 }
 bool profile(XrPath user, XrInteractionProfileState &out) {
   std::lock_guard lock(guard);
-  if (!cmd.live || user != right)
+  if (!cmd.live || (user != right && !(cmd.mirror && user == leftHand)))
     return false;
-  TRACE("touch profile queried");
+  TRACE("%s profile queried", cmd.hand ? "hand" : "touch");
   out.interactionProfile = cmd.hand ? handProfile : touch;
   return true;
 }

@@ -1,4 +1,4 @@
-"""Aim the right controller in a VENTURE_ANDROID_INPUT_DEBUG build.
+"""Aim a right controller or simulate hand tracking in a VENTURE_ANDROID_INPUT_DEBUG build.
 
 Coordinates are metres in the application's base space, forward is -Z.
 Example: python tools/android/xr_input.py -s SERIAL com.interdime.photon --angles 62 -16 --press trigger
@@ -8,6 +8,9 @@ import math
 import re
 import subprocess
 import time
+
+HAND_FLAG = 0x10
+MIRROR_FLAG = 0x20
 
 
 def main():
@@ -22,6 +25,8 @@ def main():
     parser.add_argument("--drag-to", type=float, nargs=3)
     buttons = {"trigger": 1, "a": 2, "b": 4, "grip": 8}
     parser.add_argument("--hand", action="store_true", help="Use a tracked right hand with FB aim")
+    parser.add_argument("--both-hands", action="store_true",
+                        help="Mirror the right hand pose and pinch across the YZ plane")
     parser.add_argument("--press", choices=[*buttons, "pinch"])
     parser.add_argument("--ms", type=int, default=240)
     parser.add_argument("--clear", action="store_true")
@@ -39,9 +44,8 @@ def main():
         return
     if not re.fullmatch(r"[a-zA-Z0-9_.]+", args.package):
         parser.error("Invalid package")
-    if args.press == "pinch":
-        args.hand = True
-        buttons["pinch"] = 1
+    args.hand = args.hand or args.both_hands or args.press == "pinch"
+    buttons["pinch"] = buttons["trigger"]
     if args.hand and args.press not in (None, "pinch"):
         parser.error("Use --press pinch with --hand")
     if args.angles:
@@ -67,7 +71,9 @@ def main():
             parser.error("Invalid coordinates")
         pose = ",".join(f"{v:.4f}" for v in (*args.origin, pitch, yaw))
         if args.hand:
-            mask |= 16
+            mask |= HAND_FLAG
+            if args.both_hands:
+                mask |= MIRROR_FLAG
         seq = time.perf_counter_ns() % 1000000000
         shell("setprop", "debug.venture.input", f"{pid},{seq},{pose},{mask},{duration}")
         return seq
@@ -84,7 +90,7 @@ def main():
             while True:
                 t = min(1, (time.monotonic() - start) * 1000 / args.ms)
                 point = [a + (b - a) * t for a, b in zip(args.target, args.drag_to)]
-                seq = send(point, buttons[args.press or "trigger"], 700)
+                seq = send(point, buttons.get(args.press, 1), 700)
                 if t == 1:
                     break
                 time.sleep(0.025)

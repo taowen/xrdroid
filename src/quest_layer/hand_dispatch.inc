@@ -135,7 +135,7 @@ XrResult XRAPI_CALL locateHand(XrHandTrackerEXT h,
           0,
           0};
 #ifdef VENTURE_ANDROID_INPUT_DEBUG
-  if (t.hand == XR_HAND_RIGHT_EXT && input_debug::injectHand(*out, *aim))
+  if (input_debug::injectHand(t.hand, *out, *aim))
     return r;
 #endif
   HandPinch sample;
