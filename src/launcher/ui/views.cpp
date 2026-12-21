@@ -688,7 +688,6 @@ void App::draw() {
   draw_uninstall();
   draw_texture_warning();
   draw_android_2d();
-  draw_experimental_switch();
   draw_flatpak_steamvr();
   draw_share_folder();
   draw_save_import();
@@ -698,7 +697,12 @@ void App::draw() {
   draw_cancel_download();
   draw_report();
   draw_headset_check();
+  check_os_sdk();
+#ifndef __ANDROID__
+  // The headset fork is signed separately and cannot install upstream APKs.
+  draw_experimental_switch();
   draw_update();
+#endif
   draw_remove_account();
   draw_install_ask();
   draw_import_ask();
@@ -3585,7 +3589,7 @@ void App::draw_settings() {
     gap(20);
   }
 
-  // Venture's own updates, everywhere: the channel applies to the APK too.
+#ifndef __ANDROID__
   if (options_.smoke_view.starts_with("settings-updates")) ImGui::SetScrollHereY(0.0f);
   // i18n: Settings section: checking for new Venture versions and which kind it offers.
   heading(tr("Updates"));
@@ -3612,6 +3616,7 @@ void App::draw_settings() {
   ImGui::Dummy({0, 0});  // the last row keeps its bottom padding
   end_card();
   gap(20);
+#endif
 
   heading(tr("Troubleshooting"));
   begin_card("diagnostics", w, {22, 2});
@@ -5970,7 +5975,6 @@ void App::start_update() {
 
 void App::draw_update() {
   check_update();
-  check_os_sdk();
   if (update_worker_) update_worker_->drain();
   // Waits for any other dialog, so it never stacks on one.
   if (update_ && !ImGui::IsPopupOpen("Update available") &&

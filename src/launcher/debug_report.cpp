@@ -1514,6 +1514,9 @@ fs::path write_debug_report(const DebugReport &request) {
   out += std::format("Created: {}\n", local_time(now, "%Y-%m-%d %H:%M:%S %z"));
   out += std::format("Venture: {} ({} build)\n", request.version,
                      update::prerelease(request.version) ? "experimental" : "stable");
+#ifdef __ANDROID__
+  out += "Launcher updates: disabled in headset builds\n";
+#else
   try {
     const auto settings = library::Settings::load(request.data);
     out += std::format("Update channel: {}{}\n", settings.experimental_updates ? "experimental" : "stable",
@@ -1521,6 +1524,7 @@ fs::path write_debug_report(const DebugReport &request) {
   } catch (const std::exception &e) {
     out += std::format("Update channel: unknown (settings.json could not be read: {})\n", e.what());
   }
+#endif
   if (package.empty()) out += "Game: none launched yet\n";
   else if (request.game.empty()) out += std::format("Game: {}\n", package);
   else out += std::format("Game: {} ({})\n", request.game, package);
