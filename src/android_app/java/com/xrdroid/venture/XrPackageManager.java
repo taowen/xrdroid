@@ -9,7 +9,6 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.pm.ResolveInfo;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import android.content.pm.ComponentInfo;
 import android.content.pm.ActivityInfo;
@@ -122,14 +121,12 @@ final class XrPackageManager extends ForwardingPackageManager {
 
     @Override public ResolveInfo resolveActivity(Intent intent, int flags) {
         if (!internal(intent)) return super.resolveActivity(intent, flags);
-        List<ResolveInfo> matches = queryIntentActivities(intent, flags);
-        return matches.size() == 1 ? matches.get(0) : null;
+        return XrIntentFilters.resolve(queryIntentActivities(intent, flags));
     }
 
     @Override public ResolveInfo resolveActivity(Intent intent, ResolveInfoFlags flags) {
         if (!internal(intent)) return super.resolveActivity(intent, flags);
-        List<ResolveInfo> matches = queryIntentActivities(intent, flags);
-        return matches.size() == 1 ? matches.get(0) : null;
+        return XrIntentFilters.resolve(queryIntentActivities(intent, flags));
     }
 
     @Override public List<ResolveInfo> queryBroadcastReceivers(Intent intent, int flags) {
@@ -153,11 +150,10 @@ final class XrPackageManager extends ForwardingPackageManager {
         if (pkg == null) {
             for (ResolveInfo result : installed.get())
                 if (result.activityInfo != null && !self(result.activityInfo.packageName)) results.add(result);
+            results.sort(XrIntentFilters.ORDER);
         } else if (results.isEmpty() && pkg.equals(context.getPackageName())) {
             return installed.get();
         }
-        results.sort(Comparator.comparingInt((ResolveInfo r) -> r.priority)
-                .thenComparingInt(r -> r.match).reversed());
         return results;
     }
 

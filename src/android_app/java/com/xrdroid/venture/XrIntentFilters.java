@@ -18,13 +18,28 @@ import android.os.PatternMatcher;
 import android.util.Log;
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import org.xmlpull.v1.XmlPullParserException;
 
 /** Manifest filters shared by package queries and component dispatch. */
 final class XrIntentFilters {
     private static final String ANDROID = "http://schemas.android.com/apk/res/android";
+    // Match quality orders the list but cannot break a resolver tie by itself.
+    private static final Comparator<ResolveInfo> PREFERENCE =
+            Comparator.comparingInt((ResolveInfo r) -> r.priority)
+                    .thenComparingInt(r -> r.preferredOrder)
+                    .thenComparing(r -> r.isDefault);
+    static final Comparator<ResolveInfo> ORDER = PREFERENCE.thenComparingInt(r -> r.match).reversed();
+
+    static ResolveInfo resolve(List<ResolveInfo> ordered) {
+        if (ordered.isEmpty()) return null;
+        ResolveInfo best = ordered.get(0);
+        return ordered.size() == 1 || PREFERENCE.compare(best, ordered.get(1)) > 0 ? best : null;
+    }
+
     private final Map<String, ActivityInfo> declarations = new LinkedHashMap<>();
     private volatile Map<String, ArrayList<IntentFilter>> filters = new LinkedHashMap<>();
 
@@ -71,17 +86,19 @@ final class XrIntentFilters {
                 if ((flags & PackageManager.MATCH_DEFAULT_ONLY) != 0 && !defaultFilter) continue;
                 int match = filter.match(intent.getAction(), mime, intent.getScheme(), intent.getData(),
                         intent.getCategories(), "XrGame");
-                if (match < 0 || (best != null && (best.priority > filter.getPriority()
-                        || (best.priority == filter.getPriority() && best.match >= match)))) continue;
-                best = new ResolveInfo();
-                best.activityInfo = declarations.get(entry.getKey());
-                best.match = match;
-                best.priority = filter.getPriority();
-                best.isDefault = defaultFilter;
-                if ((flags & PackageManager.GET_RESOLVED_FILTER) != 0) best.filter = new IntentFilter(filter);
+                if (match < 0) continue;
+                ResolveInfo candidate = new ResolveInfo();
+                candidate.activityInfo = declarations.get(entry.getKey());
+                candidate.match = match;
+                candidate.priority = filter.getPriority();
+                candidate.isDefault = defaultFilter;
+                if (best != null && ORDER.compare(candidate, best) >= 0) continue;
+                if ((flags & PackageManager.GET_RESOLVED_FILTER) != 0) candidate.filter = new IntentFilter(filter);
+                best = candidate;
             }
             if (best != null) results.add(best);
         }
+        results.sort(ORDER);
         return results;
     }
 

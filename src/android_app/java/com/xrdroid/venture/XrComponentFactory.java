@@ -248,8 +248,10 @@ public final class XrComponentFactory extends AppComponentFactory {
         if (target == null) {
             String mime = intent.resolveTypeIfNeeded(context.getContentResolver());
             java.util.List<ResolveInfo> matches = context.activities.query(intent, mime, PackageManager.MATCH_DEFAULT_ONLY);
-            if (matches.size() > 1) throw new ActivityNotFoundException("Ambiguous private activity: " + intent.getAction());
-            info = matches.isEmpty() ? null : matches.get(0).activityInfo;
+            ResolveInfo resolved = XrIntentFilters.resolve(matches);
+            if (resolved == null && !matches.isEmpty())
+                throw new ActivityNotFoundException("Ambiguous private activity: " + intent.getAction());
+            info = resolved == null ? null : resolved.activityInfo;
         } else {
             info = declaredActivity(target.getClassName());
         }
