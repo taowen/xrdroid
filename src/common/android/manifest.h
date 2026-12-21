@@ -1,6 +1,7 @@
 #pragma once
 #include "common/paths.h"
 #include <cstdint>
+#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -23,6 +24,8 @@ struct Manifest {
     std::string target;      // android:targetActivity on an alias
     std::string activity;    // its activity's android:name, as written
     bool immersive = false;  // that activity has an immersive (VR) category in any filter, or names a native library
+    std::int32_t priority = 0;
+    bool exported = true;  // Legacy default for a component with filters.
   };
   std::vector<LaunchFilter> launch_filters;
   // <application> meta-data com.samsung.android.vr.application.mode is vr_only.
@@ -51,7 +54,9 @@ bool launches_2d(const Manifest &m);
 // menus extend LinearLayout and render into VR textures. Engine games define
 // their views in the engine's packages, if at all.
 bool uses_android_views(const fs::path &apk, std::string_view package);
-Manifest read_apk(std::span<const std::uint8_t> apk);  // an APK in memory
+// The Android inspector uses framework resource selection for enabled flags.
+using EnabledResolver = std::function<bool(std::uint32_t)>;
+Manifest read_apk(std::span<const std::uint8_t> apk, const EnabledResolver &enabled = {});
 // resources.arsc lookups as Android resolves them for an en-US device. Both
 // follow references and return an empty string for missing or odd entries.
 std::string resource_string(std::span<const std::uint8_t> arsc, std::uint32_t id);

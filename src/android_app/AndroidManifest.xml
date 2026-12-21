@@ -13,6 +13,8 @@
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
+    <permission android:name="com.xrdroid.venture.permission.PRIVATE_BROADCAST" android:protectionLevel="signature" />
+    <uses-permission android:name="com.xrdroid.venture.permission.PRIVATE_BROADCAST" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
@@ -39,6 +41,9 @@
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
     <queries>
+        <intent>
+            <action android:name="android.content.pm.action.REQUEST_PERMISSIONS" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.OPEN_DOCUMENT" />
             <data android:mimeType="*/*" />
@@ -86,21 +91,18 @@
         <provider android:name=".XrComponentFactory$Startup" android:exported="false"
             android:authorities="com.xrdroid.venture.game.init" android:process="com.xrdroid.venture" />
 
-        <!-- AppComponentFactory supplies the actual imported Activity class for this slot. -->
-        <activity android:name=".XrChildActivity" android:exported="false"
-            android:process="com.xrdroid.venture" android:taskAffinity="com.xrdroid.venture.game"
-            android:resizeableActivity="true" android:theme="@android:style/Theme.Material.NoActionBar" />
-        <activity android:name=".XrPanelActivity" android:exported="false"
+        <!-- Expanded by build_apk.py. Each child has its own task identity and launch mode. -->
+        <activity android:name=".XrChildActivity__CHILD__" android:launchMode="__MODE__" android:exported="false" android:process="com.xrdroid.venture" android:taskAffinity="com.xrdroid.venture.game" android:excludeFromRecents="true" android:resizeableActivity="true" android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity android:name=".XrPanelActivity__ROOT__" android:launchMode="__MODE__" android:exported="false"
             android:process="com.xrdroid.venture" android:taskAffinity="com.xrdroid.venture.game"
             android:excludeFromRecents="true" android:resizeableActivity="true"
             android:theme="@android:style/Theme.Material.NoActionBar" />
-        <activity android:name=".XrGameActivity" android:exported="false"
+        <activity android:name=".XrGameActivity__ROOT__" android:exported="false"
             android:process="com.xrdroid.venture" android:taskAffinity="com.xrdroid.venture.game"
-            android:excludeFromRecents="true" android:launchMode="standard"
+            android:excludeFromRecents="true" android:launchMode="__MODE__"
             android:screenOrientation="landscape" android:resizeableActivity="false"
             android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|smallestScreenSize"
             android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
-            <meta-data android:name="android.app.lib_name" android:value="main" />
             <meta-data android:name="android.window.PROPERTY_XR_ACTIVITY_START_MODE" android:value="XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -109,8 +111,11 @@
             </intent-filter>
         </activity>
 
+        <receiver android:name=".XrPrivateReceiver" android:process="com.xrdroid.venture" android:exported="false" />
+
         <!-- Non-exported slots for XrServices. Android owns service lifecycle. -->
-        <service android:name=".XrService__SLOT__" android:process="com.xrdroid.venture" android:exported="false" android:stopWithTask="true" />
+        <service android:name=".XrServiceTask__SLOT__" android:process="com.xrdroid.venture" android:exported="false" android:stopWithTask="true" />
+        <service android:name=".XrServiceApp__SLOT__" android:process="com.xrdroid.venture" android:exported="false" android:stopWithTask="false" />
 
         <service android:name=".XrInspector" android:exported="false"
             android:isolatedProcess="true" android:process=":xr_inspector" />

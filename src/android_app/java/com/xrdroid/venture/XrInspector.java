@@ -4,11 +4,32 @@ package com.xrdroid.venture;
 import android.app.Service;
 import android.content.Intent;
 import android.os.*;
+import android.content.res.Resources;
+import android.content.res.Configuration;
+import android.content.res.loader.ResourcesLoader;
+import android.content.res.loader.ResourcesProvider;
 import java.io.IOException;
 
 /** Only parse the manifest here. ART resolves classes from the final image in the guest process. */
 public final class XrInspector extends Service {
-    private static native String inspect(int fd) throws IOException;
+    private static native boolean inspect(int fd, Resources resources, Bundle result) throws IOException;
+
+    private void inspectArchive(ParcelFileDescriptor apk, Configuration configuration, Bundle result) throws IOException {
+        // This isolated service owns a single request. Apply the launcher's
+        // configuration without adding guest resources to any launcher process.
+        Resources resources = createConfigurationContext(configuration).getResources();
+        ResourcesLoader loader = new ResourcesLoader();
+        try (ResourcesProvider provider = ResourcesProvider.loadFromApk(apk)) {
+            loader.addProvider(provider);
+            try {
+                resources.addLoaders(loader);
+                result.putBoolean("panel", inspect(apk.getFd(), resources, result));
+            } finally {
+                resources.removeLoaders(loader);
+                loader.removeProvider(provider);
+            }
+        }
+    }
     private HandlerThread thread;
 
     @Override public IBinder onBind(Intent intent) {
@@ -18,8 +39,7 @@ public final class XrInspector extends Service {
             Message result = Message.obtain();
             try (ParcelFileDescriptor apk = msg.getData().getParcelable("apk")) {
                 System.loadLibrary("venture");
-                String component = inspect(apk.getFd());
-                result.getData().putString("component", component);
+                inspectArchive(apk, msg.getData().getParcelable("configuration"), result.getData());
             } catch (Exception | LinkageError e) {
                 result.getData().putString("error", e.toString());
             }

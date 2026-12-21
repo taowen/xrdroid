@@ -7,6 +7,9 @@
 #include <miniz.h>
 
 #include <climits>
+#ifdef __ANDROID__
+#include <android/api-level.h>
+#endif
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -128,6 +131,7 @@ static Manifest parse_xml(std::span<const std::uint8_t> xml, ResolveBoolean enab
   std::optional<Manifest::LaunchFilter> filter;  // the open <intent-filter> of an activity
   bool filter_main = false;
   std::string activity, target;                  // the open <activity> or <activity-alias>
+  bool activity_exported = true;
   bool activity_immersive = false, application_enabled = true, activity_enabled = true;
   std::unordered_set<std::string> immersive_activities;
   auto qualify = [&](const std::string &name) {
@@ -169,6 +173,7 @@ static Manifest parse_xml(std::span<const std::uint8_t> xml, ResolveBoolean enab
       if (activity_start) {
         activity.clear();
         activity_enabled = true;
+        activity_exported = true;
         target.clear();
         activity_immersive = false;
         activity_filters = m.launch_filters.size();
@@ -181,7 +186,7 @@ static Manifest parse_xml(std::span<const std::uint8_t> xml, ResolveBoolean enab
       bool feature_required = true;  // android:required defaults to true
       const bool named_entry =
           supplement || native_library || permission || filter_entry || activity_start || app_meta || activity_meta;
-      for (std::size_t i = 0; (manifest || application || feature || sdk || named_entry) && i < count; ++i) {
+      for (std::size_t i = 0; (manifest || application || feature || sdk || intent_filter || named_entry) && i < count; ++i) {
         const auto attr = ext + start + i * stride;
         const auto name_index = r.u32(attr + 4);
         const auto name = string(name_index);
@@ -197,8 +202,14 @@ static Manifest parse_xml(std::span<const std::uint8_t> xml, ResolveBoolean enab
           else if (data_type == kBoolean || integer || raw != 0xffffffff)
             (application ? application_enabled : activity_enabled) =
                 data_type == kBoolean || integer ? data != 0 : text() != "false" && text() != "0";
-        } else if (activity_start && tag == "activity-alias" && name == "targetActivity") {
+        } else if (activity_start && (id == 0x01010010 || (!id && name == "exported"))) {
+          activity_exported = data_type == kReference ? enabled_value(data) :
+                              (data_type == kBoolean || integer) ? data != 0 : text() == "true" || text() == "1";
+        } else if (activity_start && tag == "activity-alias" &&
+                   (id == 0x01010202 || (!id && name == "targetActivity"))) {
           target = text();
+        } else if (intent_filter && integer && (id == 0x0101001c || (!id && name == "priority"))) {
+          filter->priority = static_cast<std::int32_t>(data);
         } else if (manifest && name == "package" && id == 0) {
           m.package = text();
         } else if (manifest && (id == kVersionCode || (!id && name == "versionCode"))) {
@@ -256,6 +267,7 @@ static Manifest parse_xml(std::span<const std::uint8_t> xml, ResolveBoolean enab
       }
       if (tags.size() == 4 && tags.back() == "intent-filter" && filter) {
         if (filter_main && application_enabled && activity_enabled) {
+          filter->exported = activity_exported;
           filter->target = target;
           filter->activity = activity;
           m.launch_filters.push_back(std::move(*filter));
@@ -335,7 +347,7 @@ namespace {
 // One value of a resource in one configuration (ResTable_config: language,
 // country and density are what a label or a launcher image varies by).
 struct Candidate {
-  std::uint16_t language = 0, country = 0, density = 0;
+  std::uint16_t language = 0, country = 0, density = 0, sdk = 0;
   std::uint8_t type = 0;
   std::uint32_t data = 0;
 };
@@ -378,7 +390,8 @@ struct Table {
                  std::vector<Candidate> &out) const {
     const std::uint8_t flags = r.xml[at + 9];
     const std::size_t count = r.u32(at + 12), entries = r.u32(at + 16);
-    if (entries > size || r.u32(at + 20) < 16) return;
+    const auto config_size = r.u32(at + 20);
+    if (entries > size || config_size < 16 || config_size > header - 20) return;
     std::size_t offset = SIZE_MAX;
     if (flags & 0x01) {  // sparse: (index, offset / 4) pairs
       for (std::size_t i = 0; i < count && header + i * 4 + 4 <= entries; ++i)
@@ -393,6 +406,7 @@ struct Table {
     const auto entry_size = r.u16(e), entry_flags = r.u16(e + 2);
     // ResTable_config starts at +20: language +8, country +10, density +14.
     Candidate c{r.u16(at + 28), r.u16(at + 30), r.u16(at + 34)};
+    if (config_size >= 28) c.sdk = r.u16(at + 44);
     if (entry_flags & 0x0008) {  // compact: the type sits in the flags' high byte
       c.type = std::uint8_t(entry_flags >> 8);
       c.data = r.u32(e + 4);
@@ -410,9 +424,10 @@ struct Table {
 constexpr std::uint16_t chars(char a, char b) { return std::uint16_t(std::uint8_t(a) | std::uint8_t(b) << 8); }
 // Follows references to the chosen value; `better` orders two candidates.
 template <class Better>
-std::optional<Candidate> resolve(const Table &table, std::uint32_t id, Better better) {
+std::optional<Candidate> resolve(const Table &table, std::uint32_t id, Better better, int sdk = INT_MAX) {
   for (int hop = 0; hop < 8; ++hop) {
     auto found = table.find(id);
+    std::erase_if(found, [sdk](const auto &value) { return value.sdk > sdk; });
     if (found.empty()) return std::nullopt;
     auto best = found.front();
     for (auto &c : found)
@@ -430,7 +445,8 @@ int locale_rank(const Candidate &c) {
 }  // namespace
 
 template <typename ReadTable>
-static Manifest parse_archive_manifest(std::span<const std::uint8_t> xml, ReadTable read_table) {
+static Manifest parse_archive_manifest(std::span<const std::uint8_t> xml, ReadTable read_table,
+                                       const EnabledResolver &enabled = {}) {
   std::optional<std::vector<std::uint8_t>> bytes;
   std::optional<Table> table;
   auto resources = [&]() -> const auto& {
@@ -438,11 +454,20 @@ static Manifest parse_archive_manifest(std::span<const std::uint8_t> xml, ReadTa
     return *bytes;
   };
   auto m = parse_xml(xml, [&](std::uint32_t id) {
+    if (enabled) return enabled(id);
     if (resources().empty()) return false;
     if (!table) table.emplace(*bytes);
+    // Offline scans have no device: prefer the newest unlocalized entry.
+    // The actual private launch always uses the inspector's Android Resources.
+#ifdef __ANDROID__
+    const int sdk = android_get_device_api_level();
+#else
+    constexpr int sdk = INT_MAX;
+#endif
     auto value = resolve(*table, id, [](const Candidate& a, const Candidate& b) {
-      return !a.language && b.language;
-    });
+      if (bool(a.language) != bool(b.language)) return !a.language;
+      return a.sdk > b.sdk;
+    }, sdk);
     return value && (value->type == kBoolean || value->type == kIntDec || value->type == kIntHex)
                  && value->data != 0;
   });
@@ -465,7 +490,7 @@ Manifest read_apk(const Archive &archive) {
     return {};
   });
 }
-Manifest read_apk(std::span<const std::uint8_t> apk) {
+Manifest read_apk(std::span<const std::uint8_t> apk, const EnabledResolver &enabled) {
   mz_zip_archive zip{};
   if (!mz_zip_reader_init_mem(&zip, apk.data(), apk.size(), 0)) throw std::runtime_error("The APK is not a ZIP archive.");
   struct End {
@@ -486,7 +511,7 @@ Manifest read_apk(std::span<const std::uint8_t> apk) {
     std::vector<std::uint8_t> bytes(stat.m_uncomp_size);
     if (!mz_zip_reader_extract_to_mem(&zip, mz_uint(table), bytes.data(), bytes.size(), 0)) return {};
     return bytes;
-  });
+  }, enabled);
 }
 
 std::string resource_string(std::span<const std::uint8_t> arsc, std::uint32_t id) {

@@ -548,6 +548,8 @@ struct OverlayFrame {
 XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession session, const XrFrameEndInfo* info) {
   auto* instance = frame_instance(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
+  // Count the guest's layers before any diagnostic overlay is appended.
+  const auto guest_layers = info ? info->layerCount : 0;
 #ifdef VENTURE_ANDROID_INPUT_DEBUG
   if (info && info->layers) input_debug::layers(*info);
 #endif
@@ -565,6 +567,9 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession session, const XrFrameEndInfo
   info = overlays.prepare(info);
 #endif
   const auto result = instance->end_frame(session, info);
+  if (result == XR_SUCCESS && guest_layers != 0) {
+    VENTURE_QUEST_RECORD_ONCE("Host accepted first non-empty XR frame, guest layers=" + std::to_string(guest_layers));
+  }
   if (XR_FAILED(result)) VENTURE_QUEST_RECORD_ONCE("Frame rejected: " + std::to_string(result));
 #ifdef VENTURE_TEST_XR_FALLBACKS
   VENTURE_QUEST_RECORD_ONCE("Test xrEndFrame result=" + std::to_string(result));

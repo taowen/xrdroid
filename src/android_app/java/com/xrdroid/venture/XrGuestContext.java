@@ -27,8 +27,11 @@ import java.io.IOException;
 public final class XrGuestContext extends ContextWrapper {
     final PackageInfo archive;
     final XrServices services;
+    final XrProviders providers;
+    final XrIntentFilters activities, receivers;
     private final File folder, root, image;
     private final PackageManager packages;
+    private final ApplicationInfo applicationInfo;
     private final ResourcesLoader loader;
 
     XrGuestContext(Context base, XrGuestContext app) {
@@ -38,13 +41,15 @@ public final class XrGuestContext extends ContextWrapper {
         image = app.image;
         archive = app.archive;
         services = app.services;
-        // Activity.requestPermissions and other framework calls use non-SDK
-        // PackageManager methods. Only the platform implementation has them.
-        packages = base.getPackageManager();
+        providers = app.providers;
+        receivers = app.receivers;
+        activities = app.activities;
+        packages = app.packages;
+        applicationInfo = app.applicationInfo;
         loader = app.loader;
     }
 
-    XrGuestContext(Context base, File folder) {
+    XrGuestContext(Context base, File folder, XrComponentSlots slots) {
         super(base);
         loader = new ResourcesLoader();
         this.folder = folder;
@@ -62,32 +67,67 @@ public final class XrGuestContext extends ContextWrapper {
         info.splitSourceDirs = info.splitPublicSourceDirs = new String[]{apk.getPath()};
         info.splitNames = new String[]{"game"};
         info.nativeLibraryDir = new File(runtime, "lib").getPath();
+        applicationInfo = describeApplication(info, PackageManager.GET_META_DATA);
         try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(apk, ParcelFileDescriptor.MODE_READ_ONLY)) {
             loader.addProvider(ResourcesProvider.loadFromApk(fd));
         } catch (IOException e) { throw new IllegalStateException(e); }
         installResources(base.getResources());
-        services = new XrServices(base.getPackageName(), archive);
+        XrProcesses processes = new XrProcesses(archive);
+        services = new XrServices(base.getPackageName(), archive, slots, processes);
+        slots.workers.joinWorker(services);
+        receivers = new XrIntentFilters(archive.receivers);
+        activities = new XrIntentFilters(archive.activities);
+        XrIntentFilters.read(this);
+        providers = new XrProviders(archive, base, processes);
         packages = new XrPackageManager(this, base.getPackageManager());
     }
 
+    @Override public android.content.ContentResolver getContentResolver() {
+        return providers.resolver;
+    }
+
+    @Override public void sendBroadcast(Intent intent) {
+        sendBroadcast(intent, null);
+    }
+    @Override public void sendBroadcast(Intent intent, String permission) {
+        super.sendBroadcast(XrComponentFactory.routeBroadcast(intent), permission);
+    }
+    @Override public void sendOrderedBroadcast(Intent intent, String permission) {
+        sendOrderedBroadcast(intent, permission, null, null, 0, null, null);
+    }
+    @Override public void sendOrderedBroadcast(Intent intent, String permission,
+            android.content.BroadcastReceiver result, android.os.Handler handler,
+            int code, String data, android.os.Bundle extras) {
+        super.sendOrderedBroadcast(XrComponentFactory.routeBroadcast(intent), permission, result, handler, code, data, extras);
+    }
+
     @Override public ComponentName startService(Intent intent) {
-        return super.startService(services.route(intent));
+        return services.start(getBaseContext(), intent, false);
     }
     @Override public ComponentName startForegroundService(Intent intent) {
-        return super.startForegroundService(services.route(intent));
+        return services.start(getBaseContext(), intent, true);
     }
     @Override public boolean stopService(Intent intent) {
-        return super.stopService(services.route(intent));
+        return services.stop(getBaseContext(), intent);
     }
     @Override public boolean bindService(Intent intent, ServiceConnection connection, int flags) {
-        return services.bind(getBaseContext(), intent, connection, flags, null);
+        Context base = getBaseContext();
+        return services.bind(base, intent, connection, (target, callback) -> base.bindService(target, callback, flags));
     }
     @Override public boolean bindService(Intent intent, int flags, Executor executor, ServiceConnection connection) {
-        return services.bind(getBaseContext(), intent, connection, flags, executor);
+        Context base = getBaseContext();
+        return services.bind(base, intent, connection, (target, callback) -> base.bindService(target, flags, executor, callback));
+    }
+    @Override public boolean bindService(Intent intent, ServiceConnection connection, BindServiceFlags flags) {
+        Context base = getBaseContext();
+        return services.bind(base, intent, connection, (target, callback) -> base.bindService(target, callback, flags));
+    }
+    @Override public boolean bindService(Intent intent, BindServiceFlags flags, Executor executor, ServiceConnection connection) {
+        Context base = getBaseContext();
+        return services.bind(base, intent, connection, (target, callback) -> base.bindService(target, flags, executor, callback));
     }
     @Override public void unbindService(ServiceConnection connection) {
-        services.forget(getBaseContext(), connection);
-        super.unbindService(connection);
+        services.unbind(getBaseContext(), connection);
     }
 
     @Override public void startActivity(Intent intent) {
@@ -99,6 +139,24 @@ public final class XrGuestContext extends ContextWrapper {
 
     @Override public PackageManager getPackageManager() { return packages; }
     @Override public String getPackageCodePath() { return image.getPath(); }
+    // Keep the framework's LoadedApk identity and split loader intact. Code
+    // asking for guest paths (including JNI clients) sees the same APK and
+    // data directory through Context and PackageManager.
+    ApplicationInfo describeApplication(ApplicationInfo system, long flags) {
+        ApplicationInfo info = new ApplicationInfo(system);
+        ApplicationInfo guest = archive.applicationInfo;
+        info.metaData = (flags & PackageManager.GET_META_DATA) != 0 && guest.metaData != null
+                ? new android.os.Bundle(guest.metaData) : null;
+        info.sourceDir = info.publicSourceDir = image.getPath();
+        info.splitSourceDirs = info.splitPublicSourceDirs = info.splitNames = null;
+        info.nativeLibraryDir = new File(image.getParentFile(), "lib").getPath();
+        info.dataDir = getDataDir().getPath();
+        info.className = guest.className;
+        info.theme = guest.theme;
+        return info;
+    }
+
+    @Override public ApplicationInfo getApplicationInfo() { return applicationInfo; }
     @Override public String getPackageResourcePath() { return image.getPath(); }
 
     void installResources(Resources resources) {

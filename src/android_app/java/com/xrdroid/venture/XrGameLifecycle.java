@@ -4,10 +4,8 @@ package com.xrdroid.venture;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Application;
-import android.content.Context;
 import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
-import android.content.pm.ProviderInfo;
 import android.content.res.Resources;
 import android.os.Bundle;
 import android.os.Handler;
@@ -24,27 +22,50 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
     private final Runnable close = this::closeIfIdle;
     private XrGuestContext context;
     private String selected;
-    private int live;
+    private final java.util.Set<Activity> activities =
+            java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
     private boolean exiting;
     private long shutdownDeadline;
 
-    void exit() {
+    // A guest may be waiting for a worker on its main thread. Stop admitting
+    // new requests on the provider's Binder thread before queuing UI teardown.
+    void requestExit() {
+        if (context.services.beginClose()) main.post(this::exit);
+    }
+
+    private void exit() {
         if (exiting) return;
         exiting = true;
-        Log.i(TAG, "Closing private task: " + selected + " live=" + live);
+        Log.i(TAG, "Closing private task: " + selected + " live=" + activities.size());
         try {
-            ActivityManager.AppTask task = XrComponentFactory.activeTask(context.getBaseContext(), selected);
-            if (task != null) task.finishAndRemoveTask();
-            if (live == 0) closeIfIdle();
+            java.util.List<ActivityManager.AppTask> tasks = XrComponentFactory.tasks(context.getBaseContext(), selected);
+            for (ActivityManager.AppTask task : tasks) task.finishAndRemoveTask();
         } catch (IOException e) {
-            exiting = false;
-            Log.e(TAG, "Cannot close private task", e);
+            Log.e(TAG, "Cannot read the private task selection", e);
+            for (Activity activity : activities) activity.finishAndRemoveTask();
         }
+        if (activities.isEmpty()) closeIfIdle();
+    }
+
+    void receiverStarted() {
+        main.removeCallbacks(close);
+        main.post(close);
+    }
+
+    // goAsync() transfers the PendingResult to guest code. AMS keeps the
+    // process at service importance or higher until finish() is called.
+    private boolean awaitingReceiver() {
+        // A user-requested exit holds our startup provider from the foreground
+        // library. That alone raises importance, even with no pending receiver.
+        if (exiting) return false;
+        ActivityManager.RunningAppProcessInfo state = new ActivityManager.RunningAppProcessInfo();
+        ActivityManager.getMyMemoryState(state);
+        return state.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE;
     }
 
     private void closeIfIdle() {
         main.removeCallbacks(close);
-        if (live != 0) return;
+        if (!activities.isEmpty()) return;
         try {
             if (!exiting && XrComponentFactory.activeTask(context.getBaseContext(), selected) != null) return;
         } catch (IOException e) {
@@ -55,14 +76,15 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
             shutdownDeadline = SystemClock.uptimeMillis() + STOP_TIMEOUT_MS;
             context.services.disconnect();
         }
-        if (context.services.running(context.getBaseContext(), exiting)) {
+        if (context.services.running(context.getBaseContext(), exiting) || awaitingReceiver()) {
             // Only an explicit exit can terminate an uncooperative guest.
             if (!exiting || SystemClock.uptimeMillis() < shutdownDeadline) {
                 main.postDelayed(close, exiting ? 250 : 2000);
                 return;
             }
-            Log.w(TAG, "Timed out waiting for private services: " + selected);
+            Log.w(TAG, "Timed out waiting for private components: " + selected);
         }
+        XrLaunchStatus.ready();
         Log.i(TAG, "Private task closed: " + selected);
         android.os.Process.killProcess(android.os.Process.myPid());
     }
@@ -79,38 +101,37 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
         }
         applicationResources = app.getResources();
         app.registerActivityLifecycleCallbacks(this);
-        final String initializer = "org.venture_emu.game.PlatformInit";
-        if (game.providers != null) for (ProviderInfo provider : game.providers) {
-            if (!provider.name.equals(initializer) && !provider.name.startsWith(initializer + "$")) continue;
-            try {
-                app.getClassLoader().loadClass(initializer).getMethod("initializePrivate", Context.class, String.class)
-                        .invoke(null, context, provider.name);
-                Log.i(TAG, "Initialized " + provider.name);
-            } catch (ReflectiveOperationException e) {
-                throw new IllegalStateException("Game initialization failed", e);
-            }
-            break;
-        }
+        context.receivers.registerReceivers(app);
+        XrLaunchStatus.enter("初始化 Provider");
+        context.providers.install(app);
     }
     @Override public void onActivityPreCreated(Activity a, Bundle state) {
         main.removeCallbacks(close);
-        ++live;
-        Log.i(TAG, "Creating " + a.getLocalClassName() + " live=" + live);
+        activities.add(a);
+        Log.i(TAG, "Creating " + a.getLocalClassName() + " live=" + activities.size());
         if (a.getResources() != applicationResources) context.installResources(a.getResources());
-        ActivityInfo target = XrComponentFactory.declaredActivity(a.getIntent().getStringExtra(XrComponentFactory.TARGET));
+        ActivityInfo target = XrComponentFactory.hostedActivity(a.getComponentName().getClassName());
+        android.content.Intent delivered = XrComponentFactory.deliver(a, a.getIntent());
+        if (delivered != null) a.setIntent(delivered);
         int theme = target == null ? gameTheme : target.getThemeResource();
         if (theme != 0) a.setTheme(theme);
     }
-    @Override public void onActivityCreated(Activity a, Bundle state) {}
+    @Override public void onActivityCreated(Activity a, Bundle state) {
+        if (exiting) a.finishAndRemoveTask();
+    }
+    @Override public void onActivityPostResumed(Activity a) {
+        if (!a.isFinishing() && XrComponentFactory.hostedActivity(a.getComponentName().getClassName()) != null)
+            XrLaunchStatus.ready();
+    }
     @Override public void onActivityResumed(Activity a) {}
     @Override public void onActivityStarted(Activity a) {}
     @Override public void onActivityPaused(Activity a) {}
     @Override public void onActivityStopped(Activity a) {}
     @Override public void onActivitySaveInstanceState(Activity a, Bundle state) {}
     @Override public void onActivityDestroyed(Activity a) {
-        --live;
-        Log.i(TAG, "Destroyed " + a.getLocalClassName() + " remaining=" + live);
-        if (live == 0 && (exiting || !a.isChangingConfigurations()))
+        activities.remove(a);
+        Log.i(TAG, "Destroyed " + a.getLocalClassName() + " remaining=" + activities.size());
+        if (activities.isEmpty() && (exiting || !a.isChangingConfigurations()))
             main.post(close);
     }
 }

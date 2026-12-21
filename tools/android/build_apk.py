@@ -23,6 +23,8 @@ builds install over each other.
 from __future__ import annotations
 
 import argparse
+import copy
+import xml.etree.ElementTree as ET
 import os
 import re
 import shutil
@@ -240,16 +242,57 @@ def main() -> None:
         shutil.copyfile(out / "classes.dex", target)
     libs = [stripped(lib, work / "lib" / lib.name) for lib in args.lib]
     linked = work / "linked.apk"
-    # Framework needs a distinct manifest component for each concurrent service.
-    slots = 128
+    # In ActivityInfo.LAUNCH_* order. A distinct component lets ActivityTaskManager
+    # deliver onNewIntent and activity results without simulating a task stack.
+    modes = [("standard", 128), ("singleTop", 64), ("singleTask", 32),
+             ("singleInstance", 8), ("singleInstancePerTask", 8)]
+    # stopWithTask is fixed by Android at install time. Reserve the full
+    # service budget in each pool so a guest can use any mix of policies.
+    services = 256
+    workers, worker_services = 8, 16
     manifest = work / "AndroidManifest.xml"
-    lines = args.manifest.read_text(encoding="utf-8").splitlines(keepends=True)
-    manifest.write_text("".join(
-        line.replace("__SLOT__", str(i))
-        for line in lines for i in range(slots if "__SLOT__" in line else 1)
-    ), encoding="utf-8")
+    android = "http://schemas.android.com/apk/res/android"
+    ET.register_namespace("android", android)
+    tree = ET.parse(args.manifest)
+    app = tree.getroot().find("application")
+    name_key = f"{{{android}}}name"
+    for template in list(app):
+        name = template.get(name_key, "")
+        if name.endswith("__ROOT__"):
+            variants = [(str(mode) if mode else "", label) for mode, (label, _) in enumerate(modes)]
+        elif name.endswith("__CHILD__"):
+            variants = [(f"{mode}_{i}", label) for mode, (label, count) in enumerate(modes) for i in range(count)]
+        elif name.endswith("__SLOT__"):
+            variants = [(str(i), None) for i in range(services)]
+        else:
+            continue
+        app.remove(template)
+        for suffix, label in variants:
+            component = copy.deepcopy(template)
+            component.set(name_key, name.split("__", 1)[0] + suffix)
+            if label:
+                component.set(f"{{{android}}}launchMode", label)
+            app.append(component)
+        if name.endswith("__SLOT__"):
+            for worker in range(workers):
+                for index in range(worker_services):
+                    component = copy.deepcopy(template)
+                    component.set(name_key, name.split("__", 1)[0] + f"W{worker}_{index}")
+                    component.set(f"{{{android}}}process", f":xr_worker{worker}")
+                    app.append(component)
+    for worker in range(workers):
+        ET.SubElement(app, "provider", {
+            name_key: f".XrWorkerStartup{worker}",
+            f"{{{android}}}authorities": f"com.xrdroid.venture.game.worker{worker}",
+            f"{{{android}}}process": f":xr_worker{worker}",
+            f"{{{android}}}exported": "false",
+        })
+    tree.write(manifest, encoding="utf-8", xml_declaration=True)
+    counts = ", ".join(str(count) for _, count in modes)
     (work / "gen" / "XrSlots.java").write_text(
-        "package com.xrdroid.venture; final class XrSlots { static final int COUNT = %d; }" % slots,
+        "package com.xrdroid.venture; final class XrSlots {"
+        f" static final int WORKERS = {workers}, WORKER_SERVICES = {worker_services};"
+        f" static final int SERVICES_PER_POLICY = {services}; static final int[] ACTIVITIES = {{{counts}}}; }}",
         encoding="utf-8")
     run([exe(tools, "aapt2"), "link", "-o", linked, "-I", args.android_jar, "--manifest", manifest,
          "--java", work / "gen", "--min-sdk-version", args.min_sdk, "--target-sdk-version", args.target_sdk,
@@ -258,8 +301,14 @@ def main() -> None:
 
     # The app's classes and R.
     package_manager_delegate(java_bin, args.android_jar, work / "gen" / "ForwardingPackageManager.java")
+    # Compile-only descriptor for Android's ContentResolver callbacks. The
+    # platform supplies the interface; never put a replacement in the APK.
+    framework = work / "framework-sourcepath"
+    provider = framework / "android/content/IContentProvider.java"
+    provider.parent.mkdir(parents=True, exist_ok=True)
+    provider.write_text("package android.content; public interface IContentProvider {}", encoding="utf-8")
     dex([str(p) for p in (work / "gen").rglob("*.java")] + java_files(args.java), "app", work / "dex",
-        args.jar_classes)
+        args.jar_classes, sourcepath=[framework])
 
     # Assemble: native libraries stored (loaded straight from the APK), dex deflated.
     unaligned = work / "unaligned.apk"

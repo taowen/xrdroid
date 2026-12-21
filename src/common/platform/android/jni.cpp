@@ -54,7 +54,8 @@ std::u16string utf16(std::string_view text) {
           if ((next >> 6) != 2) valid = false;
           value = value << 6 | (next & 0x3F);
         }
-        if (valid && value <= 0x10FFFF && !(value >= 0xD800 && value <= 0xDFFF)) cp = value;
+        const char32_t minimum = length == 2 ? 0x80 : length == 3 ? 0x800 : 0x10000;
+        if (valid && value >= minimum && value <= 0x10FFFF && !(value >= 0xD800 && value <= 0xDFFF)) cp = value;
         else length = 1;
       } else {
         length = 1;

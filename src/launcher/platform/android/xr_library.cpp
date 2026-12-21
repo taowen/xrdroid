@@ -15,6 +15,8 @@
 #include <unistd.h>
 #include <fstream>
 #include <optional>
+#include <unordered_set>
+#include <unordered_map>
 
 namespace venture::xr_library {
 namespace {
@@ -22,16 +24,16 @@ fs::path library() { return android::app().data.parent_path() / "xrdroid"; }
 
 // Both launchers can import. Serialize their writers and publish an entire
 // version at once, including its expansion files. Saves live outside this tree.
-struct Writer {
+struct DirectoryLock {
   int fd;
-  explicit Writer(const fs::path& root) : fd(open((root / ".lock").c_str(), O_CREAT|O_RDWR|O_CLOEXEC, 0600)) {
-    if (fd < 0 || flock(fd, LOCK_EX|LOCK_NB)) {
+  explicit DirectoryLock(const fs::path& root, int mode = LOCK_EX) : fd(open((root / ".lock").c_str(), O_CREAT|O_RDWR|O_CLOEXEC, 0600)) {
+    if (fd < 0 || flock(fd, mode|LOCK_NB)) {
       if (fd >= 0) close(fd);
       throw std::runtime_error("XRDroid library is busy or unavailable");
     }
   }
-  ~Writer() { close(fd); }
-  Writer(const Writer&) = delete;
+  ~DirectoryLock() { close(fd); }
+  DirectoryLock(const DirectoryLock&) = delete;
 };
 void copy_file(const import::Source& source, const import::SourceFile& file, const fs::path& path,
                std::stop_token stop) {
@@ -45,14 +47,24 @@ void copy_file(const import::Source& source, const import::SourceFile& file, con
   out.close();
   if (fs::file_size(path) != file.size) throw std::runtime_error("Incomplete game file");
 }
+// Keep the previous tree available until the replacement is fully prepared.
+// Both directories are on the same volume and the caller holds the writer lock.
+void publish_directory(const fs::path& stage, const fs::path& dest) {
+  if (!fs::exists(dest)) return fs::rename(stage, dest);
+  if (syscall(SYS_renameat2, AT_FDCWD, stage.c_str(), AT_FDCWD, dest.c_str(), RENAME_EXCHANGE))
+    throw std::system_error(errno, std::generic_category(), "Cannot publish XRDroid directory");
+  std::error_code ec;
+  fs::remove_all(stage, ec);
+}
+
 void install(const import::Source& source, std::stop_token stop) {
   const auto& name = source.manifest.package;
   if (!paths::safe_package(name)) throw std::runtime_error("Invalid package");
   auto root = library();
   fs::create_directories(root);
-  Writer lock(root);
+  DirectoryLock lock(root);
   const auto stage = root / ".incoming", dest = root / name;
-  std::optional<Writer> version;
+  std::optional<DirectoryLock> version;
   if (fs::exists(dest)) version.emplace(dest);
   fs::remove_all(stage);
   fs::create_directories(stage / "obb");
@@ -67,17 +79,12 @@ void install(const import::Source& source, std::stop_token stop) {
       copy_file(source, file, stage / "obb" / file.name, stop);
     }
     if (stop.stop_requested()) throw std::runtime_error("Import cancelled");
-    if (fs::exists(dest)) {
-      if (syscall(SYS_renameat2, AT_FDCWD, stage.c_str(), AT_FDCWD, dest.c_str(), RENAME_EXCHANGE))
-        throw std::runtime_error("Could not replace the existing XRDroid game");
-    } else fs::rename(stage, dest);
+    publish_directory(stage, dest);
   } catch (...) {
     std::error_code ec;
     fs::remove_all(stage, ec);
     throw;
   }
-  std::error_code ec;
-  fs::remove_all(stage, ec);
   log::info("xrdroid", "Imported {} version {} into private library", name, source.manifest.version_code);
 }
 }
@@ -118,43 +125,98 @@ LaunchTarget resolve_entry(const android::Manifest& manifest) {
   for (std::string_view category : {"org.khronos.openxr.intent.category.IMMERSIVE_HMD",
                                     "com.picovr.intent.category.VR", "com.oculus.intent.category.VR",
                                     "android.intent.category.LAUNCHER", "android.intent.category.INFO"}) {
+    const android::Manifest::LaunchFilter* best = nullptr;
     for (const auto& filter : manifest.launch_filters) {
-      if (filter.activity.empty() || std::ranges::find(filter.categories, category) == filter.categories.end())
+      if (!filter.exported || filter.activity.empty() || std::ranges::find(filter.categories, category) == filter.categories.end())
         continue;
-      const auto& name = filter.alias ? filter.target : filter.activity;
-      if (name.empty()) continue;
-      std::string resolved = name;
-      if (name.front() == '.') resolved = manifest.package + name;
-      else if (name.find('.') == std::string::npos) resolved = manifest.package + "." + name;
-      const bool panel = !manifest.vr_only && !filter.immersive && resolved != "android.app.NativeActivity";
-      return {std::move(resolved), panel};
+      if (filter.alias && filter.target.empty()) continue;
+      if (!best || filter.priority > best->priority) best = &filter;
+    }
+    if (best) {
+      auto qualify = [&](const std::string& name) {
+        if (name.front() == '.') return manifest.package + name;
+        if (name.find('.') == std::string::npos) return manifest.package + "." + name;
+        return name;
+      };
+      auto declared = qualify(best->activity);
+      auto actual = best->alias ? qualify(best->target) : declared;
+      const bool panel = !manifest.vr_only && !best->immersive && actual != "android.app.NativeActivity";
+      return {std::move(declared), panel, std::move(actual)};
     }
   }
   throw std::runtime_error("No launcher Activity");
 }
 
 // Only the private image participates in component binding. Keep original
-// manifests, method bodies, final methods and non-component classes intact.
-static void bind_components(JNIEnv* env, jclass owner, jobjectArray names, const fs::path& source,
-                            const fs::path& parts, android::ApkEdit& edit) {
-  std::unordered_set<std::string> descriptors;
-  const auto count = env->GetArrayLength(names);
-  for (jsize i = 0; i < count; ++i) {
-    android::LocalFrame frame(env);
-    auto name = android::utf8(env, static_cast<jstring>(env->GetObjectArrayElement(names, i)));
+// manifests and method bodies intact. Only the framework overrides
+// emitted by XrComponentLoader may need a method access change.
+using android::dex::ComponentKind;
+using android::dex::ComponentTypes;
+
+static ComponentTypes component_descriptors(JNIEnv* env, jstring application, jobjectArray activities,
+                                            jobjectArray receivers, jobjectArray services) {
+  ComponentTypes descriptors;
+  auto add = [&](jstring item, ComponentKind kind) {
+    if (!item) throw std::runtime_error("Missing private component name");
+    auto name = android::utf8(env, item);
+    if (env->ExceptionCheck()) throw std::runtime_error("Cannot read component name");
     std::ranges::replace(name, '.', '/');
-    descriptors.insert("L" + name + ";");
-  }
+    auto [it, inserted] = descriptors.emplace("L" + name + ";", kind);
+    if (!inserted && it->second != kind) throw std::runtime_error("Conflicting component types: " + name);
+  };
+  auto group = [&](jobjectArray names, ComponentKind kind) {
+    const auto count = env->GetArrayLength(names);
+    for (jsize i = 0; i < count; ++i) {
+      android::LocalFrame frame(env);
+      add(static_cast<jstring>(env->GetObjectArrayElement(names, i)), kind);
+    }
+  };
+  if (application) add(application, ComponentKind::application);
+  group(activities, ComponentKind::activity);
+  group(receivers, ComponentKind::receiver);
+  group(services, ComponentKind::service);
+  return descriptors;
+}
+
+static void bind_components(JNIEnv* env, jclass owner, const ComponentTypes& descriptors, const fs::path& source,
+                            const fs::path& parts, android::ApkEdit& edit) {
   const auto update = env->GetStaticMethodID(owner, "updateDexHeader", "(Ljava/nio/ByteBuffer;)V");
   if (!update) throw std::runtime_error("DEX header writer unavailable");
   android::Archive archive(source);
+  // A manifest component may inherit a final framework callback from a
+  // base in another DEX. Index first, then reopen only the relevant members.
+  struct Definition {
+    std::string parent;
+    const android::Archive::Entry* entry;
+  };
+  std::unordered_map<std::string, Definition> definitions;
   for (const auto& item : archive.entries()) {
     const auto& name = item.name;
     if (!name.starts_with("classes") || !name.ends_with(".dex") || name.size() < 11 ||
         name.find_first_not_of("0123456789", 7) != name.size() - 4 ||
         edit.bytes.contains(name) || edit.files.contains(name)) continue;
-    auto bytes = archive.read(item, 128 << 20);
-    const auto changed = android::dex::allow_component_subclasses(bytes, descriptors);
+    for (auto& [type, parent] : android::dex::class_parents(archive.read(item, 128 << 20)))
+      definitions.try_emplace(std::move(type), Definition{std::move(parent), &item});
+  }
+  ComponentTypes hierarchy;
+  std::unordered_set<const android::Archive::Entry*> members;
+  for (const auto& [component, kind] : descriptors) {
+    auto it = definitions.find(component);
+    while (it != definitions.end()) {
+      const auto [parent, added] = hierarchy.emplace(it->first, kind);
+      if (!added) {
+        if (parent->second != kind) throw std::runtime_error("Incompatible component base: " + it->first);
+        break;
+      }
+      members.insert(it->second.entry);
+      it = definitions.find(it->second.parent);
+    }
+  }
+  definitions.clear();
+  for (const auto* member : members) {
+    const auto& name = member->name;
+    auto bytes = archive.read(*member, 128 << 20);
+    const auto changed = android::dex::allow_component_subclasses(bytes, descriptors, hierarchy);
     if (!changed) continue;
     android::LocalFrame frame(env);
     auto buffer = env->NewDirectByteBuffer(bytes.data(), bytes.size());
@@ -174,40 +236,45 @@ static void bind_components(JNIEnv* env, jclass owner, jobjectArray names, const
 
 // Prepare a disposable, read-only runtime image using the same adaptation as
 // system installs. It never passes through PackageInstaller or signs an APK.
-static bool prepare(JNIEnv* env, jclass owner, jobjectArray components, const std::string& name, jlong version) {
+static void prepare(JNIEnv* env, jclass owner, const ComponentTypes& descriptors, const std::string& name,
+                    jlong version, bool panel) {
   namespace nh = android::native_host;
   if (!paths::safe_package(name)) throw std::runtime_error("Invalid package");
   const auto root = library();
-  Writer lock(root);
+  DirectoryLock lock(root);
   const auto folder = root / name, source = folder / "base.apk";
-  Writer pin(folder);
+  DirectoryLock pin(folder);
   const auto manifest = android::read_apk(source);
   if (manifest.package != name || manifest.version_code != version)
     throw std::runtime_error("Package changed. Refresh the library first.");
   const auto runtime = folder / ".runtime";
   const auto stage = root / ".incoming";
   fs::remove_all(stage);
-  const bool panel = resolve_entry(manifest).panel;
   const auto plan = panel ? nh::Plan{} : nh::plan(nh::profile(source), launcher::headset::host());
   if (!plan.blockers.empty()) throw std::runtime_error(plan.blockers.front());
   if (!panel && (plan.execution != nh::Execution::native || (!plan.abi.empty() && plan.abi != "arm64-v8a")))
     throw std::runtime_error("XRDroid requires an ARM64 game");
-  const auto key = image_key(source, version, plan);
-  if (reusable(runtime, key)) return panel;
-  fs::create_directories(stage / "lib");
+  auto key = image_key(source, version, plan);
+  key["components"] = descriptors;
+  key["panel"] = panel;
+  if (reusable(runtime, key)) return;
   try {
+    fs::create_directories(stage / "lib");
     const auto apk = stage / "game.apk";
     const auto parts = stage / "parts";
     auto edit = panel ? android::ApkEdit{} : android::adapt_game(source, plan, android::app().apk, parts);
-    bind_components(env, owner, components, source, parts, edit);
+    bind_components(env, owner, descriptors, source, parts, edit);
     if (edit.files.empty() && edit.bytes.empty()) fs::copy_file(source, apk);
     else android::rewrite_apk(source, edit, apk);
     fs::remove_all(parts);
     fs::permissions(apk, fs::perms::owner_read);
     android::Archive archive(apk);
     constexpr std::string_view prefix = "lib/arm64-v8a/";
+    bool has_native = false, has_arm64 = false;
     for (const auto& item : archive.entries()) {
+      if (item.name.starts_with("lib/") && item.name.ends_with(".so")) has_native = true;
       if (!item.name.starts_with(prefix) || !item.name.ends_with(".so")) continue;
+      has_arm64 = true;
       const auto leaf = item.name.substr(prefix.size());
       if (!paths::safe_name(leaf)) throw std::runtime_error("Invalid library name");
       const auto dest = stage / "lib" / leaf;
@@ -221,29 +288,31 @@ static bool prepare(JNIEnv* env, jclass owner, jobjectArray components, const st
       out.close();
       fs::permissions(dest, fs::perms::owner_read | fs::perms::owner_exec);
     }
+    if (panel && has_native && !has_arm64)
+      throw std::runtime_error("This app contains native libraries but none for arm64-v8a");
     std::ofstream stamp;
     stamp.exceptions(std::ios::failbit | std::ios::badbit);
     stamp.open(stage / "image.json");
     stamp << Json{{"inputs", key}, {"outputs", image_hashes(stage)}};
     stamp.close();
-    fs::remove_all(runtime);
-    fs::rename(stage, runtime);
+    publish_directory(stage, runtime);
   } catch (...) {
     std::error_code ec;
     fs::remove_all(stage, ec);
     throw;
   }
   log::info("xrdroid", "Prepared {} {} layer={} replacements={}", name, version, plan.quest_layer, plan.replace.size());
-  return panel;
 }
 
-extern "C" JNIEXPORT jboolean JNICALL Java_com_xrdroid_venture_XrPrivateLibrary_prepareGame(
-    JNIEnv* env, jclass owner, jstring package, jlong version, jobjectArray components) {
+extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrPrivateLibrary_prepareGame(
+    JNIEnv* env, jclass owner, jstring package, jlong version, jstring application,
+    jobjectArray activities, jobjectArray receivers, jobjectArray services, jboolean panel) {
   try {
-    return prepare(env, owner, components, android::utf8(env, package), version);
+    const auto components = component_descriptors(env, application, activities, receivers, services);
+    const auto name = android::utf8(env, package);
+    if (!env->ExceptionCheck()) prepare(env, owner, components, name, version, panel);
   } catch (const std::exception& e) {
     if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/io/IOException"), e.what());
-    return JNI_FALSE;
   }
 }
 
@@ -252,7 +321,7 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_xrdroid_venture_XrPrivateLibrary_
 extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_pinGame(
     JNIEnv* env, jclass, jstring path) {
   try {
-    static const Writer pin(paths::from_utf8(android::utf8(env, path)));
+    static const DirectoryLock pin(paths::from_utf8(android::utf8(env, path)), LOCK_SH);
   } catch (const std::exception& e) {
     env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), e.what());
   }
@@ -276,9 +345,9 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_XrPrivateLibrary_r
     const auto name = android::utf8(env, package);
     if (!paths::safe_package(name)) throw std::runtime_error("Invalid package");
     const auto root = library();
-    Writer lock(root);
+    DirectoryLock lock(root);
     const auto game = root / name;
-    Writer pin(game);
+    DirectoryLock pin(game);
     const auto manifest = android::read_apk(game / "base.apk");
     if (manifest.package != name || manifest.version_code != version)
       throw std::runtime_error("Package changed. Refresh the library first.");

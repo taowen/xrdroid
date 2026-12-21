@@ -43,7 +43,7 @@ void restrict_process() {
 #endif
 }
 
-std::string entry_point(int fd) {
+venture::xr_library::LaunchTarget entry_point(JNIEnv* env, int fd, jobject resources) {
   struct stat st{};
   if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0)
     throw std::runtime_error("Invalid APK descriptor");
@@ -55,24 +55,56 @@ std::string entry_point(int fd) {
     size_t size;
     ~Mapping() { munmap(data, size); }
   } mapping{data, size};
-  const auto manifest = venture::android::read_apk({static_cast<const uint8_t*>(data), size});
-  return venture::xr_library::resolve_entry(manifest).name;
+  if (!resources) throw std::runtime_error("Missing APK resources");
+  const auto type = env->GetObjectClass(resources);
+  if (!type) throw std::runtime_error("Cannot inspect resources");
+  const auto get_bool = env->GetMethodID(type, "getBoolean", "(I)Z");
+  if (!get_bool) throw std::runtime_error("Resources.getBoolean unavailable");
+  auto enabled = [&](std::uint32_t id) {
+    const bool value = env->CallBooleanMethod(resources, get_bool, static_cast<jint>(id));
+    if (auto error = venture::android::take_exception(env); !error.empty())
+      throw std::runtime_error("Cannot resolve android:enabled: " + error);
+    return value;
+  };
+  const auto manifest = venture::android::read_apk({static_cast<const uint8_t*>(data), size}, enabled);
+  return venture::xr_library::resolve_entry(manifest);
 }
 }  // namespace
 
-extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_XrInspector_inspect(
-    JNIEnv* env, jclass, jint fd) {
+extern "C" JNIEXPORT jboolean JNICALL Java_com_xrdroid_venture_XrInspector_inspect(
+    JNIEnv* env, jclass, jint fd, jobject resources, jobject result) {
   try {
     restrict_process();
-    return venture::android::java_string(env, entry_point(fd));
+    const auto entry = entry_point(env, fd, resources);
+    if (!result) throw std::runtime_error("Missing inspection result");
+    const auto type = env->GetObjectClass(result);
+    if (!type) return JNI_FALSE;
+    const auto put = env->GetMethodID(type, "putString", "(Ljava/lang/String;Ljava/lang/String;)V");
+    if (!put) return JNI_FALSE;
+    auto write = [&](const char* field, const std::string& text) {
+      auto key = env->NewStringUTF(field);
+      if (!key) return false;
+      auto value = venture::android::java_string(env, text);
+      if (!value) return false;
+      env->CallVoidMethod(result, put, key, value);
+      return !env->ExceptionCheck();
+    };
+    if (!write("component", entry.name) || !write("implementation", entry.implementation)) return JNI_FALSE;
+    return entry.panel;
   } catch (const std::exception& e) {
-    env->ThrowNew(env->FindClass("java/io/IOException"), (std::string("Inspector: ") + e.what()).c_str());
-    return nullptr;
+    if (!env->ExceptionCheck()) {
+      if (auto type = env->FindClass("java/io/IOException"))
+        env->ThrowNew(type, (std::string("Inspector: ") + e.what()).c_str());
+    }
+    return JNI_FALSE;
   }
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_restrictProcess(
     JNIEnv* env, jclass) {
   try { restrict_process(); }
-  catch (const std::exception& e) { env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), (std::string("Game: ") + e.what()).c_str()); }
+  catch (const std::exception& e) {
+    if (auto type = env->FindClass("java/lang/IllegalStateException"))
+      env->ThrowNew(type, (std::string("Game: ") + e.what()).c_str());
+  }
 }

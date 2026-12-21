@@ -5,7 +5,11 @@
 #include "common/android/manifest.h"
 #include <string_view>
 namespace venture::xr_library {
-struct LaunchTarget { std::string name; bool panel; };
+struct LaunchTarget {
+  std::string name;  // Declared launcher, including an activity-alias.
+  bool panel;
+  std::string implementation;
+};
 LaunchTarget resolve_entry(const android::Manifest& manifest);
 void open_library();
 void import_game(std::string_view spec, std::string_view package, std::stop_token stop);

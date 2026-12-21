@@ -134,7 +134,8 @@ public final class XrLibraryActivity extends Activity {
                 for (File folder : dirs) {
                     String apk = new File(folder, "base.apk").getAbsolutePath();
                     PackageInfo info = getPackageManager().getPackageArchiveInfo(apk,
-                            PackageManager.GET_ACTIVITIES | PackageManager.GET_SERVICES | PackageManager.GET_META_DATA);
+                            PackageManager.GET_ACTIVITIES | PackageManager.GET_SERVICES
+                                    | PackageManager.GET_RECEIVERS | PackageManager.GET_META_DATA);
                     if (info == null || !folder.getName().equals(info.packageName)) continue;
                     info.applicationInfo.sourceDir = info.applicationInfo.publicSourceDir = apk;
                     games.add(info);
@@ -143,7 +144,7 @@ public final class XrLibraryActivity extends Activity {
             runOnUiThread(() -> {
                 if (isDestroyed() || token != generation) return;
                 grid.removeAllViews();
-                String failure = XrComponentFactory.takeLaunchError(getFilesDir());
+                String failure = XrComponentFactory.takeLaunchError(this);
                 if (failure != null) new AlertDialog.Builder(this).setTitle("应用未能启动")
                         .setMessage(failure).setPositiveButton("知道了", null).show();
                 status.setText(games.isEmpty() ? "还没有应用。选择 APK 或 ZIP 导入，数据包可以一起选择。"
@@ -171,13 +172,14 @@ public final class XrLibraryActivity extends Activity {
         tile.setOnLongClickListener(v -> {
             try {
                 android.app.ActivityManager.AppTask task = XrComponentFactory.activeTask(this, game.packageName);
-                if (task != null) {
+                if (task != null || (XrComponentFactory.guestRunning(this)
+                        && game.packageName.equals(XrComponentFactory.selectedPackage(this)))) {
                     new AlertDialog.Builder(this).setTitle(name)
                             .setMessage(game.packageName + "\n\n退出会关闭当前窗口，未保存的进度可能丢失。")
                             .setNegativeButton("取消", null)
                             .setPositiveButton("退出应用", (dialog, which) -> worker.execute(() -> {
                                 try {
-                                    getContentResolver().call("com.xrdroid.venture.game.init", "exit", game.packageName, null);
+                                    getContentResolver().call(XrComponentFactory.STARTUP, "exit", game.packageName, null);
                                 } catch (RuntimeException e) {
                                     android.util.Log.w("XrGame", "Private task unavailable", e);
                                 }
@@ -188,7 +190,9 @@ public final class XrLibraryActivity extends Activity {
                 Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
                 return true;
             }
-            new AlertDialog.Builder(this).setTitle(name).setMessage(game.packageName + "\n" + game.versionName)
+            String version = android.text.TextUtils.isEmpty(game.versionName)
+                    ? Long.toString(game.getLongVersionCode()) : game.versionName;
+            new AlertDialog.Builder(this).setTitle(name).setMessage(game.packageName + "\n" + version)
                     .setNegativeButton("取消", null)
                     .setPositiveButton("从私有库移除", (d, which) -> new AlertDialog.Builder(this)
                             .setTitle("移除 " + name + "？")
@@ -231,9 +235,8 @@ public final class XrLibraryActivity extends Activity {
                     launch.setEnabled(false);
                     message.setText("正在为头显准备游戏…");
                     worker.execute(() -> {
-                        final boolean panel;
                         try {
-                            panel = XrPrivateLibrary.prepare(game);
+                            XrPrivateLibrary.prepare(game, entry.panel);
                         } catch (java.io.IOException e) {
                             runOnUiThread(() -> {
                                 if (!dialog.isShowing()) return;
@@ -245,7 +248,7 @@ public final class XrLibraryActivity extends Activity {
                         runOnUiThread(() -> {
                             if (isDestroyed() || !dialog.isShowing()) return;
                             try {
-                                XrComponentFactory.launch(this, game, entry, panel);
+                                XrComponentFactory.launch(this, game, entry);
                                 dialog.dismiss();
                             } catch (Exception e) {
                                 message.setText(e.toString());

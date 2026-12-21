@@ -61,18 +61,6 @@ public class PlatformInit extends ContentProvider {
         return initialize(getContext());
     }
 
-    /** XRDroid runs this same initializer inside the game class loader.
-     * Only the system-installed path registers the game's own provider. */
-    public static void initializePrivate(Context context, String provider) {
-        if (provider.equals(SettingsOnly.class.getName())) {
-            loadGles();
-            applyGameSettings(context, context.getObbDir());
-        } else {
-            if (provider.equals(WithXr.class.getName())) loadGles();
-            if (!initialize(context)) throw new IllegalStateException("Platform loader initialization failed");
-        }
-    }
-
     private static boolean initialize(Context context) {
         if (context == null) return false;
         File obb = context.getObbDir();

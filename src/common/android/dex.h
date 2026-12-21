@@ -5,14 +5,18 @@
 #include <span>
 #include <string>
 #include <utility>
-#include <unordered_set>
+#include <map>
 #include <vector>
 
 namespace venture::android::dex {
+enum class ComponentKind { application, activity, receiver, service };
+using ComponentTypes = std::map<std::string, ComponentKind>;
+
 // Make declared components subclassable in a disposable ART image. The caller
 // must update DEX header checksums if the return value is nonzero.
 std::size_t allow_component_subclasses(std::span<std::uint8_t> bytes,
-                                        const std::unordered_set<std::string>& descriptors);
+                                        const ComponentTypes& descriptors,
+                                        const ComponentTypes& hierarchy);
 // Type descriptors of the defined classes ("Lcom/example/Main;"). Throws for
 // bytes that are not a dex file.
 std::vector<std::string> classes(std::span<const std::uint8_t> dex);

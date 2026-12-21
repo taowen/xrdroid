@@ -10,13 +10,23 @@ import java.util.function.BiConsumer;
 
 /** A connection owns one result. Closing it invalidates every pending callback. */
 final class XrInspection implements ServiceConnection {
+    static final class Entry {
+        final String name, implementation;
+        final boolean panel;
+        Entry(String name, String implementation, boolean panel) {
+            this.name = name;
+            this.implementation = implementation;
+            this.panel = panel;
+        }
+    }
+
     private final Context host;
     private final PackageInfo game;
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final BiConsumer<String, String> done;
+    private final BiConsumer<Entry, String> done;
     private boolean bound;
 
-    XrInspection(Context host, PackageInfo game, BiConsumer<String, String> done) {
+    XrInspection(Context host, PackageInfo game, BiConsumer<Entry, String> done) {
         this.host = host;
         this.game = game;
         this.done = done;
@@ -40,7 +50,7 @@ final class XrInspection implements ServiceConnection {
 
     private void finish(String result) { finish(null, result); }
 
-    private void finish(String entry, String result) {
+    private void finish(Entry entry, String result) {
         if (!bound) return;
         close();
         done.accept(entry, result);
@@ -50,15 +60,24 @@ final class XrInspection implements ServiceConnection {
     @Override public void onBindingDied(ComponentName name) { finish("检查服务已断开"); }
     @Override public void onNullBinding(ComponentName name) { finish("检查服务不可用"); }
 
-    @Override public void onServiceConnected(ComponentName name, IBinder service) {
+    @Override public void onServiceConnected(ComponentName serviceName, IBinder service) {
         if (!bound) return;
         try (ParcelFileDescriptor apk = ParcelFileDescriptor.open(new File(game.applicationInfo.sourceDir),
                 ParcelFileDescriptor.MODE_READ_ONLY)) {
             Message msg = Message.obtain();
             msg.getData().putParcelable("apk", apk);
+            msg.getData().putParcelable("configuration", host.getResources().getConfiguration());
             msg.replyTo = new Messenger(new Handler(host.getMainLooper(), result -> {
                 String error = result.getData().getString("error");
-                finish(result.getData().getString("component"), error);
+                String name = result.getData().getString("component");
+                String implementation = result.getData().getString("implementation");
+                if (error != null || name == null || implementation == null || !result.getData().containsKey("panel")) {
+                    finish(error == null ? "缺少应用入口" : error);
+                    return true;
+                }
+                boolean panel = result.getData().getBoolean("panel");
+                android.util.Log.i("XrGame", "Inspected " + game.packageName + " " + name + (panel ? " PANEL" : " XR"));
+                finish(new Entry(name, implementation, panel), null);
                 return true;
             }));
             new Messenger(service).send(msg);
