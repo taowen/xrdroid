@@ -1,5 +1,6 @@
 #pragma once
-#include "xr/api.h"
+#include <openxr/openxr.h>
+#include <cstdint>
 #include <array>
 #include <vector>
 namespace venture::xr {

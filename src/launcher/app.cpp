@@ -302,6 +302,9 @@ App::App(Options options) : Core(std::move(options)) {
     update_->sums = update::Asset{"SHA256SUMS", release + "download/v" + version + "/SHA256SUMS"};
   }
   // Screenshots of the Controls page read a controls file there (draw_controls).
+#ifdef __ANDROID__
+  if (options_.smoke_xrdroid) import_xrdroid_ = true;
+#endif
   if (!options_.smoke_import.empty() &&
       !(options_.smoke_view.starts_with("controls") && options_.smoke_import.extension() == ".json"))
     scan_local(options_.smoke_import);
@@ -456,6 +459,15 @@ void App::smoke_import() {
     if (smoke_import_error_.empty()) log::info("launcher", "Smoke import completed.");
     else log::warn("launcher", "Smoke import failed: {}", smoke_import_error_);
   };
+#ifdef __ANDROID__
+  if (import_xrdroid_) {
+    if (!import_local_.error.empty() || smoke_import_started_) return finish(import_local_.error);
+    if (import_local_.items.empty()) return finish("No APK selected");
+    smoke_import_started_ = true;
+    import_private();
+    return;
+  }
+#endif
   if (!smoke_import_started_) {
     // Matching reads the library and the installed games.
     if (refreshing_ || scanning_) return;

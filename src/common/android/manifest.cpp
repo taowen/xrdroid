@@ -113,7 +113,8 @@ struct Pool {
 };
 }  // namespace
 
-Manifest parse_manifest(std::span<const std::uint8_t> xml) {
+template <typename ResolveBoolean>
+static Manifest parse_xml(std::span<const std::uint8_t> xml, ResolveBoolean enabled_value) {
   const Reader r{xml};
   if (r.u16(0) != 3 || r.u16(2) != 8 || r.u32(4) > xml.size())
     throw std::runtime_error("The APK has no binary AndroidManifest.xml.");
@@ -126,8 +127,14 @@ Manifest parse_manifest(std::span<const std::uint8_t> xml) {
   std::vector<std::string> tags;  // open elements, outermost first
   std::optional<Manifest::LaunchFilter> filter;  // the open <intent-filter> of an activity
   bool filter_main = false;
-  std::string activity;                  // the open <activity> or <activity-alias>
-  bool activity_immersive = false;
+  std::string activity, target;                  // the open <activity> or <activity-alias>
+  bool activity_immersive = false, application_enabled = true, activity_enabled = true;
+  std::unordered_set<std::string> immersive_activities;
+  auto qualify = [&](const std::string &name) {
+    if (name.empty()) return name;
+    if (name.front() == '.') return m.package + name;
+    return name.find('.') == std::string::npos ? m.package + "." + name : name;
+  };
   std::size_t activity_filters = 0;      // its first entry in m.launch_filters
   for (std::size_t at = 8; at < end;) {
     const auto type = r.u16(at), header = r.u16(at + 2);
@@ -161,6 +168,8 @@ Manifest parse_manifest(std::span<const std::uint8_t> xml) {
       const bool activity_meta = depth == 4 && (parent == "activity" || parent == "activity-alias") && tag == "meta-data";
       if (activity_start) {
         activity.clear();
+        activity_enabled = true;
+        target.clear();
         activity_immersive = false;
         activity_filters = m.launch_filters.size();
       }
@@ -182,7 +191,15 @@ Manifest parse_manifest(std::span<const std::uint8_t> xml) {
         const auto data = r.u32(attr + 16);
         auto text = [&] { return raw != 0xffffffff ? string(raw) : data_type == kString ? string(data) : ""; };
         const bool integer = data_type == kIntDec || data_type == kIntHex;
-        if (manifest && name == "package" && id == 0) {
+        if ((application || activity_start) && (id == 0x0101000e || (!id && name == "enabled"))) {
+          if (data_type == kReference)
+            (application ? application_enabled : activity_enabled) = enabled_value(data);
+          else if (data_type == kBoolean || integer || raw != 0xffffffff)
+            (application ? application_enabled : activity_enabled) =
+                data_type == kBoolean || integer ? data != 0 : text() != "false" && text() != "0";
+        } else if (activity_start && tag == "activity-alias" && name == "targetActivity") {
+          target = text();
+        } else if (manifest && name == "package" && id == 0) {
           m.package = text();
         } else if (manifest && (id == kVersionCode || (!id && name == "versionCode"))) {
           if (integer) m.version_code = data;
@@ -227,7 +244,8 @@ Manifest parse_manifest(std::span<const std::uint8_t> xml) {
       if (app_meta && entry_name == "com.samsung.android.vr.application.mode" && entry_value == "vr_only") m.vr_only = true;
       if (activity_meta && entry_name == "android.app.lib_name") activity_immersive = true;
       if (filter_entry && tag == "category" &&
-          (entry_name == "com.oculus.intent.category.VR" || entry_name == "org.khronos.openxr.intent.category.IMMERSIVE_HMD"))
+          (entry_name == "com.oculus.intent.category.VR" || entry_name == "com.picovr.intent.category.VR" ||
+           entry_name == "org.khronos.openxr.intent.category.IMMERSIVE_HMD"))
         activity_immersive = true;
       if (filter_entry && tag == "action" && entry_name == "android.intent.action.MAIN") filter_main = true;
       if (filter_entry && tag == "category" && !entry_name.empty()) filter->categories.push_back(entry_name);
@@ -237,28 +255,38 @@ Manifest parse_manifest(std::span<const std::uint8_t> xml) {
         continue;  // unbalanced; the identity above never depended on balance
       }
       if (tags.size() == 4 && tags.back() == "intent-filter" && filter) {
-        if (filter_main) {
+        if (filter_main && application_enabled && activity_enabled) {
+          filter->target = target;
           filter->activity = activity;
           m.launch_filters.push_back(std::move(*filter));
         }
         filter.reset();
       }
+      if (tags.size() == 3 && tags.back() == "activity" && activity_immersive)
+        immersive_activities.insert(qualify(activity));
       if (tags.size() == 3 && (tags.back() == "activity" || tags.back() == "activity-alias"))
         for (auto i = activity_filters; i < m.launch_filters.size(); ++i) m.launch_filters[i].immersive = activity_immersive;
       tags.pop_back();
     }
     at += size;
   }
+  for (auto &entry : m.launch_filters)
+    if (entry.alias && immersive_activities.contains(qualify(entry.target))) entry.immersive = true;
   if (major) m.version_code |= major << 32;
   if (!paths::safe_package(m.package)) throw std::runtime_error("The APK manifest names no valid package.");
   return m;
 }
+Manifest parse_manifest(std::span<const std::uint8_t> xml) {
+  // With no resource table do not expose an entry whose enabled state is unknown.
+  return parse_xml(xml, [](std::uint32_t) { return false; });
+}
+
 bool launches_2d(const Manifest &m) {
   for (std::string_view category : {"android.intent.category.INFO", "android.intent.category.LAUNCHER",
                                     "com.oculus.intent.category.VR"})
     for (const auto &filter : m.launch_filters)
       if (std::ranges::find(filter.categories, category) != filter.categories.end())
-        return !m.vr_only && !filter.immersive && filter.activity != "android.app.NativeActivity";
+        return !m.vr_only && !filter.immersive && (filter.alias ? filter.target : filter.activity) != "android.app.NativeActivity";
   return false;
 }
 bool uses_android_views(const fs::path &apk, std::string_view package) {
@@ -303,45 +331,6 @@ bool uses_android_views(const fs::path &apk, std::string_view package) {
   }
   return false;
 }
-Manifest read_apk(const fs::path &apk) {
-  Archive archive(apk);
-  const auto *entry = archive.find("AndroidManifest.xml");
-  if (!entry) throw std::runtime_error(paths::utf8(apk.filename()) + " is not an Android app (no manifest).");
-  auto m = parse_manifest(archive.read(*entry));
-  if (m.label.empty() && m.label_id)
-    if (const auto *table = archive.find("resources.arsc")) try {
-        m.label = resource_string(archive.read(*table, kTableLimit), m.label_id);
-      } catch (const std::exception &) {
-      }
-  return m;
-}
-Manifest read_apk(std::span<const std::uint8_t> apk) {
-  mz_zip_archive zip{};
-  if (!mz_zip_reader_init_mem(&zip, apk.data(), apk.size(), 0)) throw std::runtime_error("The APK is not a ZIP archive.");
-  struct End {
-    mz_zip_archive *zip;
-    ~End() { mz_zip_reader_end(zip); }
-  } end{&zip};
-  const int index = mz_zip_reader_locate_file(&zip, "AndroidManifest.xml", nullptr, 0);
-  mz_zip_archive_file_stat stat{};
-  if (index < 0 || !mz_zip_reader_file_stat(&zip, mz_uint(index), &stat) || stat.m_uncomp_size > (16u << 20))
-    throw std::runtime_error("The APK has no readable manifest.");
-  std::vector<std::uint8_t> xml(stat.m_uncomp_size);
-  if (!mz_zip_reader_extract_to_mem(&zip, mz_uint(index), xml.data(), xml.size(), 0))
-    throw std::runtime_error("The APK manifest could not be read.");
-  auto m = parse_manifest(xml);
-  const int table = mz_zip_reader_locate_file(&zip, "resources.arsc", nullptr, 0);
-  if (m.label.empty() && m.label_id && table >= 0 && mz_zip_reader_file_stat(&zip, mz_uint(table), &stat) &&
-      stat.m_uncomp_size <= kTableLimit) {
-    std::vector<std::uint8_t> arsc(stat.m_uncomp_size);
-    if (mz_zip_reader_extract_to_mem(&zip, mz_uint(table), arsc.data(), arsc.size(), 0)) try {
-        m.label = resource_string(arsc, m.label_id);
-      } catch (const std::exception &) {
-      }
-  }
-  return m;
-}
-
 namespace {
 // One value of a resource in one configuration (ResTable_config: language,
 // country and density are what a label or a launcher image varies by).
@@ -410,6 +399,8 @@ struct Table {
     } else if (entry_flags & 0x0001) {  // a bag (style, array): not a single value
       return;
     } else {
+      if (entry_size < 8 || entry_size + 8u > size - entries - offset)
+        throw std::runtime_error("Invalid resource value offset");
       c.type = r.xml[e + entry_size + 3];
       c.data = r.u32(e + entry_size + 4);
     }
@@ -437,6 +428,66 @@ int locale_rank(const Candidate &c) {
   return c.language == 0 ? 1 : 0;
 }
 }  // namespace
+
+template <typename ReadTable>
+static Manifest parse_archive_manifest(std::span<const std::uint8_t> xml, ReadTable read_table) {
+  std::optional<std::vector<std::uint8_t>> bytes;
+  std::optional<Table> table;
+  auto resources = [&]() -> const auto& {
+    if (!bytes) bytes = read_table();
+    return *bytes;
+  };
+  auto m = parse_xml(xml, [&](std::uint32_t id) {
+    if (resources().empty()) return false;
+    if (!table) table.emplace(*bytes);
+    auto value = resolve(*table, id, [](const Candidate& a, const Candidate& b) {
+      return !a.language && b.language;
+    });
+    return value && (value->type == kBoolean || value->type == kIntDec || value->type == kIntHex)
+                 && value->data != 0;
+  });
+  if (m.label.empty() && m.label_id) try {
+    if (!resources().empty()) m.label = resource_string(*bytes, m.label_id);
+  } catch (const std::exception&) {
+    // A missing label should not prevent opening an otherwise readable APK.
+  }
+  return m;
+}
+
+Manifest read_apk(const fs::path &apk) {
+  return read_apk(Archive(apk));
+}
+Manifest read_apk(const Archive &archive) {
+  const auto *entry = archive.find("AndroidManifest.xml");
+  if (!entry) throw std::runtime_error("Not an Android app (no manifest).");
+  return parse_archive_manifest(archive.read(*entry), [&]() -> std::vector<std::uint8_t> {
+    if (const auto *table = archive.find("resources.arsc")) return archive.read(*table, kTableLimit);
+    return {};
+  });
+}
+Manifest read_apk(std::span<const std::uint8_t> apk) {
+  mz_zip_archive zip{};
+  if (!mz_zip_reader_init_mem(&zip, apk.data(), apk.size(), 0)) throw std::runtime_error("The APK is not a ZIP archive.");
+  struct End {
+    mz_zip_archive *zip;
+    ~End() { mz_zip_reader_end(zip); }
+  } end{&zip};
+  const int index = mz_zip_reader_locate_file(&zip, "AndroidManifest.xml", nullptr, 0);
+  mz_zip_archive_file_stat stat{};
+  if (index < 0 || !mz_zip_reader_file_stat(&zip, mz_uint(index), &stat) || stat.m_uncomp_size > (16u << 20))
+    throw std::runtime_error("The APK has no readable manifest.");
+  std::vector<std::uint8_t> xml(stat.m_uncomp_size);
+  if (!mz_zip_reader_extract_to_mem(&zip, mz_uint(index), xml.data(), xml.size(), 0))
+    throw std::runtime_error("The APK manifest could not be read.");
+  return parse_archive_manifest(xml, [&]() -> std::vector<std::uint8_t> {
+    const int table = mz_zip_reader_locate_file(&zip, "resources.arsc", nullptr, 0);
+    if (table < 0 || !mz_zip_reader_file_stat(&zip, mz_uint(table), &stat) || stat.m_uncomp_size > kTableLimit)
+      return {};
+    std::vector<std::uint8_t> bytes(stat.m_uncomp_size);
+    if (!mz_zip_reader_extract_to_mem(&zip, mz_uint(table), bytes.data(), bytes.size(), 0)) return {};
+    return bytes;
+  });
+}
 
 std::string resource_string(std::span<const std::uint8_t> arsc, std::uint32_t id) {
   const Table table(arsc);

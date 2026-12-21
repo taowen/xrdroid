@@ -25,6 +25,9 @@ struct Options {
   fs::path smoke_import;             // a path scanned as if dropped on the window
   fs::path smoke_debug_report;       // a copy of the debug report (for --smoke-select's game) goes here; "log": into the log
   fs::path smoke_headset;            // Android: the OpenXR runtime an emulator lacks (headset_play.h)
+#ifdef __ANDROID__
+  bool smoke_xrdroid = false;
+#endif
   bool smoke_import_start = false;   // then imports what it found and exits when done
   bool smoke_device_apps = false;    // --smoke-device-apps: the interface of a host whose games are its own apps (host_features.h)
   std::vector<fs::path> smoke_drops; // --smoke-drop: files dropped on the selected game's page, in order
@@ -85,6 +88,10 @@ inline Options parse_options(const std::vector<std::string> &args) {
       out.smoke_drops.push_back(paths::from_utf8(args[++i]));
     else if (args[i] == "--smoke-device-apps")
       out.smoke_device_apps = true;
+#ifdef __ANDROID__
+    else if (args[i] == "--smoke-import-xrdroid")
+      out.smoke_xrdroid = true;
+#endif
     else if (args[i] == "--smoke-import-start")
       out.smoke_import_start = true;
     else if (args[i] == "--screenshot" && i + 1 < args.size())

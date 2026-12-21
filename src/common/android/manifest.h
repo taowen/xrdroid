@@ -20,6 +20,7 @@ struct Manifest {
   struct LaunchFilter {
     bool alias = false;  // on an <activity-alias>, which some shells do not start
     std::vector<std::string> categories;
+    std::string target;      // android:targetActivity on an alias
     std::string activity;    // its activity's android:name, as written
     bool immersive = false;  // that activity has an immersive (VR) category in any filter, or names a native library
   };
@@ -33,6 +34,8 @@ struct Manifest {
 // AOSP ResourceTypes.h binary XML; throws for malformed input or a manifest
 // without a package.
 Manifest parse_manifest(std::span<const std::uint8_t> xml);
+class Archive;
+Manifest read_apk(const Archive &archive);
 Manifest read_apk(const fs::path &apk);
 // Whether the activity a headset launches is a 2D panel rather than immersive:
 // the first MAIN filter with INFO, then LAUNCHER, then Quest's VR category picks

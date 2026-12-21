@@ -5,6 +5,19 @@
 # (cmake/AndroidSdk.cmake, tools/android/build_apk.py); no Gradle.
 include(${PROJECT_SOURCE_DIR}/cmake/AndroidSdk.cmake)
 
+# DexMaker generates an Application subclass in memory, never an executable file.
+function(guest_jar variable coord digest)
+  get_filename_component(name "${coord}" NAME)
+  set(jar "${CMAKE_CURRENT_BINARY_DIR}/jars/${name}.jar")
+  file(DOWNLOAD "https://repo.maven.apache.org/maven2/${coord}.jar" "${jar}"
+       EXPECTED_HASH SHA256=${digest} TLS_VERIFY ON TIMEOUT 90)
+  set(${variable} "${jar}" PARENT_SCOPE)
+endfunction()
+guest_jar(dexmaker com/linkedin/dexmaker/dexmaker/2.28.3/dexmaker-2.28.3
+  7ed7862122ecff00f9c582a61a83397f549f92f347825eca8bb7ad94aef7e92d)
+guest_jar(dalvik_dx com/jakewharton/android/repackaged/dalvik-dx/9.0.0_r3/dalvik-dx-9.0.0_r3
+  b29c1c21e52ed6238cd3fed39d880a17ecf2360118604548cea8821be6801e1c)
+
 file(GLOB_RECURSE venture_app_java CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/java/*.java
   ${CMAKE_CURRENT_SOURCE_DIR}/shared/*.java)
 # Classes the APK adds to the games it installs (assets/game/classes.dex):
@@ -131,6 +144,9 @@ add_custom_command(OUTPUT ${venture_apk}
     --java ${CMAKE_CURRENT_SOURCE_DIR}/java
     --java ${CMAKE_CURRENT_SOURCE_DIR}/shared
     --java ${venture_sdl_java}
+    --jar-classes ${dexmaker}=com/android/dx/
+    --jar-classes ${dalvik_dx}=com/android/
+    --asset licenses/dexmaker-dx/LICENSE=${PROJECT_SOURCE_DIR}/LICENSES/Apache-2.0.txt
     --jar-classes ${VENTURE_ANDROID_BUILD_TOOLS}/lib/apksigner.jar=com/android/apksig/
     --asset-dex game/classes.dex=${CMAKE_CURRENT_SOURCE_DIR}/game,${CMAKE_CURRENT_SOURCE_DIR}/shared
     ${venture_game_meta_sourcepath}
@@ -155,7 +171,7 @@ add_custom_command(OUTPUT ${venture_apk}
     venture_gles
     ${venture_audit_target} ${venture_audit_java}
     venture_platform_alias venture_game_libraries_a32 ${venture_a32_outputs} ${CMAKE_CURRENT_SOURCE_DIR}/AndroidManifest.xml
-    ${venture_app_java} ${venture_app_res} ${venture_sdl_java_files} ${venture_game_java} ${venture_game_meta_java}
+    ${dexmaker} ${dalvik_dx} ${venture_app_java} ${venture_app_res} ${venture_sdl_java_files} ${venture_game_java} ${venture_game_meta_java}
     ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py ${PROJECT_SOURCE_DIR}/src/launcher/assets/venture.svg
   COMMENT "Packaging the Venture APK"
   VERBATIM)

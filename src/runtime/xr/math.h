@@ -1,5 +1,5 @@
 #pragma once
-#include "xr/api.h"
+#include <openxr/openxr.h>
 #include <cmath>
 namespace venture::xr {
 inline XrQuaternionf multiply(XrQuaternionf a, XrQuaternionf b) {

@@ -20,7 +20,8 @@ pthread_once_t g_detach_once = PTHREAD_ONCE_INIT;
 void detach_thread(void*) {
   if (g_vm) g_vm->DetachCurrentThread();
 }
-void make_detach_key() { pthread_key_create(&g_detach_key, detach_thread); }
+bool g_detach_ready = false;
+void make_detach_key() { g_detach_ready = pthread_key_create(&g_detach_key, detach_thread) == 0; }
 
 jclass global_class(JNIEnv* env, const char* name) {
   jclass local = env->FindClass(name);
@@ -81,11 +82,17 @@ jobject context() { return g_context; }
 JNIEnv* env() {
   if (!g_vm) throw std::runtime_error("The Venture app's Java side is not available.");
   JNIEnv* env = nullptr;
-  if (g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) == JNI_OK) return env;
+  const auto status = g_vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6);
+  if (status == JNI_OK) return env;
+  if (status != JNI_EDETACHED) throw std::runtime_error("JNI 1.6 environment unavailable.");
+  if (pthread_once(&g_detach_once, make_detach_key) || !g_detach_ready)
+    throw std::runtime_error("Could not allocate JNI thread cleanup key.");
   if (g_vm->AttachCurrentThread(&env, nullptr) != JNI_OK || !env)
     throw std::runtime_error("Could not attach a thread to the Java VM.");
-  pthread_once(&g_detach_once, make_detach_key);
-  pthread_setspecific(g_detach_key, env);
+  if (pthread_setspecific(g_detach_key, env)) {
+    g_vm->DetachCurrentThread();
+    throw std::runtime_error("Could not register JNI thread cleanup.");
+  }
   return env;
 }
 

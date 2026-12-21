@@ -8,6 +8,7 @@
 namespace venture::android {
 struct Archive::State {
   std::ifstream file;
+  Reader reader;
   std::uint64_t size = 0;
   mz_zip_archive zip{};
   mutable std::mutex mutex;  // one reader position
@@ -16,17 +17,24 @@ struct Archive::State {
 namespace {
 size_t read_at(void *opaque, mz_uint64 offset, void *buffer, size_t n) {
   auto &state = *static_cast<Archive::State *>(opaque);
+  if (state.reader) return state.reader(offset, buffer, n);
   state.file.clear();
   state.file.seekg(std::streamoff(offset));
   state.file.read(static_cast<char *>(buffer), std::streamsize(n));
   return size_t(state.file.gcount());
 }
 }  // namespace
-Archive::Archive(const fs::path &file) : state_(std::make_unique<State>()) {
-  state_->file.open(file, std::ios::binary);
-  std::error_code ec;
-  state_->size = fs::file_size(file, ec);
-  if (!state_->file || ec) throw std::runtime_error("Could not open " + paths::utf8(file.filename()) + ".");
+Archive::Archive(const fs::path &file) : Archive(file, 0, {}) {}
+Archive::Archive(const fs::path &file, std::uint64_t size, Reader reader) : state_(std::make_unique<State>()) {
+  if (reader) {
+    state_->reader = std::move(reader);
+    state_->size = size;
+  } else {
+    state_->file.open(file, std::ios::binary);
+    std::error_code ec;
+    state_->size = fs::file_size(file, ec);
+    if (!state_->file || ec) throw std::runtime_error("Could not open " + paths::utf8(file.filename()) + ".");
+  }
   state_->zip.m_pRead = read_at;
   state_->zip.m_pIO_opaque = state_.get();
   if (!mz_zip_reader_init(&state_->zip, state_->size, 0))

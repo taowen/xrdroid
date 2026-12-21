@@ -338,6 +338,10 @@ protected:
     bool importable = false;
   };
   ImportScan import_device_, import_local_;
+#ifdef __ANDROID__
+  bool import_xrdroid_ = false;
+  void import_private();
+#endif
   std::vector<android::adb::Device> import_devices_;
   std::string import_serial_;          // the headset shown
   std::string import_address_;         // typed for Wi-Fi debugging

@@ -1,5 +1,10 @@
 # Third-party notices
 
+The Android launcher uses DexMaker 2.28.3 (LinkedIn) and dalvik-dx 9.0.0_r3
+(Android Open Source Project, repackaged by Jake Wharton) for in-memory
+Application context binding. Both are distributed under Apache-2.0, included
+in the APK at assets/licenses/dexmaker-dx/LICENSE.
+
 Venture's JIT (`src/jit`) is GPL-3.0-or-later like the rest of Venture. It
 descends from Dynarmic; original Dynarmic portions retain 0BSD (notice in
 `LICENSES/0BSD.txt`), and files keep their SPDX copyright lines. xbyak is

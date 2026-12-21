@@ -17,6 +17,8 @@ public:
     std::uint64_t size = 0;
     unsigned index = 0;
   };
+  using Reader = std::function<std::size_t(std::uint64_t, void *, std::size_t)>;
+  Archive(const fs::path &file, std::uint64_t size, Reader reader);
   explicit Archive(const fs::path &file);  // throws for a missing or non-ZIP file
   ~Archive();
   Archive(const Archive &) = delete;

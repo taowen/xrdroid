@@ -18,6 +18,10 @@ final class Device {
         return activity != null ? activity : Native.appContext;
     }
 
+    static void openXrLibrary() {
+        start(new Intent(context(), XrLibraryActivity.class).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+    }
+
     static void start(Intent intent) {
         Context context = context();
         if (!(context instanceof Activity)) intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);

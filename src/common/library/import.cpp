@@ -72,6 +72,17 @@ protected:
   void read_from(const SourceFile &file, std::uint64_t offset,
                  const std::function<void(std::span<const std::uint8_t>)> &sink,
                  std::stop_token stop) const override {
+    if (auto read = documents_->reader(file.location)) {
+      std::vector<std::uint8_t> buffer(1 << 20);
+      while (offset < file.size) {
+        if (stop.stop_requested()) throw std::runtime_error("Transfer paused.");
+        auto n = read(offset, buffer.data(), std::min<std::uint64_t>(buffer.size(), file.size - offset));
+        if (!n) throw std::runtime_error("Incomplete document: " + file.name);
+        sink({buffer.data(), n});
+        offset += n;
+      }
+      return;
+    }
     const auto path = documents_->open(file.location);
     if (!path) throw std::runtime_error("Could not open " + file.name + ". Pick the game's files again.");
     read_file(*path, file, offset, sink, stop);
@@ -194,9 +205,8 @@ std::uint64_t Source::save_bytes() const {
 
 namespace {
 // Every app in a ZIP archive read at `file`.
-void open_archive(std::vector<std::unique_ptr<Source>> &out, const fs::path &file, const std::string &picked,
+void open_archive(std::vector<std::unique_ptr<Source>> &out, std::shared_ptr<android::Archive> archive, const std::string &picked,
                   const std::string &shown, std::shared_ptr<const void> keep, std::stop_token stop) {
-  auto archive = std::make_shared<android::Archive>(file);
   std::vector<std::pair<std::string, std::uint64_t>> listing;
   for (auto &e : archive->entries()) listing.emplace_back(e.name, e.size);
   for (auto &e : archive->entries()) {
@@ -237,12 +247,14 @@ std::vector<std::unique_ptr<Source>> open_documents(std::shared_ptr<const Docume
   // One ZIP picked: its apps.
   if (listing.files.size() == 1 && !is_apk(paths::from_utf8(listing.files.front().path)) && listing.root.empty()) {
     const auto &zip = listing.files.front();
-    const auto path = documents->open(zip.uri);
-    if (!path) throw std::runtime_error("Could not open " + zip.path + ".");
-    if (!android::is_archive(*path))
-      throw std::runtime_error("Choose an APK with its expansion files, a folder, or a ZIP archive holding an APK "
-                               "and its data folder.");
-    open_archive(out, *path, picks, zip.path, path, stop);
+    if (auto read = documents->reader(zip.uri)) {
+      auto archive = std::make_shared<android::Archive>(paths::from_utf8(zip.path), zip.size, std::move(read));
+      open_archive(out, archive, picks, zip.path, {}, stop);
+    } else {
+      const auto path = documents->open(zip.uri);
+      if (!path) throw std::runtime_error("Could not open " + zip.path + ".");
+      open_archive(out, std::make_shared<android::Archive>(*path), picks, zip.path, path, stop);
+    }
     if (out.empty()) throw std::runtime_error("No Android app (APK) was found in this archive.");
     return out;
   }
@@ -259,10 +271,15 @@ std::vector<std::unique_ptr<Source>> open_documents(std::shared_ptr<const Docume
     if (split_apk(name)) continue;
     android::Manifest manifest;
     try {
-      const auto path = documents->open(uris.at(relative));
-      if (!path) throw std::runtime_error("it could not be opened");
-      manifest = android::read_apk(*path);
+      if (auto read = documents->reader(uris.at(relative))) {
+        manifest = android::read_apk(android::Archive(paths::from_utf8(relative), size, std::move(read)));
+      } else {
+        const auto path = documents->open(uris.at(relative));
+        if (!path) throw std::runtime_error("it could not be opened");
+        manifest = android::read_apk(*path);
+      }
     } catch (const std::exception &error) {
+      if (listing.files.size() == 1) throw;
       log::warn("import", "Skipped {}: {}", name, error.what());
       continue;
     }
@@ -294,7 +311,7 @@ std::vector<std::unique_ptr<Source>> open_local(const fs::path &picked, std::sto
   if (fs::is_regular_file(picked, ec) && !is_apk(picked)) {
     if (!android::is_archive(picked))
       throw std::runtime_error("Choose an APK, a folder, or a ZIP archive holding an APK and its data folder.");
-    open_archive(out, picked, paths::utf8(picked), paths::utf8(picked), {}, stop);
+    open_archive(out, std::make_shared<android::Archive>(picked), paths::utf8(picked), paths::utf8(picked), {}, stop);
   } else if (fs::is_regular_file(picked, ec) || fs::is_directory(picked, ec)) {
     const bool file = fs::is_regular_file(picked, ec);
     const auto root = file ? picked.parent_path() : picked;

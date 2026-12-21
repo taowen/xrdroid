@@ -38,7 +38,8 @@ XrResult XRAPI_CALL createTracker(XrSession s,
   auto result = f(s, info, out);
   if (result == XR_SUCCESS) {
     std::lock_guard lock(trackerMutex);
-    trackers[*out] = {i->handle, s, info->hand, loc, del};
+    trackers[*out] = {i->handle, s, info->hand, loc, del,
+                      i->emulates("XR_FB_hand_tracking_mesh"), i->emulates("XR_FB_hand_tracking_aim")};
   }
   return result;
 }
@@ -52,6 +53,48 @@ XrResult XRAPI_CALL destroyTracker(XrHandTrackerEXT h) {
     trackers.erase(it);
   return result;
 }
+XrResult XRAPI_CALL getHandMesh(XrHandTrackerEXT h, XrHandTrackingMeshFB *mesh) {
+  XrHandEXT hand;
+  {
+    std::lock_guard lock(trackerMutex);
+    auto it = trackers.find(h);
+    if (it == trackers.end())
+      return XR_ERROR_HANDLE_INVALID;
+    if (!it->second.mesh)
+      return XR_ERROR_FUNCTION_UNSUPPORTED;
+    hand = it->second.hand;
+  }
+  auto result = venture::xr::copy_hand_mesh(venture::xr::hand_model(hand == XR_HAND_LEFT_EXT), mesh);
+  records::write("Hand mesh hand=" + std::to_string(hand) + " result=" + std::to_string(result) +
+                 " vertex capacity=" + std::to_string(mesh ? mesh->vertexCapacityInput : 0));
+  return result;
+}
+
+// Only remove structures implemented here. Restore in reverse order so
+// interleaved native velocity and extension outputs retain their links.
+struct HandOutput {
+  void **link;
+  XrBaseOutStructure *node;
+  HandOutput(void **head, XrStructureType type, bool detach) : link(head), node(nullptr) {
+    while (*link) {
+      auto *current = static_cast<XrBaseOutStructure *>(*link);
+      if (current->type == type) {
+        node = current;
+        if (detach)
+          *link = node->next;
+        else
+          link = nullptr;
+        return;
+      }
+      link = reinterpret_cast<void **>(&current->next);
+    }
+  }
+  ~HandOutput() {
+    if (node && link)
+      *link = node;
+  }
+};
+
 XrResult XRAPI_CALL locateHand(XrHandTrackerEXT h,
                                const XrHandJointsLocateInfoEXT *info,
                                XrHandJointLocationsEXT *out) {
@@ -63,22 +106,26 @@ XrResult XRAPI_CALL locateHand(XrHandTrackerEXT h,
       return XR_ERROR_HANDLE_INVALID;
     t = it->second;
   }
-  if (!out)
+  if (!info || !out)
     return XR_ERROR_VALIDATION_FAILURE;
-  auto **link = &out->next;
-  while (*link && static_cast<XrBaseOutStructure *>(*link)->type !=
-                      XR_TYPE_HAND_TRACKING_AIM_STATE_FB)
-    link = reinterpret_cast<void **>(
-        &static_cast<XrBaseOutStructure *>(*link)->next);
-  auto *aim = static_cast<XrHandTrackingAimStateFB *>(*link);
-  if (aim)
-    *link = aim->next;
+  HandOutput aimNode(&out->next, XR_TYPE_HAND_TRACKING_AIM_STATE_FB, t.aim);
+  HandOutput scaleNode(&out->next, XR_TYPE_HAND_TRACKING_SCALE_FB, t.mesh);
+  HandOutput velocityNode(&out->next, XR_TYPE_HAND_JOINT_VELOCITIES_EXT, false);
   auto r = t.locate(h, info, out);
-  if (!aim)
-    return r;
-  *link = aim;
   if (r != XR_SUCCESS)
     return r;
+  if (t.mesh && scaleNode.node) {
+    auto *velocities = reinterpret_cast<XrHandJointVelocitiesEXT *>(velocityNode.node);
+    if (velocities && (!velocities->jointVelocities || velocities->jointCount != out->jointCount))
+      return XR_ERROR_VALIDATION_FAILURE;
+    r = venture::xr::hand_scale(t.hand == XR_HAND_LEFT_EXT, *out, velocities,
+                               *reinterpret_cast<XrHandTrackingScaleFB *>(scaleNode.node));
+    if (r != XR_SUCCESS)
+      return r;
+  }
+  if (!t.aim || !aimNode.node)
+    return r;
+  auto *aim = reinterpret_cast<XrHandTrackingAimStateFB *>(aimNode.node);
   *aim = {XR_TYPE_HAND_TRACKING_AIM_STATE_FB,
           aim->next,
           0,

@@ -1,5 +1,6 @@
 #pragma once
 #include "common/android/adb.h"
+#include "common/android/archive.h"
 #include "common/android/manifest.h"
 #include "common/meta/store.h"
 #include <memory>
@@ -68,6 +69,8 @@ public:
     std::vector<Document> files;
   };
   virtual Listing list(const std::vector<std::string> &picks, std::stop_token stop) const = 0;
+  // Some providers grant only a descriptor, not permission to reopen its path.
+  virtual android::Archive::Reader reader(std::string_view) const { return {}; }
   // A path this process reads the document through, valid while the handle lives.
   virtual std::shared_ptr<const fs::path> open(std::string_view uri) const = 0;
 };

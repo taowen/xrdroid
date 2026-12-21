@@ -48,8 +48,17 @@ public final class PlatformService extends Service {
         return binder;
     }
 
+    private static native String privateRequest(String pkg, String request);
+
     private String handle(int uid, String request) {
         if (request == null) return REFUSED;
+        if (uid == android.os.Process.myUid()) {
+            // Never borrow a system installation's account for an imported APK.
+            try {
+                String answer = privateRequest(XrComponentFactory.selectedPackage(this), request);
+                return answer == null ? REFUSED : answer;
+            } catch (java.io.IOException e) { return REFUSED; }
+        }
         PackageManager packages = getPackageManager();
         String[] names = packages.getPackagesForUid(uid);
         if (names == null) return REFUSED;

@@ -8,6 +8,7 @@
 #include "quest_layer/records.h"
 #ifdef __ANDROID__
 #include "quest_layer/pico_hand_pinch.h"
+#include "xr/hands.h"
 #include "quest_layer/android_overlay.h"
 #include "quest_layer/projection_depth.h"
 #include "quest_layer/unity_pause_bridge.h"
@@ -70,7 +71,7 @@ using PFN_setAndroidThread = XrResult(XRAPI_PTR*)(XrSession, std::int32_t, std::
 
 #ifdef __ANDROID__
 PicoHandPinch pinch;
-struct Tracker {XrInstance instance; XrSession session; XrHandEXT hand; PFN_xrLocateHandJointsEXT locate; PFN_xrDestroyHandTrackerEXT destroy;};
+struct Tracker {XrInstance instance; XrSession session; XrHandEXT hand; PFN_xrLocateHandJointsEXT locate; PFN_xrDestroyHandTrackerEXT destroy; bool mesh, aim;};
 std::mutex trackerMutex;
 std::unordered_map<XrHandTrackerEXT,Tracker> trackers;
 #endif
@@ -1369,8 +1370,11 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
   if (auto hook = input_debug::intercept(name)) return hook;
 #endif
 #ifdef __ANDROID__
-  if(instance.emulates("XR_FB_hand_tracking_aim")){
-    if(name=="xrAttachSessionActionSets")return fn(&attachHands);
+  if (instance.emulates("XR_FB_hand_tracking_aim") && name == "xrAttachSessionActionSets")
+    return fn(&attachHands);
+  if (instance.emulates("XR_FB_hand_tracking_mesh") && name == "xrGetHandMeshFB")
+    return fn(&getHandMesh);
+  if (instance.emulates("XR_FB_hand_tracking_aim") || instance.emulates("XR_FB_hand_tracking_mesh")) {
     if(name=="xrCreateHandTrackerEXT")return fn(&createTracker);
     if(name=="xrDestroyHandTrackerEXT")return fn(&destroyTracker);
     if(name=="xrLocateHandJointsEXT")return fn(&locateHand);

@@ -44,6 +44,38 @@ def exe(directory: Path, name: str) -> Path:
     return path
 
 
+def package_manager_delegate(java_bin: Path, sdk: Path, target: Path) -> None:
+    """Generate forwarding methods from the public SDK, without private framework APIs."""
+    api = subprocess.check_output([exe(java_bin, "javap"), "-public", "-classpath", sdk,
+                                   "android.content.pm.PackageManager"], text=True)
+    lines = ["package com.xrdroid.venture;", "import android.content.pm.PackageManager;",
+             "class ForwardingPackageManager extends PackageManager {",
+             "  private final PackageManager system;",
+             "  ForwardingPackageManager(PackageManager system) { this.system = system; }"]
+    for line in api.splitlines():
+        signature = line.strip().replace("$", ".").replace("public abstract ", "public ")
+        method = re.fullmatch(r"public (?!static |final )(.+) (\w+)\(([^()]*)\)(.*);", signature)
+        if not method:
+            continue
+        result, name, args, throws = method.groups()
+        params = []
+        # Commas inside generic type arguments do not delimit parameters.
+        depth = start = 0
+        for i, c in enumerate(args + ","):
+            if c == "<":
+                depth += 1
+            elif c == ">":
+                depth -= 1
+            elif c == "," and not depth and args:
+                params.append(args[start:i].strip())
+                start = i + 1
+        decl = ", ".join(f"{t} p{i}" for i, t in enumerate(params))
+        call = ", ".join(f"p{i}" for i in range(len(params)))
+        prefix = "" if result == "void" else "return "
+        lines.append(f"  @Override public {result} {name}({decl}){throws} {{ {prefix}system.{name}({call}); }}")
+    target.write_text("\n".join(lines + ["}"]), encoding="utf-8")
+
+
 def run(command: list, **kwargs) -> None:
     result = subprocess.run([str(c) for c in command], **kwargs)
     if result.returncode:
@@ -176,7 +208,8 @@ def main() -> None:
         listing = work / f"sources-{name}.txt"
         listing.write_text("\n".join(f'"{s}"'.replace("\\", "/") for s in sources), encoding="utf-8")
         search = ["-sourcepath", os.pathsep.join(str(p) for p in sourcepath), "-implicit:none"] if sourcepath else []
-        run([exe(java_bin, "javac"), "-source", "8", "-target", "8", "-bootclasspath", args.android_jar,
+        run([exe(java_bin, "javac"), "-source", "8", "-target", "8", "-bootclasspath",
+             os.pathsep.join(map(str, [args.android_jar, tools / "core-lambda-stubs.jar"])),
              "-classpath", classes, *search, "-Xlint:-options", "-encoding", "UTF-8", "-nowarn", "-d", classes,
              f"@{listing}"])
         class_list = work / f"classes-{name}.txt"
@@ -207,12 +240,24 @@ def main() -> None:
         shutil.copyfile(out / "classes.dex", target)
     libs = [stripped(lib, work / "lib" / lib.name) for lib in args.lib]
     linked = work / "linked.apk"
-    run([exe(tools, "aapt2"), "link", "-o", linked, "-I", args.android_jar, "--manifest", args.manifest,
+    # Framework needs a distinct manifest component for each concurrent service.
+    slots = 128
+    manifest = work / "AndroidManifest.xml"
+    lines = args.manifest.read_text(encoding="utf-8").splitlines(keepends=True)
+    manifest.write_text("".join(
+        line.replace("__SLOT__", str(i))
+        for line in lines for i in range(slots if "__SLOT__" in line else 1)
+    ), encoding="utf-8")
+    (work / "gen" / "XrSlots.java").write_text(
+        "package com.xrdroid.venture; final class XrSlots { static final int COUNT = %d; }" % slots,
+        encoding="utf-8")
+    run([exe(tools, "aapt2"), "link", "-o", linked, "-I", args.android_jar, "--manifest", manifest,
          "--java", work / "gen", "--min-sdk-version", args.min_sdk, "--target-sdk-version", args.target_sdk,
          "--version-code", str(version_code(args.version)), "--version-name", args.version,
          "-A", work / "assets", "--auto-add-overlay", flat])
 
     # The app's classes and R.
+    package_manager_delegate(java_bin, args.android_jar, work / "gen" / "ForwardingPackageManager.java")
     dex([str(p) for p in (work / "gen").rglob("*.java")] + java_files(args.java), "app", work / "dex",
         args.jar_classes)
 

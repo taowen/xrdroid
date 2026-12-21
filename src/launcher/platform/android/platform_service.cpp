@@ -11,6 +11,7 @@
 #include <mutex>
 
 #include "common/android/headset_games.h"
+#include "common/android/manifest.h"
 #include "common/json.h"
 #include "common/log.h"
 #include "common/paths.h"
@@ -63,6 +64,23 @@ Json answer(const android::HeadsetGame& game, const Json& request) {
   return broker->handle(request);
 }
 }  // namespace
+
+// This route serves local imports only. Never consult the system game
+// registrations, even when the package is installed in both libraries.
+extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_PlatformService_privateRequest(
+    JNIEnv* env, jclass, jstring package, jstring request) {
+  try {
+    const auto name = android::utf8(env, package);
+    if (!paths::safe_package(name)) return nullptr;
+    const auto apk = android::app().data.parent_path() / "xrdroid" / name / "base.apk";
+    const auto manifest = android::read_apk(apk);
+    if (manifest.package != name) return nullptr;
+    const auto query = parse_json(android::utf8(env, request));
+    if (str(query, "op").starts_with("asset.")) return nullptr;
+    const android::HeadsetGame local{name, {}, {}, manifest.version_code, manifest.version_name, "local"};
+    return android::java_string(env, answer(local, query).dump());
+  } catch (const std::exception&) { return nullptr; }
+}
 
 extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_Native_platformRequest(JNIEnv* env, jclass,
                                                                                           jstring package,

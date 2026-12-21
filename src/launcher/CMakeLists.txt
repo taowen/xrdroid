@@ -94,7 +94,7 @@ if(WIN32)
   set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/generated/launcher/launcher.rc PROPERTIES OBJECT_DEPENDS ${VENTURE_ICON})
   target_sources(venture PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/launcher/launcher.rc ${VENTURE_ICON})
 elseif(ANDROID)
-  target_sources(venture_launcher_core PRIVATE platform/android/headset_play.cpp headset_identity.cpp
+  target_sources(venture_launcher_core PRIVATE platform/android/headset_play.cpp platform/android/xr_library.cpp headset_identity.cpp
     ${PROJECT_SOURCE_DIR}/src/runtime/core/device_identity.cpp)
   target_include_directories(venture_launcher_core PRIVATE ${PROJECT_SOURCE_DIR}/src/runtime)
   if(VENTURE_TEST_XR_FALLBACKS AND VENTURE_TEST_FIXED_POSE)
@@ -108,7 +108,7 @@ elseif(ANDROID)
   # The headset check asks the OpenXR runtime through the app's Khronos loader (dlopen).
   target_link_libraries(venture_launcher_core PRIVATE OpenXR::headers)
   # platform_service.cpp holds only JNI entry points: in the library itself, so no archive drops it.
-  target_sources(venture PRIVATE platform/android/window_style.cpp platform/android/platform_service.cpp
+  target_sources(venture PRIVATE platform/android/xr_inspection.cpp platform/android/window_style.cpp platform/android/platform_service.cpp
     platform/android/documents.cpp platform/android/sign_in.cpp)
 else()
   # The headset check is shown on Linux arm64 only (headset_check.h); built everywhere here.

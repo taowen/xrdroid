@@ -1,4 +1,7 @@
 #include "launcher/app.h"
+#ifdef __ANDROID__
+#include "launcher/platform/android/xr_library.h"
+#endif
 #include "launcher/document_picker.h"
 #include "common/library/import.h"
 #include "launcher/assets/controller_art.h"
@@ -979,10 +982,14 @@ void App::draw_sidebar(const std::vector<download::Job>& jobs) {
     char32_t glyph;
     int page;
   };
+  [[maybe_unused]] constexpr int open_xrdroid = -1;
   // i18n: Sidebar pages.
   const Nav nav[] = {{tr("Library"), icons::library, 0},
                      {tr("Downloads"), icons::download, 1},
                      {tr("Import"), icons::package, 4},
+#ifdef __ANDROID__
+                     {"XRDroid", icons::game, open_xrdroid},
+#endif
                      {tr("Controls"), icons::game, 5},
                      {tr("Settings"), icons::settings, 2}};
   const float icon_offset = s(21);  // fixed center x so icons stay dead-still while collapsing
@@ -992,7 +999,12 @@ void App::draw_sidebar(const std::vector<download::Job>& jobs) {
     ImVec2 p = ImGui::GetCursorScreenPos();
     float w = ImGui::GetContentRegionAvail().x, h = s(40);
     if (ImGui::InvisibleButton("##nav", {w, h})) {
-      page_ = item.page;
+#ifdef __ANDROID__
+      if (item.page == open_xrdroid)
+        action([] { xr_library::open_library(); });
+      else
+#endif
+        page_ = item.page;
       if (item.page == 0) selected_.clear();
     }
     bool hovered = ImGui::IsItemHovered();
@@ -4716,7 +4728,8 @@ void App::draw_import_items(ImportScan& scan, bool device, float width) {
     auto match = import_match(item);
     if (!match.importable) item.selected = false;
     ready += item.selected;
-    if (item.selected && !installed_package(item.package)) ready_bytes += item.bytes;
+    if (item.selected && (!match.game || !installed_package(item.package)))
+      ready_bytes += item.bytes;
     if (!search::matches(scan.search, match.game ? match.game->name : item.label) &&
         !search::matches(scan.search, item.package))
       continue;
@@ -4888,6 +4901,24 @@ void App::draw_import() {
   heading(host_.runtime ? tr("From this computer")
                         // i18n: Import page section where games run as the headset's own apps: files on the headset.
                         : tr("From files on this headset"));
+#ifdef __ANDROID__
+  if (!import_local_.busy) {
+    auto destination = [&](const char* label, bool private_library) {
+      if (filter_chip(label, import_xrdroid_ == private_library) && import_xrdroid_ != private_library) {
+        import_xrdroid_ = private_library;
+        for (auto& item : import_local_.items) item.selected = import_match(item).importable;
+      }
+    };
+    destination("System", false);
+    ImGui::SameLine(0, s(10));
+    destination("XRDroid", true);
+    gap(8);
+    text(fonts().regular, kSmall, color::text2, import_xrdroid_
+        ? "Private library. Open XRDroid to launch imported games without a system install."
+        : "Venture library. Install on the headset when you press Play.");
+    gap(12);
+  }
+#endif
   begin_card("import-local", w, {22, 18});
   {
     float inner = ImGui::GetContentRegionAvail().x;
@@ -4903,11 +4934,13 @@ void App::draw_import() {
               {std::round(at.x), text_y(fonts().regular, kBody, at.y, s(kControlH))}, color::text, label);
     float after = start.y;
     ImGui::SetCursorPos({start.x + inner - fw - aw - (folders ? s(10) : 0), start.y});
+    ImGui::BeginDisabled(import_local_.busy);
     if (folders) {
       if (button(tr("Choose folder"), icons::folder, Tone::secondary, {fw, s(kControlH)})) choose_import(true);
       ImGui::SameLine(0, s(10));
     }
     if (button(files_label, icons::package, Tone::secondary, {aw, s(kControlH)})) choose_import(false);
+    ImGui::EndDisabled();
     const bool listing = import_local_.busy || !import_local_.error.empty() || !import_local_.items.empty();
     ImGui::SetCursorPosY(std::max(after, start.y + s(kControlH)) + (listing ? s(12) : 0));
     ImGui::Dummy({inner, 0});
@@ -4926,7 +4959,7 @@ void App::draw_import() {
       ImGui::PopTextWrapPos();
       gap(6);
     }
-    draw_import_items(import_local_, false, inner);
+    if (!import_local_.busy) draw_import_items(import_local_, false, inner);
   }
   end_card();
   gap(20);
@@ -5015,6 +5048,9 @@ void App::draw_import() {
 }
 
 void App::request_import(bool device) {
+#ifdef __ANDROID__
+  if (!device && import_xrdroid_) return import_private();
+#endif
   const bool steam = settings_.add_games_to_steam && (steam_sync_allowed_ || options_.smoke_view == "import-ask");
   import_choices_.clear();  // free space changes between imports
   // Drives and folders to pick from, where the host lets games go elsewhere (host_features.h).

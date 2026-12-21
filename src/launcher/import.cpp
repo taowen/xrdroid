@@ -2,6 +2,9 @@
 // with its data folder picked or dropped on the window. Scans run on their
 // own worker; imports run in the download queue (common/library/import.h).
 #include "launcher/core.h"
+#ifdef __ANDROID__
+#include "launcher/platform/android/xr_library.h"
+#endif
 
 #include "common/library/import.h"
 #include "common/log.h"
@@ -116,6 +119,7 @@ void Core::connect_headset() {
 }
 
 void Core::scan_local(fs::path picked) {
+  if (import_local_.busy) return;
   on_import_scan();
   import_local_.busy = true;
   import_local_.error.clear();
@@ -151,6 +155,14 @@ Core::ImportMatch Core::import_match(const ImportItem &item) const {
       m.game = &g;
       if (g.owned) break;
     }
+#ifdef __ANDROID__
+  if (import_xrdroid_ && !item.spec.starts_with("adb:")) {
+    m.game = nullptr;
+    m.status = "XRDroid";
+    m.importable = true;
+    return m;
+  }
+#endif
   // Installed games know their package even when the library cache predates
   // package names.
   const library::Install *installed = nullptr;
@@ -179,6 +191,38 @@ Core::ImportMatch Core::import_match(const ImportItem &item) const {
   m.importable = true;
   return m;
 }
+
+#ifdef __ANDROID__
+void Core::import_private() {
+  std::vector<ImportItem> picks;
+  for (const auto& item : import_local_.items)
+    if (item.selected) picks.push_back(item);
+  if (picks.empty() || import_local_.busy) return;
+  import_local_.busy = true;
+  import_local_.error.clear();
+  import_worker_->submit([this, picks = std::move(picks)](std::stop_token stop) -> Worker::Completion {
+    std::string error;
+    size_t completed = 0;
+    try {
+      for (const auto& item : picks) {
+        xr_library::import_game(item.spec, item.package, stop);
+        ++completed;
+      }
+    } catch (...) { error = exception_text(); }
+    return [this, error, completed] {
+      import_local_.busy = false;
+      import_local_.error = error;
+      auto remaining = completed;
+      std::erase_if(import_local_.items, [&](const auto& item) {
+        if (!item.selected || !remaining) return false;
+        --remaining;
+        return true;
+      });
+      if (completed) notice_ = "Imported to XRDroid: " + std::to_string(completed);
+    };
+  });
+}
+#endif
 
 void Core::start_import(bool device, const fs::path &root, std::optional<bool> steam) {
   auto &scan = device ? import_device_ : import_local_;

@@ -64,15 +64,31 @@ public:
     return out;
   }
 
+  android::Archive::Reader reader(std::string_view uri) const override {
+    auto file = descriptor(uri);
+    if (!file) throw std::runtime_error("Cannot open selected document");
+    return [file](std::uint64_t offset, void* data, std::size_t size) -> std::size_t {
+      ssize_t bytes;
+      do { bytes = pread(file->fd, data, size, static_cast<off_t>(offset)); } while (bytes < 0 && errno == EINTR);
+      return bytes > 0 ? static_cast<std::size_t>(bytes) : 0;
+    };
+  }
+
   std::shared_ptr<const fs::path> open(std::string_view uri) const override {
+    auto file = descriptor(uri);
+    if (!file) return nullptr;
+    return {file, &file->path};
+  }
+
+private:
+  static std::shared_ptr<Opened> descriptor(std::string_view uri) {
     JNIEnv* env = jni::env();
     jni::LocalFrame frame(env);
     jmethodID open = method(env, "open", "(Ljava/lang/String;)I");
     if (!open) return nullptr;
     const jint fd = env->CallStaticIntMethod(jni::classes().documents, open, jni::java_string(env, uri));
     if (!jni::take_exception(env).empty() || fd < 0) return nullptr;
-    auto opened = std::make_shared<Opened>(fd);
-    return {opened, &opened->path};
+    return std::make_shared<Opened>(fd);
   }
 };
 

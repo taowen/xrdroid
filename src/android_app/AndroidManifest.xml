@@ -15,6 +15,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Adapted games are installed through the system PackageInstaller; the
          user confirms each install. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -31,6 +32,7 @@
          apps share, and the plan checks which games are installed. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
     <!-- The headset check asks the OpenXR runtime for its version and
          extensions through the Khronos loader, which finds the runtime
          through its broker. -->
@@ -52,6 +54,8 @@
     </queries>
 
     <application
+        android:process=":venture"
+        android:appComponentFactory="com.xrdroid.venture.XrComponentFactory"
         android:label="@string/app_name"
         android:icon="@drawable/ic_launcher"
         android:allowBackup="false"
@@ -67,6 +71,49 @@
              (https://developer.android.com/develop/xr/openxr/get-started).
              Other headsets have no such library, so it is not required. -->
         <uses-native-library android:name="libopenxr.google.so" android:required="false" />
+
+        <activity android:name=".XrLibraryActivity" android:label="XRDroid"
+            android:icon="@drawable/ic_xrdroid" android:exported="true" android:launchMode="singleTask"
+            android:taskAffinity="com.xrdroid.venture.library" android:process=":library"
+            android:screenOrientation="userLandscape">
+            <layout android:defaultWidth="1024dp" android:defaultHeight="640dp"/>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN"/>
+                <category android:name="android.intent.category.LAUNCHER"/>
+            </intent-filter>
+        </activity>
+
+        <provider android:name=".XrComponentFactory$Startup" android:exported="false"
+            android:authorities="com.xrdroid.venture.game.init" android:process="com.xrdroid.venture" />
+
+        <!-- AppComponentFactory supplies the actual imported Activity class for this slot. -->
+        <activity android:name=".XrChildActivity" android:exported="false"
+            android:process="com.xrdroid.venture" android:taskAffinity="com.xrdroid.venture.game"
+            android:resizeableActivity="true" android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity android:name=".XrPanelActivity" android:exported="false"
+            android:process="com.xrdroid.venture" android:taskAffinity="com.xrdroid.venture.game"
+            android:excludeFromRecents="true" android:resizeableActivity="true"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+        <activity android:name=".XrGameActivity" android:exported="false"
+            android:process="com.xrdroid.venture" android:taskAffinity="com.xrdroid.venture.game"
+            android:excludeFromRecents="true" android:launchMode="standard"
+            android:screenOrientation="landscape" android:resizeableActivity="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|smallestScreenSize"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+            <meta-data android:name="android.app.lib_name" android:value="main" />
+            <meta-data android:name="android.window.PROPERTY_XR_ACTIVITY_START_MODE" android:value="XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="com.picovr.intent.category.VR" />
+                <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
+            </intent-filter>
+        </activity>
+
+        <!-- Non-exported slots for XrServices. Android owns service lifecycle. -->
+        <service android:name=".XrService__SLOT__" android:process="com.xrdroid.venture" android:exported="false" android:stopWithTask="true" />
+
+        <service android:name=".XrInspector" android:exported="false"
+            android:isolatedProcess="true" android:process=":xr_inspector" />
 
         <activity android:name=".MetaSignInActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize" />

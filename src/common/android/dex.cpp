@@ -26,6 +26,29 @@ struct Reader {
 };
 }  // namespace
 
+std::size_t allow_component_subclasses(std::span<std::uint8_t> bytes,
+                                        const std::unordered_set<std::string>& descriptors) {
+  const Reader r{bytes};
+  // Only the classic standalone DEX layout. Never edit a container or compact dex.
+  if (bytes.size() < 0x70 || std::memcmp(bytes.data(), "dex\n", 4) ||
+      r.u32(0x24) != 0x70 || r.u32(0x20) != bytes.size() || r.u32(0x28) != 0x12345678) return 0;
+  const auto count = r.u32(0x60), defs = r.u32(0x64);
+  if (defs < 0x70 || defs > bytes.size() || count > (bytes.size() - defs) / 32) malformed();
+  std::size_t changed = 0;
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const auto item = defs + std::uint64_t(i) * 32;
+    constexpr unsigned kFinal = 0x10;
+    if (!(r.u32(item + 4) & kFinal)) continue;
+    const auto type = r.u32(item);
+    if (type >= r.u32(0x40)) malformed();
+    const auto index = r.u32(r.u32(0x44) + std::uint64_t(type) * 4);
+    if (!descriptors.contains(r.string(index, r.u32(0x3c), r.u32(0x38)))) continue;
+    bytes[item + 4] &= ~kFinal;
+    ++changed;
+  }
+  return changed;
+}
+
 std::vector<std::pair<std::string, std::string>> class_parents(std::span<const std::uint8_t> dex) {
   const Reader r{dex};
   if (dex.size() < 0x70 || std::memcmp(dex.data(), "dex\n", 4) != 0) malformed();
