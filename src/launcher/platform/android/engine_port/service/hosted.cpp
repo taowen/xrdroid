@@ -25,7 +25,7 @@ bool failed(JNIEnv* env, const char* operation, const char* name) {
 }
 
 void destroy(JNIEnv* env, jobject host, jmethodID invoke, jobject target, const char* name) {
-  env->CallObjectMethod(host, invoke, target, nullptr, jint(Event::destroy), jint(0));
+  env->CallObjectMethod(host, invoke, target, nullptr, jint(Event::destroy), jint(0), nullptr);
   failed(env, "destroy", name);
   venture::log::info("xrdroid", "Service destroyed class={}", name);
 }
@@ -72,7 +72,7 @@ jobject dispatch(JNIEnv* env, Event event, jobject host, jobject envelope, jint 
   if (!type)
     return nullptr;
   jmethodID invoke = env->GetMethodID(type, "invokeTarget",
-      "(Landroid/app/Service;Landroid/content/Intent;II)Ljava/lang/Object;");
+      "(Landroid/app/Service;Landroid/content/Intent;IILcom/xrdroid/venture/XrServiceBindings;)Ljava/lang/Object;");
   if (!invoke)
     return nullptr;
   if (event == Event::destroy) {
@@ -85,6 +85,7 @@ jobject dispatch(JNIEnv* env, Event event, jobject host, jobject envelope, jint 
                                             name, sizeof(name)) || !name[0])
     return nullptr;
   jobject target = nullptr;
+  jobject filters = nullptr;
   {
     Lock lock;
     int index = service_slot_find_locked(name);
@@ -93,6 +94,8 @@ jobject dispatch(JNIEnv* env, Event event, jobject host, jobject envelope, jint 
       if (!slot.target || (event == Event::unbind && !slot.bindings)) return nullptr;
       target = env->NewLocalRef(slot.target);
       if (!target) return nullptr;
+      filters = env->NewLocalRef(slot.filters);
+      if (!filters) return nullptr;
     }
   }
   if (!target && (event == Event::start || event == Event::bind)) {
@@ -106,9 +109,17 @@ jobject dispatch(JNIEnv* env, Event event, jobject host, jobject envelope, jint 
         stop_if_idle(env, host, type, start_id);
       return nullptr;
     }
-    jobject ref = env->NewGlobalRef(target);
-    if (!ref)
+    jclass filter_type = env->FindClass("com/xrdroid/venture/XrServiceBindings");
+    jmethodID ctor = filter_type ? env->GetMethodID(filter_type, "<init>", "()V") : nullptr;
+    filters = ctor ? env->NewObject(filter_type, ctor) : nullptr;
+    jobject ref = filters ? env->NewGlobalRef(target) : nullptr;
+    jobject filter_ref = ref ? env->NewGlobalRef(filters) : nullptr;
+    if (!filter_ref) {
+      if (ref) env->DeleteGlobalRef(ref);
+      failed(env, "initialize bindings", name);
+      destroy(env, host, invoke, target, name);
       return nullptr;
+    }
     bool stored = false;
     {
       Lock lock;
@@ -117,12 +128,14 @@ jobject dispatch(JNIEnv* env, Event event, jobject host, jobject envelope, jint 
         if (index >= 0) {
           service_slot_store_locked(env, index, name, nullptr, start_id);
           g_service_slots[index].target = ref;
+          g_service_slots[index].filters = filter_ref;
           g_service_slots[index].running = 0;
           stored = true;
         }
       }
     }
     if (!stored) {
+      env->DeleteGlobalRef(filter_ref);
       env->DeleteGlobalRef(ref);
       destroy(env, host, invoke, target, name);
       return nullptr;
@@ -134,7 +147,7 @@ jobject dispatch(JNIEnv* env, Event event, jobject host, jobject envelope, jint 
   if (target) {
     bool error = false;
     if (event != Event::stop) {
-      result = env->CallObjectMethod(host, invoke, target, envelope, jint(event), start_id);
+      result = env->CallObjectMethod(host, invoke, target, envelope, jint(event), start_id, filters);
       error = failed(env, "callback", name);
       if (error) result = nullptr;
     }

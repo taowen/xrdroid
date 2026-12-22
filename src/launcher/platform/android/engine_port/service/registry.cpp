@@ -71,6 +71,7 @@ void service_slot_store_locked(JNIEnv* env, int index, const char* cls,
     return;
   ServiceSlot& slot = g_service_slots[index];
   if (slot.used) {
+    if (slot.filters) env->DeleteGlobalRef(slot.filters);
     if (slot.target)
       env->DeleteGlobalRef(slot.target);
     if (slot.token && slot.token != token_global)
@@ -93,6 +94,7 @@ void service_slot_release_locked(JNIEnv* env, int index) {
   ServiceSlot& slot = g_service_slots[index];
   if (!slot.used)
     return;
+  if (env && slot.filters) env->DeleteGlobalRef(slot.filters);
   if (env && slot.target)
     env->DeleteGlobalRef(slot.target);
   if (env && slot.token)

@@ -59,6 +59,7 @@ final class XrStubRoutes {
     private static String archivePath;
     private static final Map<String, Integer> receiverSlots = new LinkedHashMap<>();
 
+    static String sessionId() { return config.session; }
     static String processName() { return config.process; }
     static String hostPackage() { return config.hostPkg; }
     private static Map<String, ServiceInfo> services = new LinkedHashMap<>();
@@ -317,6 +318,8 @@ final class XrStubRoutes {
         routed.putExtra("TARGET_PROFILE", config.profile);
         routed.putExtra("TARGET_SESSION", config.session);
         routed.putExtra(action, targetClass);
+        if (stubClass.startsWith(STUB_SERVICE))
+            XrProcessProviders.attach(routed, config.session);
         if (processName != null && !processName.isEmpty())
             routed.putExtra("TARGET_GUEST_PROCESS", processName);
         if (source != null) routed.putExtra("VDSK_ORIG_INTENT", source);

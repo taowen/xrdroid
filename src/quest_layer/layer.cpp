@@ -1596,14 +1596,27 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   // requiring XR_KHR_android_create_instance also need it on the create chain.
   XrInstanceCreateInfoAndroidKHR android_info{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR, info->next, nullptr, nullptr};
   auto* item = static_cast<const XrBaseInStructure*>(info->next);
-  while (item && item->type != XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR) item = item->next;
-  // Do not mutate caller memory or drop unknown structures preceding Android.
-  if (item && info->next == item) {
+  // The SDK registry also permits a debug messenger before Android. Copy
+  // that prefix and retain the original tail, including unknown extensions.
+  XrDebugUtilsMessengerCreateInfoEXT debug_info{};
+  if (item && item->type == XR_TYPE_DEBUG_UTILS_MESSENGER_CREATE_INFO_EXT) {
+    debug_info = *reinterpret_cast<const XrDebugUtilsMessengerCreateInfoEXT*>(item);
+    item = item->next;
+  }
+  if (item && item->type == XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR) {
     android_info = *reinterpret_cast<const XrInstanceCreateInfoAndroidKHR*>(item);
-    if (state->window.bind(android_info)) forwarded.next = &android_info;
-  } else if (!item && state->window.bind(android_info) &&
-             enable(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME)) {
-    forwarded.next = &android_info;
+    if (state->window.bind(android_info)) {
+      forwarded.next = &android_info;
+      if (item != info->next) {
+        debug_info.next = &android_info;
+        forwarded.next = &debug_info;
+      }
+    }
+  } else {
+    // An opaque prefix cannot be copied safely. Avoid inserting a duplicate.
+    while (item && item->type != XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR) item = item->next;
+    if (!item && state->window.bind(android_info) && enable(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME))
+      forwarded.next = &android_info;
   }
 #endif
   forwarded.enabledExtensionCount = static_cast<std::uint32_t>(names.size());

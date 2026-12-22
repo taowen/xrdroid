@@ -10,11 +10,12 @@ struct ServiceSlot {
   bool used;
   char cls[256];
   jobject target;      // hosted instance, mutually exclusive with framework token
+  jobject filters;     // per-instance Intent filters and Binder handles
   unsigned bindings;
-  jobject token;       // +0x100: token/global binder of the created service
-  jobject completion;  // +0x108: latest completion binder reference
-  int start_id;        // +0x110: latest onStartCommand startId
-  int running;         // +0x114: running flag
+  jobject token;       // token/global binder of the created service
+  jobject completion;  // latest completion binder reference
+  int start_id;        // latest onStartCommand startId
+  int running;         // running flag
   unsigned long long last_used;
 };
 

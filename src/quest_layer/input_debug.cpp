@@ -16,6 +16,7 @@ namespace {
 #define TRACE(...)                                                             \
   __android_log_print(ANDROID_LOG_INFO, "VentureInput", __VA_ARGS__)
 XrPath handProfile;
+PFN_xrApplyHapticFeedback applyFeedback;
 PFN_xrGetActionStateFloat getFloat;
 PFN_xrGetActionStateBoolean getBool;
 PFN_xrGetActionStatePose getPose;
@@ -220,6 +221,18 @@ XrResult XRAPI_CALL locate(XrSpace s, XrSpace base, XrTime t,
       reinterpret_cast<XrSpaceVelocity *>(ext)->velocityFlags = 0;
   return r;
 }
+XrResult XRAPI_CALL feedback(XrSession session, const XrHapticActionInfo* action,
+                             const XrHapticBaseHeader* info) {
+  const auto result = applyFeedback(session, action, info);
+  if (info && info->type == XR_TYPE_HAPTIC_VIBRATION) {
+    const auto& vibration = *reinterpret_cast<const XrHapticVibration*>(info);
+    std::lock_guard lock(guard);
+    if (cmd.live && now() < cmd.until)
+      TRACE("haptic amplitude=%.3f duration=%lld result=%d", vibration.amplitude,
+            static_cast<long long>(vibration.duration), int(result));
+  }
+  return result;
+}
 } // namespace
 void init(XrInstance h, PFN_xrGetInstanceProcAddr next) {
   std::lock_guard lock(guard);
@@ -233,6 +246,7 @@ void init(XrInstance h, PFN_xrGetInstanceProcAddr next) {
     dest = reinterpret_cast<std::remove_reference_t<decltype(dest)>>(p);
   };
 
+  load("xrApplyHapticFeedback", applyFeedback);
   load("xrGetActionStateFloat", getFloat);
   load("xrGetActionStateBoolean", getBool);
   load("xrGetActionStatePose", getPose);
@@ -368,6 +382,7 @@ PFN_xrVoidFunction intercept(std::string_view name) {
   if (name == #symbol)                                                         \
   return reinterpret_cast<PFN_xrVoidFunction>(&fn)
 
+  if (applyFeedback) { HOOK(xrApplyHapticFeedback, feedback); }
   HOOK(xrGetActionStateBoolean, boolean);
   HOOK(xrGetActionStateFloat, scalar);
   HOOK(xrGetActionStatePose, pose);

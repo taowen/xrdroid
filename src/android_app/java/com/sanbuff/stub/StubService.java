@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.os.IBinder;
 import android.util.Log;
 import com.sanbuff.virtual.VApp;
+import com.xrdroid.venture.XrServiceBindings;
 import com.xrdroid.venture.XrStubRuntime;
 import com.xrdroid.venture.XrStubServiceHost;
 /** One Android service per guest process. Target callbacks run on the main thread. */
@@ -25,6 +26,8 @@ public class StubService extends Service {
     }
 
     @Override public boolean onUnbind(Intent intent) {
+        // Each outer binding is single-use. The target's onUnbind result
+        // stays with its original intent filter in the native service slot.
         dispatch(VApp.NC_SERVICE_UNBIND, intent, 0);
         return false;
     }
@@ -45,8 +48,9 @@ public class StubService extends Service {
         return XrStubServiceHost.create(this, envelope);
     }
 
-    public final Object invokeTarget(Service service, Intent envelope, int event, int startId) {
-        return XrStubServiceHost.invoke(service, envelope, event, startId);
+    public final Object invokeTarget(Service service, Intent envelope, int event, int startId,
+            XrServiceBindings bindings) {
+        return XrStubServiceHost.invoke(service, envelope, event, startId, bindings);
     }
 
     @Override public void onDestroy() {

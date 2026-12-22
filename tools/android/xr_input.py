@@ -16,7 +16,7 @@ MIRROR_FLAG = 0x20
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("-s", "--serial", required=True)
-    parser.add_argument("package")
+    parser.add_argument("package", help="Process name, including :actstub1 for the hosted XR window")
     parser.add_argument("--origin", type=float, nargs=3, default=(0.12, 0.58, -0.18))
     aim = parser.add_mutually_exclusive_group()
     aim.add_argument("--target", type=float, nargs=3, help="Point grip -Z at X Y Z")
@@ -42,7 +42,7 @@ def main():
     if args.clear:
         clear()
         return
-    if not re.fullmatch(r"[a-zA-Z0-9_.]+", args.package):
+    if not re.fullmatch(r"[a-zA-Z0-9_.]+(?::[a-zA-Z0-9_.]+)?", args.package):
         parser.error("Invalid package")
     args.hand = args.hand or args.both_hands or args.press == "pinch"
     buttons["pinch"] = buttons["trigger"]

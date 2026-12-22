@@ -16,10 +16,6 @@ import android.os.Handler;
 import java.util.concurrent.Executor;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ProviderInfo;
-import android.util.Log;
-import java.util.ArrayList;
-import java.util.HashSet;
-import java.util.List;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.database.DatabaseErrorHandler;
@@ -61,43 +57,7 @@ public final class XrStubContext extends ContextWrapper {
 
     // Activity, receiver and service hosts call this between attach and onCreate.
     public void installProviders(ProviderInfo[] providers) throws ReflectiveOperationException {
-        if (providers == null || providers.length == 0) return;
-        String process = XrStubRoutes.processName();
-        if (process == null || process.isEmpty()) process = mPkg;
-        String host = XrStubRoutes.hostPackage();
-        List<ProviderInfo> local = new ArrayList<>();
-        HashSet<String> declared = new HashSet<>();
-        for (ProviderInfo info : providers) {
-            if (info == null || info.authority == null) continue;
-            for (String name : info.authority.split(";")) declared.add(name);
-            String owner = info.processName == null ? mPkg : info.processName;
-            if (!info.enabled || (!info.multiprocess && !process.equals(owner))) continue;
-            local.add(new ProviderInfo(info));
-        }
-        if (local.isEmpty()) return;
-        local.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
-        Class<?> type = Class.forName("android.app.ActivityThread");
-        Object thread = type.getMethod("currentActivityThread").invoke(null);
-        java.lang.reflect.Method install = type.getDeclaredMethod(
-                "installContentProviders", Context.class, List.class);
-        install.setAccessible(true);
-        for (ProviderInfo info : local) {
-            info.applicationInfo = mAppInfo;
-            info.packageName = mPkg;
-            // Some libraries derive authorities from the host operation package.
-            for (String name : info.authority.split(";")) {
-                if (host.isEmpty() || !name.startsWith(mPkg + ".")) continue;
-                String alias = host + name.substring(mPkg.length());
-                if (declared.add(alias)) info.authority += ";" + alias;
-            }
-            try {
-                install.invoke(thread, this, java.util.Collections.singletonList(info));
-            } catch (java.lang.reflect.InvocationTargetException error) {
-                throw new IllegalStateException("Provider initialization failed " + info.name
-                        + " in " + process, error.getCause());
-            }
-        }
-        Log.i("XrGame", "Provider initialization process=" + process + " count=" + local.size());
+        XrProcessProviders.install(this, providers, null);
     }
 
     private XrGuestLayout layout() {
@@ -145,16 +105,16 @@ public final class XrStubContext extends ContextWrapper {
         target.mRes = mRes;
     }
 
-    private static boolean isToastPresenter() {
+    private static boolean calledBy(String frameworkClass) {
         for (StackTraceElement frame : Thread.currentThread().getStackTrace())
-            if ("android.widget.ToastPresenter".equals(frame.getClassName())) return true;
+            if (frameworkClass.equals(frame.getClassName())) return true;
         return false;
     }
 
     @Override public Object getSystemService(String name) {
         // Activity.attach and Dialog require the concrete WindowManagerImpl.
         // Only ToastPresenter needs a layout adapter for its host-owned token.
-        if (!WINDOW_SERVICE.equals(name) || !isToastPresenter())
+        if (!WINDOW_SERVICE.equals(name) || !calledBy("android.widget.ToastPresenter"))
             return super.getSystemService(name);
         if (windows == null) {
             WindowManager base = (WindowManager) super.getSystemService(name);
@@ -184,7 +144,12 @@ public final class XrStubContext extends ContextWrapper {
         return mAppInfo != null ? mAppInfo : super.getApplicationInfo();
     }
     @Override public String getPackageName() {
-        return mPkg != null ? mPkg : super.getPackageName();
+        // PendingIntent supplies Context.getPackageName() to ActivityManager
+        // as its creator UID's installed package. Keep component lookups on
+        // the guest identity and only attribute the framework token to us.
+        if (mPkg == null || calledBy("android.app.PendingIntent"))
+            return super.getPackageName();
+        return mPkg;
     }
     @Override public ClassLoader getClassLoader() {
         return mLoader != null ? mLoader : super.getClassLoader();
