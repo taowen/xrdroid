@@ -26,10 +26,11 @@ public final class XrComponentFactory extends AppComponentFactory {
     private static final String EXTRA = "com.xrdroid.venture.GAME";
     private static final String TAG = "XrGame";
     private static final String SELECTED = "xr-session.json";
-    // XRDroid has no device-profile manager: every guest uses the same fixed
-    // virtual device configuration.  The root slot key must stay stable across
-    // sessions and host updates, like the original active DeviceProfile id.
-    private static final String DEVICE_PROFILE_ID = "default";
+    // Optional per-package xr-config.json may select a "deviceProfileId" to
+    // keep slots of different virtual device configurations separate, matching
+    // the original package + active DeviceProfile id key.  Without a configured
+    // id every guest uses one stable default configuration.
+    private static final String DEFAULT_DEVICE_PROFILE_ID = "default";
     private static final String PROCESS = XrProcesses.MAIN;
     static final String STARTUP = PROCESS + ".game.init";
     private static XrRuntime.Session active;
@@ -125,13 +126,41 @@ public final class XrComponentFactory extends AppComponentFactory {
     // Original MainActivity.doLaunch keys the root slot by package plus the
     // active DeviceProfile id; the same key is used by the launcher and by
     // Startup in the guest process.
-    private static int allocateRootSlot(String pkg) {
+    private static int allocateRootSlot(String pkg, String profileId) {
         try {
-            return XrEngine.nativeAllocateActIdx(pkg, DEVICE_PROFILE_ID);
+            return XrEngine.nativeAllocateActIdx(pkg, profileId);
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "nativeAllocateActIdx unavailable: " + error);
             return 0;
         }
+    }
+
+    private static String deviceProfileId(File packageFolder) {
+        if (packageFolder == null) return DEFAULT_DEVICE_PROFILE_ID;
+        File file = new File(packageFolder, "xr-config.json");
+        if (!file.isFile()) return DEFAULT_DEVICE_PROFILE_ID;
+        try {
+            if (file.length() > 64 * 1024) return DEFAULT_DEVICE_PROFILE_ID;
+            JSONObject config = new JSONObject(readText(file));
+            String id = config.optString("deviceProfileId", "").trim();
+            return id.isEmpty() ? DEFAULT_DEVICE_PROFILE_ID : id;
+        } catch (Exception error) {
+            Log.w(TAG, "Ignoring invalid private config: " + file, error);
+            return DEFAULT_DEVICE_PROFILE_ID;
+        }
+    }
+
+    private static String readText(File file) throws IOException {
+        byte[] raw = new byte[(int) file.length()];
+        int offset = 0;
+        try (InputStream in = new FileInputStream(file)) {
+            while (offset < raw.length) {
+                int read = in.read(raw, offset, raw.length - offset);
+                if (read < 0) break;
+                offset += read;
+            }
+        }
+        return new String(raw, 0, offset, java.nio.charset.StandardCharsets.UTF_8);
     }
 
     static void launch(Activity host, PackageInfo game, XrInspection.Entry launch, String imageId) throws IOException {
@@ -151,7 +180,8 @@ public final class XrComponentFactory extends AppComponentFactory {
             }
         }
         XrRuntime.Session next = XrRuntime.publish(host, game, launch, imageId, mode);
-        int actIdx = allocateRootSlot(pkg);
+        File packageFolder = new File(new File(host.getFilesDir(), "xrdroid"), pkg);
+        int actIdx = allocateRootSlot(pkg, deviceProfileId(packageFolder));
         Log.i(TAG, "Published " + next.trace() + " package=" + pkg + " entry=" + next.entry
                 + " category=" + next.category + " actSlot=" + actIdx);
         Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(host, next.root)
@@ -224,23 +254,17 @@ public final class XrComponentFactory extends AppComponentFactory {
     }
 
     // Optional per-package launch config (<host files>/xrdroid/<pkg>/xr-config.json):
-    //   {"quotaDataMb": N, "quotaSystemMb": N, "quotaMemoryMb": N}
-    // Values in MiB, 0 disables the corresponding statfs/sysinfo override.
+    //   {"quotaDataMb": N, "quotaSystemMb": N, "quotaMemoryMb": N,
+    //    "deviceProfileId": "..."}
+    // Quota values are in MiB; 0 disables the corresponding statfs/sysinfo
+    // override.  deviceProfileId is an optional virtual device configuration
+    // identity used for root Activity slot separation.
     private static void applyGuestConfig(File folder) {
         File file = new File(folder, "xr-config.json");
         if (!file.isFile()) return;
         try {
             if (file.length() > 64 * 1024) throw new IOException("Private config too large");
-            byte[] raw = new byte[(int) file.length()];
-            int offset = 0;
-            try (InputStream in = new FileInputStream(file)) {
-                while (offset < raw.length) {
-                    int read = in.read(raw, offset, raw.length - offset);
-                    if (read < 0) break;
-                    offset += read;
-                }
-            }
-            JSONObject config = new JSONObject(new String(raw, java.nio.charset.StandardCharsets.UTF_8));
+            JSONObject config = new JSONObject(readText(file));
             XrRuntime.configureQuota(config.optInt("quotaDataMb", 0),
                     config.optInt("quotaSystemMb", 0), config.optInt("quotaMemoryMb", 0));
             Log.i(TAG, "Applied private config for " + folder.getName());
@@ -551,7 +575,7 @@ public final class XrComponentFactory extends AppComponentFactory {
             } else {
                 // Original MainActivity.doLaunch: allocate the root Activity
                 // slot in the process that owns the configured engine.
-                int slot = allocateRootSlot(active.pkg);
+                int slot = allocateRootSlot(active.pkg, deviceProfileId(folder));
                 XrActivityBridge.setPendingLaunchSlot(slot);
                 Log.i(TAG, "Root activity slot=" + slot);
                 lifecycle.install(app, context, active.entry);

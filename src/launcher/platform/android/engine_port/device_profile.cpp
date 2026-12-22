@@ -576,32 +576,39 @@ void service_pending_append_locked(const char* cls, int start_id) {
 // NewGlobalRef failure is non-fatal and stores a null completion reference
 // just like the original unchecked allocation.
 bool service_pending_complete_locked(JNIEnv* env, jobject token,
-                                     jobject completion_obj, int start_id) {
+                                     jobject completion_obj, int start_id,
+                                     char* out_cls, size_t out_size) {
+  if (out_cls && out_size)
+    out_cls[0] = 0;
   if (!env)
     return false;
-  jobject completion = completion_obj ? completion_obj : token;
-  int found = -1;
-  if (g_pending_count > 0 && g_pending_starts[0].start_id == start_id) {
-    found = 0;
-  } else {
-    for (int i = 0; i < g_pending_count; i++) {
-      if (g_pending_starts[i].start_id == start_id) {
-        found = i;
-        break;
-      }
+  // Match a pending start only when its service slot still exists.  Orphan
+  // records (no slot) are discarded instead of shadowing a valid record that
+  // shares the same startId.
+  int found_slot = -1;
+  char matched[256] = {};
+  int w = 0;
+  for (int i = 0; i < g_pending_count; i++) {
+    PendingServiceStart& entry = g_pending_starts[i];
+    int slot_idx = service_slot_find_locked(entry.cls);
+    if (slot_idx < 0)
+      continue;
+    if (found_slot < 0 && entry.start_id == start_id) {
+      snprintf(matched, sizeof(matched), "%s", entry.cls);
+      found_slot = slot_idx;
+      continue;
     }
+    if (w != i)
+      g_pending_starts[w] = entry;
+    w++;
   }
-  if (found < 0)
+  g_pending_count = w;
+  if (found_slot < 0)
     return false;
-  char cls[256] = {};
-  snprintf(cls, sizeof(cls), "%s", g_pending_starts[found].cls);
-  for (int j = found; j + 1 < g_pending_count; j++)
-    g_pending_starts[j] = g_pending_starts[j + 1];
-  g_pending_count--;
-  int idx = service_slot_find_locked(cls);
-  if (idx < 0)
-    return false;
-  ServiceSlot& slot = g_service_slots[idx];
+  if (out_cls && out_size)
+    snprintf(out_cls, out_size, "%s", matched);
+  jobject completion = completion_obj ? completion_obj : token;
+  ServiceSlot& slot = g_service_slots[found_slot];
   jobject slot_global = completion ? env->NewGlobalRef(completion) : nullptr;
   jobject last_global = completion ? env->NewGlobalRef(completion) : nullptr;
   if (slot.completion)
@@ -1392,15 +1399,8 @@ bool service_complete_internal(JNIEnv* env, int start_id,
   int remaining_refs = 0;
   bool deferred_stop = false;
   pthread_mutex_lock(&g_service_mutex);
-  for (int i = 0; i < g_pending_count; ++i) {
-    if (g_pending_starts[i].start_id == start_id) {
-      snprintf(cls, sizeof(cls), "%s", g_pending_starts[i].cls);
-      break;
-    }
-  }
-  if (cls[0])
-    completed = service_pending_complete_locked(env, nullptr, completion_obj,
-                                                start_id);
+  completed = service_pending_complete_locked(
+      env, nullptr, completion_obj, start_id, cls, sizeof(cls));
   // A failed confirmation (for example NewGlobalRef failure) leaves the
   // pending start and its reference intact; the acknowledgement cannot be
   // treated as a completed start in that case.
@@ -1429,7 +1429,6 @@ bool service_complete_internal(JNIEnv* env, int start_id,
   }
   return true;
 }
-
 }  // namespace
 
 void engine_stub_service_complete(JNIEnv* env, int start_id,
@@ -1567,8 +1566,10 @@ void engine_stub_svc_args(JNIEnv* env, jobject args, int code) {
       slot.running = 1;
       slot.start_id = code;
       service_slot_touch_locked(slot_idx);
+      // Only valid slots get a pending start; otherwise an orphan pending
+      // record could shadow another service's acknowledgement.
+      service_pending_append_locked(cls, code);
     }
-    service_pending_append_locked(cls, code);
     pthread_mutex_unlock(&g_service_mutex);
     if (slot_idx >= 0) {
       service_ref_inc(cls);

@@ -130,10 +130,10 @@ public final class XrActivityBridge {
     /** Unified registration: native stub table + original StubActivity statics.
      * The native call returns the slot it actually registered; Java state is
      * updated only after success so a rejected registration can be retried. */
-    private static void registerNative(Activity activity, int index) {
+    private static boolean registerNative(Activity activity, int index) {
         synchronized (nativeRegistered) {
             Integer registered = nativeRegistered.get(activity);
-            if (registered != null && registered == index) return;
+            if (registered != null && registered == index) return true;
         }
         int registered = 0;
         try {
@@ -144,7 +144,7 @@ public final class XrActivityBridge {
         if (registered != index) {
             Log.w(TAG, "Native activity registration failed index=" + index
                     + " registered=" + registered);
-            return;
+            return false;
         }
         synchronized (nativeRegistered) {
             nativeRegistered.put(activity, index);
@@ -159,6 +159,7 @@ public final class XrActivityBridge {
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "nativeStubReentry unavailable: " + error);
         }
+        return true;
     }
 
     /** Lifecycle pre-create hook: assigns identity and registers natively. */
@@ -299,7 +300,7 @@ public final class XrActivityBridge {
             if (instrumentedActivities.containsKey(activity)) return;
         }
         int index = attachedIndex((Activity) activity);
-        if (index <= 0) return;
+        if (index <= 0 || !registerNative((Activity) activity, index)) return;
         try {
             XrRuntime.beginRequest(index, requestCode);
         } catch (RuntimeException | LinkageError ignored) {}
@@ -314,8 +315,7 @@ public final class XrActivityBridge {
         if (!(activity instanceof Activity)) return false;
         Activity target = (Activity) activity;
         int index = attachedIndex(target);
-        if (index <= 0) return false;
-        registerNative(target, index);
+        if (index <= 0 || !registerNative(target, index)) return false;
         StubActivity.setCurrent(target);
         try {
             XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_ACTIVITY_RESULT,
@@ -333,7 +333,7 @@ public final class XrActivityBridge {
     private static void dispatchPermissionResult(Activity activity, int expectedIndex,
             int requestCode, String[] permissions, int[] grants) {
         if (expectedIndex <= 0 || attachedIndex(activity) != expectedIndex) return;
-        registerNative(activity, expectedIndex);
+        if (!registerNative(activity, expectedIndex)) return;
         StubActivity.setCurrent(activity);
         try {
             XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_PERMISSION_RESULT,
@@ -375,8 +375,7 @@ public final class XrActivityBridge {
         if (!(activity instanceof Activity)) return;
         Activity target = (Activity) activity;
         int index = attachedIndex(target);
-        if (index <= 0) return;
-        registerNative(target, index);
+        if (index <= 0 || !registerNative(target, index)) return;
         StubActivity.setCurrent(target);
         try {
             XrRuntime.setCurrentActivity(index);
