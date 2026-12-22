@@ -15,7 +15,10 @@ namespace venture::xr_art {
 //     falling back to the original "debug.vdesk.noverify", or app config),
 //     clear the Runtime verification-enabled flag discovered from the
 //     IsVerificationEnabled() instruction stream (0x17efec).
-// Missing libart symbols leave the runtime untouched; nothing here throws.
-void prepare_runtime(const std::string& library_directory);
+// Returns a status string describing the result: "ok ...", "unavailable ..."
+// or "partial ..." with debuggable/noverify/preload details.  Missing libart
+// symbols leave the runtime untouched and report unavailable; unexpected
+// exceptions propagate (std::call_once retries on the next call).
+std::string prepare_runtime(const std::string& library_directory);
 
 }  // namespace venture::xr_art

@@ -14,19 +14,37 @@ final class XrRuntime {
     private static native boolean restrictProcess();
 
     // ART rebind stage (libart Runtime::SetJavaDebuggable and optional noverify).
-    private static native void prepareArtNative(String libraries);
+    // Both native calls return "ok ...", "partial ...", "unavailable ..." or
+    // "failed: ..."; no failure is reported as plain success.
+    private static native String prepareArtNative(String libraries);
     // Framework class/member cache (Sanbuff 0x1816dc / 0x182460 / 0x189aac).
-    private static native void prepareFrameworkCacheNative();
+    private static native String prepareFrameworkCacheNative();
+    static native int frameworkCacheLookups();
+    // Virtual storage/memory quotas (Sanbuff 0x3380ac); MiB, 0 disables.
+    static native void configureQuota(int statfsDataMb, int statfsSystemMb, int memoryMb);
+
     static void prepareArt(String libraries) {
+        String cache;
         try {
-            prepareFrameworkCacheNative();
+            cache = prepareFrameworkCacheNative();
         } catch (RuntimeException error) {
-            android.util.Log.w("XrGame", "Cannot prepare framework cache", error);
+            cache = "failed: " + error;
         }
+        logStatus("Framework cache", cache);
+        String art;
         try {
-            prepareArtNative(libraries);
+            art = prepareArtNative(libraries);
         } catch (RuntimeException error) {
-            android.util.Log.w("XrGame", "Cannot configure ART runtime", error);
+            art = "failed: " + error;
+        }
+        logStatus("ART rebind", art);
+    }
+
+    private static void logStatus(String stage, String status) {
+        if (status != null && status.startsWith("ok")) {
+            android.util.Log.i("XrGame", stage + " " + status);
+        } else {
+            android.util.Log.w("XrGame", stage + " " + status);
         }
     }
 

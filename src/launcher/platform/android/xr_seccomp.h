@@ -37,17 +37,30 @@ struct GuestPaths {
 
 // Replace the path table read by the SIGSYS handler. Safe to call after the
 // filter is armed: the handler sees either the old or the new complete table.
-// An empty package clears the table.
+// An empty package clears the table; invalid or oversized mappings throw
+// std::runtime_error instead of silently disabling the protection.
 void configure(const GuestPaths& paths);
 
 // Virtual identity returned by the trapped getuid/geteuid/getgid/getegid/
 // getresuid/getresgid syscalls (libnative 0x337474). -1 restores pass-through.
 void configure_identity(int uid, int gid);
 
+// Virtual storage/memory quotas reported by the trapped statfs/fstatfs and
+// sysinfo calls (libnative 0x3380ac / 0x191dd8 / 0x1920b8).  Values are MiB;
+// zero disables the corresponding override.
+struct QuotaLimits {
+  int statfs_data_mb = 0;    // 0x402c30: f_blocks on /data/ statfs
+  int statfs_system_mb = 0;  // 0x402c38: f_bfree and f_bavail
+  int memory_mb = 0;         // 0x402c18: sysinfo.totalram
+};
+void configure_quota(const QuotaLimits& limits);
+
 // Install the multi-stage policy once per process. Returns true when this
 // call completed the installation and false when a previous call already
-// armed it. Throws std::runtime_error naming the failing stage on error;
-// std::call_once semantics let the next call resume from that stage.
+// armed it. Every successful installation is synchronized across all
+// threads (TSYNC); there is no per-thread fallback. Throws
+// std::runtime_error naming the failing stage on error; std::call_once
+// semantics let the next call resume from that stage.
 bool restrict_process();
 
 }  // namespace venture::xr_seccomp

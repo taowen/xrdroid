@@ -58,20 +58,12 @@ public final class XrComponentFactory extends AppComponentFactory {
 
     private static native void pinGame(String path, String imageId);
 
-    // Path table read by the native seccomp SIGSYS handler to map the guest
-    // package's virtual /data and external paths onto the private roots.
+    // Prepare the guest directory layout (Sanbuff 0x17e238) and install the
+    // path table read by the native seccomp SIGSYS handler to map virtual
+    // /data and external paths onto the private roots.  Called before the
+    // process filter is armed and before any guest class is loaded.
     private static native void configureGuest(String pkg, String dataDir, String deviceDataDir,
-            String externalDir, String obbDir);
-
-    static void configureGuestPaths() {
-        if (context == null || active == null) return;
-        File external = null;
-        try { external = context.getExternalFilesDir(null); }
-        catch (RuntimeException ignored) {}
-        configureGuest(active.pkg, context.getDataDir().getPath(), context.deviceDirectory().getPath(),
-                external == null ? "" : external.getPath(),
-                new File(context.gameDirectory(), "obb").getPath());
-    }
+            String externalFilesDir, String externalCacheDir, String obbDir);
 
     private static boolean isRoot(String name) {
         return name.startsWith(PANEL) || name.startsWith(SLOT);
@@ -170,16 +162,42 @@ public final class XrComponentFactory extends AppComponentFactory {
         catch (IOException e) { throw new IllegalStateException("Cannot read private session", e); }
         if (!worker) XrLaunchStatus.begin(files, current.id);
         try {
+            XrLaunchStatus.enter("准备应用目录");
+            prepareGuestLayout(info, files, current);
             XrLaunchStatus.enter("进程限制");
             XrRuntime.restrict(worker ? "worker " + workerIndex : "primary");
             XrLaunchStatus.enter("加载应用");
-            ClassLoader guest = loadGuest(cl, files, current);
+            ClassLoader guest = loadGuest(cl, current);
             XrLaunchStatus.enter("创建 Application");
             return guest;
         } catch (RuntimeException | LinkageError e) {
             XrLaunchStatus.failed(e);
             throw e;
         }
+    }
+
+    private static void prepareGuestLayout(ApplicationInfo info, File files,
+            XrRuntime.Session current) {
+        if (!current.pkg.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))
+            throw new IllegalStateException("Invalid game");
+        active = current;
+        folder = new File(new File(files, "xrdroid"), current.pkg);
+        pinGame(folder.getPath(), current.imageId);
+        File dataDir = new File(new File(info.dataDir, "app_xrdroid"), current.pkg);
+        String deviceBase = info.deviceProtectedDataDir;
+        if (deviceBase == null || deviceBase.isEmpty()) deviceBase = info.dataDir;
+        File deviceDir = new File(new File(deviceBase, "app_xrdroid"), current.pkg);
+        String externalFiles = "", externalCache = "";
+        try {
+            File root = Environment.getExternalStorageDirectory();
+            if (root != null) {
+                File host = new File(root, "Android/data/" + info.packageName);
+                externalFiles = new File(new File(host, "files/xrdroid"), current.pkg).getPath();
+                externalCache = new File(new File(host, "cache/xrdroid"), current.pkg).getPath();
+            }
+        } catch (RuntimeException ignored) {}
+        configureGuest(current.pkg, dataDir.getPath(), deviceDir.getPath(),
+                externalFiles, externalCache, new File(folder, "obb").getPath());
     }
 
     static String takeLaunchError(Context host) {
@@ -194,12 +212,8 @@ public final class XrComponentFactory extends AppComponentFactory {
         }
     }
 
-    private static ClassLoader loadGuest(ClassLoader cl, File files, XrRuntime.Session current) {
+    private static ClassLoader loadGuest(ClassLoader cl, XrRuntime.Session current) {
         try {
-            active = current;
-            if (!active.pkg.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+")) throw new IOException("Invalid game");
-            folder = new File(new File(files, "xrdroid"), active.pkg);
-            pinGame(folder.getPath(), current.imageId);
             File runtime = new File(folder, ".runtime");
             File apk = new File(runtime, "game.apk");
             if (!apk.isFile() || apk.canWrite()) throw new IOException("Game image must be read-only");
@@ -475,7 +489,7 @@ public final class XrComponentFactory extends AppComponentFactory {
         @Override public boolean onCreate() {
             Application app = (Application) getContext().getApplicationContext();
             if (context == null) guestContext(app.getBaseContext());
-            configureGuestPaths();
+            Log.i(TAG, "Framework cache lookups=" + XrRuntime.frameworkCacheLookups());
             XrLaunchStatus.enter("注册应用组件");
             if (XrProcesses.workerIndex(Application.getProcessName()) >= 0) context.providers.install(app);
             else lifecycle.install(app, context, active.entry);

@@ -18,10 +18,13 @@
 #include "xr_framework_cache.h"
 
 #include "common/log.h"
+#include "common/platform/android/jni.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 
@@ -676,6 +679,11 @@ bool g_fw_dynamic_static[kFrameworkDynamicCount] = {};
 bool g_fw_dynamic_resolved[kFrameworkDynamicCount] = {};
 char g_fw_dynamic_descriptors[kFrameworkDynamicCount][256] = {};
 
+std::mutex g_cache_mutex;
+std::atomic<bool> g_cache_ready{false};
+std::string g_cache_status;
+std::atomic<uint64_t> g_lookup_calls{0};
+
 size_t class_slot(JNIEnv* env, const char* name) {
   if (!env || !name)
     return kFrameworkClassCount;
@@ -995,6 +1003,8 @@ bool resolve_dynamic_method_ex(JNIEnv* env, const char* class_name,
 jclass framework_find_class(JNIEnv* env, const char* name) {
   if (!env || !name)
     return nullptr;
+  if (g_cache_ready.load(std::memory_order_acquire))
+    g_lookup_calls.fetch_add(1, std::memory_order_relaxed);
   size_t slot = class_slot(env, name);
   if (slot == kFrameworkClassCount) {
     // Not part of the pre-seeded list: allocate one of the overflow slots so
@@ -1052,6 +1062,8 @@ jmethodID framework_get_method(JNIEnv* env, const char* class_name,
                                bool is_static, bool seed_only) {
   if (!env || !class_name || !name || !sig)
     return nullptr;
+  if (g_cache_ready.load(std::memory_order_acquire))
+    g_lookup_calls.fetch_add(1, std::memory_order_relaxed);
   for (size_t i = 0; i < kFrameworkMemberCount; i++) {
     const auto& s = kFrameworkMemberSeeds[i];
     bool static_flag = s.kind == kFwStaticMethod;
@@ -1095,6 +1107,8 @@ jfieldID framework_get_field(JNIEnv* env, const char* class_name,
                              const char* name, const char* sig, bool is_static) {
   if (!env || !class_name || !name || !sig)
     return nullptr;
+  if (g_cache_ready.load(std::memory_order_acquire))
+    g_lookup_calls.fetch_add(1, std::memory_order_relaxed);
   for (size_t i = 0; i < kFrameworkMemberCount; i++) {
     const auto& s = kFrameworkMemberSeeds[i];
     bool static_flag = s.kind == kFwStaticField;
@@ -1134,12 +1148,21 @@ jfieldID framework_get_field(JNIEnv* env, const char* class_name,
 
 // FUN_0017c9fc -> FUN_001816dc / FUN_00182460.  Called once per private
 // process from XrRuntime.prepareArt.
-void framework_cache_init(JNIEnv* env) {
+std::string framework_cache_init(JNIEnv* env) {
+  std::lock_guard lock(g_cache_mutex);
+  if (g_cache_ready.load(std::memory_order_relaxed))
+    return g_cache_status;
   if (!env)
-    return;
+    throw std::invalid_argument("framework_cache_init: null JNIEnv");
+  size_t classes_ok = 0;
+  size_t stubs_ok = 0;
+  size_t members_ok = 0;
+  size_t dynamic_ok = 0;
+
   // 1) FUN_001816dc: resolve every framework class up front.
   for (size_t i = 0; i < kFrameworkClassCount; i++)
-    (void)framework_find_class(env, kFrameworkClassNames[i]);
+    if (framework_find_class(env, kFrameworkClassNames[i]))
+      ++classes_ok;
   for (size_t i = 0; i < kFrameworkDynamicStubCount; i++) {
     char stub[192];
     size_t out = 0;
@@ -1149,44 +1172,64 @@ void framework_cache_init(JNIEnv* env) {
     if (out + 6 >= sizeof(stub))
       continue;
     memcpy(stub + out, "$Stub", 6);
+    // Reuse an existing slot for the same name so repeated initialization
+    // cannot leak global references or consume extra slots.
     size_t slot = kFrameworkExtraClassCount;
+    size_t free_slot = kFrameworkExtraClassCount;
     for (size_t k = 0; k < kFrameworkExtraClassCount; k++) {
       if (!g_fw_extra_classes[k]) {
+        if (free_slot == kFrameworkExtraClassCount)
+          free_slot = k;
+        continue;
+      }
+      if (g_fw_extra_names[k] && strcmp(g_fw_extra_names[k], stub) == 0) {
         slot = k;
         break;
       }
     }
-    if (slot == kFrameworkExtraClassCount)
-      continue;
-    jclass local = env->FindClass(stub);
-    if (!local) {
-      env->ExceptionClear();
-      continue;
+    if (slot == kFrameworkExtraClassCount) {
+      if (free_slot == kFrameworkExtraClassCount)
+        continue;
+      jclass local = env->FindClass(stub);
+      if (!local) {
+        env->ExceptionClear();
+        continue;
+      }
+      jclass global = static_cast<jclass>(env->NewGlobalRef(local));
+      env->DeleteLocalRef(local);
+      if (!global) {
+        env->ExceptionClear();
+        continue;
+      }
+      snprintf(g_fw_extra_storage[free_slot], sizeof(g_fw_extra_storage[free_slot]),
+               "%s", stub);
+      g_fw_extra_names[free_slot] = g_fw_extra_storage[free_slot];
+      g_fw_extra_classes[free_slot] = global;
+      slot = free_slot;
     }
-    jclass global = static_cast<jclass>(env->NewGlobalRef(local));
-    env->DeleteLocalRef(local);
-    if (!global) {
-      env->ExceptionClear();
-      continue;
-    }
-    snprintf(g_fw_extra_storage[slot], sizeof(g_fw_extra_storage[slot]), "%s",
-             stub);
-    g_fw_extra_names[slot] = g_fw_extra_storage[slot];
-    g_fw_extra_classes[slot] = global;
+    if (slot < kFrameworkExtraClassCount)
+      ++stubs_ok;
   }
+
   // 2) FUN_00182460: resolve fields and methods.
   for (size_t i = 0; i < kFrameworkMemberCount; i++) {
     const auto& s = kFrameworkMemberSeeds[i];
+    void* resolved = nullptr;
     if (s.kind == kFwField || s.kind == kFwStaticField) {
       if (!g_fw_members[i].field)
-        (void)framework_get_field(env, s.class_name, s.member_name,
-                                  s.signature, s.kind == kFwStaticField);
+        g_fw_members[i].field =
+            framework_get_field(env, s.class_name, s.member_name,
+                                s.signature, s.kind == kFwStaticField);
+      resolved = g_fw_members[i].field;
     } else {
       if (!g_fw_members[i].method)
-        (void)framework_get_method(env, s.class_name, s.member_name,
-                                   s.signature, s.kind == kFwStaticMethod,
-                                   true);
+        g_fw_members[i].method =
+            framework_get_method(env, s.class_name, s.member_name,
+                                 s.signature, s.kind == kFwStaticMethod, true);
+      resolved = g_fw_members[i].method;
     }
+    if (resolved)
+      ++members_ok;
     if (env->ExceptionCheck())
       env->ExceptionClear();
   }
@@ -1200,10 +1243,31 @@ void framework_cache_init(JNIEnv* env) {
           &g_fw_dynamic_static[i], g_fw_dynamic_descriptors[i],
           sizeof(g_fw_dynamic_descriptors[i]));
     }
+    if (g_fw_dynamic_resolved[i])
+      ++dynamic_ok;
     if (env->ExceptionCheck())
       env->ExceptionClear();
   }
 
+  const bool complete = classes_ok == kFrameworkClassCount &&
+                        stubs_ok == kFrameworkDynamicStubCount &&
+                        members_ok == kFrameworkMemberCount &&
+                        dynamic_ok == kFrameworkDynamicCount;
+  char summary[256];
+  snprintf(summary, sizeof(summary),
+           "%s classes=%zu/%zu stubs=%zu/%zu members=%zu/%zu dynamic=%zu/%zu",
+           complete ? "ok" : "partial",
+           classes_ok, kFrameworkClassCount,
+           stubs_ok, kFrameworkDynamicStubCount,
+           members_ok, kFrameworkMemberCount,
+           dynamic_ok, kFrameworkDynamicCount);
+  g_cache_status = summary;
+  g_cache_ready.store(true, std::memory_order_release);
+  return g_cache_status;
+}
+
+int framework_cache_lookup_count() {
+  return static_cast<int>(g_lookup_calls.load(std::memory_order_relaxed));
 }
 
 }  // namespace venture::xr_framework
@@ -1213,13 +1277,23 @@ void framework_cache_init(JNIEnv* env) {
 // JNI entry point: called once per private process from XrRuntime.prepareArt
 // (the position 0x17c9fc is called from in JNI_OnLoad).
 // ---------------------------------------------------------------------------
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jstring JNICALL
 Java_com_xrdroid_venture_XrRuntime_prepareFrameworkCacheNative(JNIEnv* env, jclass) {
+  std::string status;
   try {
-    venture::xr_framework::framework_cache_init(env);
-    venture::log::info("xrdroid", "Framework class/member cache prepared");
+    status = venture::xr_framework::framework_cache_init(env);
   } catch (const std::exception& e) {
     if (env->ExceptionCheck()) env->ExceptionClear();
-    venture::log::warn("xrdroid", "Framework cache init failed: {}", e.what());
+    status = std::string("failed: ") + e.what();
   }
+  if (status.rfind("ok ", 0) == 0)
+    venture::log::info("xrdroid", "Framework cache {}", status);
+  else
+    venture::log::warn("xrdroid", "Framework cache {}", status);
+  return venture::android::java_string(env, status);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_xrdroid_venture_XrRuntime_frameworkCacheLookups(JNIEnv*, jclass) {
+  return venture::xr_framework::framework_cache_lookup_count();
 }

@@ -25,6 +25,7 @@
 // (a thread that already has SIGSYS blocked dies while updating its mask).
 #include "xr_seccomp.h"
 #include "xr_seccomp_bpf.h"
+#include "xr_guest_dirs.h"
 
 #include "common/log.h"
 #include "common/platform/android/jni.h"
@@ -39,11 +40,13 @@
 #include <signal.h>
 #include <sys/prctl.h>
 #include <sys/syscall.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 #include <ucontext.h>
 
 #include <atomic>
 #include <cerrno>
+#include <cstdlib>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -195,10 +198,18 @@ int g_table_writer = 0;
 std::atomic<int> g_virtual_uid{-1};
 std::atomic<int> g_virtual_gid{-1};
 
+// 0x402c30 / 0x402c38 (statfs/fstatfs) and 0x402c18 (sysinfo), all in MiB.
+std::atomic<int> g_quota_statfs_data_mb{0};
+std::atomic<int> g_quota_statfs_system_mb{0};
+std::atomic<int> g_quota_memory_mb{0};
+std::atomic<bool> g_quota_explicit{false};
+
 void add_mapping(PathTable& table, std::string_view from, const std::string& to) {
   if (from.empty() || to.empty()) return;
-  if (from.size() >= sizeof(Mapping::from) || to.size() >= sizeof(Mapping::to)) return;
-  if (table.count >= static_cast<int>(std::size(table.items))) return;
+  if (from.size() >= sizeof(Mapping::from) || to.size() >= sizeof(Mapping::to))
+    throw std::runtime_error("seccomp: guest path mapping exceeds buffer");
+  if (table.count >= static_cast<int>(std::size(table.items)))
+    throw std::runtime_error("seccomp: too many guest path mappings");
   Mapping& m = table.items[table.count++];
   std::memcpy(m.from, from.data(), from.size());
   m.from[from.size()] = '\0';
@@ -220,10 +231,10 @@ void configure(const GuestPaths& paths) {
   PathTable& table = g_tables[slot];
   table.count = 0;
   const std::string& pkg = paths.package;
-  if (!paths.data.empty()) {
-    add_mapping(table, "/data/data/" + pkg, paths.data);
-    add_mapping(table, "/data/user/0/" + pkg, paths.data);
-  }
+  if (paths.data.empty())
+    throw std::runtime_error("seccomp: guest data directory is empty");
+  add_mapping(table, "/data/data/" + pkg, paths.data);
+  add_mapping(table, "/data/user/0/" + pkg, paths.data);
   if (!paths.device_data.empty()) add_mapping(table, "/data/user_de/0/" + pkg, paths.device_data);
   if (!paths.external.empty()) {
     add_mapping(table, "/storage/emulated/0/Android/data/" + pkg, paths.external);
@@ -233,10 +244,8 @@ void configure(const GuestPaths& paths) {
     add_mapping(table, "/storage/emulated/0/Android/obb/" + pkg, paths.obb);
     add_mapping(table, "/sdcard/Android/obb/" + pkg, paths.obb);
   }
-  if (table.count == 0) {
-    g_table_index.store(-1, std::memory_order_release);
-    return;
-  }
+  if (table.count == 0)
+    throw std::runtime_error("seccomp: no guest path mappings configured");
   g_table_writer = slot;
   g_table_index.store(slot, std::memory_order_release);
 }
@@ -244,6 +253,19 @@ void configure(const GuestPaths& paths) {
 void configure_identity(int uid, int gid) {
   g_virtual_uid.store(uid, std::memory_order_relaxed);
   g_virtual_gid.store(gid, std::memory_order_relaxed);
+}
+
+namespace {
+void set_quota_value(std::atomic<int>& target, int mb) {
+  target.store(mb > 0 ? mb : 0, std::memory_order_relaxed);
+}
+}  // namespace
+
+void configure_quota(const QuotaLimits& limits) {
+  set_quota_value(g_quota_statfs_data_mb, limits.statfs_data_mb);
+  set_quota_value(g_quota_statfs_system_mb, limits.statfs_system_mb);
+  set_quota_value(g_quota_memory_mb, limits.memory_mb);
+  g_quota_explicit.store(true, std::memory_order_release);
 }
 
 namespace {
@@ -569,6 +591,8 @@ bool is_forbidden_devpts(uint64_t path_pointer) {
   return std::strncmp(path, "/dev/pts/", 9) == 0 && std::strcmp(path, "/dev/pts/ptmx") != 0;
 }
 
+void apply_quota_fixup(long nr, const __u64* x, uint64_t result);
+
 // 0x337e74 path rewriting: getxattr carries its path in x0; the table
 // syscalls in path_argument_index() carry it in x1 (statfs in x0);
 // renameat/renameat2 carry a second path in x3.  A pointer that cannot be
@@ -578,9 +602,15 @@ uint64_t emulate_path(long nr, __u64* x, int path_arg) {
     char raw[kPathMax], mapped[kPathMax];
     if (rewrite_argument(x[0], raw, mapped) < 0)
       return static_cast<uint64_t>(static_cast<long>(-EACCES));
-    return forward(nr, x);
+    const uint64_t result = forward(nr, x);
+    apply_quota_fixup(nr, x, result);
+    return result;
   }
-  if (path_arg < 0) return forward(nr, x);
+  if (path_arg < 0) {
+    const uint64_t result = forward(nr, x);
+    apply_quota_fixup(nr, x, result);
+    return result;
+  }
   char raw[kPathMax], mapped[kPathMax];
   if (rewrite_argument(x[path_arg], raw, mapped) < 0)
     return static_cast<uint64_t>(static_cast<long>(-EACCES));
@@ -589,7 +619,60 @@ uint64_t emulate_path(long nr, __u64* x, int path_arg) {
     // An unreadable second path is left for the kernel to reject (EFAULT).
     (void)rewrite_argument(x[3], raw2, mapped2);
   }
-  return forward(nr, x);
+  const uint64_t result = forward(nr, x);
+  // The rewritten path buffer is still alive here, so quota fixups that
+  // inspect the path argument see the same text the kernel received.
+  apply_quota_fixup(nr, x, result);
+  return result;
+}
+
+// 0x3380ac: post-call quota reporting.  Runs only after a successful trapped
+// statfs/fstatfs/sysinfo syscall, mirroring the original callback that is
+// invoked with the syscall number, the (already rewritten) argument vector
+// and a zero return value.
+void apply_quota_fixup(long nr, const __u64* x, uint64_t result) {
+  if (result != 0) return;
+  const int data_mb = g_quota_statfs_data_mb.load(std::memory_order_relaxed);
+  const int system_mb = g_quota_statfs_system_mb.load(std::memory_order_relaxed);
+  if (nr == __NR_statfs || nr == __NR_fstatfs) {
+    if (data_mb <= 0 && system_mb <= 0) return;
+    bool is_data = false;
+    if (nr == __NR_statfs) {
+      char path[kPathMax];
+      if (read_path(x[0], path, sizeof(path)) > 0)
+        is_data = std::strncmp(path, "/data/", 6) == 0;
+    } else {
+      char fd_path[64];
+      std::snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%ld", static_cast<long>(x[0]));
+      char target[256] = {};
+      const long length = raw_syscall6(
+          __NR_readlinkat, AT_FDCWD, reinterpret_cast<long>(fd_path),
+          reinterpret_cast<long>(target), static_cast<long>(sizeof(target) - 1), 0, 0);
+      if (length > 0) {
+        target[length] = '\0';
+        is_data = std::strncmp(target, "/data/", 6) == 0;
+      }
+    }
+    if (!is_data || !is_user_pointer(x[1])) return;
+    uint64_t block_size = 0;
+    if (!safe_read(x[1] + 8, &block_size, sizeof(block_size)) || block_size == 0) return;
+    if (data_mb > 0) {
+      const uint64_t blocks = (static_cast<uint64_t>(data_mb) << 20) / block_size;
+      safe_write(x[1] + 0x10, &blocks, sizeof(blocks));
+    }
+    if (system_mb > 0) {
+      const uint64_t blocks = (static_cast<uint64_t>(system_mb) << 20) / block_size;
+      safe_write(x[1] + 0x18, &blocks, sizeof(blocks));
+      safe_write(x[1] + 0x20, &blocks, sizeof(blocks));
+    }
+    return;
+  }
+  if (nr == __NR_sysinfo) {
+    const int memory_mb = g_quota_memory_mb.load(std::memory_order_relaxed);
+    if (memory_mb <= 0 || !is_user_pointer(x[0])) return;
+    const uint64_t total = static_cast<uint64_t>(memory_mb) << 20;
+    safe_write(x[0] + 0x20, &total, sizeof(total));
+  }
 }
 
 uint64_t emulate_trapped(long nr, __u64* x, int path_arg) {
@@ -604,9 +687,6 @@ uint64_t emulate_trapped(long nr, __u64* x, int path_arg) {
   if (is_identity_syscall(nr)) return emulate_identity(nr, x);
   if (nr == __NR_openat && is_forbidden_devpts(x[1]))
     return static_cast<uint64_t>(static_cast<long>(-EACCES));
-  // 0x3380ac post-call fixups (statfs/fstatfs/sysinfo virtual capacity)
-  // depend on the engine's storage quota tables and are not reproduced;
-  // the rewritten call itself is identical.
   return emulate_path(nr, x, path_arg);
 }
 
@@ -672,9 +752,11 @@ void ensure_sigsys_handler() {
 
 // ---------------------------------------------------------------------------
 // 0x33502c - install one compiled filter on every thread.
+//
+// XRDroid requires a complete all-thread installation: every stage uses
+// SECCOMP_FILTER_FLAG_TSYNC and a failure (including EINVAL) is reported as
+// an error instead of falling back to a single-thread PR_SET_SECCOMP.
 // ---------------------------------------------------------------------------
-bool g_tsync_unsupported = false;
-
 void install_filter(const Program& program, const char* stage) {
   if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0)
     throw std::runtime_error(std::string("seccomp ") + stage + ": no_new_privs: " + strerror(errno));
@@ -682,11 +764,6 @@ void install_filter(const Program& program, const char* stage) {
   auto* instructions = const_cast<sock_filter*>(
       reinterpret_cast<const sock_filter*>(program.code));
   sock_fprog filter = {static_cast<unsigned short>(program.size), instructions};
-  if (g_tsync_unsupported) {
-    if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter, 0, 0) != 0)
-      throw std::runtime_error(std::string("seccomp ") + stage + ": PR_SET_SECCOMP: " + strerror(errno));
-    return;
-  }
   // TSYNC can transiently report the TID of a thread that was inside
   // seccomp/signal exit; the kernel documents a retry.  Bounded retries keep
   // strict all-thread installation without hanging on a stuck thread.
@@ -704,16 +781,8 @@ void install_filter(const Program& program, const char* stage) {
                                std::to_string(rc));
     }
     const int error = errno;
-    if (error == EINVAL) {
-      // Kernel/libc without TSYNC support: 0x33502c compatibility fallback.
-      g_tsync_unsupported = true;
-      if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &filter, 0, 0) == 0) {
-        log::warn("xrdroid", "seccomp TSYNC unavailable; fell back to PR_SET_SECCOMP ({})", stage);
-        return;
-      }
-      throw std::runtime_error(std::string("seccomp ") + stage + ": PR_SET_SECCOMP: " + strerror(errno));
-    }
-    throw std::runtime_error(std::string("seccomp ") + stage + ": TSYNC: " + strerror(error));
+    throw std::runtime_error(std::string("seccomp ") + stage + ": TSYNC rejected: " +
+                             strerror(error) + " (errno=" + std::to_string(error) + ")");
   }
   throw std::runtime_error(std::string("seccomp ") + stage + ": TSYNC retries exhausted");
 }
@@ -757,6 +826,7 @@ bool reserve_virtual_descriptors() {
     if (fd != kVirtualFdBase + i) {
       if (fd >= 0) close(fd);
       for (int j = 0; j < i; ++j) close(reserved[j]);
+      errno = EMFILE;
       ok = false;
       break;
     }
@@ -791,7 +861,26 @@ bool g_base_installed = false;
 int g_paths_installed = 0;
 bool g_descriptors_done = false;
 
+int property_mb(const char* name) {
+  char value[PROP_VALUE_MAX] = {};
+  if (__system_property_get(name, value) <= 0 || value[0] == '\0') return 0;
+  return std::atoi(value);
+}
+
+void load_quota_properties() {
+  // Sanbuff reads these limits from its per-app configuration; XRDroid has
+  // no such profile module, so the same three values may be supplied with
+  // debug.venture.quota.* properties or XrRuntime.configureQuota().
+  if (g_quota_explicit.load(std::memory_order_acquire)) return;
+  configure_quota(QuotaLimits{
+      property_mb("debug.venture.quota.data_mb"),
+      property_mb("debug.venture.quota.system_mb"),
+      property_mb("debug.venture.quota.memory_mb"),
+  });
+}
+
 void arm_all() {
+  load_quota_properties();
   init_trusted_ranges();
   ensure_sigsys_handler();
   if (!sigsys_handler_active())
@@ -842,20 +931,19 @@ void arm_all() {
     ++layers;
   }
   if (!g_descriptors_done) {
-    if (reserve_virtual_descriptors()) {
-      const Program descriptors = build_descriptor_program();
-      if (descriptors.size > 0x270)
-        throw std::runtime_error("seccomp descriptor layer exceeds 0x270 instructions");
-      install_filter(descriptors, "virtual descriptors");
-      ++layers;
-    } else {
-      log::warn("xrdroid", "seccomp virtual descriptor slots unavailable; layer skipped");
-    }
+    if (!reserve_virtual_descriptors())
+      throw std::runtime_error(std::string("seccomp virtual descriptors: cannot reserve 900..903: ") +
+                               strerror(errno));
+    const Program descriptors = build_descriptor_program();
+    if (descriptors.size > 0x270)
+      throw std::runtime_error("seccomp descriptor layer exceeds 0x270 instructions");
+    install_filter(descriptors, "virtual descriptors");
+    ++layers;
     g_descriptors_done = true;
   }
   const long proc = raw_syscall6(__NR_prctl, PR_GET_DUMPABLE, 0, 0, 0, 0, 0);
-  log::info("xrdroid", "seccomp arm OK: layers={} allow={} [{:#x},{:#x}) proc={}", layers,
-            g_piece_count, g_pieces[0].begin, g_pieces[g_piece_count - 1].end, proc);
+  log::info("xrdroid", "seccomp arm OK: stages=4 sync=tsync layers={} allow={} [{:#x},{:#x}) proc={}",
+            layers, g_piece_count, g_pieces[0].begin, g_pieces[g_piece_count - 1].end, proc);
 }
 
 }  // namespace
@@ -887,18 +975,50 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_xrdroid_venture_XrRuntime_restric
 
 extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_configureGuest(
     JNIEnv* env, jclass, jstring package, jstring data, jstring device_data,
-    jstring external, jstring obb) {
+    jstring external_files, jstring external_cache, jstring obb) {
+  using venture::xr_guest_dirs::Layout;
   using venture::xr_seccomp::GuestPaths;
   try {
+    Layout layout;
+    layout.package = venture::android::utf8(env, package);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid package name");
+    const auto data_dir = venture::android::utf8(env, data);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid data directory");
+    const auto device_dir = venture::android::utf8(env, device_data);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid device data directory");
+    const auto external_files_dir = venture::android::utf8(env, external_files);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid external files directory");
+    const auto external_cache_dir = venture::android::utf8(env, external_cache);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid external cache directory");
+    const auto obb_dir = venture::android::utf8(env, obb);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid obb directory");
+
+    layout.data_root = data_dir;
+    layout.device_root = device_dir;
+    layout.external_files_root = external_files_dir;
+    layout.external_cache_root = external_cache_dir;
+    layout.obb_root = obb_dir;
+    // 0x17e238 equivalent: materialize the package tree before the filters
+    // are armed and before any guest code can observe these paths.
+    venture::xr_guest_dirs::prepare(layout);
+
     GuestPaths paths;
-    paths.package = venture::android::utf8(env, package);
-    if (!env->ExceptionCheck()) paths.data = venture::android::utf8(env, data);
-    if (!env->ExceptionCheck()) paths.device_data = venture::android::utf8(env, device_data);
-    if (!env->ExceptionCheck()) paths.external = venture::android::utf8(env, external);
-    if (!env->ExceptionCheck()) paths.obb = venture::android::utf8(env, obb);
-    if (!env->ExceptionCheck()) venture::xr_seccomp::configure(paths);
+    paths.package = layout.package;
+    paths.data = layout.data_root;
+    paths.device_data = layout.device_root;
+    paths.external = layout.external_files_root;
+    paths.obb = layout.obb_root;
+    venture::xr_seccomp::configure(paths);
   } catch (const std::exception& e) {
     if (env->ExceptionCheck()) env->ExceptionClear();
-    venture::log::warn("xrdroid", "Cannot configure guest path mapping: {}", e.what());
+    if (auto type = env->FindClass("java/lang/IllegalStateException"))
+      env->ThrowNew(type, (std::string("Guest layout: ") + e.what()).c_str());
   }
+}
+
+extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrRuntime_configureQuota(
+    JNIEnv*, jclass, jint statfs_data_mb, jint statfs_system_mb, jint memory_mb) {
+  venture::xr_seccomp::configure_quota(
+      {static_cast<int>(statfs_data_mb), static_cast<int>(statfs_system_mb),
+       static_cast<int>(memory_mb)});
 }

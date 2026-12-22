@@ -27,6 +27,7 @@
 
 #include <cstdint>
 #include <cstdlib>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -233,33 +234,23 @@ int discover_verification_offset(const void* function) {
 }
 
 // FUN_0017efec: clear the verification flag if verification is currently on.
-void disable_verification(const Symbols& symbols) {
-  if (!symbols.instance_slot || !symbols.verification_enabled) {
-    log::info("xrdroid", "ART rebind: noverify symbols unavailable");
-    return;
-  }
+// Returns 2 when already disabled, 1 when this call cleared it, 3 when the
+// symbols are unavailable, 4 when the flag could not be located or cleared.
+int disable_verification(const Symbols& symbols) {
+  if (!symbols.instance_slot || !symbols.verification_enabled) return 3;
   void* runtime = *reinterpret_cast<void* const volatile*>(symbols.instance_slot);
-  if (!runtime) return;
+  if (!runtime) return 3;
   using IsVerificationEnabled = bool (*)(const void*);
   auto enabled = reinterpret_cast<IsVerificationEnabled>(symbols.verification_enabled);
-  if (!enabled(runtime)) {
-    log::info("xrdroid", "ART rebind: verification already disabled");
-    return;
-  }
+  if (!enabled(runtime)) return 2;
   const int offset = discover_verification_offset(symbols.verification_enabled);
-  if (offset < 0) {
-    log::warn("xrdroid", "ART rebind: IsVerificationEnabled flag offset not found");
-    return;
-  }
+  if (offset < 0) return 4;
   auto* flag = static_cast<volatile uint8_t*>(runtime) + offset;
   const uint8_t saved = *flag;
   *flag = 0;
-  if (!enabled(runtime)) {
-    log::info("xrdroid", "ART rebind: verification disabled at Runtime+{:#x}", offset);
-    return;
-  }
+  if (!enabled(runtime)) return 1;
   *flag = saved;
-  log::warn("xrdroid", "ART rebind: clearing Runtime+{:#x} did not disable verification", offset);
+  return 4;
 }
 
 void append_library_path(const std::string& directory) {
@@ -279,43 +270,74 @@ void append_library_path(const std::string& directory) {
 
 // FUN_0017eab4 tail: debug.vdesk.preload names a library inside the target
 // lib directory loaded with RTLD_NOW right after the rebind stage.
-void load_preload_library(const std::string& directory) {
-  if (directory.empty()) return;
+// Returns 0 when not requested, 1 when loaded, 2 when dlopen failed.
+int load_preload_library(const std::string& directory) {
+  if (directory.empty()) return 0;
   char name[PROP_VALUE_MAX] = {};
-  if (__system_property_get("debug.vdesk.preload", name) <= 0 || name[0] == '\0') return;
+  if (__system_property_get("debug.vdesk.preload", name) <= 0 || name[0] == '\0') return 0;
   const std::string path = directory + "/" + name;
-  if (dlopen(path.c_str(), RTLD_NOW) != nullptr)
-    log::info("xrdroid", "ART rebind: preloaded {}", path);
+  if (dlopen(path.c_str(), RTLD_NOW) == nullptr) return 2;
+  log::info("xrdroid", "ART rebind: preloaded {}", path);
+  return 1;
 }
 
 }  // namespace
 
-void prepare_runtime(const std::string& library_directory) {
+std::string prepare_runtime(const std::string& library_directory) {
   static std::once_flag once;
+  static std::string status;
   std::call_once(once, [&] {
-    try {
-      const Symbols symbols = resolve_symbols();
-      // FUN_0017eab4 order: debuggable flag, verification flag, library
-      // search path, optional preload.
-      apply_java_debuggable(symbols);
-      if (noverify_requested()) disable_verification(symbols);
-      append_library_path(library_directory);
-      load_preload_library(library_directory);
-    } catch (const std::exception& e) {
-      log::warn("xrdroid", "ART rebind skipped: {}", e.what());
+    const Symbols symbols = resolve_symbols();
+    // FUN_0017eab4 order: debuggable flag, verification flag, library
+    // search path, optional preload.
+    const bool debuggable = apply_java_debuggable(symbols);
+    const bool request_noverify = noverify_requested();
+    int verification = 0;  // 0 not requested, 1 patched, 2 already off, 3 unavailable, 4 failed
+    if (request_noverify) verification = disable_verification(symbols);
+    append_library_path(library_directory);
+    const int preload = load_preload_library(library_directory);
+
+    const bool debug_symbols = symbols.instance_slot && symbols.set_debuggable;
+    const bool verify_symbols = symbols.instance_slot && symbols.verification_enabled;
+    const bool noverify_ok = !request_noverify || verification == 1 || verification == 2;
+    const char* state;
+    if (!debug_symbols || (request_noverify && !verify_symbols)) {
+      state = "unavailable";
+    } else if (!debuggable || !noverify_ok || preload == 2) {
+      state = "partial";
+    } else {
+      state = "ok";
     }
+    static const char* const kVerifyStates[] = {"not_requested", "patched", "already_disabled",
+                                                "unavailable", "failed"};
+    static const char* const kPreloadStates[] = {"not_requested", "loaded", "failed"};
+    char buffer[256];
+    std::snprintf(buffer, sizeof(buffer), "%s debuggable=%d noverify=%s preload=%s", state,
+                  debuggable ? 1 : 0, kVerifyStates[verification], kPreloadStates[preload]);
+    status = buffer;
   });
+  return status;
 }
 
 }  // namespace venture::xr_art
 
-extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrRuntime_prepareArtNative(
+extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_XrRuntime_prepareArtNative(
     JNIEnv* env, jclass, jstring libraries) {
+  std::string status;
   try {
     const auto directory = venture::android::utf8(env, libraries);
-    if (env->ExceptionCheck()) return;
-    venture::xr_art::prepare_runtime(directory);
+    if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+      status = "failed: invalid library directory";
+    } else {
+      status = venture::xr_art::prepare_runtime(directory);
+    }
   } catch (const std::exception& e) {
-    venture::log::warn("xrdroid", "ART rebind skipped: {}", e.what());
+    status = std::string("failed: ") + e.what();
   }
+  if (status.rfind("ok ", 0) == 0)
+    venture::log::info("xrdroid", "ART rebind {}", status);
+  else
+    venture::log::warn("xrdroid", "ART rebind {}", status);
+  return venture::android::java_string(env, status);
 }

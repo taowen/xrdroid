@@ -3,6 +3,8 @@
 
 #include <jni.h>
 
+#include <string>
+
 // Readable port of the Sanbuff 1.6 Android Framework class/member cache
 // (libnative 0x17c9fc -> 0x1816dc classes, 0x182460 fields/methods, and the
 // 0x189aac reflection lookup for signatures that vary between API levels).
@@ -18,7 +20,14 @@
 // pending exception cleared.
 namespace venture::xr_framework {
 
-// Resolve all cached classes, members and dynamic lookups (idempotent).
-void framework_cache_init(JNIEnv* env);
+// Resolve all cached classes, members and dynamic lookups.  Idempotent:
+// repeated calls return the first result and never allocate new global refs.
+// Returns "ok ..." or "partial ..." with resolved/total counts for each table.
+std::string framework_cache_init(JNIEnv* env);
+
+// Number of cache lookups performed after initialization completed.  During
+// init itself every resolution goes through the same helpers, so this counts
+// only real consumers outside the cache module.
+int framework_cache_lookup_count();
 
 }  // namespace venture::xr_framework
