@@ -66,6 +66,8 @@ final class XrComponentLoader {
         TypeId<Intent> intent = TypeId.get(Intent.class);
         Local<Intent> delivered = code.newLocal(intent);
         Local<T> result = resultType.equals(TypeId.VOID) ? null : code.newLocal(resultType);
+        Local<Integer> nativeResult =
+                method.equals("onStartCommand") ? code.newLocal(TypeId.INT) : null;
         Local<Object> self = code.getThis(guest);
         boolean task = method.equals("onTaskRemoved");
         String delivery = task ? "deliverRemovedTask" : "deliverService";
@@ -83,13 +85,17 @@ final class XrComponentLoader {
         }
         code.mark(forward);
         if (method.equals("onStartCommand")) {
-            code.invokeStatic(TypeId.get(XrServiceBridge.class).getMethod(TypeId.VOID,
-                    "noteStart", TypeId.get(Object.class), intent, intent, TypeId.INT),
-                    null, self, args[0], delivered, args[2]);
+            // Original StubService.onStartCommand: nativeExc(22) runs before
+            // the target callback and its Integer result is the return value
+            // reported to Android (including null-Intent sticky restarts).
+            code.invokeStatic(TypeId.get(XrServiceBridge.class).getMethod(TypeId.INT,
+                    "start", TypeId.get(Object.class), intent, intent, TypeId.INT),
+                    nativeResult, self, args[0], delivered, args[2]);
         }
         args[0] = delivered;
         code.invokeSuper(parent.getMethod(resultType, method, types), result, self, args);
         if (result == null) code.returnVoid();
+        else if (nativeResult != null) code.returnValue(nativeResult);
         else code.returnValue(result);
     }
 

@@ -75,6 +75,12 @@ final class XrServices {
         // Isolated-process services are hosted in the regular same-UID worker
         // slot: guest code works, but Android's isolated UID cannot be
         // reproduced without a manifest-declared isolated host service.
+        // Do not silently downgrade: mark the degradation in logcat.
+        if (info != null && info.enabled
+                && (info.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0) {
+            android.util.Log.w("XrGame", "Isolated service degraded to shared-UID worker: "
+                    + info.name);
+        }
         return info != null && info.enabled;
     }
 

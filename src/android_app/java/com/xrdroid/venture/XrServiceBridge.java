@@ -32,25 +32,39 @@ public final class XrServiceBridge {
         return null;
     }
 
-    /** Generated Service.onStartCommand hook, before super.onStartCommand. */
-    public static void noteStart(Object service, Intent envelope, Intent delivered,
+    /**
+     * Generated Service.onStartCommand hook (original StubService.onStartCommand).
+     *
+     * Passes the start through nativeExc(22).  A null Intent restart still
+     * reaches nativeExc(22) with a null payload, exactly like StubService;
+     * the return value is the original Integer result, falling back to 2
+     * (START_NOT_STICKY) on non-Integer results or exceptions.
+     */
+    public static int start(Object service, Intent envelope, Intent delivered,
             int startId) {
-        if (!(service instanceof Service) || envelope == null || delivered == null)
-            return;
-        String target = targetClass(envelope, delivered);
-        if (target == null || target.isEmpty()) return;
-        Intent args = new Intent();
-        args.putExtra("TARGET_SERVICE_CLASS", target);
-        args.putExtra("VDSK_ORIG_INTENT", delivered);
-        args.putExtra("XRDROID_HOSTED_SERVICE", true);
-        synchronized (targets) {
-            targets.put(service, target);
+        if (!(service instanceof Service)) return 2;
+        Intent args = null;
+        if (envelope != null && delivered != null) {
+            String target = targetClass(envelope, delivered);
+            if (target != null && !target.isEmpty()) {
+                args = new Intent();
+                args.putExtra("TARGET_SERVICE_CLASS", target);
+                args.putExtra("VDSK_ORIG_INTENT", delivered);
+                args.putExtra("XRDROID_HOSTED_SERVICE", true);
+                synchronized (targets) {
+                    targets.put(service, target);
+                }
+            }
         }
         try {
-            XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_SVC_ARGS, service,
-                    args, Integer.valueOf(startId));
+            Object result = XrEngine.nativeExc(
+                    com.sanbuff.virtual.VApp.NC_STUB_SVC_ARGS, service, args,
+                    Integer.valueOf(startId));
+            if (result instanceof Integer) return ((Integer) result).intValue();
+            return 2;
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "nativeExc(22) service start unavailable: " + error);
+            return 2;
         }
     }
 

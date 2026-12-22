@@ -137,7 +137,11 @@ public final class XrComponentFactory extends AppComponentFactory {
         XrRuntime.Session next = XrRuntime.publish(host, game, launch, imageId, mode);
         int actIdx = 0;
         try {
-            actIdx = XrEngine.nativeAllocateActIdx(pkg, next.id);
+            // Original MainActivity.doLaunch keys the root slot by package
+            // and the stable active device-profile id; XRDroid has no device
+            // profiles, so the private image identity is the stable per-guest
+            // configuration key (same across sessions of this image).
+            actIdx = XrEngine.nativeAllocateActIdx(pkg, imageId);
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "nativeAllocateActIdx unavailable: " + error);
         }
@@ -542,7 +546,7 @@ public final class XrComponentFactory extends AppComponentFactory {
                 // slot in the process that owns the configured engine.
                 int slot = 0;
                 try {
-                    slot = XrEngine.nativeAllocateActIdx(active.pkg, active.id);
+                    slot = XrEngine.nativeAllocateActIdx(active.pkg, active.imageId);
                 } catch (RuntimeException | LinkageError error) {
                     Log.w(TAG, "nativeAllocateActIdx unavailable: " + error);
                 }

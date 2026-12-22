@@ -35,7 +35,8 @@ final class XrRuntime {
     // positive index per Activity instance; the same index is registered in
     // the native stub table (g_stub_activities), used for task/lifecycle
     // handles and for the original request table.
-    static native void registerActivity(android.app.Activity activity, int index);
+    // Returns the native slot actually registered, or 0 on failure.
+    static native int registerActivity(android.app.Activity activity, int index);
     static native void unregisterActivity(int index);
     static native void setCurrentActivity(int index);
     // Original request table (Sanbuff 0x2580c0 / 0x257bf8): eight entries

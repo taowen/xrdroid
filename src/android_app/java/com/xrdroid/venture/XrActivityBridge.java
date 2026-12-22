@@ -118,19 +118,29 @@ public final class XrActivityBridge {
         }
     }
 
-    /** Unified registration: native stub table + original StubActivity statics. */
-    private static void registerNative(Activity activity, int index) {
+    /** Unified registration: native stub table + original StubActivity statics.
+     * The native call returns the slot it actually registered; Java state is
+     * updated only after success so a rejected registration can be retried. */
+    private static boolean registerNative(Activity activity, int index) {
         synchronized (nativeRegistered) {
             Integer registered = nativeRegistered.get(activity);
-            if (registered != null && registered == index) return;
-            nativeRegistered.put(activity, index);
+            if (registered != null && registered == index) return true;
         }
-        StubActivity.bindCurrent(activity);
+        int registered = 0;
         try {
-            XrRuntime.registerActivity(activity, index);
+            registered = XrRuntime.registerActivity(activity, index);
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "Native activity registration unavailable: " + error);
         }
+        if (registered != index) {
+            Log.w(TAG, "Native activity registration failed index=" + index
+                    + " registered=" + registered);
+            return false;
+        }
+        synchronized (nativeRegistered) {
+            nativeRegistered.put(activity, index);
+        }
+        StubActivity.bindCurrent(activity);
         try {
             // Original StubActivity.onCreate call: prepares the engine and
             // refreshes the native current stub binding.  XRDroid activities
@@ -140,6 +150,7 @@ public final class XrActivityBridge {
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "nativeStubReentry unavailable: " + error);
         }
+        return true;
     }
 
     /** Lifecycle pre-create hook: assigns identity and registers natively. */
@@ -149,6 +160,11 @@ public final class XrActivityBridge {
         int index = ensureIndex(target, state);
         registerNative(target, index);
         return index;
+    }
+
+    /** Retry native registration after a failed attach before dispatching an event. */
+    private static void ensureNative(Activity activity, int index) {
+        registerNative(activity, index);
     }
 
     static void detach(Object activity) {
@@ -290,6 +306,8 @@ public final class XrActivityBridge {
             int resultCode, Intent data) {
         if (!(activity instanceof Activity)) return false;
         Activity target = (Activity) activity;
+        int index = activityIndex(target);
+        ensureNative(target, index);
         StubActivity.setCurrent(target);
         try {
             XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_ACTIVITY_RESULT,
@@ -306,6 +324,8 @@ public final class XrActivityBridge {
 
     private static void dispatchPermissionResult(Activity activity, int requestCode,
             String[] permissions, int[] grants) {
+        int index = activityIndex(activity);
+        ensureNative(activity, index);
         StubActivity.setCurrent(activity);
         try {
             XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_PERMISSION_RESULT,
@@ -345,6 +365,7 @@ public final class XrActivityBridge {
         if (!(activity instanceof Activity)) return;
         Activity target = (Activity) activity;
         int index = activityIndex(target);
+        ensureNative(target, index);
         StubActivity.setCurrent(target);
         try {
             XrRuntime.setCurrentActivity(index);

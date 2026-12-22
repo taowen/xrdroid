@@ -307,7 +307,15 @@ jobject read_activity_token(JNIEnv* env, jobject activity) {
   env->DeleteLocalRef(cls);
   return token;
 }
-StubActivitySlot g_stub_activities[8] = {};
+
+// Original stub activity object table (0x256134 / 0x255940 / 0x255ad0):
+// a growable vector with an initial capacity of 8 that doubles when full.
+// Freed entries stay as holes and are reused by later registrations; the
+// count is a high-water mark rather than a hard limit.
+StubActivitySlot* g_stub_activities = nullptr;
+int g_stub_activity_count = 0;
+int g_stub_activity_capacity = 0;
+pthread_mutex_t g_stub_activity_mutex = PTHREAD_MUTEX_INITIALIZER;
 int g_stub_lifecycle_current = 0;
 struct StubPermRequest {
   int activity_index;
@@ -330,7 +338,9 @@ int stub_register_activity(JNIEnv* env, jobject activity, int index) {
   jobject token_global = token_local ? env->NewGlobalRef(token_local) : nullptr;
   if (token_local)
     env->DeleteLocalRef(token_local);
-  for (auto& slot : g_stub_activities) {
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  for (int i = 0; i < g_stub_activity_count; i++) {
+    StubActivitySlot& slot = g_stub_activities[i];
     if (slot.used && slot.index == index) {
       env->DeleteGlobalRef(slot.ref);
       slot.ref = global;
@@ -339,22 +349,52 @@ int stub_register_activity(JNIEnv* env, jobject activity, int index) {
           env->DeleteGlobalRef(slot.token);
         slot.token = token_global;
       }
+      pthread_mutex_unlock(&g_stub_activity_mutex);
       return index;
     }
   }
-  for (auto& slot : g_stub_activities) {
-    if (!slot.used) {
-      slot.used = true;
-      slot.index = index;
-      slot.ref = global;
-      slot.token = token_global;
-      return index;
+  int target = -1;
+  for (int i = 0; i < g_stub_activity_count; i++) {
+    if (!g_stub_activities[i].used) {
+      target = i;
+      break;
     }
   }
-  if (token_global)
-    env->DeleteGlobalRef(token_global);
-  env->DeleteGlobalRef(global);
-  return 0;
+  if (target < 0) {
+    if (g_stub_activity_count >= g_stub_activity_capacity) {
+      int capacity = g_stub_activity_capacity > 0
+                         ? g_stub_activity_capacity
+                         : 8;
+      if (capacity <= g_stub_activity_count)
+        capacity *= 2;
+      if (capacity <= g_stub_activity_count)
+        capacity = g_stub_activity_count + 1;
+      StubActivitySlot* grown = static_cast<StubActivitySlot*>(
+          realloc(g_stub_activities,
+                  sizeof(StubActivitySlot) * static_cast<size_t>(capacity)));
+      if (!grown) {
+        pthread_mutex_unlock(&g_stub_activity_mutex);
+        if (token_global)
+          env->DeleteGlobalRef(token_global);
+        env->DeleteGlobalRef(global);
+        return 0;
+      }
+      memset(grown + g_stub_activity_capacity, 0,
+             sizeof(StubActivitySlot) *
+                 static_cast<size_t>(capacity - g_stub_activity_capacity));
+      g_stub_activities = grown;
+      g_stub_activity_capacity = capacity;
+    }
+    target = g_stub_activity_count++;
+  }
+  StubActivitySlot& slot = g_stub_activities[target];
+  memset(&slot, 0, sizeof(slot));
+  slot.used = true;
+  slot.index = index;
+  slot.ref = global;
+  slot.token = token_global;
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  return index;
 }
 }  // namespace
 
@@ -363,15 +403,20 @@ int stub_register_activity(JNIEnv* env, jobject activity, int index) {
 // the object reference under the same index for every nativeExc consumer.
 int engine_stub_register_activity(JNIEnv* env, jobject activity, int index) {
   int registered = stub_register_activity(env, activity, index);
-  if (registered > 0)
+  if (registered > 0) {
+    pthread_mutex_lock(&g_stub_activity_mutex);
     g_stub_lifecycle_current = registered;
+    pthread_mutex_unlock(&g_stub_activity_mutex);
+  }
   return registered;
 }
 
 void engine_stub_unregister_activity(JNIEnv* env, int index) {
-  if (index < 1)
+  if (index < 1 || !env)
     return;
-  for (auto& slot : g_stub_activities) {
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  for (int i = 0; i < g_stub_activity_count; i++) {
+    StubActivitySlot& slot = g_stub_activities[i];
     if (!slot.used || slot.index != index)
       continue;
     if (slot.ref)
@@ -383,70 +428,42 @@ void engine_stub_unregister_activity(JNIEnv* env, int index) {
   }
   if (g_stub_lifecycle_current == index)
     g_stub_lifecycle_current = 0;
+  pthread_mutex_unlock(&g_stub_activity_mutex);
 }
 
 void engine_stub_set_current_activity(int index) {
-  if (index >= 1)
-    g_stub_lifecycle_current = index;
+  if (index < 1)
+    return;
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  g_stub_lifecycle_current = index;
+  pthread_mutex_unlock(&g_stub_activity_mutex);
 }
 
-// StubActivityAct<N> subclasses carry their activity slot in the class
-// suffix (the slot chosen by VApp.nativeAllocateActIdx when the launcher
-// picked the component).  The plain StubActivity fallback maps to slot 1.
+// Resolve a live stub Activity instance to its unified index.  Only the
+// explicit registry mapping is authoritative; an unregistered instance
+// returns 0 instead of guessing slot 1 and overwriting an existing entry.
 int stub_activity_index_from_instance(JNIEnv* env, jobject activity) {
   if (!env || !activity)
-    return 1;
-  // Unified registry: the index assigned by XrActivityBridge wins over any
-  // class-name heuristic, so generated guest subclasses keep their slot.
-  for (const auto& slot : g_stub_activities) {
+    return 0;
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  int index = 0;
+  for (int i = 0; i < g_stub_activity_count; i++) {
+    const StubActivitySlot& slot = g_stub_activities[i];
     if (slot.used && slot.ref &&
-        env->IsSameObject(slot.ref, activity) == JNI_TRUE)
-      return slot.index;
+        env->IsSameObject(slot.ref, activity) == JNI_TRUE) {
+      index = slot.index;
+      break;
+    }
   }
   if (env->ExceptionCheck())
     env->ExceptionClear();
-  jclass obj_cls = env->GetObjectClass(activity);
-  if (!obj_cls) {
-    jni_clear(env);
-    return 1;
-  }
-  jmethodID get_name =
-      env->GetMethodID(obj_cls, "getName", "()Ljava/lang/String;");
-  int index = 1;
-  if (get_name) {
-    jstring jname = static_cast<jstring>(
-        env->CallObjectMethod(obj_cls, get_name));
-    if (env->ExceptionCheck()) {
-      env->ExceptionClear();
-      jname = nullptr;
-    }
-    char name[256] = {};
-    if (jname && jni_copy_string(env, jname, name, sizeof(name))) {
-      const char* mark = strstr(name, "StubActivityAct");
-      if (mark) {
-        const char* digits = mark + strlen("StubActivityAct");
-        if (*digits >= '0' && *digits <= '9') {
-          int value = 0;
-          while (*digits >= '0' && *digits <= '9') {
-            value = value * 10 + (*digits - '0');
-            ++digits;
-          }
-          if (value > 0)
-            index = value;
-        }
-      }
-    }
-    if (jname)
-      env->DeleteLocalRef(jname);
-  }
-  jni_clear(env);
-  env->DeleteLocalRef(obj_cls);
+  pthread_mutex_unlock(&g_stub_activity_mutex);
   return index;
 }
 
 // Bind the currently running stub Activity (StubActivity.sInstance) to the
-// stub registry so lifecycle / activity-result / permission callbacks can be
-// delivered through engine_stub_find_activity.
+// stub registry lifecycle slot.  The instance must already be registered
+// through XrActivityBridge; unknown instances are left untouched.
 void engine_stub_attach_current(JNIEnv* env) {
   if (!env)
     return;
@@ -470,10 +487,11 @@ void engine_stub_attach_current(JNIEnv* env) {
   }
   if (activity) {
     int index = stub_activity_index_from_instance(env, activity);
-    if (index < 1)
-      index = 1;
-    g_stub_lifecycle_current = index;
-    stub_register_activity(env, activity, index);
+    if (index > 0) {
+      pthread_mutex_lock(&g_stub_activity_mutex);
+      g_stub_lifecycle_current = index;
+      pthread_mutex_unlock(&g_stub_activity_mutex);
+    }
     env->DeleteLocalRef(activity);
   }
   env->DeleteLocalRef(cls);
@@ -555,7 +573,10 @@ void engine_stub_permission_result(JNIEnv* env, int request_code,
 
 // 0x18ad70 - current stub lifecycle index (0 = none bound).
 int engine_stub_lifecycle_index() {
-  return g_stub_lifecycle_current;
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  int index = g_stub_lifecycle_current;
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  return index;
 }
 
 // 0x2580c0 - record a pending request {activity_index, request_code}.  A code
@@ -620,11 +641,22 @@ void engine_stub_permission_discard(int request_code) {
 jobject engine_stub_find_activity(JNIEnv* env, int index) {
   if (!env || index < 1)
     return nullptr;
-  for (auto& slot : g_stub_activities) {
-    if (slot.used && slot.index == index && slot.ref)
-      return env->NewLocalRef(slot.ref);
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  jobject ref = nullptr;
+  for (int i = 0; i < g_stub_activity_count; i++) {
+    const StubActivitySlot& slot = g_stub_activities[i];
+    if (slot.used && slot.index == index && slot.ref) {
+      ref = slot.ref;
+      break;
+    }
   }
-  return nullptr;
+  jobject local = ref ? env->NewLocalRef(ref) : nullptr;
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    local = nullptr;
+  }
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  return local;
 }
 
 // Maps a live StubActivity instance back to its registry slot, mirroring the
@@ -632,7 +664,10 @@ jobject engine_stub_find_activity(JNIEnv* env, int index) {
 int engine_stub_slot_of_activity(JNIEnv* env, jobject activity) {
   if (!env || !activity)
     return 0;
-  for (auto& slot : g_stub_activities) {
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  int found = 0;
+  for (int i = 0; i < g_stub_activity_count; i++) {
+    const StubActivitySlot& slot = g_stub_activities[i];
     if (!slot.used || !slot.ref)
       continue;
     jboolean same = env->IsSameObject(slot.ref, activity);
@@ -640,10 +675,13 @@ int engine_stub_slot_of_activity(JNIEnv* env, jobject activity) {
       env->ExceptionClear();
       continue;
     }
-    if (same == JNI_TRUE)
-      return slot.index;
+    if (same == JNI_TRUE) {
+      found = slot.index;
+      break;
+    }
   }
-  return 0;
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  return found;
 }
 
 // Resolve the registry slot owning `token` (ActivityClientRecord.token), the
@@ -651,7 +689,10 @@ int engine_stub_slot_of_activity(JNIEnv* env, jobject activity) {
 int engine_stub_slot_of_token(JNIEnv* env, jobject token) {
   if (!env || !token)
     return 0;
-  for (auto& slot : g_stub_activities) {
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  int found = 0;
+  for (int i = 0; i < g_stub_activity_count; i++) {
+    StubActivitySlot& slot = g_stub_activities[i];
     if (!slot.used || !slot.ref)
       continue;
     if (!slot.token) {
@@ -668,16 +709,22 @@ int engine_stub_slot_of_token(JNIEnv* env, jobject token) {
       env->ExceptionClear();
       continue;
     }
-    if (same == JNI_TRUE)
-      return slot.index;
+    if (same == JNI_TRUE) {
+      found = slot.index;
+      break;
+    }
   }
-  return 0;
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  return found;
 }
 
 jobject engine_stub_token_for_index(JNIEnv* env, int index) {
   if (!env || index < 1)
     return nullptr;
-  for (auto& slot : g_stub_activities) {
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  jobject token = nullptr;
+  for (int i = 0; i < g_stub_activity_count; i++) {
+    StubActivitySlot& slot = g_stub_activities[i];
     if (!slot.used || slot.index != index || !slot.ref)
       continue;
     if (!slot.token) {
@@ -687,20 +734,35 @@ jobject engine_stub_token_for_index(JNIEnv* env, int index) {
         env->DeleteLocalRef(local);
       }
     }
-    return slot.token ? env->NewLocalRef(slot.token) : nullptr;
+    token = slot.token;
+    break;
   }
-  return nullptr;
+  jobject local = token ? env->NewLocalRef(token) : nullptr;
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    local = nullptr;
+  }
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  return local;
 }
 
 bool engine_stub_host_registered(JNIEnv* env, jobject host) {
   if (!env || !host)
     return false;
-  for (auto& slot : g_stub_activities) {
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  bool found = false;
+  for (int i = 0; i < g_stub_activity_count; i++) {
+    const StubActivitySlot& slot = g_stub_activities[i];
     if (slot.used && slot.ref &&
-        env->IsSameObject(slot.ref, host) == JNI_TRUE)
-      return true;
+        env->IsSameObject(slot.ref, host) == JNI_TRUE) {
+      found = true;
+      break;
+    }
   }
-  return false;
+  if (env->ExceptionCheck())
+    env->ExceptionClear();
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  return found;
 }
 
 // Deliver a stub lifecycle event to the hosted target Activity.

@@ -2084,8 +2084,6 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
     goto done;
   {
     jint slot = stub_activity_index_from_instance(env, host);
-    if (slot < 1)
-      slot = 1;
     jobject facade = create_host_instrumentation(env, host, instr, slot);
     if (facade) {
       env->DeleteLocalRef(instr);
@@ -2840,8 +2838,6 @@ bool push_target_activity(JNIEnv* env, HostState* state, jobject intent,
     goto done;
   {
     jint slot = stub_activity_index_from_instance(env, host);
-    if (slot < 1)
-      slot = 1;
     facade = create_host_instrumentation(env, host, host_instr, slot);
     use_instr = facade ? facade : host_instr;
   }

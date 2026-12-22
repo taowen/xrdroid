@@ -281,12 +281,14 @@ extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_co
   }
 }
 
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jint JNICALL
 Java_com_xrdroid_venture_XrRuntime_registerActivity(JNIEnv* env, jclass,
                                                     jobject activity,
                                                     jint index) {
-  if (activity && index > 0)
-    desk::engine_stub_register_activity(env, activity, static_cast<int>(index));
+  if (!activity || index <= 0)
+    return 0;
+  return static_cast<jint>(
+      desk::engine_stub_register_activity(env, activity, static_cast<int>(index)));
 }
 
 extern "C" JNIEXPORT void JNICALL
