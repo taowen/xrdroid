@@ -113,10 +113,10 @@ final class XrComponentLoader {
         // For member classes getModifiers() reflects the InnerClass annotation,
         // which can still say final after the private image changed class_def.
         // ART checks the actual class flags when linking the generated subclass.
+        // A final class_def in the original APK may have been rewritten for
+        // the private image; let ART link the generated subclass and only fall
+        // back to the original class if the linker rejects it.
         boolean reportedFinal = Modifier.isFinal(type.getModifiers());
-        if (reportedFinal && !type.isMemberClass()) {
-            return record(type, type, "fallback:final-class");
-        }
         boolean activity = Activity.class.isAssignableFrom(type);
         String method = "startActivityForResult";
         boolean navigation = activity && overridable(type, method, Intent.class, int.class, Bundle.class);
@@ -204,8 +204,8 @@ final class XrComponentLoader {
             bound = loader.loadClass(name);
         } catch (IncompatibleClassChangeError e) {
             if (!reportedFinal) throw e;
-            android.util.Log.w("XrGame", "Cannot subclass member component " + type, e);
-            return record(type, type, "fallback:member-linkage");
+            android.util.Log.w("XrGame", "Cannot subclass final component " + type, e);
+            return record(type, type, "fallback:final-linkage");
         }
         if (bound.getSuperclass() != type || bound.getClassLoader() != loader)
             throw new ClassNotFoundException("Unexpected generated component identity: " + name);

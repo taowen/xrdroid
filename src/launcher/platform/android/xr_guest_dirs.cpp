@@ -90,16 +90,32 @@ void remove_stale_markers(const std::string& directory) {
 }
 
 // 0x356ff8/f_tmp_f and 0x3570f8/.cmdline in the original.  The package marker
-// is still written so native components can correlate the guest root.
+// is still written so native components can correlate the guest root.  Open,
+// write and close failures are errors: reporting the layout ready while the
+// marker is missing would leave native components with a stale identity.
 void prepare_marker(const std::string& root, const std::string& package) {
   const std::string temp = root + "/f_tmp_f";
   ensure_dir(temp, kPrivateDir);
   remove_stale_markers(temp);
   const std::string marker = temp + "/.cmdline";
+  errno = 0;
   FILE* file = std::fopen(marker.c_str(), "w");
-  if (!file) return;
-  std::fwrite(package.data(), 1, package.size(), file);
-  std::fclose(file);
+  if (!file) {
+    const int error = errno;
+    throw std::runtime_error("Guest layout: cannot open marker " + marker + ": " +
+                             std::strerror(error));
+  }
+  errno = 0;
+  const bool wrote = std::fwrite(package.data(), 1, package.size(), file) == package.size();
+  const int write_error = wrote ? 0 : (errno ? errno : EIO);
+  errno = 0;
+  const bool closed = std::fclose(file) == 0;
+  const int close_error = closed ? 0 : (errno ? errno : EIO);
+  if (!wrote || !closed) {
+    const int error = write_error ? write_error : close_error;
+    throw std::runtime_error("Guest layout: cannot write marker " + marker + ": " +
+                             std::strerror(error));
+  }
 }
 
 }  // namespace
@@ -117,7 +133,8 @@ void prepare(const Layout& layout) {
     ensure_tree(layout.external_cache_root, kPublicDir);
   if (!layout.obb_root.empty())
     ensure_dir(layout.obb_root, kPrivateDir);
-  log::info("xrdroid", "Guest layout ready: package={} root={}", layout.package, layout.data_root);
+  log::info("xrdroid", "Guest layout ready: package={} root={} marker=ok", layout.package,
+            layout.data_root);
 }
 
 }  // namespace venture::xr_guest_dirs

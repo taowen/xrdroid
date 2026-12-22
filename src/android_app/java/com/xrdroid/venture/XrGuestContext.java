@@ -35,7 +35,7 @@ public final class XrGuestContext extends ContextWrapper {
     final XrServices services;
     final XrProviders providers;
     final XrIntentFilters<ActivityInfo> activities, receivers;
-    private final File folder, root, deviceRoot, image;
+    private final File folder, root, deviceRoot, image, externalFilesRoot, externalCacheRoot;
     private final PackageManager packages;
     private final ApplicationInfo applicationInfo;
     private final ResourcesLoader loader;
@@ -47,6 +47,8 @@ public final class XrGuestContext extends ContextWrapper {
         deviceRoot = app.deviceRoot;
         root = base.isDeviceProtectedStorage() ? deviceRoot : app.root;
         image = app.image;
+        externalFilesRoot = app.externalFilesRoot;
+        externalCacheRoot = app.externalCacheRoot;
         archive = app.archive;
         services = app.services;
         providers = app.providers;
@@ -88,9 +90,11 @@ public final class XrGuestContext extends ContextWrapper {
         super(base);
         loader = new ResourcesLoader();
         this.folder = folder;
-        deviceRoot = new File(new File(base.getApplicationInfo().deviceProtectedDataDir, "app_xrdroid"), folder.getName());
-        root = base.isDeviceProtectedStorage() ? deviceRoot
-                : new File(new File(base.getDataDir(), "app_xrdroid"), folder.getName());
+        XrGuestLayout layout = XrGuestLayout.resolve(base, folder.getName(), folder);
+        deviceRoot = layout.deviceRoot;
+        root = base.isDeviceProtectedStorage() ? layout.deviceRoot : layout.dataRoot;
+        externalFilesRoot = layout.externalFilesRoot;
+        externalCacheRoot = layout.externalCacheRoot;
         File runtime = new File(folder, ".runtime");
         File apk = new File(runtime, "game.apk");
         image = apk;
@@ -309,9 +313,8 @@ public final class XrGuestContext extends ContextWrapper {
     @Override public File[] getObbDirs() { return new File[]{getObbDir()}; }
     @Override public File[] getExternalFilesDirs(String type) { return new File[]{getExternalFilesDir(type)}; }
     @Override public File getExternalCacheDir() {
-        File base = super.getExternalCacheDir();
-        if (base == null) return null;
-        File dir = new File(new File(base, "xrdroid"), folder.getName());
+        File dir = externalCacheRoot;
+        if (dir == null) return null;
         return dir.mkdirs() || dir.isDirectory() ? dir : null;
     }
     @Override public File[] getExternalCacheDirs() { return new File[]{getExternalCacheDir()}; }
@@ -320,9 +323,8 @@ public final class XrGuestContext extends ContextWrapper {
     @Override public File getCodeCacheDir() { return directory("code_cache"); }
     @Override public File getNoBackupFilesDir() { return directory("no_backup"); }
     @Override public File getExternalFilesDir(String type) {
-        File base = super.getExternalFilesDir(null);
-        if (base == null) return null;
-        File dir = new File(new File(base, "xrdroid"), folder.getName());
+        File dir = externalFilesRoot;
+        if (dir == null) return null;
         if (type != null) dir = new File(dir, type);
         return dir.isDirectory() || dir.mkdirs() ? dir : null;
     }

@@ -20,9 +20,11 @@
 // pending exception cleared.
 namespace venture::xr_framework {
 
-// Resolve all cached classes, members and dynamic lookups.  Idempotent:
-// repeated calls return the first result and never allocate new global refs.
-// Returns "ok ..." or "partial ..." with resolved/total counts for each table.
+// Resolve all cached classes, members and dynamic lookups.  Resolved entries
+// are retained; a call after a partial result retries only the unresolved
+// entries without duplicating global references.  Returns "ok ..." or
+// "partial ..." with resolved/total counts for each table; a complete cache
+// returns the cached "ok ..." status without touching JNI again.
 std::string framework_cache_init(JNIEnv* env);
 
 // Number of cache lookups performed after initialization completed.  During

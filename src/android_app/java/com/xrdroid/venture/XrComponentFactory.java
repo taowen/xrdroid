@@ -8,6 +8,7 @@ import android.os.*;
 import android.util.Log;
 import dalvik.system.DelegateLastClassLoader;
 import java.io.*;
+import org.json.JSONObject;
 
 /** The system owns Activity attachment, window tokens, lifecycle, and dispatch.
  * Guest code shares the app UID. Only use this path for explicitly trusted apps.
@@ -176,6 +177,10 @@ public final class XrComponentFactory extends AppComponentFactory {
         }
     }
 
+    private static String path(File file) {
+        return file == null ? "" : file.getPath();
+    }
+
     private static void prepareGuestLayout(ApplicationInfo info, File files,
             XrRuntime.Session current) {
         if (!current.pkg.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))
@@ -183,21 +188,39 @@ public final class XrComponentFactory extends AppComponentFactory {
         active = current;
         folder = new File(new File(files, "xrdroid"), current.pkg);
         pinGame(folder.getPath(), current.imageId);
-        File dataDir = new File(new File(info.dataDir, "app_xrdroid"), current.pkg);
-        String deviceBase = info.deviceProtectedDataDir;
-        if (deviceBase == null || deviceBase.isEmpty()) deviceBase = info.dataDir;
-        File deviceDir = new File(new File(deviceBase, "app_xrdroid"), current.pkg);
-        String externalFiles = "", externalCache = "";
+        XrGuestLayout layout = XrGuestLayout.resolve(info, current.pkg, folder);
+        // The C++ directory prep and XrGuestContext both use this resolved
+        // layout, so launch-time creation and runtime Context paths agree.
+        configureGuest(current.pkg, layout.dataRoot.getPath(), layout.deviceRoot.getPath(),
+                path(layout.externalFilesRoot), path(layout.externalCacheRoot),
+                layout.obbRoot.getPath());
+        applyGuestConfig(folder);
+    }
+
+    // Optional per-package launch config (<host files>/xrdroid/<pkg>/xr-config.json):
+    //   {"quotaDataMb": N, "quotaSystemMb": N, "quotaMemoryMb": N}
+    // Values in MiB, 0 disables the corresponding statfs/sysinfo override.
+    private static void applyGuestConfig(File folder) {
+        File file = new File(folder, "xr-config.json");
+        if (!file.isFile()) return;
         try {
-            File root = Environment.getExternalStorageDirectory();
-            if (root != null) {
-                File host = new File(root, "Android/data/" + info.packageName);
-                externalFiles = new File(new File(host, "files/xrdroid"), current.pkg).getPath();
-                externalCache = new File(new File(host, "cache/xrdroid"), current.pkg).getPath();
+            if (file.length() > 64 * 1024) throw new IOException("Private config too large");
+            byte[] raw = new byte[(int) file.length()];
+            int offset = 0;
+            try (InputStream in = new FileInputStream(file)) {
+                while (offset < raw.length) {
+                    int read = in.read(raw, offset, raw.length - offset);
+                    if (read < 0) break;
+                    offset += read;
+                }
             }
-        } catch (RuntimeException ignored) {}
-        configureGuest(current.pkg, dataDir.getPath(), deviceDir.getPath(),
-                externalFiles, externalCache, new File(folder, "obb").getPath());
+            JSONObject config = new JSONObject(new String(raw, java.nio.charset.StandardCharsets.UTF_8));
+            XrRuntime.configureQuota(config.optInt("quotaDataMb", 0),
+                    config.optInt("quotaSystemMb", 0), config.optInt("quotaMemoryMb", 0));
+            Log.i(TAG, "Applied private config for " + folder.getName());
+        } catch (Exception e) {
+            Log.w(TAG, "Ignoring invalid private config: " + file, e);
+        }
     }
 
     static String takeLaunchError(Context host) {

@@ -681,6 +681,8 @@ char g_fw_dynamic_descriptors[kFrameworkDynamicCount][256] = {};
 
 std::mutex g_cache_mutex;
 std::atomic<bool> g_cache_ready{false};
+std::atomic<bool> g_cache_complete{false};
+std::atomic<bool> g_initializing{false};
 std::string g_cache_status;
 std::atomic<uint64_t> g_lookup_calls{0};
 
@@ -1003,7 +1005,8 @@ bool resolve_dynamic_method_ex(JNIEnv* env, const char* class_name,
 jclass framework_find_class(JNIEnv* env, const char* name) {
   if (!env || !name)
     return nullptr;
-  if (g_cache_ready.load(std::memory_order_acquire))
+  if (g_cache_ready.load(std::memory_order_acquire) &&
+      !g_initializing.load(std::memory_order_relaxed))
     g_lookup_calls.fetch_add(1, std::memory_order_relaxed);
   size_t slot = class_slot(env, name);
   if (slot == kFrameworkClassCount) {
@@ -1062,7 +1065,8 @@ jmethodID framework_get_method(JNIEnv* env, const char* class_name,
                                bool is_static, bool seed_only) {
   if (!env || !class_name || !name || !sig)
     return nullptr;
-  if (g_cache_ready.load(std::memory_order_acquire))
+  if (g_cache_ready.load(std::memory_order_acquire) &&
+      !g_initializing.load(std::memory_order_relaxed))
     g_lookup_calls.fetch_add(1, std::memory_order_relaxed);
   for (size_t i = 0; i < kFrameworkMemberCount; i++) {
     const auto& s = kFrameworkMemberSeeds[i];
@@ -1107,7 +1111,8 @@ jfieldID framework_get_field(JNIEnv* env, const char* class_name,
                              const char* name, const char* sig, bool is_static) {
   if (!env || !class_name || !name || !sig)
     return nullptr;
-  if (g_cache_ready.load(std::memory_order_acquire))
+  if (g_cache_ready.load(std::memory_order_acquire) &&
+      !g_initializing.load(std::memory_order_relaxed))
     g_lookup_calls.fetch_add(1, std::memory_order_relaxed);
   for (size_t i = 0; i < kFrameworkMemberCount; i++) {
     const auto& s = kFrameworkMemberSeeds[i];
@@ -1147,13 +1152,20 @@ jfieldID framework_get_field(JNIEnv* env, const char* class_name,
 }  // namespace
 
 // FUN_0017c9fc -> FUN_001816dc / FUN_00182460.  Called once per private
-// process from XrRuntime.prepareArt.
+// process from XrRuntime.prepareArt.  Resolved entries are permanent; when the
+// previous attempt was partial a later call retries only the missing entries
+// (no duplicate global references, no repeated reflection for resolved ones).
 std::string framework_cache_init(JNIEnv* env) {
   std::lock_guard lock(g_cache_mutex);
-  if (g_cache_ready.load(std::memory_order_relaxed))
-    return g_cache_status;
   if (!env)
     throw std::invalid_argument("framework_cache_init: null JNIEnv");
+  if (g_cache_complete.load(std::memory_order_relaxed))
+    return g_cache_status;
+
+  g_initializing.store(true, std::memory_order_release);
+  struct Reset {
+    ~Reset() { g_initializing.store(false, std::memory_order_release); }
+  } reset;
   size_t classes_ok = 0;
   size_t stubs_ok = 0;
   size_t members_ok = 0;
@@ -1161,7 +1173,7 @@ std::string framework_cache_init(JNIEnv* env) {
 
   // 1) FUN_001816dc: resolve every framework class up front.
   for (size_t i = 0; i < kFrameworkClassCount; i++)
-    if (framework_find_class(env, kFrameworkClassNames[i]))
+    if (g_fw_classes[i] || framework_find_class(env, kFrameworkClassNames[i]))
       ++classes_ok;
   for (size_t i = 0; i < kFrameworkDynamicStubCount; i++) {
     char stub[192];
@@ -1237,7 +1249,7 @@ std::string framework_cache_init(JNIEnv* env) {
   // 3) FUN_00189aac reflection based lookups.
   for (size_t i = 0; i < kFrameworkDynamicCount; i++) {
     const auto& d = kFrameworkDynamicSeeds[i];
-    if (d.method_name && d.method_name[0]) {
+    if (!g_fw_dynamic_resolved[i] && d.method_name && d.method_name[0]) {
       g_fw_dynamic_resolved[i] = resolve_dynamic_method_ex(
           env, d.class_name, d.method_name, &g_fw_dynamic_methods[i],
           &g_fw_dynamic_static[i], g_fw_dynamic_descriptors[i],
@@ -1262,6 +1274,7 @@ std::string framework_cache_init(JNIEnv* env) {
            members_ok, kFrameworkMemberCount,
            dynamic_ok, kFrameworkDynamicCount);
   g_cache_status = summary;
+  g_cache_complete.store(complete, std::memory_order_release);
   g_cache_ready.store(true, std::memory_order_release);
   return g_cache_status;
 }

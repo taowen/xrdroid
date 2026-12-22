@@ -25,6 +25,7 @@
 #include <link.h>
 #include <sys/system_properties.h>
 
+#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -253,11 +254,27 @@ int disable_verification(const Symbols& symbols) {
   return 4;
 }
 
-void append_library_path(const std::string& directory) {
-  if (directory.empty()) return;
+// Status of the LD_LIBRARY_PATH update.  Retries are idempotent: a directory
+// already present is not appended twice.
+enum class PathUpdate { skipped = 0, appended = 1, already_present = 2, failed = 3 };
+
+PathUpdate append_library_path(const std::string& directory) {
+  if (directory.empty()) return PathUpdate::skipped;
   const char* current = std::getenv("LD_LIBRARY_PATH");
   std::string combined;
   if (current && current[0] != '\0') {
+    // Check for an existing exact component before adding a duplicate when a
+    // previous partial attempt already updated the environment.
+    const char* begin = current;
+    for (const char* p = current;; ++p) {
+      if (*p == ':' || *p == '\0') {
+        if (static_cast<size_t>(p - begin) == directory.size() &&
+            std::memcmp(begin, directory.data(), directory.size()) == 0)
+          return PathUpdate::already_present;
+        if (*p == '\0') break;
+        begin = p + 1;
+      }
+    }
     combined.reserve(std::strlen(current) + 1 + directory.size());
     combined.append(current);
     combined.push_back(':');
@@ -265,7 +282,12 @@ void append_library_path(const std::string& directory) {
   } else {
     combined = directory;
   }
-  setenv("LD_LIBRARY_PATH", combined.c_str(), 1);
+  if (setenv("LD_LIBRARY_PATH", combined.c_str(), 1) != 0) {
+    const int error = errno;
+    log::warn("xrdroid", "ART rebind: LD_LIBRARY_PATH update failed: {}", std::strerror(error));
+    return PathUpdate::failed;
+  }
+  return PathUpdate::appended;
 }
 
 // FUN_0017eab4 tail: debug.vdesk.preload names a library inside the target
@@ -284,38 +306,51 @@ int load_preload_library(const std::string& directory) {
 }  // namespace
 
 std::string prepare_runtime(const std::string& library_directory) {
-  static std::once_flag once;
+  static std::mutex mutex;
+  static bool terminal = false;
   static std::string status;
-  std::call_once(once, [&] {
-    const Symbols symbols = resolve_symbols();
-    // FUN_0017eab4 order: debuggable flag, verification flag, library
-    // search path, optional preload.
-    const bool debuggable = apply_java_debuggable(symbols);
-    const bool request_noverify = noverify_requested();
-    int verification = 0;  // 0 not requested, 1 patched, 2 already off, 3 unavailable, 4 failed
-    if (request_noverify) verification = disable_verification(symbols);
-    append_library_path(library_directory);
-    const int preload = load_preload_library(library_directory);
+  std::lock_guard lock(mutex);
+  if (terminal) return status;
 
-    const bool debug_symbols = symbols.instance_slot && symbols.set_debuggable;
-    const bool verify_symbols = symbols.instance_slot && symbols.verification_enabled;
-    const bool noverify_ok = !request_noverify || verification == 1 || verification == 2;
-    const char* state;
-    if (!debug_symbols || (request_noverify && !verify_symbols)) {
-      state = "unavailable";
-    } else if (!debuggable || !noverify_ok || preload == 2) {
-      state = "partial";
-    } else {
-      state = "ok";
-    }
-    static const char* const kVerifyStates[] = {"not_requested", "patched", "already_disabled",
-                                                "unavailable", "failed"};
-    static const char* const kPreloadStates[] = {"not_requested", "loaded", "failed"};
-    char buffer[256];
-    std::snprintf(buffer, sizeof(buffer), "%s debuggable=%d noverify=%s preload=%s", state,
-                  debuggable ? 1 : 0, kVerifyStates[verification], kPreloadStates[preload]);
-    status = buffer;
-  });
+  const Symbols symbols = resolve_symbols();
+  const bool debug_symbols = symbols.instance_slot && symbols.set_debuggable;
+  const bool request_noverify = noverify_requested();
+  const bool verify_symbols = symbols.instance_slot && symbols.verification_enabled;
+
+  // FUN_0017eab4 order: debuggable flag, verification flag, library search
+  // path, optional preload.
+  const bool debuggable = debug_symbols && apply_java_debuggable(symbols);
+  int verification = 0;  // 0 not requested, 1 patched, 2 already off, 3 unavailable, 4 failed
+  if (request_noverify) verification = disable_verification(symbols);
+  const PathUpdate path = append_library_path(library_directory);
+  const int preload = load_preload_library(library_directory);
+
+  const bool noverify_ok = !request_noverify || verification == 1 || verification == 2;
+  const bool path_ok = path != PathUpdate::failed;
+  const bool symbols_missing = !debug_symbols || (request_noverify && !verify_symbols);
+  const char* state;
+  if (symbols_missing) {
+    // Symbols cannot appear later: libart is already loaded in this process.
+    // Still report partial when another requested step failed.
+    state = (!path_ok || preload == 2) ? "partial" : "unavailable";
+  } else if (!debuggable || !noverify_ok || !path_ok || preload == 2) {
+    state = "partial";
+  } else {
+    state = "ok";
+  }
+  static const char* const kVerifyStates[] = {"not_requested", "patched", "already_disabled",
+                                              "unavailable", "failed"};
+  static const char* const kPreloadStates[] = {"not_requested", "loaded", "failed"};
+  static const char* const kPathStates[] = {"not_requested", "appended", "already_present", "failed"};
+  char buffer[320];
+  std::snprintf(buffer, sizeof(buffer),
+                "%s debuggable=%d noverify=%s preload=%s library_path=%s", state,
+                debuggable ? 1 : 0, kVerifyStates[verification], kPreloadStates[preload],
+                kPathStates[static_cast<int>(path)]);
+  status = buffer;
+  // ok and unavailable are terminal for this process; partial keeps the
+  // resolved steps in place and retries the failed ones on the next call.
+  terminal = std::strcmp(state, "ok") == 0 || std::strcmp(state, "unavailable") == 0;
   return status;
 }
 

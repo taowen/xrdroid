@@ -814,26 +814,45 @@ Program build_single_rule_program(const Rule& rule) {
 }
 
 // 0x2ee254 / 0x2ee25c: reserve descriptors 900..903 so the fd layer cannot
-// collide with real application descriptors.  When the process limit is too
-// low the layer is skipped (nothing to guard).
-bool reserve_virtual_descriptors() {
+// collide with real application descriptors.  The descriptors stay open for
+// the process lifetime once installed; if the descriptor filter cannot be
+// installed they are released so a later call can reserve them again.
+//
+// Returns 0 on success or the error code describing why a slot could not be
+// reserved: open errno when /dev/null is unavailable, fcntl errno on failure,
+// or EBUSY when the requested descriptor number is already in use (so the
+// caller never misreports an occupied slot as EMFILE).
+int g_reserved_fds[kVirtualFdCount] = {-1, -1, -1, -1};
+
+void release_virtual_descriptors() {
+  for (int& fd : g_reserved_fds) {
+    if (fd >= 0) close(fd);
+    fd = -1;
+  }
+}
+
+int reserve_virtual_descriptors() {
+  if (g_reserved_fds[0] >= 0) return 0;
+  errno = 0;
   const int source = open("/dev/null", O_RDONLY | O_CLOEXEC);
-  if (source < 0) return false;
-  int reserved[kVirtualFdCount];
-  bool ok = true;
+  if (source < 0) {
+    const int error = errno;
+    return error ? error : EIO;
+  }
   for (int i = 0; i < kVirtualFdCount; ++i) {
+    errno = 0;
     const int fd = fcntl(source, F_DUPFD_CLOEXEC, kVirtualFdBase + i);
     if (fd != kVirtualFdBase + i) {
+      const int error = fd >= 0 ? EBUSY : (errno ? errno : EIO);
       if (fd >= 0) close(fd);
-      for (int j = 0; j < i; ++j) close(reserved[j]);
-      errno = EMFILE;
-      ok = false;
-      break;
+      close(source);
+      release_virtual_descriptors();
+      return error;
     }
-    reserved[i] = fd;
+    g_reserved_fds[i] = fd;
   }
   close(source);
-  return ok;
+  return 0;
 }
 
 // 0x333c80 fd layer: for each virtual descriptor and each of the five
@@ -910,7 +929,9 @@ void arm_all() {
     (void)raw_syscall6(__NR_prctl, PR_GET_DUMPABLE, 0, 0, 0, 0, 0);
   }
 
-  int layers = 1;  // the base layer
+  // Layers already installed by an earlier call that failed at a later stage
+  // stay in the cumulative total; `added` counts only this call's work.
+  int added = 0;
   for (int i = g_paths_installed; i < static_cast<int>(std::size(kPathSyscalls)); ++i) {
     const PathSyscall& entry = kPathSyscalls[i];
     // 0x335138: one IP-scoped TRAP rule per path/stat syscall, compiled with
@@ -924,26 +945,38 @@ void arm_all() {
     try {
       install_filter(layer, entry.name);
     } catch (const std::exception&) {
-      log::warn("xrdroid", "seccomp arm FAIL: {} errno={} (layers={})", entry.name, errno, layers);
+      const int error = errno;
+      log::warn("xrdroid", "seccomp arm FAIL: {} errno={} (layers={} added={})",
+                entry.name, error, 1 + g_paths_installed + added + (g_descriptors_done ? 1 : 0),
+                added);
       throw;
     }
     g_paths_installed = i + 1;
-    ++layers;
+    ++added;
   }
   if (!g_descriptors_done) {
-    if (!reserve_virtual_descriptors())
+    if (const int error = reserve_virtual_descriptors(); error != 0)
       throw std::runtime_error(std::string("seccomp virtual descriptors: cannot reserve 900..903: ") +
-                               strerror(errno));
-    const Program descriptors = build_descriptor_program();
-    if (descriptors.size > 0x270)
-      throw std::runtime_error("seccomp descriptor layer exceeds 0x270 instructions");
-    install_filter(descriptors, "virtual descriptors");
-    ++layers;
+                               strerror(error));
+    try {
+      const Program descriptors = build_descriptor_program();
+      if (descriptors.size > 0x270)
+        throw std::runtime_error("seccomp descriptor layer exceeds 0x270 instructions");
+      install_filter(descriptors, "virtual descriptors");
+    } catch (...) {
+      // Installing failed after the slots were reserved: release them so the
+      // next call does not collide with its own descriptors.
+      release_virtual_descriptors();
+      throw;
+    }
     g_descriptors_done = true;
+    ++added;
   }
   const long proc = raw_syscall6(__NR_prctl, PR_GET_DUMPABLE, 0, 0, 0, 0, 0);
-  log::info("xrdroid", "seccomp arm OK: stages=4 sync=tsync layers={} allow={} [{:#x},{:#x}) proc={}",
-            layers, g_piece_count, g_pieces[0].begin, g_pieces[g_piece_count - 1].end, proc);
+  const int total = 1 + g_paths_installed + (g_descriptors_done ? 1 : 0);
+  log::info("xrdroid",
+            "seccomp arm OK: stages=4 sync=tsync layers={} added={} allow={} [{:#x},{:#x}) proc={}",
+            total, added, g_piece_count, g_pieces[0].begin, g_pieces[g_piece_count - 1].end, proc);
 }
 
 }  // namespace
