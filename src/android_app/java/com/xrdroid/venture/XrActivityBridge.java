@@ -7,43 +7,166 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.View;
+import android.view.Window;
+import com.sanbuff.stub.StubActivity;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.Map;
 import java.util.WeakHashMap;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Guest Activity instrumentation and request ownership bridge.
+ * Single Activity identity and callback bridge.
  *
- * Generated guest subclasses call these public static methods.  The native
- * engine keeps the original single request table (request_code ->
- * activity_index); XRDroid assigns a unique positive index per Activity
- * instance and saves it in the instance state so recreated Activities keep
- * their pending requests.
+ * One positive index per live Activity instance is shared by:
+ *  - the Java lifecycle/task tracker (XrGameLifecycle->XrRuntime.created/resumed...),
+ *  - the native stub registry (stub_register_activity/g_stub_activities),
+ *  - Activity/permission request ownership (the original request table).
+ *
+ * Generated guest subclasses and XrGameLifecycle call these entry points;
+ * nativeExc 13, 14 and 20 receive the same original event payloads.
  */
 public final class XrActivityBridge {
     private static final String TAG = "XrGame";
+    static final String EXTRA_ACTIVITY_INDEX = "com.xrdroid.venture.ACTIVITY_INDEX";
     private static final String SAVED_ACTIVITY_INDEX =
             "com.xrdroid.venture.SAVED_ACTIVITY_INDEX";
 
     private static final WeakHashMap<Object, Integer> activityIndices = new WeakHashMap<>();
-    private static final AtomicInteger nextActivityIndex = new AtomicInteger(1);
+    // Root launch slots come from nativeAllocateActIdx (1..10); every other
+    // instance uses a disjoint monotonic range.
+    private static final AtomicInteger nextActivityIndex = new AtomicInteger(16);
+    private static final WeakHashMap<Object, Integer> nativeRegistered = new WeakHashMap<>();
     private static final WeakHashMap<Object, Object> instrumentDelegates = new WeakHashMap<>();
     private static final WeakHashMap<Object, Integer> instrumentSlots = new WeakHashMap<>();
     private static final WeakHashMap<Object, Boolean> instrumentedActivities = new WeakHashMap<>();
+    // Root launch slot returned by nativeAllocateActIdx in the process that
+    // owns the configured engine (original MainActivity.doLaunch value).
+    private static volatile int pendingLaunchSlot;
 
     private XrActivityBridge() {}
 
-    private static int activityIndex(Object component) {
+    static void setPendingLaunchSlot(int slot) {
+        pendingLaunchSlot = slot > 0 ? slot : 0;
+    }
+
+    private static int allocateIndex() {
+        int index = nextActivityIndex.getAndIncrement();
+        if (index <= 0) {
+            nextActivityIndex.set(17);
+            return 16;
+        }
+        return index;
+    }
+
+    private static boolean indexInUse(int index, Object except) {
+        for (Map.Entry<Object, Integer> entry : activityIndices.entrySet()) {
+            if (entry.getKey() != except && entry.getValue() != null
+                    && entry.getValue() == index) return true;
+        }
+        return false;
+    }
+
+    /** Snapshot of live Activity instances (used by the private task teardown). */
+    static java.util.List<Activity> liveActivities() {
+        synchronized (activityIndices) {
+            java.util.ArrayList<Activity> live = new java.util.ArrayList<>();
+            for (Object key : activityIndices.keySet())
+                if (key instanceof Activity) live.add((Activity) key);
+            return live;
+        }
+    }
+
+    /** Index of an Activity instance; allocates one if called before attach. */
+    static int activityIndex(Object component) {
         if (component == null) return 1;
         synchronized (activityIndices) {
             Integer existing = activityIndices.get(component);
             if (existing != null) return existing;
-            int assigned = nextActivityIndex.getAndIncrement();
-            if (assigned <= 0) assigned = 1;
+            int assigned = allocateIndex();
             activityIndices.put(component, assigned);
             return assigned;
+        }
+    }
+
+    private static int ensureIndex(Activity activity, Bundle state) {
+        synchronized (activityIndices) {
+            Integer existing = activityIndices.get(activity);
+            if (existing != null) return existing;
+            int index = 0;
+            if (state != null) index = state.getInt(SAVED_ACTIVITY_INDEX, 0);
+            if (index <= 0) {
+                Intent intent = activity.getIntent();
+                int launched = intent == null ? 0
+                        : intent.getIntExtra(EXTRA_ACTIVITY_INDEX, 0);
+                if (launched > 0 && !indexInUse(launched, activity)) index = launched;
+            }
+            if (index <= 0) {
+                int slot = pendingLaunchSlot;
+                if (slot > 0 && !indexInUse(slot, activity)) {
+                    index = slot;
+                    pendingLaunchSlot = 0;
+                }
+            }
+            if (index <= 0) index = allocateIndex();
+            if (index >= nextActivityIndex.get())
+                nextActivityIndex.set(Math.max(16, index + 1));
+            activityIndices.put(activity, index);
+            return index;
+        }
+    }
+
+    /** Unified registration: native stub table + original StubActivity statics. */
+    private static void registerNative(Activity activity, int index) {
+        synchronized (nativeRegistered) {
+            Integer registered = nativeRegistered.get(activity);
+            if (registered != null && registered == index) return;
+            nativeRegistered.put(activity, index);
+        }
+        StubActivity.bindCurrent(activity);
+        try {
+            XrRuntime.registerActivity(activity, index);
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "Native activity registration unavailable: " + error);
+        }
+        try {
+            // Original StubActivity.onCreate call: prepares the engine and
+            // refreshes the native current stub binding.  XRDroid activities
+            // are hosted directly by Android, so target_host_launch keeps the
+            // current Activity instead of creating a second virtual host.
+            XrEngine.nativeStubReentry();
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "nativeStubReentry unavailable: " + error);
+        }
+    }
+
+    /** Lifecycle pre-create hook: assigns identity and registers natively. */
+    static int attach(Object activity, Bundle state) {
+        if (!(activity instanceof Activity)) return 1;
+        Activity target = (Activity) activity;
+        int index = ensureIndex(target, state);
+        registerNative(target, index);
+        return index;
+    }
+
+    static void detach(Object activity) {
+        if (!(activity instanceof Activity)) return;
+        Activity target = (Activity) activity;
+        Integer index;
+        synchronized (activityIndices) {
+            index = activityIndices.remove(target);
+        }
+        synchronized (nativeRegistered) {
+            nativeRegistered.remove(target);
+        }
+        StubActivity.clearCurrent(target);
+        if (index == null) return;
+        try {
+            XrRuntime.unregisterActivity(index);
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "Native activity unregister unavailable: " + error);
         }
     }
 
@@ -70,30 +193,19 @@ public final class XrActivityBridge {
         }
     }
 
-    /** Generated Activity.onCreate hook: restores the saved index and wraps Instrumentation. */
+    /** Generated Activity.onCreate hook. */
     public static void installHostInstrumentation(Object activity, Bundle state) {
         if (!(activity instanceof Activity)) return;
         Activity target = (Activity) activity;
-        synchronized (activityIndices) {
-            if (!activityIndices.containsKey(target)) {
-                int restored = state == null ? 0 : state.getInt(SAVED_ACTIVITY_INDEX, 0);
-                if (restored <= 0) restored = nextActivityIndex.getAndIncrement();
-                else nextActivityIndex.set(Math.max(nextActivityIndex.get(), restored + 1));
-                if (restored <= 0) restored = 1;
-                activityIndices.put(target, restored);
-            }
-        }
+        int index = ensureIndex(target, state);
+        registerNative(target, index);
         installHostInstrumentation(target);
     }
 
     /** Generated Activity.onSaveInstanceState hook. */
     public static void saveActivityOwner(Object activity, Bundle state) {
         if (activity == null || state == null) return;
-        int index;
-        synchronized (activityIndices) {
-            index = activityIndex(activity);
-        }
-        state.putInt(SAVED_ACTIVITY_INDEX, index);
+        state.putInt(SAVED_ACTIVITY_INDEX, activityIndex(activity));
     }
 
     private static void noteInstrumentedRequest(Object instrumentation, int requestCode) {
@@ -110,14 +222,13 @@ public final class XrActivityBridge {
 
     /**
      * Generated XrHostInstrumentation.execStartActivity calls this bridge: it
-     * notes the request code in the original table, then delegates to the
-     * wrapped framework Instrumentation using the original hidden signatures.
+     * delegates using the original hidden signatures and records the request
+     * once, only after the framework accepted the start.
      */
     public static Object delegateExecStartActivity(Object instrumentation,
             Object who, Object contextThread, Object token, Object targetActivity,
             Object targetString, Object intent, int requestCode, Object options,
             Object user, int overload) throws Throwable {
-        noteInstrumentedRequest(instrumentation, requestCode);
         Object delegate;
         synchronized (instrumentDelegates) {
             delegate = instrumentDelegates.get(instrumentation);
@@ -152,16 +263,14 @@ public final class XrActivityBridge {
         } catch (InvocationTargetException error) {
             throw error.getCause() == null ? error : error.getCause();
         }
-        // Register only after the framework accepted the request, so a failed
-        // start leaves no pending ownership record behind.
         noteInstrumentedRequest(instrumentation, requestCode);
         return result;
     }
 
     /**
-     * Generated Activity.startActivityForResult hook.  Activities with the host
-     * Instrumentation wrapper are recorded by delegateExecStartActivity(); this
-     * is only the fallback when instrumentation is unavailable.
+     * Generated Activity.startActivityForResult fallback hook for Activities
+     * without the host Instrumentation wrapper; runs after super so a failed
+     * start leaves no pending ownership record.
      */
     public static void trackActivityRequest(Object activity, int requestCode) {
         if (activity == null || requestCode < 0) return;
@@ -173,39 +282,76 @@ public final class XrActivityBridge {
         } catch (RuntimeException | LinkageError ignored) {}
     }
 
-    /** Generated Activity.onActivityResult hook: bookkeeping after super. */
-    public static boolean acceptActivityResult(Object activity, int requestCode) {
-        if (activity == null) return false;
-        try {
-            return XrRuntime.consumeRequest(activityIndex(activity), requestCode);
-        } catch (RuntimeException | LinkageError error) {
-            return true;
-        }
-    }
-
-    private static void consumePermissionResult(Object activity, int requestCode) {
-        try {
-            XrRuntime.consumePermissionRequest(activityIndex(activity), requestCode);
-        } catch (RuntimeException | LinkageError ignored) {}
-    }
-
     /**
-     * Generated Activity.onRequestPermissionsResult hook: mirrors the original
-     * StubActivity super call followed by a posted native permission result.
+     * Generated Activity.onActivityResult hook: forwards the full original
+     * payload through VApp.nativeExc(13).
      */
-    public static boolean acceptPermissionResult(final Object activity, final int requestCode) {
-        if (activity == null || requestCode < 0) return false;
-        if (activity instanceof Activity) {
-            android.view.Window window = ((Activity) activity).getWindow();
-            android.view.View decor = window == null ? null : window.getDecorView();
-            if (decor != null) {
-                decor.post(new Runnable() {
-                    @Override public void run() { consumePermissionResult(activity, requestCode); }
-                });
+    public static boolean acceptActivityResult(Object activity, int requestCode,
+            int resultCode, Intent data) {
+        if (!(activity instanceof Activity)) return false;
+        Activity target = (Activity) activity;
+        StubActivity.setCurrent(target);
+        try {
+            XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_ACTIVITY_RESULT,
+                    Integer.valueOf(requestCode), Integer.valueOf(resultCode), data);
+            return true;
+        } catch (RuntimeException | LinkageError error) {
+            try {
+                return XrRuntime.consumeRequest(activityIndex(target), requestCode);
+            } catch (RuntimeException | LinkageError ignored) {
                 return true;
             }
         }
-        consumePermissionResult(activity, requestCode);
+    }
+
+    private static void dispatchPermissionResult(Activity activity, int requestCode,
+            String[] permissions, int[] grants) {
+        StubActivity.setCurrent(activity);
+        try {
+            XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_PERMISSION_RESULT,
+                    Integer.valueOf(requestCode), permissions, grants);
+        } catch (RuntimeException | LinkageError error) {
+            try {
+                XrRuntime.consumePermissionRequest(activityIndex(activity), requestCode);
+            } catch (RuntimeException | LinkageError ignored) {}
+        }
+    }
+
+    /**
+     * Generated Activity.onRequestPermissionsResult hook: mirrors original
+     * StubActivity, posting nativeExc(20, requestCode, permissions, grants)
+     * after the super call.
+     */
+    public static boolean acceptPermissionResult(final Object activity,
+            final int requestCode, final String[] permissions, final int[] grants) {
+        if (!(activity instanceof Activity) || requestCode < 0) return false;
+        final Activity target = (Activity) activity;
+        Window window = target.getWindow();
+        View decor = window == null ? null : window.getDecorView();
+        if (decor != null) {
+            decor.post(new Runnable() {
+                @Override public void run() {
+                    dispatchPermissionResult(target, requestCode, permissions, grants);
+                }
+            });
+            return true;
+        }
+        dispatchPermissionResult(target, requestCode, permissions, grants);
         return true;
+    }
+
+    /** Original StubActivity.onResume/onPause -> nativeExc(14) for this slot. */
+    static void dispatchLifecycle(Object activity, int event) {
+        if (!(activity instanceof Activity)) return;
+        Activity target = (Activity) activity;
+        int index = activityIndex(target);
+        StubActivity.setCurrent(target);
+        try {
+            XrRuntime.setCurrentActivity(index);
+            XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_LIFECYCLE,
+                    Integer.valueOf(event), null, null);
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "native lifecycle dispatch unavailable: " + error);
+        }
     }
 }

@@ -179,14 +179,15 @@ final class XrComponentLoader {
             TypeId<Bundle> bundle = TypeId.get(Bundle.class);
             Code start = dex.declare(guest.getMethod(TypeId.VOID, method, intent, TypeId.INT, bundle), Modifier.PUBLIC);
             Local<Intent> routed = start.newLocal(intent);
-            // Register request ownership before Android starts the target;
-            // helper ignores negative request codes.
-            start.invokeStatic(bridge.getMethod(TypeId.VOID, "trackActivityRequest",
-                    TypeId.get(Object.class), TypeId.INT), null,
-                    start.getThis(guest), start.getParameter(1, TypeId.INT));
             start.invokeStatic(factory.getMethod(intent, "route", intent), routed, start.getParameter(0, intent));
             start.invokeSuper(parent.getMethod(TypeId.VOID, method, intent, TypeId.INT, bundle), null,
                               start.getThis(guest), routed, start.getParameter(1, TypeId.INT), start.getParameter(2, bundle));
+            // Fallback registration for Activities without the host
+            // Instrumentation wrapper; after super so a failed start leaves
+            // no pending ownership record.
+            start.invokeStatic(bridge.getMethod(TypeId.VOID, "trackActivityRequest",
+                    TypeId.get(Object.class), TypeId.INT), null,
+                    start.getThis(guest), start.getParameter(1, TypeId.INT));
             start.returnVoid();
         }
         if (activity && overridable(type, "onActivityResult", int.class, int.class, Intent.class)) {
@@ -199,8 +200,9 @@ final class XrComponentLoader {
                     result.getThis(guest), result.getParameter(0, TypeId.INT),
                     result.getParameter(1, TypeId.INT), result.getParameter(2, intent));
             result.invokeStatic(bridge.getMethod(TypeId.BOOLEAN, "acceptActivityResult",
-                    TypeId.get(Object.class), TypeId.INT), accepted,
-                    result.getThis(guest), result.getParameter(0, TypeId.INT));
+                    TypeId.get(Object.class), TypeId.INT, TypeId.INT, intent), accepted,
+                    result.getThis(guest), result.getParameter(0, TypeId.INT),
+                    result.getParameter(1, TypeId.INT), result.getParameter(2, intent));
             result.returnVoid();
         }
         if (activity && overridable(type, "onRequestPermissionsResult",
@@ -215,8 +217,10 @@ final class XrComponentLoader {
                     permissions.getThis(guest), permissions.getParameter(0, TypeId.INT),
                     permissions.getParameter(1, strings), permissions.getParameter(2, ints));
             permissions.invokeStatic(bridge.getMethod(TypeId.BOOLEAN,
-                    "acceptPermissionResult", TypeId.get(Object.class), TypeId.INT), accepted,
-                    permissions.getThis(guest), permissions.getParameter(0, TypeId.INT));
+                    "acceptPermissionResult", TypeId.get(Object.class), TypeId.INT,
+                    strings, ints), accepted,
+                    permissions.getThis(guest), permissions.getParameter(0, TypeId.INT),
+                    permissions.getParameter(1, strings), permissions.getParameter(2, ints));
             permissions.returnVoid();
         }
         if (activity && overridable(type, "onCreate", Bundle.class)) {

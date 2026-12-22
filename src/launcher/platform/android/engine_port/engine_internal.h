@@ -212,6 +212,9 @@ int engine_read_cmdline(char* out, size_t size);
 void engine_stub_reentry();
 jobject engine_app_init(JNIEnv* env, jobject app);
 void engine_stub_attach_current(JNIEnv* env);
+int engine_stub_register_activity(JNIEnv* env, jobject activity, int index);
+void engine_stub_unregister_activity(JNIEnv* env, int index);
+void engine_stub_set_current_activity(int index);
 void engine_stub_activity_result(JNIEnv* env, int request_code,
                                  int result_code, jobject data, int* flags);
 void engine_stub_permission_result(JNIEnv* env, int request_code,
@@ -219,7 +222,6 @@ void engine_stub_permission_result(JNIEnv* env, int request_code,
 int engine_stub_lifecycle_index();
 void engine_stub_permission_record(int activity_index, int request_code);
 int engine_stub_permission_index(int request_code);
-bool engine_stub_permission_take(int activity_index, int request_code);
 jobject engine_stub_find_activity(JNIEnv* env, int index);
 int engine_stub_slot_of_activity(JNIEnv* env, jobject activity);
 int engine_stub_slot_of_token(JNIEnv* env, jobject token);

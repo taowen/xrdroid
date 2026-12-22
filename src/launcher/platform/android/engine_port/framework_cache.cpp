@@ -473,7 +473,7 @@ const FrameworkMemberSeed kFrameworkMemberSeeds[] = {
      "(Ljava/lang/String;)Landroid/content/IntentFilter;"},
     {kFwMethod, "com/sanbuff/stub/StubReceiverBase", "<init>", "()V"},
     {kFwStaticField, "com/sanbuff/stub/StubActivity", "sLaunchIntent", "Landroid/content/Intent;"},
-    {kFwStaticField, "com/sanbuff/stub/StubActivity", "sInstance", "Lcom/sanbuff/stub/StubActivity;"},
+    {kFwStaticField, "com/sanbuff/stub/StubActivity", "sInstance", "Landroid/app/Activity;"},
     {kFwStaticMethod, "com/sanbuff/stub/StubActivity", "finishHost", "()V"},
     {kFwStaticField, "com/sanbuff/stub/StubReceiverBase", "sLastStub", "Lcom/sanbuff/stub/StubReceiverBase;"},
     {kFwStaticField, "com/sanbuff/stub/StubReceiverBase", "sLastIntent", "Landroid/content/Intent;"},
@@ -650,9 +650,12 @@ constexpr size_t kFrameworkExtraClassCount = 64;
 char g_fw_extra_storage[kFrameworkExtraClassCount][192] = {};
 const char* g_fw_extra_names[kFrameworkExtraClassCount] = {};
 jclass g_fw_extra_classes[kFrameworkExtraClassCount] = {};
-union FrameworkMemberCache {
+struct FrameworkMemberCache {
   jmethodID method;
   jfieldID field;
+  // Alternate method signature kept in its own slot so a hit only returns the
+  // method ID resolved for the exact signature the caller asked for.
+  jmethodID fallback_method;
 };
 FrameworkMemberCache g_fw_members[kFrameworkMemberCount] = {};
 constexpr size_t kFrameworkDynamicCount =
@@ -1101,14 +1104,16 @@ jmethodID framework_get_method(JNIEnv* env, const char* class_name,
     const auto& s = kFrameworkMemberSeeds[i];
     bool static_flag = s.kind == kFwStaticMethod;
     if (s.kind == kFwMethod || s.kind == kFwStaticMethod) {
-      const bool signature_match =
-          strcmp(s.signature, sig) == 0 ||
-          (s.fallback_signature && strcmp(s.fallback_signature, sig) == 0);
+      const bool primary = strcmp(s.signature, sig) == 0;
+      const bool fallback =
+          s.fallback_signature && strcmp(s.fallback_signature, sig) == 0;
       if (static_flag == is_static &&
           strcmp(s.class_name, class_name) == 0 &&
-          strcmp(s.member_name, name) == 0 && signature_match) {
-        if (g_fw_members[i].method)
-          return g_fw_members[i].method;
+          strcmp(s.member_name, name) == 0 && (primary || fallback)) {
+        jmethodID* cached = primary ? &g_fw_members[i].method
+                                    : &g_fw_members[i].fallback_method;
+        if (*cached)
+          return *cached;
         jclass cls = framework_find_class(env, class_name);
         if (!cls)
           return nullptr;
@@ -1119,7 +1124,7 @@ jmethodID framework_get_method(JNIEnv* env, const char* class_name,
           env->ExceptionClear();
           return nullptr;
         }
-        g_fw_members[i].method = mid;
+        *cached = mid;
         return mid;
       }
     }
@@ -1194,8 +1199,10 @@ void log_missing_framework_entries() {
   for (size_t i = 0; i < kFrameworkMemberCount; i++) {
     const auto& s = kFrameworkMemberSeeds[i];
     const bool is_field = s.kind == kFwField || s.kind == kFwStaticField;
-    const bool resolved = is_field ? g_fw_members[i].field != nullptr
-                                   : g_fw_members[i].method != nullptr;
+    const bool resolved =
+        is_field ? g_fw_members[i].field != nullptr
+                 : (g_fw_members[i].method != nullptr ||
+                    g_fw_members[i].fallback_method != nullptr);
     if (resolved) continue;
     std::string item(s.class_name);
     item += "#";
@@ -1305,17 +1312,18 @@ void framework_cache_init(JNIEnv* env) {
                                 s.signature, s.kind == kFwStaticField);
       resolved = g_fw_members[i].field;
     } else {
-      if (!g_fw_members[i].method) {
+      if (!g_fw_members[i].method)
         g_fw_members[i].method =
             framework_get_method(env, s.class_name, s.member_name,
                                  s.signature, s.kind == kFwStaticMethod, true);
-        if (!g_fw_members[i].method && s.fallback_signature)
-          g_fw_members[i].method =
-              framework_get_method(env, s.class_name, s.member_name,
-                                   s.fallback_signature,
-                                   s.kind == kFwStaticMethod, true);
-      }
-      resolved = g_fw_members[i].method;
+      if (s.fallback_signature && !g_fw_members[i].fallback_method)
+        g_fw_members[i].fallback_method =
+            framework_get_method(env, s.class_name, s.member_name,
+                                 s.fallback_signature,
+                                 s.kind == kFwStaticMethod, true);
+      resolved = g_fw_members[i].method
+                     ? g_fw_members[i].method
+                     : g_fw_members[i].fallback_method;
     }
     if (resolved)
       ++members_ok;

@@ -20,10 +20,6 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
     private XrGuestContext context;
     private String selected;
     private int gameTheme;
-    // Only Android object references stay here. Native handles are unique even
-    // when the same task recreates an Activity during configuration changes.
-    private final java.util.IdentityHashMap<Activity, Integer> handles = new java.util.IdentityHashMap<>();
-    private int nextHandle;
     private static final int RETRY_MS = 500;
     private final Runnable retryTasks = this::retrySnapshot;
     private int retryDelay = RETRY_MS;
@@ -69,7 +65,7 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
         }
         // AppTask can omit a background task on a different PICO display.
         // Close every live instance even when enumeration succeeded.
-        for (Activity a : new java.util.ArrayList<>(handles.keySet()))
+        for (Activity a : new java.util.ArrayList<>(XrActivityBridge.liveActivities()))
             if (!a.isFinishing()) a.finishAndRemoveTask();
         main.post(close);
     }
@@ -137,8 +133,8 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
     }
     @Override public void onActivityPreCreated(Activity a, Bundle state) {
         if (!XrRuntime.exiting()) main.removeCallbacks(close);
-        handles.put(a, ++nextHandle);
-        try { XrRuntime.created(nextHandle, XrComponentFactory.owns(a) ? a.getTaskId() : -1); }
+        int handle = XrActivityBridge.attach(a, state);
+        try { XrRuntime.created(handle, XrComponentFactory.owns(a) ? a.getTaskId() : -1); }
         catch (IOException e) { retrySnapshot(e); }
         Log.i(TAG, "Creating " + a.getLocalClassName() + " live=" + XrRuntime.live());
         ActivityInfo target = XrComponentFactory.hostedActivity(a.getComponentName().getClassName());
@@ -155,29 +151,29 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
             XrLaunchStatus.ready();
     }
     @Override public void onActivityResumed(Activity a) {
-        Integer handle = handles.get(a);
-        if (handle == null) return;
+        int handle = XrActivityBridge.activityIndex(a);
         try { XrRuntime.resumed(handle); }
         catch (IOException e) { retrySnapshot(e); }
+        XrActivityBridge.dispatchLifecycle(a, 1);
     }
     @Override public void onActivityStarted(Activity a) {}
     @Override public void onActivityPaused(Activity a) {
-        Integer handle = handles.get(a);
-        if (handle == null) return;
+        int handle = XrActivityBridge.activityIndex(a);
         try { XrRuntime.paused(handle); }
         catch (IOException e) { retrySnapshot(e); }
+        XrActivityBridge.dispatchLifecycle(a, 2);
     }
     @Override public void onActivityStopped(Activity a) {}
     @Override public void onActivitySaveInstanceState(Activity a, Bundle state) {}
     @Override public void onActivityDestroyed(Activity a) {
-        Integer handle = handles.remove(a);
-        if (handle == null) return;
+        int handle = XrActivityBridge.activityIndex(a);
         boolean idle;
         try { idle = XrRuntime.destroyed(handle, a.isChangingConfigurations(), a.isFinishing()); }
         catch (IOException e) {
             retrySnapshot(e);
             idle = XrRuntime.live() == 0 && (XrRuntime.exiting() || !a.isChangingConfigurations());
         }
+        XrActivityBridge.detach(a);
         Log.i(TAG, "Destroyed " + a.getLocalClassName() + " remaining=" + XrRuntime.live());
         if (idle) main.post(close);
     }

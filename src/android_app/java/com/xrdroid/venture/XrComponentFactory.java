@@ -135,11 +135,18 @@ public final class XrComponentFactory extends AppComponentFactory {
             }
         }
         XrRuntime.Session next = XrRuntime.publish(host, game, launch, imageId, mode);
+        int actIdx = 0;
+        try {
+            actIdx = XrEngine.nativeAllocateActIdx(pkg, next.id);
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "nativeAllocateActIdx unavailable: " + error);
+        }
         Log.i(TAG, "Published " + next.trace() + " package=" + pkg + " entry=" + next.entry
-                + " category=" + next.category);
+                + " category=" + next.category + " actSlot=" + actIdx);
         Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(host, next.root)
                 .addCategory(panel ? Intent.CATEGORY_LAUNCHER : IMMERSIVE)
                 .putExtra(CATEGORY, next.category)
+                .putExtra(XrActivityBridge.EXTRA_ACTIVITY_INDEX, actIdx)
                 .putExtra(EXTRA, pkg).putExtra(SESSION, next.id).putExtra(TARGET, entry).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         host.startActivity(intent);
         host.finish();
@@ -528,8 +535,21 @@ public final class XrComponentFactory extends AppComponentFactory {
             XrEngine.initialize(app);
             Log.i(TAG, "Framework cache lookups=" + XrRuntime.frameworkCacheLookups());
             XrLaunchStatus.enter("注册应用组件");
-            if (XrProcesses.workerIndex(Application.getProcessName()) >= 0) context.providers.install(app);
-            else lifecycle.install(app, context, active.entry);
+            if (XrProcesses.workerIndex(Application.getProcessName()) >= 0) {
+                context.providers.install(app);
+            } else {
+                // Original MainActivity.doLaunch: allocate the root Activity
+                // slot in the process that owns the configured engine.
+                int slot = 0;
+                try {
+                    slot = XrEngine.nativeAllocateActIdx(active.pkg, active.id);
+                } catch (RuntimeException | LinkageError error) {
+                    Log.w(TAG, "nativeAllocateActIdx unavailable: " + error);
+                }
+                XrActivityBridge.setPendingLaunchSlot(slot);
+                Log.i(TAG, "Root activity slot=" + slot);
+                lifecycle.install(app, context, active.entry);
+            }
             XrLaunchStatus.enter("执行 Application.onCreate");
             return true;
         }

@@ -2655,7 +2655,7 @@ jobject find_host_by_index(JNIEnv* env, jint activity_index) {
   if (!stub_cls)
     return nullptr;
   jfieldID inst_fid = env->GetStaticFieldID(
-      stub_cls, "sInstance", "Lcom/sanbuff/stub/StubActivity;");
+      stub_cls, "sInstance", "Landroid/app/Activity;");
   if (inst_fid) {
     host = env->GetStaticObjectField(stub_cls, inst_fid);
     if (env->ExceptionCheck()) {
@@ -3609,7 +3609,7 @@ bool target_host_launch(JNIEnv* env) {
     return false;
   }
   jfieldID inst_fid = env->GetStaticFieldID(
-      stub_cls, "sInstance", "Lcom/sanbuff/stub/StubActivity;");
+      stub_cls, "sInstance", "Landroid/app/Activity;");
   jobject host = nullptr;
   if (inst_fid) {
     host = env->GetStaticObjectField(stub_cls, inst_fid);
@@ -3625,7 +3625,6 @@ bool target_host_launch(JNIEnv* env) {
     host_log("launch: no StubActivity instance");
     return false;
   }
-  install_activity_client_proxy(env, host);
   jclass activity_cls = env->FindClass("android/app/Activity");
   if (!activity_cls) {
     clear_exception(env, "Activity class");
@@ -3651,6 +3650,17 @@ bool target_host_launch(JNIEnv* env) {
     snprintf(expanded, sizeof(expanded), "%s%s", launch_pkg, launch_cls);
     snprintf(launch_cls, sizeof(launch_cls), "%s", expanded);
   }
+  if (!launch_pkg[0] || !launch_cls[0]) {
+    // XRDroid hosts the guest Activity directly as the Android Activity;
+    // its launch Intent carries no original TARGET_PACKAGE/TARGET_CLASS, so
+    // there is no second virtual host to create here.
+    host_log("launch: no virtual target extras; direct hosted activity");
+    env->DeleteLocalRef(stub_intent);
+    env->DeleteLocalRef(activity_cls);
+    env->DeleteLocalRef(host);
+    return true;
+  }
+  install_activity_client_proxy(env, host);
 
   HostState* existing = host_state_for(env, host);
   if (existing && existing->used && existing->created && launch_pkg[0] &&

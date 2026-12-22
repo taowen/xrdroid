@@ -31,10 +31,15 @@ final class XrRuntime {
     static native int frameworkCacheLookups();
     // Virtual storage/memory quotas (Sanbuff 0x3380ac); MiB, 0 disables.
     static native void configureQuota(int statfsDataMb, int statfsSystemMb, int memoryMb);
-    // Activity/permission result request ownership (Sanbuff 0x2580c0 /
-    // 0x18adb0 through nativeExc 0x17d0c0 codes 13 and 20).  The owner is the
-    // per-Activity positive index assigned by XrActivityBridge; Activity and
-    // permission callbacks share the original single request table.
+    // Unified Activity slot/instance registry.  XrActivityBridge assigns one
+    // positive index per Activity instance; the same index is registered in
+    // the native stub table (g_stub_activities), used for task/lifecycle
+    // handles and for the original request table.
+    static native void registerActivity(android.app.Activity activity, int index);
+    static native void unregisterActivity(int index);
+    static native void setCurrentActivity(int index);
+    // Original request table (Sanbuff 0x2580c0 / 0x257bf8): eight entries
+    // keyed by requestCode, updated in place for an existing code.
     static native void beginRequest(int activityIndex, int requestCode);
     static native boolean consumeRequest(int activityIndex, int requestCode);
     static native boolean consumePermissionRequest(int activityIndex, int requestCode);

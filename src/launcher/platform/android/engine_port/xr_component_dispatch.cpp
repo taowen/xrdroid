@@ -20,11 +20,13 @@ extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrRuntime_beginReques
 
 namespace {
 bool consume_request(int activity_index, int request_code, const char* kind) {
-  const bool accepted =
-      desk::engine_stub_permission_take(activity_index, request_code);
+  // Original table semantics: consuming looks up by request_code and uses the
+  // stored activity index.  No entry (or a different owner) rejects.
+  const int owner = desk::engine_stub_permission_index(request_code);
+  const bool accepted = owner == activity_index;
   if (!accepted)
-    venture::log::warn("xrdroid", "{} result rejected activity={} request_code={}",
-                       kind, activity_index, request_code);
+    venture::log::warn("xrdroid", "{} result rejected activity={} request_code={} owner={}",
+                       kind, activity_index, request_code, owner);
   return accepted;
 }
 }  // namespace

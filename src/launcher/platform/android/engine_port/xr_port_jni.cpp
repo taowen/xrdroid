@@ -10,6 +10,7 @@
 //   * runs the safe initialization stages once per private process;
 //   * exposes the ported JNI entry points under com.xrdroid.venture.XrEngine.
 // PLT-shield mode is deliberately not started (seccomp-BPF only).
+#include "engine_internal.h"
 #include "vapp_native.h"
 
 #include "xr_art.h"
@@ -278,4 +279,24 @@ extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_co
     if (auto type = env->FindClass("java/lang/IllegalStateException"))
       env->ThrowNew(type, (std::string("Guest layout: ") + e.what()).c_str());
   }
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_xrdroid_venture_XrRuntime_registerActivity(JNIEnv* env, jclass,
+                                                    jobject activity,
+                                                    jint index) {
+  if (activity && index > 0)
+    desk::engine_stub_register_activity(env, activity, static_cast<int>(index));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_xrdroid_venture_XrRuntime_unregisterActivity(JNIEnv* env, jclass,
+                                                      jint index) {
+  desk::engine_stub_unregister_activity(env, static_cast<int>(index));
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_xrdroid_venture_XrRuntime_setCurrentActivity(JNIEnv*, jclass,
+                                                      jint index) {
+  desk::engine_stub_set_current_activity(static_cast<int>(index));
 }
