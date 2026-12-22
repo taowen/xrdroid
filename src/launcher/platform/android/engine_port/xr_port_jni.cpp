@@ -55,7 +55,8 @@ bool engine_configure_target(const char* package, const char* apk,
                              const char* lib_dir, const char* app_class,
                              const char* guest_data_dir,
                              const char* host_package,
-                             const char* host_data_dir);
+                             const char* host_data_dir,
+                             const char* profile);
 }  // namespace desk
 
 namespace desk {
@@ -133,7 +134,7 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
     JNIEnv* env, jclass, jstring package, jstring apk, jstring lib_dir,
     jstring app_class, jstring guest_data, jstring host_package,
-    jstring host_data) {
+    jstring host_data, jstring profile) {
   try {
     const auto pkg = venture::android::utf8(env, package);
     if (env->ExceptionCheck()) throw std::runtime_error("invalid target package");
@@ -149,10 +150,13 @@ Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
     if (env->ExceptionCheck()) throw std::runtime_error("invalid host package");
     const auto host_data_dir = venture::android::utf8(env, host_data);
     if (env->ExceptionCheck()) throw std::runtime_error("invalid host data directory");
+    const auto profile_id = venture::android::utf8(env, profile);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid device profile");
     return desk::engine_configure_target(pkg.c_str(), apk_path.c_str(),
                                          libraries.c_str(), app.c_str(),
                                          data.c_str(), host_pkg.c_str(),
-                                         host_data_dir.c_str())
+                                         host_data_dir.c_str(),
+                                         profile_id.c_str())
                ? JNI_TRUE
                : JNI_FALSE;
   } catch (const std::exception& e) {

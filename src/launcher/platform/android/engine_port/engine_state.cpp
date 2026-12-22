@@ -165,12 +165,11 @@ bool intent_get_string_extra(JNIEnv* env, jobject intent, const char* key,
 void refresh_target_paths() {
   if (!g_data_dir[0])
     return;
-  if (g_target_profile[0]) {
-    snprintf(g_engine_root, sizeof(g_engine_root), "%s/virtual/%s", g_data_dir,
-             g_target_profile);
-  } else {
-    snprintf(g_engine_root, sizeof(g_engine_root), "%s/virtual", g_data_dir);
-  }
+  // XRDroid isolates each guest package under its own layout root
+  // (<host data>/app_xrdroid/<pkg>); the profile id is session metadata for
+  // profile lookups and slot keys rather than a second path segment, so the
+  // existing guest data directory stays stable across profile-capable builds.
+  snprintf(g_engine_root, sizeof(g_engine_root), "%s/virtual", g_data_dir);
   if (g_target_package[0]) {
     if (!g_target_apk_explicit) {
       snprintf(g_target_apk, sizeof(g_target_apk),
@@ -252,7 +251,8 @@ bool engine_configure_target(const char* package, const char* apk,
                              const char* lib_dir, const char* app_class,
                              const char* guest_data_dir,
                              const char* host_package,
-                             const char* host_data_dir) {
+                             const char* host_data_dir,
+                             const char* profile) {
   if (!package || !*package || !apk || !*apk)
     return false;
   cache_self_cmdline();
@@ -273,7 +273,10 @@ bool engine_configure_target(const char* package, const char* apk,
     snprintf(g_app_class, sizeof(g_app_class), "android.app.Application");
     g_target_app_class_explicit = false;
   }
-  g_target_profile[0] = '\0';
+  if (profile && *profile)
+    snprintf(g_target_profile, sizeof(g_target_profile), "%s", profile);
+  else
+    g_target_profile[0] = '\0';
   if (guest_data_dir && *guest_data_dir)
     snprintf(g_data_dir, sizeof(g_data_dir), "%s", guest_data_dir);
   if (host_package && *host_package)

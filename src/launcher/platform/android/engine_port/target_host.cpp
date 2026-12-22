@@ -3637,14 +3637,28 @@ bool target_host_launch(JNIEnv* env) {
   }
   char launch_pkg[256] = {};
   char launch_cls[256] = {};
+  char launch_hosting[32] = {};
   intent_get_string_extra(env, stub_intent, "TARGET_PACKAGE", launch_pkg,
                           sizeof(launch_pkg));
   intent_get_string_extra(env, stub_intent, "TARGET_CLASS", launch_cls,
                           sizeof(launch_cls));
+  intent_get_string_extra(env, stub_intent, "TARGET_HOSTING", launch_hosting,
+                          sizeof(launch_hosting));
   if (launch_cls[0] == '.' && launch_pkg[0]) {
     char expanded[512];
     snprintf(expanded, sizeof(expanded), "%s%s", launch_pkg, launch_cls);
     snprintf(launch_cls, sizeof(launch_cls), "%s", expanded);
+  }
+  // Explicit ownership contract: Android (XrComponentFactory) has already
+  // instantiated the guest Activity and is delivering it as the real Android
+  // Activity.  The native target host must not create a second component.
+  if (strcmp(launch_hosting, "direct") == 0) {
+    host_log("launch: direct hosted target %s/%s; Android owns component",
+             launch_pkg, launch_cls);
+    env->DeleteLocalRef(stub_intent);
+    env->DeleteLocalRef(activity_cls);
+    env->DeleteLocalRef(host);
+    return true;
   }
   if (!launch_pkg[0] || !launch_cls[0]) {
     // XRDroid hosts the guest Activity directly as the Android Activity;

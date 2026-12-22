@@ -21,7 +21,22 @@ public final class XrComponentFactory extends AppComponentFactory {
     private static final String PAYLOAD = "com.xrdroid.venture.PAYLOAD";
     private static final String CATEGORY = "com.xrdroid.venture.MATCHED_CATEGORY";
     private static final String IMMERSIVE = "org.khronos.openxr.intent.category.IMMERSIVE_HMD";
+    // Original launch Intent contract (Sanbuff MainActivity.doLaunch /
+    // StubActivity). XRDroid publishes these exact fields so the C++ engine
+    // sees one canonical launch description; TARGET_HOSTING explicitly marks
+    // which side owns component creation.
     static final String TARGET = "com.xrdroid.venture.TARGET";
+    private static final String TARGET_PACKAGE = "TARGET_PACKAGE";
+    private static final String TARGET_CLASS = "TARGET_CLASS";
+    private static final String TARGET_LABEL = "TARGET_LABEL";
+    private static final String TARGET_APK = "TARGET_APK";
+    private static final String TARGET_APP_CLASS = "TARGET_APP_CLASS";
+    private static final String TARGET_NATIVE_DIR = "TARGET_NATIVE_DIR";
+    private static final String TARGET_PROFILE = "TARGET_PROFILE";
+    private static final String TARGET_HOSTING = "TARGET_HOSTING";
+    // Android (XrComponentFactory) instantiates the guest Activity directly;
+    // the native target_host reentry must not create a second virtual host.
+    private static final String HOSTING_DIRECT = "direct";
     private static final String EXTRA = "com.xrdroid.venture.GAME";
     private static final String TAG = "XrGame";
     private static final String SELECTED = "xr-session.json";
@@ -162,6 +177,33 @@ public final class XrComponentFactory extends AppComponentFactory {
         return new String(raw, 0, offset, java.nio.charset.StandardCharsets.UTF_8);
     }
 
+    // Single launcher-owned description of the target component, shared by
+    // the root launch Intent and every in-app routed Activity/Service Intent.
+    // The canonical TARGET_* keys are what the native engine reads.
+    private static Intent describeTarget(Intent intent, XrRuntime.Session session,
+            String targetClass, String label, File packageFolder) {
+        File runtime = new File(packageFolder, ".runtime");
+        String name = label == null || label.isEmpty() ? session.pkg : label;
+        return intent
+                .putExtra(TARGET_PACKAGE, session.pkg)
+                .putExtra(TARGET_CLASS, targetClass)
+                .putExtra(TARGET_LABEL, name)
+                .putExtra(TARGET_APK, new File(runtime, "game.apk").getPath())
+                .putExtra(TARGET_APP_CLASS, session.application == null ? "" : session.application)
+                .putExtra(TARGET_NATIVE_DIR, new File(runtime, "lib").getPath())
+                .putExtra(TARGET_PROFILE, session.profile)
+                .putExtra(TARGET_HOSTING, HOSTING_DIRECT);
+    }
+
+    private static String labelOf(Activity host, PackageInfo game) {
+        try {
+            CharSequence label = game.applicationInfo.loadLabel(host.getPackageManager());
+            return label == null ? null : label.toString();
+        } catch (RuntimeException error) {
+            return null;
+        }
+    }
+
     static void launch(Activity host, PackageInfo game, XrInspection.Entry launch, String imageId) throws IOException {
         String entry = launch.name;
         boolean panel = launch.panel;
@@ -178,16 +220,20 @@ public final class XrComponentFactory extends AppComponentFactory {
                 break;
             }
         }
-        XrRuntime.Session next = XrRuntime.publish(host, game, launch, imageId, mode);
         File packageFolder = new File(new File(host.getFilesDir(), "xrdroid"), pkg);
-        int actIdx = allocateRootSlot(pkg, deviceProfileId(packageFolder));
+        // Resolve the profile once and store it in the immutable session so
+        // launcher, root Activity slot and guest components all agree.
+        String profile = deviceProfileId(packageFolder);
+        XrRuntime.Session next = XrRuntime.publish(host, game, launch, imageId, mode, profile);
+        int actIdx = allocateRootSlot(pkg, next.profile);
         Log.i(TAG, "Published " + next.trace() + " package=" + pkg + " entry=" + next.entry
-                + " category=" + next.category + " actSlot=" + actIdx);
+                + " category=" + next.category + " profile=" + next.profile + " actSlot=" + actIdx);
         Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(host, next.root)
                 .addCategory(panel ? Intent.CATEGORY_LAUNCHER : IMMERSIVE)
                 .putExtra(CATEGORY, next.category)
                 .putExtra(XrActivityBridge.EXTRA_ACTIVITY_INDEX, actIdx)
                 .putExtra(EXTRA, pkg).putExtra(SESSION, next.id).putExtra(TARGET, entry).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        describeTarget(intent, next, entry, labelOf(host, game), packageFolder);
         host.startActivity(intent);
         host.finish();
     }
@@ -267,18 +313,17 @@ public final class XrComponentFactory extends AppComponentFactory {
         if (!XrRuntime.configureEngineTarget(current.pkg, path(new File(runtime, "game.apk")),
                 path(new File(runtime, "lib")), application, layout.dataRoot.getPath(),
                 info.packageName == null ? "" : info.packageName,
-                info.dataDir == null ? "" : info.dataDir))
+                info.dataDir == null ? "" : info.dataDir, current.profile))
             throw new IllegalStateException("Cannot configure native engine target");
-        // Android exposes a distinct /proc/<pid>/cmdline per process: primary
-        // is the package name, a worker is its mapped guest process (e.g.
+        // Android exposes a distinct /proc/<pid>/cmdline per process: the
+        // primary process is the session's declared process name (defaults to
+        // the package), a worker is its mapped guest process (e.g.
         // com.example.app:push).  Native libraries derive per-process files
         // and locks from this name, so a shared marker would collide.
         String guestProcess = null;
-        if (workerIndex >= 0) {
-            try { guestProcess = XrRuntime.processName(files.getPath(), workerIndex); }
-            catch (RuntimeException | LinkageError error) {
-                Log.w(TAG, "Cannot resolve worker process name: " + error);
-            }
+        try { guestProcess = XrRuntime.processName(files.getPath(), workerIndex); }
+        catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "Cannot resolve process name for worker=" + workerIndex + ": " + error);
         }
         if (guestProcess == null || guestProcess.isEmpty())
             guestProcess = workerIndex < 0 ? current.pkg : current.pkg + ":worker" + workerIndex;
@@ -485,6 +530,7 @@ public final class XrComponentFactory extends AppComponentFactory {
         routed.putExtra(ORIGINAL_PACKAGE, source.getPackage());
         routed.putExtra(ORIGINAL_COMPONENT, source.getComponent());
         if (payload != null) routed.putExtra(PAYLOAD, payload);
+        if (folder != null) describeTarget(routed, active, target, null, folder);
         return routed.putExtra(EXTRA, active.pkg).putExtra(SESSION, active.id).putExtra(TARGET, target);
     }
 
@@ -725,7 +771,7 @@ public final class XrComponentFactory extends AppComponentFactory {
             } else {
                 // Original MainActivity.doLaunch: allocate the root Activity
                 // slot in the process that owns the configured engine.
-                int slot = allocateRootSlot(active.pkg, deviceProfileId(folder));
+                int slot = allocateRootSlot(active.pkg, active.profile);
                 XrActivityBridge.setPendingLaunchSlot(slot);
                 Log.i(TAG, "Root activity slot=" + slot);
                 lifecycle.install(app, context, active.entry);

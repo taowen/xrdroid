@@ -11,12 +11,13 @@ jobject snapshot(JNIEnv* env, const Session& s) {
   auto init = env->GetMethodID(cls, "<init>",
       "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
       "Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
-      "Ljava/lang/String;)V");
+      "Ljava/lang/String;Ljava/lang/String;)V");
   if (!init) return nullptr;
-  jvalue fields[9]{};
+  jvalue fields[10]{};
   int i = 0;
   for (const auto* field : {&s.pkg, &s.entry, &s.implementation, &s.application,
-                            &s.category, &s.image, &s.id, &s.root, &s.factory}) {
+                            &s.category, &s.image, &s.id, &s.root, &s.factory,
+                            &s.profile}) {
     auto value = android::java_string(env, *field);
     if (!value) return nullptr;
     fields[i++].l = value;
@@ -62,7 +63,7 @@ extern "C" JNIEXPORT jint JNICALL XR_METHOD(componentIndex)(
 extern "C" JNIEXPORT jobject JNICALL XR_METHOD(select)(
     JNIEnv* env, jclass, jstring files, jstring pkg, jstring entry, jstring impl, jstring app,
     jstring category, jstring image, jboolean panel, jint mode, jstring primary, jobjectArray providers,
-    jobjectArray regular, jobjectArray stop_with_task, jstring factory) {
+    jobjectArray regular, jobjectArray stop_with_task, jstring factory, jstring profile) {
   try {
     Session s;
     s.pkg = text(env, pkg);
@@ -73,6 +74,7 @@ extern "C" JNIEXPORT jobject JNICALL XR_METHOD(select)(
     s.image = text(env, image);
     s.primary = text(env, primary);
     if (factory) s.factory = text(env, factory);
+    if (profile) s.profile = text(env, profile);
     ServiceDemand demand;
     auto collect = [&](jobjectArray names, int policy) {
       const auto count = env->GetArrayLength(names);

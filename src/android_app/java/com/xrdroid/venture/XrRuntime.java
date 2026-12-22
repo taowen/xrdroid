@@ -19,7 +19,8 @@ final class XrRuntime {
     // package, private runtime APK/lib dir, application class, guest data
     // root, and the host application identity/data directory.
     static native boolean configureEngineTarget(String pkg, String apk, String libDir,
-            String application, String guestDataDir, String hostPackage, String hostDataDir);
+            String application, String guestDataDir, String hostPackage, String hostDataDir,
+            String deviceProfile);
     // Per-process guest identity for /proc/<pid>/cmdline (primary = package,
     // worker = mapped guest process name such as pkg:push).
     static native boolean setProcessCmdline(String processName);
@@ -110,7 +111,7 @@ final class XrRuntime {
 
     static final class Session {
         final String pkg, entry, implementation, application, category, imageId, id, root;
-        final String factory;
+        final String factory, profile;
 
         // Log correlation only. Never publish the full session token.
         String trace() {
@@ -120,7 +121,7 @@ final class XrRuntime {
 
         private Session(String pkg, String entry, String implementation, String application,
                         String category, String imageId, String id, String root,
-                        String factory) {
+                        String factory, String profile) {
             this.pkg = pkg;
             this.entry = entry;
             this.implementation = implementation;
@@ -130,11 +131,12 @@ final class XrRuntime {
             this.id = id;
             this.root = root;
             this.factory = factory == null ? "" : factory;
+            this.profile = profile == null || profile.isEmpty() ? "default" : profile;
         }
     }
 
     static Session publish(Context host, PackageInfo game, XrInspection.Entry launch,
-                           String imageId, int mode) throws IOException {
+                           String imageId, int mode, String profile) throws IOException {
         String app = game.applicationInfo.className;
         String primary = game.applicationInfo.processName;
         String factory = game.applicationInfo.appComponentFactory;
@@ -142,12 +144,13 @@ final class XrRuntime {
                 app == null ? "" : app, launch.matchedCategory, imageId, launch.panel, mode,
                 primary == null ? game.packageName : primary, XrProcesses.providers(game),
                 XrProcesses.services(game, false), XrProcesses.services(game, true),
-                factory == null ? "" : factory);
+                factory == null ? "" : factory, profile == null ? "" : profile);
     }
 
     private static native Session select(String files, String pkg, String entry, String implementation,
             String application, String category, String imageId, boolean panel, int mode, String primary,
-            String[] providers, String[] regular, String[] stopWithTask, String factory) throws IOException;
+            String[] providers, String[] regular, String[] stopWithTask, String factory, String profile)
+            throws IOException;
 
     private static final int READ_ONLY = -2;
     static Session selected(Context host) throws IOException {

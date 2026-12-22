@@ -7,7 +7,7 @@
 
 namespace desk {
 
-// root `<dataDir>/virtual[/profile]`, derive the target APK and lib paths,
+// root `<dataDir>/virtual`, derive the target APK and lib paths,
 // prepend the lib path to LD_LIBRARY_PATH, switch the SELinux bookkeeping
 // label and initialise the host features.
 int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
@@ -30,11 +30,9 @@ int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
   refresh_target_paths();
 
   char sandbox[700];
-  if (g_target_profile[0])
-    snprintf(sandbox, sizeof(sandbox), "%s/virtual/%s", g_data_dir,
-             g_target_profile);
-  else
-    snprintf(sandbox, sizeof(sandbox), "%s/virtual", g_data_dir);
+  // Same resolved root as refresh_target_paths(): the profile id is carried
+  // as metadata, not as an additional directory level.
+  snprintf(sandbox, sizeof(sandbox), "%s", g_engine_root);
   ensure_dir(g_data_dir);
   ensure_dir(g_engine_root);
   ensure_dir(sandbox);

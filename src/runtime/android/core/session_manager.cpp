@@ -6,7 +6,8 @@
 
 namespace venture::private_app {
 NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Session, pkg, entry, implementation, application,
-                                               category, image, id, root, primary, workers, factory)
+                                               category, image, id, root, primary, workers, factory,
+                                               profile)
 
 static void validate_workers(const Session& session) {
   if (session.workers.size() > limits::workers)
@@ -58,6 +59,7 @@ Session publish_session(const fs::path& files, Session s, bool panel, int mode, 
   s.root = panel ? "com.xrdroid.venture.XrPanelActivity" : "com.xrdroid.venture.XrGameActivity";
   if (mode) s.root += std::to_string(mode);
   if (s.primary.empty()) s.primary = s.pkg;
+  if (s.profile.empty()) s.profile = "default";
   plan_workers(s, demand);
   paths::atomic_write(selection(files), Json(s).dump());
   return s;
