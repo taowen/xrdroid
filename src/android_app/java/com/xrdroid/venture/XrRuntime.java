@@ -2,6 +2,7 @@
 package com.xrdroid.venture;
 
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.ResolveInfo;
 import java.io.IOException;
@@ -54,6 +55,11 @@ final class XrRuntime {
     // Result of the last target_host_launch() in this process (StubActivity
     // nativeStubReentry path).
     static native boolean stubLaunchOk();
+    // Delivers a stub-routed broadcast to the target receiver in the stub
+    // receiver process (original StubReceiverRcvN/SvcN dispatch).
+    static native boolean dispatchStubReceiver(Context context, String receiverClass,
+            Intent original, Intent envelope);
+    static native void exemptHiddenApi();
     // Original request table (Sanbuff 0x2580c0 / 0x257bf8): eight entries
     // keyed by requestCode, updated in place for an existing code.
     static native void beginRequest(int activityIndex, int requestCode);

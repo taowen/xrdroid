@@ -255,6 +255,9 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent);
 // --- target_host.cpp --------------------------------------------------------
 bool target_host_launch(JNIEnv* env);
 bool target_host_last_launch_ok();
+bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
+                                   jstring receiver_name, jobject original_intent,
+                                   jobject envelope);
 void target_host_on_resume(JNIEnv* env, jobject host);
 void target_host_on_pause(JNIEnv* env, jobject host);
 bool target_host_on_activity_result(JNIEnv* env, jobject host, int request_code,

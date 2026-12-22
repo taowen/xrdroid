@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.xrdroid.venture;
 
+import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
+import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.SharedPreferences;
+import android.os.Bundle;
+import android.os.Handler;
+import java.util.concurrent.Executor;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
@@ -173,5 +180,116 @@ public final class XrStubContext extends ContextWrapper {
     @Override public boolean deleteSharedPreferences(String name) {
         String pkg = getPackageName();
         return super.deleteSharedPreferences(pkg + "." + name);
+    }
+
+    // Original Sanbuff routes target service/broadcast operations to the
+    // manifest-declared stub components (StubServiceSvcN / StubReceiverRcvN)
+    // because the target package itself is not installed in the system.
+    @Override public ComponentName startService(Intent intent) {
+        ComponentName routed = XrStubRoutes.startService(getBaseContext(), intent, false);
+        if (routed != null) return routed;
+        if (XrStubRoutes.isGuestTarget(intent)) return null;
+        return super.startService(intent);
+    }
+    @Override public ComponentName startForegroundService(Intent intent) {
+        ComponentName routed = XrStubRoutes.startService(getBaseContext(), intent, true);
+        if (routed != null) return routed;
+        if (XrStubRoutes.isGuestTarget(intent)) return null;
+        return super.startForegroundService(intent);
+    }
+    @Override public boolean stopService(Intent intent) {
+        if (XrStubRoutes.stopService(getBaseContext(), intent)) return true;
+        if (XrStubRoutes.isGuestTarget(intent)) return false;
+        return super.stopService(intent);
+    }
+    @Override public boolean bindService(Intent intent, ServiceConnection connection, int flags) {
+        boolean routed = XrStubRoutes.bindService(getBaseContext(), intent, connection, flags, null);
+        if (routed) return true;
+        if (XrStubRoutes.isGuestTarget(intent)) return false;
+        return super.bindService(intent, connection, flags);
+    }
+    @Override public boolean bindService(Intent intent, int flags, Executor executor,
+            ServiceConnection connection) {
+        boolean routed = XrStubRoutes.bindService(getBaseContext(), intent, connection, flags,
+                executor);
+        if (routed) return true;
+        if (XrStubRoutes.isGuestTarget(intent)) return false;
+        return super.bindService(intent, flags, executor, connection);
+    }
+    @Override public boolean bindService(Intent intent, ServiceConnection connection,
+            BindServiceFlags flags) {
+        boolean routed = XrStubRoutes.bindService(getBaseContext(), intent, connection, flags);
+        if (routed) return true;
+        if (XrStubRoutes.isGuestTarget(intent)) return false;
+        return super.bindService(intent, connection, flags);
+    }
+    @Override public boolean bindService(Intent intent, BindServiceFlags flags, Executor executor,
+            ServiceConnection connection) {
+        boolean routed = XrStubRoutes.bindService(getBaseContext(), intent, connection, flags);
+        if (routed) return true;
+        if (XrStubRoutes.isGuestTarget(intent)) return false;
+        return super.bindService(intent, flags, executor, connection);
+    }
+    @Override public void unbindService(ServiceConnection connection) {
+        super.unbindService(connection);
+    }
+
+    private boolean sendStubBroadcast(Context base, Intent intent, String permission,
+            boolean ordered, Bundle options, BroadcastReceiver result, Handler handler,
+            int code, String data, Bundle extras) {
+        if (intent == null) return false;
+        int routed = XrStubRoutes.broadcast(base, intent);
+        if (routed > 0) return true;
+        return false;
+    }
+    @Override public void sendBroadcast(Intent intent) {
+        if (sendStubBroadcast(getBaseContext(), intent, null, false, null, null, null, 0, null, null))
+            return;
+        super.sendBroadcast(intent);
+    }
+    @Override public void sendBroadcast(Intent intent, String permission) {
+        if (sendStubBroadcast(getBaseContext(), intent, permission, false, null, null, null, 0, null, null))
+            return;
+        super.sendBroadcast(intent, permission);
+    }
+    @Override public void sendBroadcast(Intent intent, String permission, Bundle options) {
+        if (sendStubBroadcast(getBaseContext(), intent, permission, false, options, null, null, 0, null, null))
+            return;
+        super.sendBroadcast(intent, permission, options);
+    }
+    @Override public void sendOrderedBroadcast(Intent intent, String permission) {
+        if (sendStubBroadcast(getBaseContext(), intent, permission, true, null, null, null, 0, null, null))
+            return;
+        super.sendOrderedBroadcast(intent, permission);
+    }
+    @Override public void sendOrderedBroadcast(Intent intent, String permission, Bundle options) {
+        if (sendStubBroadcast(getBaseContext(), intent, permission, true, options, null, null, 0, null, null))
+            return;
+        super.sendOrderedBroadcast(intent, permission, options);
+    }
+    @Override public void sendOrderedBroadcast(Intent intent, String permission, Bundle options,
+            BroadcastReceiver result, Handler handler, int code, String data, Bundle extras) {
+        if (sendStubBroadcast(getBaseContext(), intent, permission, true, options, result, handler, code, data, extras))
+            return;
+        super.sendOrderedBroadcast(intent, permission, options, result, handler, code, data, extras);
+    }
+    @Override public void sendOrderedBroadcast(Intent intent, String permission, String appOp,
+            BroadcastReceiver result, Handler handler, int code, String data, Bundle extras) {
+        if (sendStubBroadcast(getBaseContext(), intent, permission, true, null, result, handler, code, data, extras))
+            return;
+        super.sendOrderedBroadcast(intent, permission, appOp, result, handler, code, data, extras);
+    }
+    @Override public void sendOrderedBroadcast(Intent intent, int code, String permission,
+            String appOp, BroadcastReceiver result, Handler handler, String data, Bundle extras,
+            Bundle options) {
+        if (sendStubBroadcast(getBaseContext(), intent, permission, true, options, result, handler, code, data, extras))
+            return;
+        super.sendOrderedBroadcast(intent, code, permission, appOp, result, handler, data, extras, options);
+    }
+    @Override public void sendOrderedBroadcast(Intent intent, String permission,
+            BroadcastReceiver result, Handler handler, int code, String data, Bundle extras) {
+        if (sendStubBroadcast(getBaseContext(), intent, permission, true, null, result, handler, code, data, extras))
+            return;
+        super.sendOrderedBroadcast(intent, permission, result, handler, code, data, extras);
     }
 }

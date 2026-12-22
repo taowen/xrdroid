@@ -172,6 +172,22 @@ Java_com_xrdroid_venture_XrRuntime_stubLaunchOk(JNIEnv*, jclass) {
   return desk::target_host_last_launch_ok() ? JNI_TRUE : JNI_FALSE;
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_xrdroid_venture_XrRuntime_exemptHiddenApi(JNIEnv* env, jclass) {
+  desk::engine_exempt_hidden_api(env);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_xrdroid_venture_XrRuntime_dispatchStubReceiver(
+    JNIEnv* env, jclass, jobject context, jstring receiver, jobject original,
+    jobject envelope) {
+  return desk::target_host_dispatch_receiver(env, context, receiver, original,
+                                             envelope)
+             ? JNI_TRUE
+             : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrRuntime_setProcessCmdline(JNIEnv* env, jclass,
                                                      jstring name) {

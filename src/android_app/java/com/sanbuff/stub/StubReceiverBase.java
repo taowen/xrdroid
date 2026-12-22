@@ -4,6 +4,8 @@ package com.sanbuff.stub;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.util.Log;
+import com.xrdroid.venture.XrStubRuntime;
 
 /** Original Sanbuff receiver base retained for framework cache parity. */
 public class StubReceiverBase extends BroadcastReceiver {
@@ -15,5 +17,10 @@ public class StubReceiverBase extends BroadcastReceiver {
     @Override public void onReceive(Context context, Intent intent) {
         sLastStub = this;
         sLastIntent = intent;
+        try {
+            XrStubRuntime.receive(context, intent);
+        } catch (Throwable error) {
+            Log.w("StubReceiver", "stub receive failed: " + error);
+        }
     }
 }

@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.sanbuff.stub;
 
+import android.R;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.WindowManager;
 import com.sanbuff.virtual.VApp;
@@ -11,10 +13,9 @@ import com.xrdroid.venture.XrStubRuntime;
 
 /**
  * Original Sanbuff stub Activity entry point: Android launches this Activity
- * for the allocated slot, and its onCreate calls VApp.nativeStubReentry().
- * The C++ target host creates the target Application and Activity and attaches
- * their window to this stub; this class only preserves the original Android
- * callbacks (lifecycle/result/permission) and nativeExc events.
+ * for the allocated slot, shows the splash/floating frame and calls
+ * VApp.nativeStubReentry().  The C++ target host creates the target
+ * Application and Activity and attaches their window to this stub.
  */
 public class StubActivity extends Activity {
     private static final String TAG = "VDeskStub";
@@ -23,35 +24,18 @@ public class StubActivity extends Activity {
     public static volatile int sHideState;
     public static volatile Activity sInstance;
     public static volatile Intent sLaunchIntent;
+    private SplashView mSplash;
+    private static final HideTask HIDE_TASK = new HideTask();
+    private static final FinishTask FINISH_TASK = new FinishTask();
+    private static final BgClear BG_CLEAR = new BgClear();
 
     public static void nativeStubActivityResult(int requestCode, int resultCode, Intent data) {
-        try {
-            VApp.nativeExc(VApp.NC_STUB_ACTIVITY_RESULT, Integer.valueOf(requestCode),
-                    Integer.valueOf(resultCode), data);
-        } catch (Throwable error) {
-            Log.w(TAG, "nativeStubActivityResult failed: " + error);
-        }
+        VApp.nativeExc(VApp.NC_STUB_ACTIVITY_RESULT, Integer.valueOf(requestCode),
+                Integer.valueOf(resultCode), data);
     }
 
     public static void nativeStubLifecycle(int event) {
-        try {
-            VApp.nativeExc(VApp.NC_STUB_LIFECYCLE, Integer.valueOf(event), null, null);
-        } catch (Throwable error) {
-            Log.w(TAG, "nativeStubLifecycle failed: " + error);
-        }
-    }
-
-    public static void finishHost() {
-        final Activity activity = sInstance;
-        if (activity == null || activity.isFinishing()) return;
-        activity.getWindow().getDecorView().post(new Runnable() {
-            @Override public void run() {
-                Activity current = sInstance;
-                if (current == null || current.isFinishing()) return;
-                try { current.finish(); }
-                catch (Throwable error) { Log.w(TAG, "finishHost failed: " + error); }
-            }
-        });
+        VApp.nativeExc(VApp.NC_STUB_LIFECYCLE, Integer.valueOf(event), null, null);
     }
 
     @Override protected void onCreate(Bundle state) {
@@ -60,22 +44,21 @@ public class StubActivity extends Activity {
         sInstance = this;
         sHideState = 0;
         try {
-            VApp.nativeSetFloatDialogMode(getIntent() == null ? 0
-                    : getIntent().getIntExtra("TARGET_FLOAT_MODE", 0));
+            VApp.nativeSetFloatDialogMode(getIntent() != null
+                    ? getIntent().getIntExtra("TARGET_FLOAT_MODE", 0) : 0);
         } catch (Throwable error) {
             Log.w(TAG, "nativeSetFloatDialogMode failed: " + error);
         }
         try {
-            VApp.nativeStubDisplay(getIntent() == null ? 0
-                    : getIntent().getIntExtra("TARGET_DISPLAY", 0));
+            VApp.nativeStubDisplay(getIntent() != null
+                    ? getIntent().getIntExtra("TARGET_DISPLAY", 0) : 0);
         } catch (Throwable error) {
             Log.w(TAG, "nativeStubDisplay failed: " + error);
         }
-        Intent intent = getIntent();
-        if (intent != null && (intent.getBooleanExtra("vdesk_nofocus", false)
-                || intent.getIntExtra("vdesk_nofocus_ms", 0) > 0)) {
+        if (getIntent() != null && (getIntent().getBooleanExtra("vdesk_nofocus", false)
+                || getIntent().getIntExtra("vdesk_nofocus_ms", 0) > 0)) {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
-            final int delay = intent.getIntExtra("vdesk_nofocus_ms", 0);
+            final int delay = getIntent().getIntExtra("vdesk_nofocus_ms", 0);
             if (delay > 0) {
                 getWindow().getDecorView().postDelayed(new Runnable() {
                     @Override public void run() {
@@ -84,6 +67,8 @@ public class StubActivity extends Activity {
                 }, delay);
             }
         }
+        showSplash();
+        applyFloatingWindow();
         boolean prepared;
         try {
             prepared = XrStubRuntime.prepare(this);
@@ -110,9 +95,123 @@ public class StubActivity extends Activity {
         }
     }
 
+    private void showSplash() {
+        try {
+            Intent intent = sLaunchIntent;
+            String pkg = intent != null ? intent.getStringExtra("TARGET_PACKAGE") : null;
+            String cls = intent != null ? intent.getStringExtra("TARGET_CLASS") : null;
+            String label = intent != null ? intent.getStringExtra("TARGET_LABEL") : null;
+            SplashView splash = SplashView.forTarget(this, pkg, cls, label);
+            setContentView(splash);
+            mSplash = splash;
+            Log.i(TAG, "splash shown: pkg=" + pkg + " label=" + label);
+            splash.playEnter();
+        } catch (Throwable error) {
+            Log.e(TAG, "splash failed, fallback to plain background", error);
+        }
+    }
+
+    private void applyFloatingWindow() {
+        try {
+            int mode = VApp.nativeFloatDialogMode();
+            if (mode != 1 && mode != 2) {
+                VApp.nativeSetFloatTopOffset(0);
+                return;
+            }
+            DisplayMetrics metrics = getResources().getDisplayMetrics();
+            int width, height, gravity;
+            if (mode == 1) {
+                width = (metrics.widthPixels * 60) / 100;
+                height = (metrics.heightPixels * 55) / 100;
+                gravity = android.view.Gravity.CENTER;
+            } else {
+                width = (metrics.widthPixels * 50) / 100;
+                height = (metrics.heightPixels * 50) / 100;
+                gravity = android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL;
+            }
+            SplashView splash = mSplash;
+            if (splash != null) splash.setContentScale((float) width / metrics.widthPixels);
+            WindowManager.LayoutParams attributes = getWindow().getAttributes();
+            attributes.width = width;
+            attributes.height = height;
+            attributes.gravity = gravity;
+            attributes.x = 0;
+            int statusBar = 0;
+            try {
+                int id = getResources().getIdentifier("status_bar_height", "dimen", "android");
+                if (id > 0) statusBar = getResources().getDimensionPixelSize(id);
+            } catch (Throwable ignored) {}
+            attributes.y = mode == 2 ? statusBar : 0;
+            VApp.nativeSetFloatTopOffset(mode == 2 ? statusBar : 0);
+            VApp.nativeSetFloatWindowMetrics(metrics.widthPixels, metrics.heightPixels);
+            getWindow().setAttributes(attributes);
+            Log.i(TAG, "floating window mode=" + mode + " " + width + "x" + height
+                    + " y=" + attributes.y);
+        } catch (Throwable error) {
+            Log.w(TAG, "applyFloatingWindow failed: " + error);
+        }
+    }
+
+    public static void engineHideLater(long delayMs) {
+        Activity stub = sInstance;
+        if (stub == null || stub.isFinishing()) return;
+        stub.getWindow().getDecorView().postDelayed(HIDE_TASK, delayMs);
+    }
+
+    public static void finishHost() {
+        Activity stub = sInstance;
+        if (stub == null || stub.isFinishing()) return;
+        stub.getWindow().getDecorView().post(FINISH_TASK);
+    }
+
+    public void engineHide() {
+        try {
+            sHideState = 1;
+            getWindow().addFlags(24);
+            SplashView splash = mSplash;
+            if (splash == null) {
+                getWindow().setBackgroundDrawableResource(R.color.transparent);
+            } else {
+                splash.playExit();
+                getWindow().getDecorView().postDelayed(BG_CLEAR, 180L);
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static final class HideTask implements Runnable {
+        @Override public void run() {
+            Activity stub = sInstance;
+            if (stub == null || stub.isFinishing()) return;
+            if (stub instanceof StubActivity) ((StubActivity) stub).engineHide();
+        }
+    }
+
+    private static final class FinishTask implements Runnable {
+        @Override public void run() {
+            Activity stub = sInstance;
+            if (stub == null || stub.isFinishing()) return;
+            try { stub.finish(); }
+            catch (Throwable error) { Log.w(TAG, "finishHost failed: " + error); }
+        }
+    }
+
+    private static final class BgClear implements Runnable {
+        @Override public void run() {
+            Activity stub = sInstance;
+            if (stub == null || stub.isFinishing()) return;
+            try {
+                stub.getWindow().setBackgroundDrawableResource(R.color.transparent);
+            } catch (Throwable ignored) {}
+        }
+    }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        nativeStubActivityResult(requestCode, resultCode, data);
+        try {
+            nativeStubActivityResult(requestCode, resultCode, data);
+        } catch (Throwable error) {
+            Log.w(TAG, "nativeStubActivityResult failed: " + error);
+        }
     }
 
     @Override public void onRequestPermissionsResult(int requestCode,
@@ -136,17 +235,26 @@ public class StubActivity extends Activity {
 
     @Override protected void onPause() {
         super.onPause();
-        nativeStubLifecycle(STUB_EV_PAUSE);
+        try {
+            nativeStubLifecycle(STUB_EV_PAUSE);
+        } catch (Throwable error) {
+            Log.w(TAG, "nativeStubLifecycle(pause) failed: " + error);
+        }
     }
 
     @Override protected void onResume() {
         super.onResume();
-        nativeStubLifecycle(STUB_EV_RESUME);
+        try {
+            nativeStubLifecycle(STUB_EV_RESUME);
+        } catch (Throwable error) {
+            Log.w(TAG, "nativeStubLifecycle(resume) failed: " + error);
+        }
     }
 
     @Override protected void onDestroy() {
         Log.i(TAG, "onDestroy: isFinishing=" + isFinishing()
                 + " changingConfigurations=" + isChangingConfigurations());
+        if (sInstance == this) sInstance = null;
         super.onDestroy();
     }
 }

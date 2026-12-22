@@ -2,6 +2,8 @@
 package com.xrdroid.venture;
 
 import android.app.Activity;
+import android.app.Service;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
@@ -12,26 +14,25 @@ import android.view.ViewTreeObserver;
 import java.io.File;
 import java.io.IOException;
 
-/** Host bootstrap for an original Sanbuff StubActivity process.
+/** Host bootstrap for an original Sanbuff stub process (StubActivityActN,
+ * StubServiceSvcN, StubReceiverRcvN/SvcN).
  *
- * The stub Activity itself is created by Android from com.sanbuff.stub.
- * Before it calls VApp.nativeStubReentry() this class prepares the guest
- * layout, path table, native target binding and seccomp filter so the native
- * target host can create the real target Application/Activity from the
- * TARGET_* Intent extras.  It also records staged startup checkpoints instead
- * of declaring success as soon as the Activity is resumed. */
+ * The stub components themselves are created by Android from
+ * com.sanbuff.stub.  Before the original native reentry (nativeStubReentry /
+ * nativeExc(22) / receiver dispatch) this class prepares the guest layout,
+ * path table, native target binding and seccomp filter from the same
+ * TARGET_* launch extras StubActivity carries.  It also records staged startup
+ * checkpoints instead of declaring success as soon as resume happens. */
 public final class XrStubRuntime {
     private static final String TAG = "XrGame";
     private static final java.util.concurrent.atomic.AtomicLong sMainTick =
             new java.util.concurrent.atomic.AtomicLong();
     private static boolean sWatchdogStarted;
+    private static boolean sRestricted;
+    private static String sPreparedRole;
 
     private XrStubRuntime() {}
 
-    // Independent watchdog matching the original DiagWatchdog idea: a main
-    // looper heartbeat is compared from a separate thread so a blocked main
-    // thread (for example runBlocking) is observed even when no main-thread
-    // callback can run.
     private static synchronized void startWatchdog() {
         if (sWatchdogStarted) return;
         sWatchdogStarted = true;
@@ -64,17 +65,75 @@ public final class XrStubRuntime {
         thread.start();
     }
 
+    private static String extra(Intent intent, String key) {
+        if (intent == null) return null;
+        try { return intent.getStringExtra(key); }
+        catch (RuntimeException error) { return null; }
+    }
+
+    /** Shared stub-process preparation for service and receiver stubs. */
+    private static synchronized boolean prepareStubProcess(Context host, Intent intent,
+                                                           String role) {
+        String pkg = extra(intent, "TARGET_PACKAGE");
+        String apk = extra(intent, "TARGET_APK");
+        String libDir = extra(intent, "TARGET_NATIVE_DIR");
+        String appClass = extra(intent, "TARGET_APP_CLASS");
+        String profile = extra(intent, "TARGET_PROFILE");
+        String processName = extra(intent, "TARGET_GUEST_PROCESS");
+        if (pkg == null || pkg.isEmpty() || apk == null || apk.isEmpty()) {
+            Log.e(TAG, role + " intent misses TARGET_PACKAGE/TARGET_APK");
+            return false;
+        }
+        if (role.equals(sPreparedRole)) return true;
+        try {
+            File folder = new File(new File(host.getFilesDir(), "xrdroid"), pkg);
+            XrGuestLayout layout = XrGuestLayout.resolve(host, pkg, folder);
+            XrComponentFactory.configureGuest(pkg, layout.dataRoot.getPath(),
+                    layout.deviceRoot.getPath(),
+                    layout.externalFilesRoot == null ? "" : layout.externalFilesRoot.getPath(),
+                    layout.externalCacheRoot == null ? "" : layout.externalCacheRoot.getPath(),
+                    layout.obbRoot.getPath());
+            String application = appClass == null || appClass.isEmpty()
+                    ? "android.app.Application" : appClass;
+            String profileId = profile == null || profile.isEmpty() ? "default" : profile;
+            XrStubRoutes.setConfig(pkg, apk, application, libDir == null ? "" : libDir,
+                    profileId, host.getPackageName());
+            if (!XrRuntime.configureEngineTarget(pkg, apk, libDir, application,
+                    layout.dataRoot.getPath(), host.getPackageName(),
+                    host.getApplicationInfo().dataDir, profileId))
+                throw new IllegalStateException("Cannot configure native engine target");
+            XrComponentFactory.applyGuestConfig(folder);
+            String guestProcess = processName == null || processName.isEmpty() ? pkg : processName;
+            try { XrRuntime.setProcessCmdline(guestProcess); }
+            catch (RuntimeException | LinkageError error) {
+                Log.w(TAG, "Cannot set process cmdline: " + error);
+            }
+            XrRuntime.prepareArt(libDir == null ? "" : libDir);
+            if (!sRestricted) {
+                XrRuntime.restrict(role + " " + pkg);
+                sRestricted = true;
+            }
+            sPreparedRole = role;
+            Log.i(TAG, "Stub process ready role=" + role + " pkg=" + pkg
+                    + " profile=" + profileId + " process=" + guestProcess);
+            return true;
+        } catch (RuntimeException | LinkageError error) {
+            Log.e(TAG, "Stub bootstrap failed role=" + role + " for " + pkg, error);
+            return false;
+        }
+    }
+
     public static boolean prepare(Activity stub) {
         Intent intent = stub.getIntent();
         if (intent == null) {
             Log.e(TAG, "StubActivity has no launch intent");
             return false;
         }
-        String pkg = intent.getStringExtra("TARGET_PACKAGE");
-        String apk = intent.getStringExtra("TARGET_APK");
-        String libDir = intent.getStringExtra("TARGET_NATIVE_DIR");
-        String appClass = intent.getStringExtra("TARGET_APP_CLASS");
-        String profile = intent.getStringExtra("TARGET_PROFILE");
+        String pkg = extra(intent, "TARGET_PACKAGE");
+        String apk = extra(intent, "TARGET_APK");
+        String libDir = extra(intent, "TARGET_NATIVE_DIR");
+        String appClass = extra(intent, "TARGET_APP_CLASS");
+        String profile = extra(intent, "TARGET_PROFILE");
         if (pkg == null || pkg.isEmpty() || apk == null || apk.isEmpty()) {
             Log.e(TAG, "StubActivity intent misses TARGET_PACKAGE/TARGET_APK");
             return false;
@@ -108,6 +167,8 @@ public final class XrStubRuntime {
                     layout.dataRoot.getPath(), stub.getPackageName(),
                     stub.getApplicationInfo().dataDir, profileId))
                 throw new IllegalStateException("Cannot configure native engine target");
+            XrStubRoutes.setConfig(pkg, apk, application, libDir == null ? "" : libDir,
+                    profileId, stub.getPackageName());
             XrComponentFactory.applyGuestConfig(folder);
             String processName = pkg;
             try { XrRuntime.setProcessCmdline(processName); }
@@ -116,7 +177,10 @@ public final class XrStubRuntime {
             }
             XrLaunchStatus.enter("进程限制");
             XrRuntime.prepareArt(libDir == null ? "" : libDir);
-            XrRuntime.restrict("actstub " + pkg);
+            if (!sRestricted) {
+                XrRuntime.restrict("actstub " + pkg);
+                sRestricted = true;
+            }
             XrLaunchStatus.enter("启动目标组件");
             Log.i(TAG, "Stub bootstrap pkg=" + pkg + " profile=" + profileId
                     + " apk=" + apk + " slot=" + stub.getClass().getSimpleName());
@@ -126,6 +190,35 @@ public final class XrStubRuntime {
             Log.e(TAG, "Stub bootstrap failed for " + pkg, error);
             XrLaunchStatus.failed(error);
             return false;
+        }
+    }
+
+    /** Prepares StubServiceSvcN before StubService calls nativeExc(22). */
+    public static boolean prepareService(Service service, Intent intent) {
+        return prepareStubProcess(service, intent, "svcstub");
+    }
+
+    /** Prepares StubReceiverRcvN/SvcN and dispatches the target receiver. */
+    public static void receive(Context context, Intent envelope) {
+        if (context == null || envelope == null) return;
+        String receiver = extra(envelope, "TARGET_RECEIVER_CLASS");
+        Object original = null;
+        try { original = envelope.getParcelableExtra("VDSK_ORIG_INTENT"); }
+        catch (RuntimeException error) { Log.w(TAG, "Cannot read VDSK_ORIG_INTENT: " + error); }
+        if (!prepareStubProcess(context, envelope, "rcvstub")) return;
+        if (receiver == null || receiver.isEmpty()) {
+            Log.w(TAG, "Stub receiver without TARGET_RECEIVER_CLASS action="
+                    + envelope.getAction());
+            return;
+        }
+        Intent originalIntent = original instanceof Intent ? (Intent) original
+                : new Intent(envelope.getAction());
+        try {
+            boolean delivered = XrRuntime.dispatchStubReceiver(context, receiver,
+                    originalIntent, envelope);
+            Log.i(TAG, "Stub receiver " + receiver + " delivered=" + delivered);
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "Stub receiver dispatch failed for " + receiver, error);
         }
     }
 
