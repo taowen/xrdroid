@@ -4,7 +4,6 @@ package com.xrdroid.venture;
 import android.app.Service;
 import android.content.Intent;
 import android.util.Log;
-import java.util.WeakHashMap;
 
 /**
  * Original StubService/nativeExc(22) service start bridge.
@@ -12,14 +11,13 @@ import java.util.WeakHashMap;
  * XRDroid hosts the guest Service instance directly as a generated subclass of
  * the target Service.  Android delivers the routed envelope to that instance;
  * this bridge rebuilds the original StubService payload (TARGET_SERVICE_CLASS,
- * VDSK_ORIG_INTENT) and reports the start through VApp.nativeExc(22) before the
- * target onStartCommand runs.  The native engine validates the payload, records
- * the service in its original service table and posts ServiceStartAck(24).
+ * VDSK_ORIG_INTENT) and reports the start through VApp.nativeExc(22).  Service
+ * identity, pending starts, completion references and stop state all live in
+ * the native service registry; Java holds no component registry of its own.
  */
 public final class XrServiceBridge {
     private static final String TAG = "XrGame";
     private static final int START_NOT_STICKY = Service.START_NOT_STICKY;
-    private static final WeakHashMap<Object, String> targets = new WeakHashMap<>();
 
     private XrServiceBridge() {}
 
@@ -52,9 +50,6 @@ public final class XrServiceBridge {
                 args.putExtra("TARGET_SERVICE_CLASS", target);
                 args.putExtra("VDSK_ORIG_INTENT", delivered);
                 args.putExtra("XRDROID_HOSTED_SERVICE", true);
-                synchronized (targets) {
-                    targets.put(service, target);
-                }
             }
         }
         try {
@@ -69,15 +64,12 @@ public final class XrServiceBridge {
         }
     }
 
-    /** Generated Service.onDestroy hook: release the original service record. */
+    /** Generated Service.onDestroy hook: release the native service record
+     * owning this exact Service instance. */
     public static void noteDestroy(Object service) {
-        String target;
-        synchronized (targets) {
-            target = targets.remove(service);
-        }
-        if (target == null || target.isEmpty()) return;
+        if (!(service instanceof Service)) return;
         try {
-            XrEngine.nativeExc(25, target, Integer.valueOf(-1), null);
+            XrEngine.nativeExc(25, service, Integer.valueOf(-1), null);
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "nativeExc(25) service stop unavailable: " + error);
         }

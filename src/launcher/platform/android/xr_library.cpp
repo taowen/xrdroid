@@ -54,10 +54,14 @@ std::unordered_set<std::string> host_bundled_libraries(const std::string& abi) {
   return result;
 }
 
-// Every DT_NEEDED of the extracted guest libraries must resolve from the
-// guest image, the host APK's bundled libraries (visible through the host
-// native library directory), or the public NDK/system libraries.  Failing
-// here reports missing dependencies such as libc++_shared.so before launch.
+// Report DT_NEEDED entries that do not resolve from the guest image, the host
+// APK's bundled libraries (visible through the host native library directory),
+// or the public NDK/system libraries.  This is diagnostic only: Android
+// resolves DT_NEEDED lazily when a library is actually loaded, and many APKs
+// ship optional/devtool libraries (for example V8 or unicorn bridges) whose
+// dependencies are intentionally absent on device.  Rejecting the image here
+// would block apps that never load those libraries; a genuinely required
+// library still fails loudly at System.loadLibrary time.
 void verify_guest_libraries(const fs::path& stage, const std::string& abi,
                             const std::unordered_set<std::string>& guest_libs) {
   const auto host_libs = host_bundled_libraries(abi);
@@ -92,10 +96,10 @@ void verify_guest_libraries(const fs::path& stage, const std::string& abi,
       if (!list.empty()) list += ", ";
       list += item;
     }
-    log::warn("xrdroid", "Unresolved native dependencies: {}", list);
-    throw std::runtime_error("Native library dependencies unresolved: " + list);
+    log::warn("xrdroid", "Unresolved optional native dependencies (not blocking): {}",
+              list);
   }
-  log::info("xrdroid", "Native libraries {} verified (host bundled {})",
+  log::info("xrdroid", "Native libraries {} scanned (host bundled {})",
             guest_libs.size(), host_libs.size());
 }
 

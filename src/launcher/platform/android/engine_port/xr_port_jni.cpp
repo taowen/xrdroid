@@ -284,22 +284,35 @@ extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_co
 extern "C" JNIEXPORT jint JNICALL
 Java_com_xrdroid_venture_XrRuntime_registerActivity(JNIEnv* env, jclass,
                                                     jobject activity,
-                                                    jint index) {
-  if (!activity || index <= 0)
-    return 0;
+                                                    jint hint) {
   return static_cast<jint>(
-      desk::engine_stub_register_activity(env, activity, static_cast<int>(index)));
+      desk::engine_stub_register_activity(env, activity, static_cast<int>(hint)));
 }
 
-extern "C" JNIEXPORT void JNICALL
+extern "C" JNIEXPORT jint JNICALL
+Java_com_xrdroid_venture_XrRuntime_activityIndex(JNIEnv* env, jclass,
+                                                 jobject activity) {
+  return static_cast<jint>(desk::engine_stub_activity_index(env, activity));
+}
+
+extern "C" JNIEXPORT jint JNICALL
 Java_com_xrdroid_venture_XrRuntime_unregisterActivity(JNIEnv* env, jclass,
-                                                      jint index,
                                                       jobject activity) {
-  desk::engine_stub_unregister_activity(env, static_cast<int>(index), activity);
+  return static_cast<jint>(desk::engine_stub_unregister_activity(env, activity));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_xrdroid_venture_XrRuntime_setCurrentActivity(JNIEnv* env, jclass,
+                                                      jobject activity) {
+  return static_cast<jint>(desk::engine_stub_set_current_activity(env, activity));
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_xrdroid_venture_XrRuntime_setCurrentActivity(JNIEnv*, jclass,
-                                                      jint index) {
-  desk::engine_stub_set_current_activity(static_cast<int>(index));
+Java_com_xrdroid_venture_XrRuntime_setPendingRootSlot(JNIEnv*, jclass, jint slot) {
+  desk::engine_stub_set_pending_root_slot(static_cast<int>(slot));
+}
+
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_com_xrdroid_venture_XrRuntime_registeredActivities(JNIEnv* env, jclass) {
+  return desk::engine_stub_registered_activities(env);
 }

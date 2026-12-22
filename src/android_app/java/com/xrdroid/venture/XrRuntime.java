@@ -31,14 +31,20 @@ final class XrRuntime {
     static native int frameworkCacheLookups();
     // Virtual storage/memory quotas (Sanbuff 0x3380ac); MiB, 0 disables.
     static native void configureQuota(int statfsDataMb, int statfsSystemMb, int memoryMb);
-    // Unified Activity slot/instance registry.  XrActivityBridge assigns one
-    // positive index per Activity instance; the same index is stored in the
-    // native stub registry, used for task/lifecycle handles and the original
-    // request table.  Returns the native slot actually registered, or 0.
-    static native int registerActivity(android.app.Activity activity, int index);
-    // Removes the slot only when it still belongs to this Activity instance.
-    static native void unregisterActivity(int index, android.app.Activity activity);
-    static native void setCurrentActivity(int index);
+    // Unified Activity slot/instance registry owned by native code.  Native
+    // allocates and validates every Activity index, stores the live object
+    // table and tracks the current lifecycle slot; Java only forwards Android
+    // callbacks. registerActivity returns the index now owned by the instance
+    // (existing or newly assigned), or 0 on failure.
+    static native int registerActivity(android.app.Activity activity, int hintIndex);
+    // Registered index for a live Activity, or 0 when unknown/detached.
+    static native int activityIndex(android.app.Activity activity);
+    // Removes the slot owned by this exact Activity instance; returns its index.
+    static native int unregisterActivity(android.app.Activity activity);
+    // Marks a registered Activity as the current lifecycle/result target.
+    static native int setCurrentActivity(android.app.Activity activity);
+    static native void setPendingRootSlot(int slot);
+    static native android.app.Activity[] registeredActivities();
     // Original request table (Sanbuff 0x2580c0 / 0x257bf8): eight entries
     // keyed by requestCode, updated in place for an existing code.
     static native void beginRequest(int activityIndex, int requestCode);

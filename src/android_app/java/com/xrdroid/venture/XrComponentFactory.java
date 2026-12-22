@@ -6,7 +6,6 @@ import android.content.*;
 import android.content.pm.*;
 import android.os.*;
 import android.util.Log;
-import dalvik.system.DelegateLastClassLoader;
 import java.io.*;
 import org.json.JSONObject;
 
@@ -299,7 +298,7 @@ public final class XrComponentFactory extends AppComponentFactory {
             XrRuntime.prepareArt(libraries);
             // Keep boot classes first, then the private APK, then host dependencies.
             // Generated subclasses must still resolve this exact bridge.
-            ClassLoader guest = new DelegateLastClassLoader(apk.getPath(), libraries, cl);
+            ClassLoader guest = new XrGuestClassLoader(apk.getPath(), libraries, cl);
             if (guest.loadClass(XrComponentFactory.class.getName()) != XrComponentFactory.class)
                 throw new ClassNotFoundException("Private image shadows the component bridge");
             XrComponentLoader.bind(Class.forName(current.implementation, false, guest).asSubclass(Activity.class));
@@ -401,7 +400,7 @@ public final class XrComponentFactory extends AppComponentFactory {
                 .replaceExtras(new Bundle()).putExtra(DELIVERY, active.id).putExtra(TARGET, intent);
     }
 
-    public static final class DroppedDelivery extends BroadcastReceiver {
+    public static class DroppedDelivery extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {}
     }
 
@@ -523,6 +522,44 @@ public final class XrComponentFactory extends AppComponentFactory {
         }
     }
 
+    /** Resolve a host manifest component slot to the bound subclass of the
+     * current guest target. Called from XrGuestClassLoader for code paths
+     * (third-party Instrumentation hooks) that load the component class name
+     * directly instead of calling AppComponentFactory.instantiateActivity. */
+    static Class<?> interceptHostComponentClass(String name, ClassLoader guestLoader) {
+        if (active == null || guestLoader == null || context == null) {
+            if (name.startsWith(XrProcesses.PROVIDER)) return Startup.class;
+            if (name.equals(RECEIVER)) return DroppedDelivery.class;
+            return null;
+        }
+        try {
+            if (name.equals(active.root)) {
+                ActivityInfo info = declaredActivity(active.entry);
+                return info == null ? null : bindActivity(guestLoader, info);
+            }
+            if (name.startsWith(XrComponentSlots.ACTIVITY)) {
+                ActivityInfo info = hostedActivity(name);
+                return info == null ? null : bindActivity(guestLoader, info);
+            }
+            if (name.startsWith(XrComponentSlots.SERVICE)) {
+                String target = context.services.resolve(name);
+                if (target == null || target.isEmpty()) return null;
+                return XrComponentLoader.bind(guestLoader.loadClass(target).asSubclass(Service.class));
+            }
+            if (name.equals(RECEIVER)) return DroppedDelivery.class;
+            if (name.startsWith(XrProcesses.PROVIDER)) return Startup.class;
+        } catch (RuntimeException | LinkageError | ClassNotFoundException error) {
+            Log.w(TAG, "Cannot resolve host component class " + name + ": " + error);
+        }
+        return null;
+    }
+
+    private static Class<?> bindActivity(ClassLoader guestLoader, ActivityInfo info)
+            throws ClassNotFoundException {
+        String type = info.targetActivity == null ? info.name : info.targetActivity;
+        return XrComponentLoader.bind(guestLoader.loadClass(type).asSubclass(Activity.class));
+    }
+
     @Override public Activity instantiateActivity(ClassLoader cl, String name, Intent intent)
             throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         boolean child = name.startsWith(XrComponentSlots.ACTIVITY);
@@ -536,7 +573,7 @@ public final class XrComponentFactory extends AppComponentFactory {
         ActivityInfo target = hostedActivity(name);
         if (target == null) throw new ActivityNotFoundException("Invalid private target");
         String type = target.targetActivity == null ? target.name : target.targetActivity;
-        Class<?> bound = XrComponentLoader.bind(cl.loadClass(type).asSubclass(Activity.class));
+        Class<?> bound = bindActivity(cl, target);
         return created("Activity", name, type,
                 super.instantiateActivity(bound.getClassLoader(), bound.getName(), intent));
     }
@@ -559,7 +596,7 @@ public final class XrComponentFactory extends AppComponentFactory {
     }
 
     // Installed by ActivityThread after Application.attach and before Application.onCreate.
-    public static final class Startup extends ContentProvider {
+    public static class Startup extends ContentProvider {
         private static final XrGameLifecycle lifecycle = new XrGameLifecycle();
 
         @Override public boolean onCreate() {

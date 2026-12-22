@@ -13,20 +13,15 @@ import com.sanbuff.stub.StubActivity;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.util.Map;
 import java.util.WeakHashMap;
-import java.util.concurrent.atomic.AtomicInteger;
 
 /**
- * Single Activity identity and callback bridge.
+ * Android callback adapter for the native Activity registry.
  *
- * One positive index per live Activity instance is shared by:
- *  - the Java lifecycle/task tracker (XrGameLifecycle->XrRuntime.created/resumed...),
- *  - the native stub registry (stub_register_activity/g_stub_activities),
- *  - Activity/permission request ownership (the original request table).
- *
- * Generated guest subclasses and XrGameLifecycle call these entry points;
- * nativeExc 13, 14 and 20 receive the same original event payloads.
+ * Identity allocation, the live Activity table, the current lifecycle slot
+ * and the request-code owner table all live in C++ (stub_activity.cpp).  This
+ * class only reads Android state (Intent extras / saved bundle), forwards
+ * object references through JNI and posts the original nativeExc events.
  */
 public final class XrActivityBridge {
     private static final String TAG = "XrGame";
@@ -34,120 +29,72 @@ public final class XrActivityBridge {
     private static final String SAVED_ACTIVITY_INDEX =
             "com.xrdroid.venture.SAVED_ACTIVITY_INDEX";
 
-    private static final WeakHashMap<Object, Integer> activityIndices = new WeakHashMap<>();
-    // Root launch slots come from nativeAllocateActIdx (1..10); every other
-    // instance uses a disjoint monotonic range.
-    private static final AtomicInteger nextActivityIndex = new AtomicInteger(16);
-    private static final WeakHashMap<Object, Integer> nativeRegistered = new WeakHashMap<>();
+    // Host Instrumentation wrapper -> its delegate / owning Activity.  These
+    // records describe Java framework hooks, not component identity.
     private static final WeakHashMap<Object, Object> instrumentDelegates = new WeakHashMap<>();
-    private static final WeakHashMap<Object, Integer> instrumentSlots = new WeakHashMap<>();
+    private static final WeakHashMap<Object, Activity> instrumentActivities = new WeakHashMap<>();
     private static final WeakHashMap<Object, Boolean> instrumentedActivities = new WeakHashMap<>();
-    // Root launch slot returned by nativeAllocateActIdx in the process that
-    // owns the configured engine (original MainActivity.doLaunch value).
-    private static volatile int pendingLaunchSlot;
 
     private XrActivityBridge() {}
 
     static void setPendingLaunchSlot(int slot) {
-        pendingLaunchSlot = slot > 0 ? slot : 0;
-    }
-
-    private static int allocateIndex() {
-        int index = nextActivityIndex.getAndIncrement();
-        if (index <= 0) {
-            nextActivityIndex.set(17);
-            return 16;
+        try {
+            XrRuntime.setPendingRootSlot(slot > 0 ? slot : 0);
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "setPendingRootSlot unavailable: " + error);
         }
-        return index;
     }
 
-    private static boolean indexInUse(int index, Object except) {
-        for (Map.Entry<Object, Integer> entry : activityIndices.entrySet()) {
-            if (entry.getKey() != except && entry.getValue() != null
-                    && entry.getValue() == index) return true;
-        }
-        return false;
-    }
-
-    /** Snapshot of live Activity instances (used by the private task teardown). */
+    /** Snapshot of live registered Activities (private task teardown). */
     static java.util.List<Activity> liveActivities() {
-        synchronized (activityIndices) {
-            java.util.ArrayList<Activity> live = new java.util.ArrayList<>();
-            for (Object key : activityIndices.keySet())
-                if (key instanceof Activity) live.add((Activity) key);
-            return live;
-        }
-    }
-
-    /** Index of an Activity instance; allocates one if called before attach. */
-    static int activityIndex(Object component) {
-        if (component == null) return 1;
-        synchronized (activityIndices) {
-            Integer existing = activityIndices.get(component);
-            if (existing != null) return existing;
-            int assigned = allocateIndex();
-            activityIndices.put(component, assigned);
-            return assigned;
-        }
-    }
-
-    /** Current index of a live attached Activity, or 0 once detached. */
-    private static int attachedIndex(Activity activity) {
-        if (activity == null) return 0;
-        synchronized (activityIndices) {
-            Integer index = activityIndices.get(activity);
-            return index == null ? 0 : index;
-        }
-    }
-
-    private static int ensureIndex(Activity activity, Bundle state) {
-        synchronized (activityIndices) {
-            Integer existing = activityIndices.get(activity);
-            if (existing != null) return existing;
-            int index = 0;
-            if (state != null) index = state.getInt(SAVED_ACTIVITY_INDEX, 0);
-            if (index <= 0) {
-                Intent intent = activity.getIntent();
-                int launched = intent == null ? 0
-                        : intent.getIntExtra(EXTRA_ACTIVITY_INDEX, 0);
-                if (launched > 0 && !indexInUse(launched, activity)) index = launched;
-            }
-            if (index <= 0) {
-                int slot = pendingLaunchSlot;
-                if (slot > 0 && !indexInUse(slot, activity)) {
-                    index = slot;
-                    pendingLaunchSlot = 0;
+        java.util.ArrayList<Activity> live = new java.util.ArrayList<>();
+        try {
+            Activity[] registered = XrRuntime.registeredActivities();
+            if (registered != null) {
+                for (Activity activity : registered) {
+                    if (activity != null) live.add(activity);
                 }
             }
-            if (index <= 0) index = allocateIndex();
-            if (index >= nextActivityIndex.get())
-                nextActivityIndex.set(Math.max(16, index + 1));
-            activityIndices.put(activity, index);
-            return index;
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "registeredActivities unavailable: " + error);
+        }
+        return live;
+    }
+
+    /** Native index of a live registered Activity, or 0 if not registered. */
+    static int activityIndex(Object component) {
+        if (!(component instanceof Activity)) return 0;
+        try {
+            return XrRuntime.activityIndex((Activity) component);
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "activityIndex unavailable: " + error);
+            return 0;
         }
     }
 
-    /** Unified registration: native stub table + original StubActivity statics.
-     * The native call returns the slot it actually registered; Java state is
-     * updated only after success so a rejected registration can be retried. */
-    private static boolean registerNative(Activity activity, int index) {
-        synchronized (nativeRegistered) {
-            Integer registered = nativeRegistered.get(activity);
-            if (registered != null && registered == index) return true;
+    private static int launchHint(Activity activity, Bundle state) {
+        if (state != null) {
+            int saved = state.getInt(SAVED_ACTIVITY_INDEX, 0);
+            if (saved > 0) return saved;
         }
-        int registered = 0;
+        Intent intent = activity.getIntent();
+        return intent == null ? 0 : intent.getIntExtra(EXTRA_ACTIVITY_INDEX, 0);
+    }
+
+    /** Ensures the Activity is registered and returns its native index. */
+    private static int ensureRegistered(Activity activity, Bundle state) {
+        if (activity == null) return 0;
+        int existing = activityIndex(activity);
+        if (existing > 0) return existing;
+        int index = 0;
         try {
-            registered = XrRuntime.registerActivity(activity, index);
+            index = XrRuntime.registerActivity(activity, launchHint(activity, state));
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "Native activity registration unavailable: " + error);
         }
-        if (registered != index) {
-            Log.w(TAG, "Native activity registration failed index=" + index
-                    + " registered=" + registered);
-            return false;
-        }
-        synchronized (nativeRegistered) {
-            nativeRegistered.put(activity, index);
+        if (index <= 0) {
+            Log.w(TAG, "Native activity registration failed");
+            return 0;
         }
         StubActivity.bindCurrent(activity);
         try {
@@ -159,32 +106,21 @@ public final class XrActivityBridge {
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "nativeStubReentry unavailable: " + error);
         }
-        return true;
+        return index;
     }
 
-    /** Lifecycle pre-create hook: assigns identity and registers natively. */
+    /** Lifecycle pre-create hook: registers the instance in native state. */
     static int attach(Object activity, Bundle state) {
-        if (!(activity instanceof Activity)) return 1;
-        Activity target = (Activity) activity;
-        int index = ensureIndex(target, state);
-        registerNative(target, index);
-        return index;
+        if (!(activity instanceof Activity)) return 0;
+        return ensureRegistered((Activity) activity, state);
     }
 
     static void detach(Object activity) {
         if (!(activity instanceof Activity)) return;
         Activity target = (Activity) activity;
-        Integer index;
-        synchronized (activityIndices) {
-            index = activityIndices.remove(target);
-        }
-        synchronized (nativeRegistered) {
-            nativeRegistered.remove(target);
-        }
         StubActivity.clearCurrent(target);
-        if (index == null) return;
         try {
-            XrRuntime.unregisterActivity(index, target);
+            XrRuntime.unregisterActivity(target);
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "Native activity unregister unavailable: " + error);
         }
@@ -200,9 +136,10 @@ public final class XrActivityBridge {
             Object wrapper = XrComponentLoader.newHostInstrumentation();
             if (wrapper == null) return;
             int index = activityIndex(activity);
+            if (index <= 0) return;
             synchronized (instrumentDelegates) {
                 instrumentDelegates.put(wrapper, current);
-                instrumentSlots.put(wrapper, index);
+                instrumentActivities.put(wrapper, activity);
             }
             field.set(activity, wrapper);
             synchronized (instrumentedActivities) {
@@ -218,27 +155,27 @@ public final class XrActivityBridge {
     public static void installHostInstrumentation(Object activity, Bundle state) {
         if (!(activity instanceof Activity)) return;
         Activity target = (Activity) activity;
-        int index = ensureIndex(target, state);
-        registerNative(target, index);
+        if (ensureRegistered(target, state) <= 0) return;
         installHostInstrumentation(target);
     }
 
     /** Generated Activity.onSaveInstanceState hook. */
     public static void saveActivityOwner(Object activity, Bundle state) {
         if (!(activity instanceof Activity) || state == null) return;
-        int index = attachedIndex((Activity) activity);
+        int index = activityIndex(activity);
         if (index > 0) state.putInt(SAVED_ACTIVITY_INDEX, index);
     }
 
     private static void noteInstrumentedRequest(Object instrumentation, int requestCode) {
         if (requestCode < 0) return;
-        Integer slot;
+        Activity activity;
         synchronized (instrumentDelegates) {
-            slot = instrumentSlots.get(instrumentation);
+            activity = instrumentActivities.get(instrumentation);
         }
-        if (slot == null) return;
+        int index = activityIndex(activity);
+        if (index <= 0) return;
         try {
-            XrRuntime.beginRequest(slot, requestCode);
+            XrRuntime.beginRequest(index, requestCode);
         } catch (RuntimeException | LinkageError ignored) {}
     }
 
@@ -299,11 +236,18 @@ public final class XrActivityBridge {
         synchronized (instrumentedActivities) {
             if (instrumentedActivities.containsKey(activity)) return;
         }
-        int index = attachedIndex((Activity) activity);
-        if (index <= 0 || !registerNative((Activity) activity, index)) return;
+        int index = activityIndex(activity);
+        if (index <= 0) return;
         try {
             XrRuntime.beginRequest(index, requestCode);
         } catch (RuntimeException | LinkageError ignored) {}
+    }
+
+    private static boolean makeCurrent(Activity activity, int expectedIndex) {
+        int current = XrRuntime.setCurrentActivity(activity);
+        if (current <= 0 || current != expectedIndex) return false;
+        StubActivity.setCurrent(activity);
+        return true;
     }
 
     /**
@@ -314,10 +258,10 @@ public final class XrActivityBridge {
             int resultCode, Intent data) {
         if (!(activity instanceof Activity)) return false;
         Activity target = (Activity) activity;
-        int index = attachedIndex(target);
-        if (index <= 0 || !registerNative(target, index)) return false;
-        StubActivity.setCurrent(target);
+        int index = activityIndex(target);
+        if (index <= 0) return false;
         try {
+            if (!makeCurrent(target, index)) return false;
             XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_ACTIVITY_RESULT,
                     Integer.valueOf(requestCode), Integer.valueOf(resultCode), data);
             return true;
@@ -332,10 +276,9 @@ public final class XrActivityBridge {
 
     private static void dispatchPermissionResult(Activity activity, int expectedIndex,
             int requestCode, String[] permissions, int[] grants) {
-        if (expectedIndex <= 0 || attachedIndex(activity) != expectedIndex) return;
-        if (!registerNative(activity, expectedIndex)) return;
-        StubActivity.setCurrent(activity);
+        if (expectedIndex <= 0 || activityIndex(activity) != expectedIndex) return;
         try {
+            if (!makeCurrent(activity, expectedIndex)) return;
             XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_PERMISSION_RESULT,
                     Integer.valueOf(requestCode), permissions, grants);
         } catch (RuntimeException | LinkageError error) {
@@ -354,7 +297,7 @@ public final class XrActivityBridge {
             final int requestCode, final String[] permissions, final int[] grants) {
         if (!(activity instanceof Activity) || requestCode < 0) return false;
         final Activity target = (Activity) activity;
-        final int index = attachedIndex(target);
+        final int index = activityIndex(target);
         if (index <= 0) return false;
         Window window = target.getWindow();
         View decor = window == null ? null : window.getDecorView();
@@ -374,11 +317,10 @@ public final class XrActivityBridge {
     static void dispatchLifecycle(Object activity, int event) {
         if (!(activity instanceof Activity)) return;
         Activity target = (Activity) activity;
-        int index = attachedIndex(target);
-        if (index <= 0 || !registerNative(target, index)) return;
-        StubActivity.setCurrent(target);
+        int index = activityIndex(target);
+        if (index <= 0) return;
         try {
-            XrRuntime.setCurrentActivity(index);
+            if (!makeCurrent(target, index)) return;
             XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_LIFECYCLE,
                     Integer.valueOf(event), null, null);
         } catch (RuntimeException | LinkageError error) {

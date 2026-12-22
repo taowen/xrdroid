@@ -142,11 +142,13 @@ extern int engine_profile_webjs(const char* name, char* out,
                                 size_t size);                      // 0x194e18
 extern int engine_profile_websummary(const char* name, char* out,
                                      size_t size);                 // 0x1949a4
-extern void engine_stub_svc_args(JNIEnv* env, jobject args, int code); // 0x1981c8
+extern void engine_stub_svc_args(JNIEnv* env, jobject args, int code,
+                                 jobject service_obj); // 0x1981c8
 extern void engine_stub_service_complete(JNIEnv* env, int start_id,
                                          jobject completion_obj);
 extern bool engine_stub_stop_service_by_name(JNIEnv* env, const char* cls,
                                              int start_id);
+extern bool engine_stub_stop_service_instance(JNIEnv* env, jobject service);
 extern jclass g_svc_args_class;        // 0x357b48
 extern jmethodID g_svc_args_method;    // 0x3585d8
 extern int engine_locate_symbols(const char* library, uint64_t out[6],
@@ -386,7 +388,9 @@ Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
     }
     case 22: {  // NC_STUB_SVC_ARGS
       int arg = desk::unbox_int(env, c);
-      desk::engine_stub_svc_args(env, b, arg);
+      desk::engine_stub_svc_args(env, b, arg, a);
+      // Original 0x16 case returns Integer.valueOf(2) after dispatching,
+      // regardless of whether the service record was accepted.
       if (!desk::g_svc_args_method)
         return nullptr;
       return env->CallStaticObjectMethod(desk::g_svc_args_class,
@@ -397,17 +401,29 @@ Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
       desk::engine_stub_service_complete(env, start_id, b);
       return nullptr;
     }
-    case 25: {  // NC_SERVICE_STOP (class name, optional startId)
+    case 25: {  // NC_SERVICE_STOP (Service instance or class name, startId)
       if (!a)
         return nullptr;
-      const char* cls =
-          env->GetStringUTFChars(static_cast<jstring>(a), nullptr);
-      if (cls) {
-        int start_id = b ? desk::unbox_int(env, b) : -1;
-        desk::engine_stub_stop_service_by_name(env, cls, start_id);
-        env->ReleaseStringUTFChars(static_cast<jstring>(a), cls);
-      } else {
+      jclass string_cls = env->FindClass("java/lang/String");
+      bool is_name = string_cls && env->IsInstanceOf(a, string_cls) == JNI_TRUE;
+      if (env->ExceptionCheck()) {
         env->ExceptionClear();
+        is_name = false;
+      }
+      if (string_cls)
+        env->DeleteLocalRef(string_cls);
+      if (is_name) {
+        const char* cls =
+            env->GetStringUTFChars(static_cast<jstring>(a), nullptr);
+        if (cls) {
+          int start_id = b ? desk::unbox_int(env, b) : -1;
+          desk::engine_stub_stop_service_by_name(env, cls, start_id);
+          env->ReleaseStringUTFChars(static_cast<jstring>(a), cls);
+        } else {
+          env->ExceptionClear();
+        }
+      } else {
+        desk::engine_stub_stop_service_instance(env, a);
       }
       return nullptr;
     }

@@ -359,6 +359,7 @@ struct ServiceSlot {
   bool used;
   char cls[256];
   jobject token;       // +0x100: token/global binder of the created service
+  jobject service_ref; // XRDroid hosted Service instance (global ref)
   jobject completion;  // +0x108: latest completion binder reference
   int start_id;        // +0x110: latest onStartCommand startId
   int running;         // +0x114: running flag
@@ -522,6 +523,8 @@ void service_slot_store_locked(JNIEnv* env, int index, const char* cls,
   if (slot.used) {
     if (slot.token && slot.token != token_global)
       env->DeleteGlobalRef(slot.token);
+    if (slot.service_ref)
+      env->DeleteGlobalRef(slot.service_ref);
     if (slot.completion)
       env->DeleteGlobalRef(slot.completion);
   }
@@ -542,6 +545,8 @@ void service_slot_release_locked(JNIEnv* env, int index) {
     return;
   if (env && slot.token)
     env->DeleteGlobalRef(slot.token);
+  if (env && slot.service_ref)
+    env->DeleteGlobalRef(slot.service_ref);
   if (env && slot.completion)
     env->DeleteGlobalRef(slot.completion);
   memset(&slot, 0, sizeof(slot));
@@ -1438,7 +1443,8 @@ void engine_stub_service_complete(JNIEnv* env, int start_id,
   service_complete_internal(env, start_id, completion_obj);
 }
 
-void engine_stub_svc_args(JNIEnv* env, jobject args, int code) {
+void engine_stub_svc_args(JNIEnv* env, jobject args, int code,
+                          jobject service_obj) {
   // 0x2981c8: check engine initialization and process role ("svc") before
   // processing the request fields.  Original 0x2981c8 also rejects a null
   // Intent payload, so a missing-Intent restart dispatches nothing and
@@ -1560,17 +1566,43 @@ void engine_stub_svc_args(JNIEnv* env, jobject args, int code) {
       if (slot_idx >= 0)
         service_slot_store_locked(env, slot_idx, cls, nullptr, code);
     }
+    jobject new_service_ref =
+        service_obj ? env->NewGlobalRef(service_obj) : nullptr;
     if (slot_idx >= 0) {
       ServiceSlot& slot = g_service_slots[slot_idx];
       slot.hosted = true;
       slot.running = 1;
       slot.start_id = code;
+      if (new_service_ref) {
+        if (slot.service_ref) {
+          jboolean same = service_obj
+                              ? env->IsSameObject(slot.service_ref, service_obj)
+                              : JNI_FALSE;
+          if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            same = JNI_FALSE;
+          }
+          if (same == JNI_TRUE) {
+            env->DeleteGlobalRef(new_service_ref);
+            new_service_ref = nullptr;
+          } else {
+            env->DeleteGlobalRef(slot.service_ref);
+            slot.service_ref = new_service_ref;
+            new_service_ref = nullptr;
+          }
+        } else {
+          slot.service_ref = new_service_ref;
+          new_service_ref = nullptr;
+        }
+      }
       service_slot_touch_locked(slot_idx);
       // Only valid slots get a pending start; otherwise an orphan pending
       // record could shadow another service's acknowledgement.
       service_pending_append_locked(cls, code);
     }
     pthread_mutex_unlock(&g_service_mutex);
+    if (new_service_ref)
+      env->DeleteGlobalRef(new_service_ref);
     if (slot_idx >= 0) {
       service_ref_inc(cls);
       if (!schedule_service_start_ack(env, code)) {
@@ -1850,6 +1882,46 @@ bool engine_stub_stop_service(JNIEnv* env, jobject at, jclass at_cls,
 
 int engine_stub_service_ref_count(const char* cls) {
   return service_ref_get(cls);
+}
+
+// Entry for a stop requested through VApp.nativeExc(25, service, null, null).
+// Resolves the hosted Service instance back to its class-owned record, so the
+// Java bridge does not need to mirror the service table.
+bool engine_stub_stop_service_instance(JNIEnv* env, jobject service) {
+  if (!env || !service)
+    return false;
+  char cls[256] = {};
+  bool found = false;
+  pthread_mutex_lock(&g_service_mutex);
+  for (int i = 0; i < g_service_capacity; i++) {
+    ServiceSlot& slot = g_service_slots[i];
+    if (!slot.used || !slot.service_ref)
+      continue;
+    jboolean same = env->IsSameObject(slot.service_ref, service);
+    if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+      same = JNI_FALSE;
+    }
+    if (same != JNI_TRUE)
+      continue;
+    found = true;
+    snprintf(cls, sizeof(cls), "%s", slot.cls);
+    bool hosted = slot.hosted;
+    int refs = 0;
+    int ref_idx = service_ref_find_locked(cls);
+    if (ref_idx >= 0)
+      refs = g_service_refs[ref_idx].count;
+    if (hosted) {
+      slot.running = 0;
+      if (refs <= 0) {
+        service_pending_remove_class_locked(cls);
+        service_slot_release_locked(env, i);
+      }
+    }
+    break;
+  }
+  pthread_mutex_unlock(&g_service_mutex);
+  return found;
 }
 
 // Entry for a stop requested through VApp.nativeExc(25, cls, startId).

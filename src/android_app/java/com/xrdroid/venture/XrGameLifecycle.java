@@ -134,8 +134,15 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
     @Override public void onActivityPreCreated(Activity a, Bundle state) {
         if (!XrRuntime.exiting()) main.removeCallbacks(close);
         int handle = XrActivityBridge.attach(a, state);
-        try { XrRuntime.created(handle, XrComponentFactory.owns(a) ? a.getTaskId() : -1); }
-        catch (IOException e) { retrySnapshot(e); }
+        // Install the host Instrumentation hook for every hosted Activity here,
+        // not only for generated subclasses whose onCreate was overridden, so
+        // final Activity classes still route startActivityForResult through the
+        // shared native request table.
+        XrActivityBridge.installHostInstrumentation(a, state);
+        if (handle > 0) {
+            try { XrRuntime.created(handle, XrComponentFactory.owns(a) ? a.getTaskId() : -1); }
+            catch (IOException e) { retrySnapshot(e); }
+        }
         Log.i(TAG, "Creating " + a.getLocalClassName() + " live=" + XrRuntime.live());
         ActivityInfo target = XrComponentFactory.hostedActivity(a.getComponentName().getClassName());
         android.content.Intent delivered = XrComponentFactory.deliver(a, a.getIntent());
@@ -152,15 +159,19 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
     }
     @Override public void onActivityResumed(Activity a) {
         int handle = XrActivityBridge.activityIndex(a);
-        try { XrRuntime.resumed(handle); }
-        catch (IOException e) { retrySnapshot(e); }
+        if (handle > 0) {
+            try { XrRuntime.resumed(handle); }
+            catch (IOException e) { retrySnapshot(e); }
+        }
         XrActivityBridge.dispatchLifecycle(a, 1);
     }
     @Override public void onActivityStarted(Activity a) {}
     @Override public void onActivityPaused(Activity a) {
         int handle = XrActivityBridge.activityIndex(a);
-        try { XrRuntime.paused(handle); }
-        catch (IOException e) { retrySnapshot(e); }
+        if (handle > 0) {
+            try { XrRuntime.paused(handle); }
+            catch (IOException e) { retrySnapshot(e); }
+        }
         XrActivityBridge.dispatchLifecycle(a, 2);
     }
     @Override public void onActivityStopped(Activity a) {}
@@ -168,9 +179,13 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
     @Override public void onActivityDestroyed(Activity a) {
         int handle = XrActivityBridge.activityIndex(a);
         boolean idle;
-        try { idle = XrRuntime.destroyed(handle, a.isChangingConfigurations(), a.isFinishing()); }
-        catch (IOException e) {
-            retrySnapshot(e);
+        if (handle > 0) {
+            try { idle = XrRuntime.destroyed(handle, a.isChangingConfigurations(), a.isFinishing()); }
+            catch (IOException e) {
+                retrySnapshot(e);
+                idle = XrRuntime.live() == 0 && (XrRuntime.exiting() || !a.isChangingConfigurations());
+            }
+        } else {
             idle = XrRuntime.live() == 0 && (XrRuntime.exiting() || !a.isChangingConfigurations());
         }
         XrActivityBridge.detach(a);

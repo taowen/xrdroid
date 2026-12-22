@@ -212,9 +212,12 @@ int engine_read_cmdline(char* out, size_t size);
 void engine_stub_reentry();
 jobject engine_app_init(JNIEnv* env, jobject app);
 void engine_stub_attach_current(JNIEnv* env);
-int engine_stub_register_activity(JNIEnv* env, jobject activity, int index);
-void engine_stub_unregister_activity(JNIEnv* env, int index, jobject activity);
-void engine_stub_set_current_activity(int index);
+int engine_stub_register_activity(JNIEnv* env, jobject activity, int hint);
+int engine_stub_activity_index(JNIEnv* env, jobject activity);
+int engine_stub_unregister_activity(JNIEnv* env, jobject activity);
+int engine_stub_set_current_activity(JNIEnv* env, jobject activity);
+void engine_stub_set_pending_root_slot(int slot);
+jobjectArray engine_stub_registered_activities(JNIEnv* env);
 void engine_stub_activity_result(JNIEnv* env, int request_code,
                                  int result_code, jobject data, int* flags);
 void engine_stub_permission_result(JNIEnv* env, int request_code,
@@ -263,9 +266,11 @@ int engine_profile_summary(const char* name, char* out, size_t size);
 int engine_profile_user_agent(const char* name, char* out, size_t size);
 int engine_profile_webjs(const char* name, char* out, size_t size);
 int engine_profile_websummary(const char* name, char* out, size_t size);
-void engine_stub_svc_args(JNIEnv* env, jobject args, int code);
+void engine_stub_svc_args(JNIEnv* env, jobject args, int code,
+                          jobject service_obj);
 bool engine_stub_stop_service(JNIEnv* env, jobject at, jclass at_cls,
                               const char* cls, int start_id);
+bool engine_stub_stop_service_instance(JNIEnv* env, jobject service);
 bool engine_stub_stop_service_by_name(JNIEnv* env, const char* cls,
                                       int start_id);
 void engine_stub_service_complete(JNIEnv* env, int start_id,
