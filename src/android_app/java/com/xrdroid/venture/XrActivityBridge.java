@@ -91,6 +91,15 @@ public final class XrActivityBridge {
         }
     }
 
+    /** Current index of a live attached Activity, or 0 once detached. */
+    private static int attachedIndex(Activity activity) {
+        if (activity == null) return 0;
+        synchronized (activityIndices) {
+            Integer index = activityIndices.get(activity);
+            return index == null ? 0 : index;
+        }
+    }
+
     private static int ensureIndex(Activity activity, Bundle state) {
         synchronized (activityIndices) {
             Integer existing = activityIndices.get(activity);
@@ -174,7 +183,7 @@ public final class XrActivityBridge {
         StubActivity.clearCurrent(target);
         if (index == null) return;
         try {
-            XrRuntime.unregisterActivity(index);
+            XrRuntime.unregisterActivity(index, target);
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "Native activity unregister unavailable: " + error);
         }
@@ -215,8 +224,9 @@ public final class XrActivityBridge {
 
     /** Generated Activity.onSaveInstanceState hook. */
     public static void saveActivityOwner(Object activity, Bundle state) {
-        if (activity == null || state == null) return;
-        state.putInt(SAVED_ACTIVITY_INDEX, activityIndex(activity));
+        if (!(activity instanceof Activity) || state == null) return;
+        int index = attachedIndex((Activity) activity);
+        if (index > 0) state.putInt(SAVED_ACTIVITY_INDEX, index);
     }
 
     private static void noteInstrumentedRequest(Object instrumentation, int requestCode) {
@@ -284,12 +294,14 @@ public final class XrActivityBridge {
      * start leaves no pending ownership record.
      */
     public static void trackActivityRequest(Object activity, int requestCode) {
-        if (activity == null || requestCode < 0) return;
+        if (!(activity instanceof Activity) || requestCode < 0) return;
         synchronized (instrumentedActivities) {
             if (instrumentedActivities.containsKey(activity)) return;
         }
+        int index = attachedIndex((Activity) activity);
+        if (index <= 0) return;
         try {
-            XrRuntime.beginRequest(activityIndex(activity), requestCode);
+            XrRuntime.beginRequest(index, requestCode);
         } catch (RuntimeException | LinkageError ignored) {}
     }
 
@@ -301,7 +313,8 @@ public final class XrActivityBridge {
             int resultCode, Intent data) {
         if (!(activity instanceof Activity)) return false;
         Activity target = (Activity) activity;
-        int index = activityIndex(target);
+        int index = attachedIndex(target);
+        if (index <= 0) return false;
         registerNative(target, index);
         StubActivity.setCurrent(target);
         try {
@@ -310,24 +323,24 @@ public final class XrActivityBridge {
             return true;
         } catch (RuntimeException | LinkageError error) {
             try {
-                return XrRuntime.consumeRequest(activityIndex(target), requestCode);
+                return XrRuntime.consumeRequest(index, requestCode);
             } catch (RuntimeException | LinkageError ignored) {
                 return true;
             }
         }
     }
 
-    private static void dispatchPermissionResult(Activity activity, int requestCode,
-            String[] permissions, int[] grants) {
-        int index = activityIndex(activity);
-        registerNative(activity, index);
+    private static void dispatchPermissionResult(Activity activity, int expectedIndex,
+            int requestCode, String[] permissions, int[] grants) {
+        if (expectedIndex <= 0 || attachedIndex(activity) != expectedIndex) return;
+        registerNative(activity, expectedIndex);
         StubActivity.setCurrent(activity);
         try {
             XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_PERMISSION_RESULT,
                     Integer.valueOf(requestCode), permissions, grants);
         } catch (RuntimeException | LinkageError error) {
             try {
-                XrRuntime.consumePermissionRequest(activityIndex(activity), requestCode);
+                XrRuntime.consumePermissionRequest(expectedIndex, requestCode);
             } catch (RuntimeException | LinkageError ignored) {}
         }
     }
@@ -341,17 +354,19 @@ public final class XrActivityBridge {
             final int requestCode, final String[] permissions, final int[] grants) {
         if (!(activity instanceof Activity) || requestCode < 0) return false;
         final Activity target = (Activity) activity;
+        final int index = attachedIndex(target);
+        if (index <= 0) return false;
         Window window = target.getWindow();
         View decor = window == null ? null : window.getDecorView();
-        if (decor != null) {
-            decor.post(new Runnable() {
+        if (decor != null && decor.post(new Runnable() {
                 @Override public void run() {
-                    dispatchPermissionResult(target, requestCode, permissions, grants);
+                    dispatchPermissionResult(target, index, requestCode,
+                            permissions, grants);
                 }
-            });
+            })) {
             return true;
         }
-        dispatchPermissionResult(target, requestCode, permissions, grants);
+        dispatchPermissionResult(target, index, requestCode, permissions, grants);
         return true;
     }
 
@@ -359,7 +374,8 @@ public final class XrActivityBridge {
     static void dispatchLifecycle(Object activity, int event) {
         if (!(activity instanceof Activity)) return;
         Activity target = (Activity) activity;
-        int index = activityIndex(target);
+        int index = attachedIndex(target);
+        if (index <= 0) return;
         registerNative(target, index);
         StubActivity.setCurrent(target);
         try {

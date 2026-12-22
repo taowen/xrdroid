@@ -428,13 +428,13 @@ int stub_register_activity(JNIEnv* env, jobject activity, int index) {
   pthread_mutex_lock(&g_stub_activity_mutex);
   StubActivitySlot* slot = find_activity_slot_locked(index);
   if (slot) {
+    // Replacing the object invalidates the old token even when the new
+    // Activity does not expose mToken yet; it is refreshed lazily later.
     if (slot->ref)
       env->DeleteGlobalRef(slot->ref);
-    if (token_global) {
-      if (slot->token)
-        env->DeleteGlobalRef(slot->token);
-      slot->token = token_global;
-    }
+    if (slot->token)
+      env->DeleteGlobalRef(slot->token);
+    slot->token = token_global;
   } else {
     int target = alloc_activity_slot_locked();
     if (target < 0) {
@@ -466,20 +466,28 @@ int engine_stub_register_activity(JNIEnv* env, jobject activity, int index) {
   return registered;
 }
 
-void engine_stub_unregister_activity(JNIEnv* env, int index) {
-  if (index < 1 || !env)
+void engine_stub_unregister_activity(JNIEnv* env, int index, jobject activity) {
+  if (!env || index < 1 || !activity)
     return;
   pthread_mutex_lock(&g_stub_activity_mutex);
   StubActivitySlot* slot = find_activity_slot_locked(index);
-  if (slot) {
-    if (slot->ref)
+  if (slot && slot->ref) {
+    // A late detach from an older Activity instance must not remove a newer
+    // instance that reused the same slot index.
+    jboolean same = env->IsSameObject(slot->ref, activity);
+    if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+      same = JNI_FALSE;
+    }
+    if (same == JNI_TRUE) {
       env->DeleteGlobalRef(slot->ref);
-    if (slot->token)
-      env->DeleteGlobalRef(slot->token);
-    *slot = StubActivitySlot{};
+      if (slot->token)
+        env->DeleteGlobalRef(slot->token);
+      *slot = StubActivitySlot{};
+      if (g_stub_lifecycle_current == index)
+        g_stub_lifecycle_current = 0;
+    }
   }
-  if (g_stub_lifecycle_current == index)
-    g_stub_lifecycle_current = 0;
   pthread_mutex_unlock(&g_stub_activity_mutex);
 }
 

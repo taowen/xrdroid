@@ -26,6 +26,10 @@ public final class XrComponentFactory extends AppComponentFactory {
     private static final String EXTRA = "com.xrdroid.venture.GAME";
     private static final String TAG = "XrGame";
     private static final String SELECTED = "xr-session.json";
+    // XRDroid has no device-profile manager: every guest uses the same fixed
+    // virtual device configuration.  The root slot key must stay stable across
+    // sessions and host updates, like the original active DeviceProfile id.
+    private static final String DEVICE_PROFILE_ID = "default";
     private static final String PROCESS = XrProcesses.MAIN;
     static final String STARTUP = PROCESS + ".game.init";
     private static XrRuntime.Session active;
@@ -119,12 +123,11 @@ public final class XrComponentFactory extends AppComponentFactory {
     }
 
     // Original MainActivity.doLaunch keys the root slot by package plus the
-    // stable active device-profile id.  XRDroid has no device profiles, so the
-    // private image identity is the stable per-guest configuration key (the
-    // same value is used by the launcher and by Startup in the guest process).
-    private static int allocateRootSlot(String pkg, String imageId) {
+    // active DeviceProfile id; the same key is used by the launcher and by
+    // Startup in the guest process.
+    private static int allocateRootSlot(String pkg) {
         try {
-            return XrEngine.nativeAllocateActIdx(pkg, imageId);
+            return XrEngine.nativeAllocateActIdx(pkg, DEVICE_PROFILE_ID);
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "nativeAllocateActIdx unavailable: " + error);
             return 0;
@@ -148,7 +151,7 @@ public final class XrComponentFactory extends AppComponentFactory {
             }
         }
         XrRuntime.Session next = XrRuntime.publish(host, game, launch, imageId, mode);
-        int actIdx = allocateRootSlot(pkg, imageId);
+        int actIdx = allocateRootSlot(pkg);
         Log.i(TAG, "Published " + next.trace() + " package=" + pkg + " entry=" + next.entry
                 + " category=" + next.category + " actSlot=" + actIdx);
         Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(host, next.root)
@@ -548,7 +551,7 @@ public final class XrComponentFactory extends AppComponentFactory {
             } else {
                 // Original MainActivity.doLaunch: allocate the root Activity
                 // slot in the process that owns the configured engine.
-                int slot = allocateRootSlot(active.pkg, active.imageId);
+                int slot = allocateRootSlot(active.pkg);
                 XrActivityBridge.setPendingLaunchSlot(slot);
                 Log.i(TAG, "Root activity slot=" + slot);
                 lifecycle.install(app, context, active.entry);

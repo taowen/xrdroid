@@ -213,7 +213,7 @@ void engine_stub_reentry();
 jobject engine_app_init(JNIEnv* env, jobject app);
 void engine_stub_attach_current(JNIEnv* env);
 int engine_stub_register_activity(JNIEnv* env, jobject activity, int index);
-void engine_stub_unregister_activity(JNIEnv* env, int index);
+void engine_stub_unregister_activity(JNIEnv* env, int index, jobject activity);
 void engine_stub_set_current_activity(int index);
 void engine_stub_activity_result(JNIEnv* env, int request_code,
                                  int result_code, jobject data, int* flags);

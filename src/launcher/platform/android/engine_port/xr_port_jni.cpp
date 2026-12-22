@@ -293,8 +293,9 @@ Java_com_xrdroid_venture_XrRuntime_registerActivity(JNIEnv* env, jclass,
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_xrdroid_venture_XrRuntime_unregisterActivity(JNIEnv* env, jclass,
-                                                      jint index) {
-  desk::engine_stub_unregister_activity(env, static_cast<int>(index));
+                                                      jint index,
+                                                      jobject activity) {
+  desk::engine_stub_unregister_activity(env, static_cast<int>(index), activity);
 }
 
 extern "C" JNIEXPORT void JNICALL

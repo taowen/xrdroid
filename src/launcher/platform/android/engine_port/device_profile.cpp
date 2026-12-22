@@ -1441,7 +1441,10 @@ void engine_stub_service_complete(JNIEnv* env, int start_id,
 
 void engine_stub_svc_args(JNIEnv* env, jobject args, int code) {
   // 0x2981c8: check engine initialization and process role ("svc") before
-  // processing the request fields.
+  // processing the request fields.  Original 0x2981c8 also rejects a null
+  // Intent payload, so a missing-Intent restart dispatches nothing and
+  // StubService reports START_NOT_STICKY (2); Android will not sticky-restart
+  // a service that returned 2.
   if (!env || !args)
     return;
   if (env->ExceptionCheck())

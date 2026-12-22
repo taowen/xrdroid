@@ -36,7 +36,8 @@ final class XrRuntime {
     // native stub registry, used for task/lifecycle handles and the original
     // request table.  Returns the native slot actually registered, or 0.
     static native int registerActivity(android.app.Activity activity, int index);
-    static native void unregisterActivity(int index);
+    // Removes the slot only when it still belongs to this Activity instance.
+    static native void unregisterActivity(int index, android.app.Activity activity);
     static native void setCurrentActivity(int index);
     // Original request table (Sanbuff 0x2580c0 / 0x257bf8): eight entries
     // keyed by requestCode, updated in place for an existing code.
