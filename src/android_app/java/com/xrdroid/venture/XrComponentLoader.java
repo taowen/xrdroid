@@ -158,7 +158,7 @@ final class XrComponentLoader {
             TypeId<Intent> intent = TypeId.get(Intent.class);
             Code receive = dex.declare(guest.getMethod(TypeId.VOID, "onReceive", context, intent), Modifier.PUBLIC);
             Local<Context> wrapped = receive.newLocal(context);
-            receive.invokeStatic(factory.getMethod(context, "guestContext", context), wrapped,
+            receive.invokeStatic(factory.getMethod(context, "receiverContext", context), wrapped,
                     receive.getParameter(0, context));
             receive.invokeSuper(parent.getMethod(TypeId.VOID, "onReceive", context, intent), null,
                     receive.getThis(guest), wrapped, receive.getParameter(1, intent));

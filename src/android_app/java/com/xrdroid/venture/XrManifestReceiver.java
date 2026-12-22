@@ -13,7 +13,7 @@ import java.lang.reflect.Method;
 /** A stable filter registration with one manifest receiver per delivery. */
 final class XrManifestReceiver extends BroadcastReceiver {
     private static final Method SET_RESULT = findSetter();
-    private final AppComponentFactory factory;
+    private static final AppComponentFactory FACTORY = new AppComponentFactory();
     private final ClassLoader loader;
     private final ComponentName component;
 
@@ -28,24 +28,32 @@ final class XrManifestReceiver extends BroadcastReceiver {
         }
     }
 
-    static BroadcastReceiver create(AppComponentFactory factory, ClassLoader loader, ActivityInfo info)
-            throws ReflectiveOperationException {
-        if (SET_RESULT == null) return factory.instantiateReceiver(loader, info.name, null);
-        return new XrManifestReceiver(factory, loader, new ComponentName(info.packageName, info.name));
+    static BroadcastReceiver instantiate(ClassLoader loader, String name, Intent intent)
+            throws ClassNotFoundException, InstantiationException, IllegalAccessException {
+        Class<?> bound = XrComponentLoader.bind(loader.loadClass(name).asSubclass(BroadcastReceiver.class));
+        return FACTORY.instantiateReceiver(bound.getClassLoader(), bound.getName(), intent);
     }
 
-    private XrManifestReceiver(AppComponentFactory factory, ClassLoader loader, ComponentName component) {
-        this.factory = factory;
+    static BroadcastReceiver create(ClassLoader loader, ActivityInfo info)
+            throws ReflectiveOperationException {
+        if (SET_RESULT == null) return instantiate(loader, info.name, null);
+        return new XrManifestReceiver(loader, new ComponentName(info.packageName, info.name));
+    }
+
+    private XrManifestReceiver(ClassLoader loader, ComponentName component) {
         this.loader = loader;
         this.component = component;
     }
 
     @Override public void onReceive(Context context, Intent incoming) {
         Intent intent = new Intent(incoming).setComponent(component);
+        // Undo the package translation in routeBroadcast for package-scoped sends.
+        if (context.getPackageName().equals(intent.getPackage()))
+            intent.setPackage(component.getPackageName());
         intent.setExtrasClassLoader(loader);
         BroadcastReceiver target;
         try {
-            target = factory.instantiateReceiver(loader, component.getClassName(), intent);
+            target = instantiate(loader, component.getClassName(), intent);
         } catch (ReflectiveOperationException | LinkageError | RuntimeException e) {
             Log.w("XrGame", "Unavailable private receiver " + component, e);
             return;

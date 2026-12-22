@@ -6,7 +6,7 @@ import android.content.*;
 import android.content.pm.*;
 import android.os.*;
 import android.util.Log;
-import dalvik.system.PathClassLoader;
+import dalvik.system.DelegateLastClassLoader;
 import java.io.*;
 
 /** The system owns Activity attachment, window tokens, lifecycle, and dispatch.
@@ -42,6 +42,13 @@ public final class XrComponentFactory extends AppComponentFactory {
         return context.getBaseContext() == base ? context : new XrGuestContext(base, context);
     }
 
+    public static Context receiverContext(Context base) {
+        // Registered deliveries use the application. Keep the restricted
+        // Framework context for explicit manifest deliveries.
+        return base instanceof Application && base == context.getApplicationContext()
+                ? context : guestContext(base);
+    }
+
     // ActivityThread.handleReceiver casts Application.getBaseContext() to
     // ContextImpl. Keep ContextWrapper's delegation through the guest context,
     // but expose the actual framework base for that contract.
@@ -50,6 +57,21 @@ public final class XrComponentFactory extends AppComponentFactory {
     }
 
     private static native void pinGame(String path, String imageId);
+
+    // Path table read by the native seccomp SIGSYS handler to map the guest
+    // package's virtual /data and external paths onto the private roots.
+    private static native void configureGuest(String pkg, String dataDir, String deviceDataDir,
+            String externalDir, String obbDir);
+
+    static void configureGuestPaths() {
+        if (context == null || active == null) return;
+        File external = null;
+        try { external = context.getExternalFilesDir(null); }
+        catch (RuntimeException ignored) {}
+        configureGuest(active.pkg, context.getDataDir().getPath(), context.deviceDirectory().getPath(),
+                external == null ? "" : external.getPath(),
+                new File(context.gameDirectory(), "obb").getPath());
+    }
 
     private static boolean isRoot(String name) {
         return name.startsWith(PANEL) || name.startsWith(SLOT);
@@ -184,7 +206,12 @@ public final class XrComponentFactory extends AppComponentFactory {
             String libraries = new File(runtime, "lib").getPath();
             Log.i(TAG, "Pinned " + current.trace() + " process=" + Application.getProcessName()
                     + " package=" + current.pkg + " entry=" + current.entry);
-            ClassLoader guest = new PathClassLoader(apk.getPath(), libraries, cl);
+            XrRuntime.prepareArt(libraries);
+            // Keep boot classes first, then the private APK, then host dependencies.
+            // Generated subclasses must still resolve this exact bridge.
+            ClassLoader guest = new DelegateLastClassLoader(apk.getPath(), libraries, cl);
+            if (guest.loadClass(XrComponentFactory.class.getName()) != XrComponentFactory.class)
+                throw new ClassNotFoundException("Private image shadows the component bridge");
             XrComponentLoader.bind(Class.forName(current.implementation, false, guest).asSubclass(Activity.class));
             if (!active.application.isEmpty())
                 XrComponentLoader.bind(Class.forName(active.application, false, guest).asSubclass(Application.class));
@@ -301,8 +328,7 @@ public final class XrComponentFactory extends AppComponentFactory {
         if (info == null || !info.enabled) return new DroppedDelivery();
         intent.replaceExtras(original).setPackage(original.getPackage()).setComponent(original.getComponent());
         intent.setExtrasClassLoader(cl);
-        Class<?> bound = XrComponentLoader.bind(cl.loadClass(info.name).asSubclass(BroadcastReceiver.class));
-        return super.instantiateReceiver(bound.getClassLoader(), bound.getName(), intent);
+        return XrManifestReceiver.instantiate(cl, info.name, intent);
     }
 
     // Android notifies started services for tasks from the entire installed
@@ -449,6 +475,7 @@ public final class XrComponentFactory extends AppComponentFactory {
         @Override public boolean onCreate() {
             Application app = (Application) getContext().getApplicationContext();
             if (context == null) guestContext(app.getBaseContext());
+            configureGuestPaths();
             XrLaunchStatus.enter("注册应用组件");
             if (XrProcesses.workerIndex(Application.getProcessName()) >= 0) context.providers.install(app);
             else lifecycle.install(app, context, active.entry);

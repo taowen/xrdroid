@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <string>
+
+// ART runtime interaction ported from Sanbuff 1.6's application rebind stage
+// (libnative 0x17eab4 -> 0x180d50 SetJavaDebuggable and 0x17efec noverify).
+// Runs in the private guest process before application classes are loaded.
+namespace venture::xr_art {
+
+// Rebind the guest process runtime the same way the original "rebind" phase
+// does before loading the target application:
+//   * append the private library directory to LD_LIBRARY_PATH (0x17eab4);
+//   * call art::Runtime::SetJavaDebuggable(false) through libart.so (0x180d50);
+//   * when noverify is requested (system property "debug.venture.noverify",
+//     falling back to the original "debug.vdesk.noverify", or app config),
+//     clear the Runtime verification-enabled flag discovered from the
+//     IsVerificationEnabled() instruction stream (0x17efec).
+// Missing libart symbols leave the runtime untouched; nothing here throws.
+void prepare_runtime(const std::string& library_directory);
+
+}  // namespace venture::xr_art

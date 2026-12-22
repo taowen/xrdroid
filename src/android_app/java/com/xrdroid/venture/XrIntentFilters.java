@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.xrdroid.venture;
 
-import android.app.AppComponentFactory;
 import android.app.Application;
 import android.content.BroadcastReceiver;
 import android.content.Context;
@@ -112,13 +111,12 @@ final class XrIntentFilters<T extends ComponentInfo> extends XrComponents<T> {
 
     static void registerReceivers(Application app, XrIntentFilters<ActivityInfo> receivers) {
         final String permission = "com.xrdroid.venture.permission.PRIVATE_BROADCAST";
-        AppComponentFactory factory = new AppComponentFactory();
         int count = 0;
         for (Map.Entry<ComponentInfo, ArrayList<IntentFilter>> entry : receivers.filters.entrySet()) {
             ActivityInfo info = (ActivityInfo) entry.getKey();
             if (!info.enabled) continue;
             try {
-                BroadcastReceiver receiver = XrManifestReceiver.create(factory, app.getClassLoader(), info);
+                BroadcastReceiver receiver = XrManifestReceiver.create(app.getClassLoader(), info);
                 for (IntentFilter filter : entry.getValue()) {
                     if (Build.VERSION.SDK_INT >= 33) {
                         app.registerReceiver(receiver, filter, info.permission, null, Context.RECEIVER_NOT_EXPORTED);

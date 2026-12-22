@@ -11,15 +11,34 @@ final class XrRuntime {
     static { System.loadLibrary("venture"); }
     private XrRuntime() {}
 
-    private static native void restrictProcess();
+    private static native boolean restrictProcess();
+
+    // ART rebind stage (libart Runtime::SetJavaDebuggable and optional noverify).
+    private static native void prepareArtNative(String libraries);
+    // Framework class/member cache (Sanbuff 0x1816dc / 0x182460 / 0x189aac).
+    private static native void prepareFrameworkCacheNative();
+    static void prepareArt(String libraries) {
+        try {
+            prepareFrameworkCacheNative();
+        } catch (RuntimeException error) {
+            android.util.Log.w("XrGame", "Cannot prepare framework cache", error);
+        }
+        try {
+            prepareArtNative(libraries);
+        } catch (RuntimeException error) {
+            android.util.Log.w("XrGame", "Cannot configure ART runtime", error);
+        }
+    }
+
     static void restrict(String role) {
         try {
-            restrictProcess();
+            boolean installed = restrictProcess();
+            android.util.Log.i("XrGame", "seccomp TSYNC " + (installed ? "installed" : "already active")
+                    + " before guest loading: " + role);
         } catch (IllegalStateException error) {
             android.util.Log.e("XrGame", "Cannot restrict " + role, error);
             throw error;
         }
-        android.util.Log.i("XrGame", "seccomp TSYNC installed before guest loading: " + role);
     }
 
     static native int[] rankCandidates(ResolveInfo[] matches, int[] components);

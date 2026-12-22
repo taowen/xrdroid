@@ -108,7 +108,7 @@ elseif(ANDROID)
   # The headset check asks the OpenXR runtime through the app's Khronos loader (dlopen).
   target_link_libraries(venture_launcher_core PRIVATE OpenXR::headers)
   # platform_service.cpp holds only JNI entry points: in the library itself, so no archive drops it.
-  target_sources(venture PRIVATE platform/android/xr_inspection.cpp platform/android/window_style.cpp platform/android/platform_service.cpp
+  target_sources(venture PRIVATE platform/android/xr_inspection.cpp platform/android/xr_seccomp.cpp platform/android/xr_art.cpp platform/android/xr_framework_cache.cpp platform/android/window_style.cpp platform/android/platform_service.cpp
     platform/android/documents.cpp platform/android/sign_in.cpp
     ../runtime/android/core/dispatcher.cpp ../runtime/android/core/session_manager.cpp
     ../runtime/android/activity/slot_allocator.cpp ../runtime/android/activity/task_manager.cpp

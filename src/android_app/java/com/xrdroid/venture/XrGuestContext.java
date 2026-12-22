@@ -59,6 +59,9 @@ public final class XrGuestContext extends ContextWrapper {
         packages = new XrPackageManager(this, base.getPackageManager());
     }
 
+    File deviceDirectory() { return deviceRoot; }
+    File gameDirectory() { return folder; }
+
     boolean isSelf(String name) {
         return getPackageName().equals(name) || archive.packageName.equals(name);
     }
