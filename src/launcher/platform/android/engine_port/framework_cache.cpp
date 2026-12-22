@@ -1,60 +1,38 @@
-// SPDX-License-Identifier: GPL-3.0-or-later
+// Android Framework class/member cache resolved during the host attach stage.
 //
-// Readable port of the Sanbuff 1.6 Android Framework class/member cache for
-// libventure.  The original resolves every framework class up front with
-// FindClass/NewGlobalRef (libnative 0x1816dc), every field/method with the
-// JNI Get*ID functions (0x182460), and signatures that vary between API
-// levels through a reflection walk over Class.getDeclaredMethods (0x189aac).
-// The IDs are kept for the lifetime of the process.
+// Reconstructed from libnative.so FUN_001816dc (classes, index 0x1816dc) and
+// FUN_00182460 (fields/methods, index 0x182460).  The original resolves every
+// class up front with FindClass/NewGlobalRef and every field/method with the
+// JNI Get*ID functions, keeping the IDs for the framework hooks that run
+// later.  The cache is keyed by names here so the same lookups can be reused
+// from every engine module.
 //
-// Section order mirrors the original call graph:
-//   1. class table (0x1816dc), plus the seven "$Stub" interface names built
-//      dynamically in the original's loop;
-//   2. field/method seed table (0x182460);
-//   3. dynamic-method seed table (0x189aac);
-//   4. lookup helpers and framework_cache_init (all internal).
-//
-// Part of the Android private-process runtime, see xr_framework_cache.h.
-#include "xr_framework_cache.h"
+// Part of the engine runtime; module layout documented in engine_internal.h.
 
-#include "common/log.h"
-#include "common/platform/android/jni.h"
+#include "engine_internal.h"
 
 #include <atomic>
-#include <cstdint>
-#include <cstdio>
-#include <cstring>
 #include <mutex>
-#include <stdexcept>
 #include <string>
 
-namespace venture::xr_framework {
+namespace desk {
+
+// Diagnostics and idempotence state for the ported cache.  The count includes
+// only lookups made by consumers after initialization was attempted (the
+// initialization walk itself goes through the same helpers).
+std::atomic<unsigned long long> g_fw_lookup_calls{0};
+std::atomic<bool> g_fw_ready{false};
+std::atomic<bool> g_fw_complete{false};
+std::atomic<bool> g_fw_initializing{false};
+std::mutex g_fw_mutex;
+char g_fw_status[256] = {};
 
 namespace {
 
-// Defined later in this anonymous namespace; the reflection walk calls them.
-jclass framework_find_class(JNIEnv* env, const char* name);
-jmethodID framework_get_method(JNIEnv* env, const char* class_name,
-                               const char* name, const char* sig,
-                               bool is_static, bool seed_only);
-jfieldID framework_get_field(JNIEnv* env, const char* class_name,
-                             const char* name, const char* sig,
-                             bool is_static);
-
-// Copy a Java UTF-8 string into a bounded C buffer (engine_state.cpp
-// jni_copy_string in the restored tree).  Pending exceptions are cleared.
-bool copy_jstring(JNIEnv* env, jstring str, char* out, size_t size) {
-  if (!out || size == 0) return false;
-  out[0] = 0;
-  if (!env || !str) return false;
-  const char* utf = env->GetStringUTFChars(str, nullptr);
-  if (!utf) {
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    return false;
-  }
-  std::snprintf(out, size, "%s", utf);
-  env->ReleaseStringUTFChars(str, utf);
-  return true;
+void note_lookup() {
+  if (g_fw_ready.load(std::memory_order_acquire) &&
+      !g_fw_initializing.load(std::memory_order_relaxed))
+    g_fw_lookup_calls.fetch_add(1, std::memory_order_relaxed);
 }
 
 
@@ -679,13 +657,6 @@ bool g_fw_dynamic_static[kFrameworkDynamicCount] = {};
 bool g_fw_dynamic_resolved[kFrameworkDynamicCount] = {};
 char g_fw_dynamic_descriptors[kFrameworkDynamicCount][256] = {};
 
-std::mutex g_cache_mutex;
-std::atomic<bool> g_cache_ready{false};
-std::atomic<bool> g_cache_complete{false};
-std::atomic<bool> g_initializing{false};
-std::string g_cache_status;
-std::atomic<uint64_t> g_lookup_calls{0};
-
 size_t class_slot(JNIEnv* env, const char* name) {
   if (!env || !name)
     return kFrameworkClassCount;
@@ -726,7 +697,7 @@ bool class_name_to_descriptor(JNIEnv* env, jobject cls, char* out,
     jname = nullptr;
   }
   char name[256] = {};
-  bool ok = jname && copy_jstring(env, jname, name, sizeof(name));
+  bool ok = jname && jni_copy_string(env, jname, name, sizeof(name));
   if (jname)
     env->DeleteLocalRef(jname);
   env->DeleteLocalRef(obj_cls);
@@ -926,7 +897,7 @@ bool resolve_dynamic_method_ex(JNIEnv* env, const char* class_name,
         jname = nullptr;
       }
       char name[128] = {};
-      bool match = jname && copy_jstring(env, jname, name, sizeof(name)) &&
+      bool match = jname && jni_copy_string(env, jname, name, sizeof(name)) &&
                    strcmp(name, method_name) == 0;
       if (jname)
         env->DeleteLocalRef(jname);
@@ -1001,13 +972,68 @@ bool resolve_dynamic_method_ex(JNIEnv* env, const char* class_name,
   return true;
 }
 
+[[maybe_unused]] jmethodID resolve_dynamic_method(JNIEnv* env,
+                                                  const char* class_name,
+                                                  const char* method_name) {
+  jmethodID mid = nullptr;
+  if (!resolve_dynamic_method_ex(env, class_name, method_name, &mid, nullptr,
+                                 nullptr, 0))
+    return nullptr;
+  return mid;
+}
+
+}  // namespace
+
+// Dynamic method lookup result for callers that need the descriptor (for
+// example to distinguish void from reference return types before invoking).
+jmethodID framework_get_dynamic_method(JNIEnv* env, const char* class_name,
+                                       const char* method_name,
+                                       bool* out_static, char* out_descriptor,
+                                       size_t out_size) {
+  if (out_static)
+    *out_static = false;
+  if (out_descriptor && out_size)
+    out_descriptor[0] = '\0';
+  if (!env || !class_name || !method_name)
+    return nullptr;
+  note_lookup();
+  for (size_t i = 0; i < kFrameworkDynamicCount; i++) {
+    const auto& d = kFrameworkDynamicSeeds[i];
+    if (strcmp(d.class_name, class_name) != 0 ||
+        strcmp(d.method_name, method_name) != 0)
+      continue;
+    if (!g_fw_dynamic_resolved[i]) {
+      g_fw_dynamic_resolved[i] = resolve_dynamic_method_ex(
+          env, d.class_name, d.method_name, &g_fw_dynamic_methods[i],
+          &g_fw_dynamic_static[i], g_fw_dynamic_descriptors[i],
+          sizeof(g_fw_dynamic_descriptors[i]));
+    }
+    if (!g_fw_dynamic_methods[i])
+      return nullptr;
+    if (out_static)
+      *out_static = g_fw_dynamic_static[i];
+    if (out_descriptor && out_size)
+      snprintf(out_descriptor, out_size, "%s", g_fw_dynamic_descriptors[i]);
+    return g_fw_dynamic_methods[i];
+  }
+  jmethodID mid = nullptr;
+  bool is_static = false;
+  char desc[256] = {};
+  if (!resolve_dynamic_method_ex(env, class_name, method_name, &mid,
+                                 &is_static, desc, sizeof(desc)))
+    return nullptr;
+  if (out_static)
+    *out_static = is_static;
+  if (out_descriptor && out_size)
+    snprintf(out_descriptor, out_size, "%s", desc);
+  return mid;
+}
+
 // FUN_00181284 - FindClass + NewGlobalRef cached by class name.
 jclass framework_find_class(JNIEnv* env, const char* name) {
   if (!env || !name)
     return nullptr;
-  if (g_cache_ready.load(std::memory_order_acquire) &&
-      !g_initializing.load(std::memory_order_relaxed))
-    g_lookup_calls.fetch_add(1, std::memory_order_relaxed);
+  note_lookup();
   size_t slot = class_slot(env, name);
   if (slot == kFrameworkClassCount) {
     // Not part of the pre-seeded list: allocate one of the overflow slots so
@@ -1065,9 +1091,7 @@ jmethodID framework_get_method(JNIEnv* env, const char* class_name,
                                bool is_static, bool seed_only) {
   if (!env || !class_name || !name || !sig)
     return nullptr;
-  if (g_cache_ready.load(std::memory_order_acquire) &&
-      !g_initializing.load(std::memory_order_relaxed))
-    g_lookup_calls.fetch_add(1, std::memory_order_relaxed);
+  note_lookup();
   for (size_t i = 0; i < kFrameworkMemberCount; i++) {
     const auto& s = kFrameworkMemberSeeds[i];
     bool static_flag = s.kind == kFwStaticMethod;
@@ -1111,9 +1135,7 @@ jfieldID framework_get_field(JNIEnv* env, const char* class_name,
                              const char* name, const char* sig, bool is_static) {
   if (!env || !class_name || !name || !sig)
     return nullptr;
-  if (g_cache_ready.load(std::memory_order_acquire) &&
-      !g_initializing.load(std::memory_order_relaxed))
-    g_lookup_calls.fetch_add(1, std::memory_order_relaxed);
+  note_lookup();
   for (size_t i = 0; i < kFrameworkMemberCount; i++) {
     const auto& s = kFrameworkMemberSeeds[i];
     bool static_flag = s.kind == kFwStaticField;
@@ -1149,23 +1171,21 @@ jfieldID framework_get_field(JNIEnv* env, const char* class_name,
   return fid;
 }
 
-}  // namespace
-
-// FUN_0017c9fc -> FUN_001816dc / FUN_00182460.  Called once per private
-// process from XrRuntime.prepareArt.  Resolved entries are permanent; when the
-// previous attempt was partial a later call retries only the missing entries
-// (no duplicate global references, no repeated reflection for resolved ones).
-std::string framework_cache_init(JNIEnv* env) {
-  std::lock_guard lock(g_cache_mutex);
+// FUN_0017c9fc -> FUN_001816dc / FUN_00182460.  Called from
+// enter_host_attach() once the engine runs in the host process.  Resolved
+// entries are retained permanently; a later call after a partial result only
+// retries the unresolved entries without duplicating global references.
+void framework_cache_init(JNIEnv* env) {
   if (!env)
-    throw std::invalid_argument("framework_cache_init: null JNIEnv");
-  if (g_cache_complete.load(std::memory_order_relaxed))
-    return g_cache_status;
-
-  g_initializing.store(true, std::memory_order_release);
+    return;
+  std::lock_guard lock(g_fw_mutex);
+  if (g_fw_complete.load(std::memory_order_relaxed))
+    return;
+  g_fw_initializing.store(true, std::memory_order_release);
   struct Reset {
-    ~Reset() { g_initializing.store(false, std::memory_order_release); }
+    ~Reset() { g_fw_initializing.store(false, std::memory_order_release); }
   } reset;
+
   size_t classes_ok = 0;
   size_t stubs_ok = 0;
   size_t members_ok = 0;
@@ -1175,6 +1195,7 @@ std::string framework_cache_init(JNIEnv* env) {
   for (size_t i = 0; i < kFrameworkClassCount; i++)
     if (g_fw_classes[i] || framework_find_class(env, kFrameworkClassNames[i]))
       ++classes_ok;
+
   for (size_t i = 0; i < kFrameworkDynamicStubCount; i++) {
     char stub[192];
     size_t out = 0;
@@ -1184,8 +1205,6 @@ std::string framework_cache_init(JNIEnv* env) {
     if (out + 6 >= sizeof(stub))
       continue;
     memcpy(stub + out, "$Stub", 6);
-    // Reuse an existing slot for the same name so repeated initialization
-    // cannot leak global references or consume extra slots.
     size_t slot = kFrameworkExtraClassCount;
     size_t free_slot = kFrameworkExtraClassCount;
     for (size_t k = 0; k < kFrameworkExtraClassCount; k++) {
@@ -1261,52 +1280,39 @@ std::string framework_cache_init(JNIEnv* env) {
       env->ExceptionClear();
   }
 
+  // 4) NC_STUB_SVC_ARGS uses cached java.lang.Integer.valueOf(int).
+  if (!g_svc_args_class) {
+    jclass local = env->FindClass("java/lang/Integer");
+    if (local) {
+      g_svc_args_class = static_cast<jclass>(env->NewGlobalRef(local));
+      env->DeleteLocalRef(local);
+      if (g_svc_args_class)
+        g_svc_args_method = env->GetStaticMethodID(
+            g_svc_args_class, "valueOf", "(I)Ljava/lang/Integer;");
+    }
+    if (env->ExceptionCheck())
+      env->ExceptionClear();
+  }
+
   const bool complete = classes_ok == kFrameworkClassCount &&
                         stubs_ok == kFrameworkDynamicStubCount &&
                         members_ok == kFrameworkMemberCount &&
                         dynamic_ok == kFrameworkDynamicCount;
-  char summary[256];
-  snprintf(summary, sizeof(summary),
+  snprintf(g_fw_status, sizeof(g_fw_status),
            "%s classes=%zu/%zu stubs=%zu/%zu members=%zu/%zu dynamic=%zu/%zu",
-           complete ? "ok" : "partial",
-           classes_ok, kFrameworkClassCount,
-           stubs_ok, kFrameworkDynamicStubCount,
-           members_ok, kFrameworkMemberCount,
-           dynamic_ok, kFrameworkDynamicCount);
-  g_cache_status = summary;
-  g_cache_complete.store(complete, std::memory_order_release);
-  g_cache_ready.store(true, std::memory_order_release);
-  return g_cache_status;
+           complete ? "ok" : "partial", classes_ok, kFrameworkClassCount,
+           stubs_ok, kFrameworkDynamicStubCount, members_ok,
+           kFrameworkMemberCount, dynamic_ok, kFrameworkDynamicCount);
+  g_fw_complete.store(complete, std::memory_order_release);
+  g_fw_ready.store(true, std::memory_order_release);
 }
 
-int framework_cache_lookup_count() {
-  return static_cast<int>(g_lookup_calls.load(std::memory_order_relaxed));
+const char* framework_cache_status() {
+  return g_fw_status[0] ? g_fw_status : "not_initialized";
 }
 
-}  // namespace venture::xr_framework
-
-
-// ---------------------------------------------------------------------------
-// JNI entry point: called once per private process from XrRuntime.prepareArt
-// (the position 0x17c9fc is called from in JNI_OnLoad).
-// ---------------------------------------------------------------------------
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_xrdroid_venture_XrRuntime_prepareFrameworkCacheNative(JNIEnv* env, jclass) {
-  std::string status;
-  try {
-    status = venture::xr_framework::framework_cache_init(env);
-  } catch (const std::exception& e) {
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    status = std::string("failed: ") + e.what();
-  }
-  if (status.rfind("ok ", 0) == 0)
-    venture::log::info("xrdroid", "Framework cache {}", status);
-  else
-    venture::log::warn("xrdroid", "Framework cache {}", status);
-  return venture::android::java_string(env, status);
+unsigned long long framework_cache_lookup_count() {
+  return g_fw_lookup_calls.load(std::memory_order_relaxed);
 }
 
-extern "C" JNIEXPORT jint JNICALL
-Java_com_xrdroid_venture_XrRuntime_frameworkCacheLookups(JNIEnv*, jclass) {
-  return venture::xr_framework::framework_cache_lookup_count();
-}
+}  // namespace desk

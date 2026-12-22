@@ -355,24 +355,3 @@ std::string prepare_runtime(const std::string& library_directory) {
 }
 
 }  // namespace venture::xr_art
-
-extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_XrRuntime_prepareArtNative(
-    JNIEnv* env, jclass, jstring libraries) {
-  std::string status;
-  try {
-    const auto directory = venture::android::utf8(env, libraries);
-    if (env->ExceptionCheck()) {
-      env->ExceptionClear();
-      status = "failed: invalid library directory";
-    } else {
-      status = venture::xr_art::prepare_runtime(directory);
-    }
-  } catch (const std::exception& e) {
-    status = std::string("failed: ") + e.what();
-  }
-  if (status.rfind("ok ", 0) == 0)
-    venture::log::info("xrdroid", "ART rebind {}", status);
-  else
-    venture::log::warn("xrdroid", "ART rebind {}", status);
-  return venture::android::java_string(env, status);
-}

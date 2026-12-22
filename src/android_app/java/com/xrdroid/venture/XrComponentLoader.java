@@ -177,10 +177,32 @@ final class XrComponentLoader {
             TypeId<Bundle> bundle = TypeId.get(Bundle.class);
             Code start = dex.declare(guest.getMethod(TypeId.VOID, method, intent, TypeId.INT, bundle), Modifier.PUBLIC);
             Local<Intent> routed = start.newLocal(intent);
+            // Register request ownership before Android starts the target;
+            // helper ignores negative request codes.
+            start.invokeStatic(factory.getMethod(TypeId.VOID, "trackActivityRequest",
+                    TypeId.get(Object.class), TypeId.INT), null,
+                    start.getThis(guest), start.getParameter(1, TypeId.INT));
             start.invokeStatic(factory.getMethod(intent, "route", intent), routed, start.getParameter(0, intent));
             start.invokeSuper(parent.getMethod(TypeId.VOID, method, intent, TypeId.INT, bundle), null,
                               start.getThis(guest), routed, start.getParameter(1, TypeId.INT), start.getParameter(2, bundle));
             start.returnVoid();
+        }
+        if (activity && overridable(type, "onActivityResult", int.class, int.class, Intent.class)) {
+            TypeId<Intent> intent = TypeId.get(Intent.class);
+            Code result = dex.declare(guest.getMethod(TypeId.VOID, "onActivityResult",
+                    TypeId.INT, TypeId.INT, intent), Modifier.PUBLIC);
+            Local<Boolean> accepted = result.newLocal(TypeId.BOOLEAN);
+            result.invokeStatic(factory.getMethod(TypeId.BOOLEAN, "acceptActivityResult",
+                    TypeId.get(Object.class), TypeId.INT), accepted,
+                    result.getThis(guest), result.getParameter(0, TypeId.INT));
+            Label drop = new Label();
+            result.compareZ(Comparison.EQ, drop, accepted);
+            result.invokeSuper(parent.getMethod(TypeId.VOID, "onActivityResult",
+                    TypeId.INT, TypeId.INT, intent), null,
+                    result.getThis(guest), result.getParameter(0, TypeId.INT),
+                    result.getParameter(1, TypeId.INT), result.getParameter(2, intent));
+            result.mark(drop);
+            result.returnVoid();
         }
         if (newIntent) guardNewIntent(dex, guest, parent, Intent.class);
         if (newIntentWithCaller)

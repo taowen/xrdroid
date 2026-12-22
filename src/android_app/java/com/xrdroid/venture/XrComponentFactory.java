@@ -443,6 +443,28 @@ public final class XrComponentFactory extends AppComponentFactory {
         }
     }
 
+    // Called by the generated Activity subclass before startActivityForResult
+    // forwards to Android, recording which component instance issued it.
+    public static void trackActivityRequest(Object activity, int requestCode) {
+        if (activity == null || requestCode < 0) return;
+        try {
+            XrRuntime.beginRequest(System.identityHashCode(activity), requestCode);
+        } catch (RuntimeException | LinkageError ignored) {}
+    }
+
+    // Called by the generated Activity subclass before forwarding
+    // onActivityResult.  A result whose request code belongs to another
+    // component instance is dropped; unknown requests (issued outside the
+    // generated override) keep Android's normal delivery.
+    public static boolean acceptActivityResult(Object activity, int requestCode) {
+        if (activity == null) return false;
+        try {
+            return XrRuntime.consumeRequest(System.identityHashCode(activity), requestCode);
+        } catch (RuntimeException | LinkageError error) {
+            return true;
+        }
+    }
+
     public static Intent deliver(Activity receiver, Intent intent) {
         return deliverActivity(receiver.getComponentName().getClassName(), intent, receiver.getClassLoader());
     }
