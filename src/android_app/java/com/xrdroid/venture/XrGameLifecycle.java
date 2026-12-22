@@ -154,8 +154,10 @@ final class XrGameLifecycle implements Application.ActivityLifecycleCallbacks {
         if (XrRuntime.exiting()) a.finishAndRemoveTask();
     }
     @Override public void onActivityPostResumed(Activity a) {
+        // Resuming is only an intermediate checkpoint.  Readiness requires a
+        // drawn frame and a responsive main thread (see XrStubRuntime).
         if (!a.isFinishing() && XrComponentFactory.hostedActivity(a.getComponentName().getClassName()) != null)
-            XrLaunchStatus.ready();
+            XrLaunchStatus.enter("页面已恢复");
     }
     @Override public void onActivityResumed(Activity a) {
         int handle = XrActivityBridge.activityIndex(a);

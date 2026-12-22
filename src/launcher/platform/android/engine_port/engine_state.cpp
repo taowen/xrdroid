@@ -382,7 +382,7 @@ bool engine_configure_from_intent(JNIEnv* env, jobject intent) {
   char apk[1024] = {};
   char app_class[256] = {};
   char native_dir[512] = {};
-  char profile[64] = {};
+  char profile[128] = {};
   bool has_package = intent_get_string_extra(env, intent, "TARGET_PACKAGE",
                                              package, sizeof(package));
   bool has_apk = intent_get_string_extra(env, intent, "TARGET_APK", apk,
@@ -465,7 +465,7 @@ bool engine_prepare_stub_reentry(JNIEnv* env) {
     char pkg[256] = {};
     char apk[1024] = {};
     char native_dir[512] = {};
-    char profile[64] = {};
+    char profile[128] = {};
     char app_class[256] = {};
     bool has_pkg =
         intent_get_string_extra(env, intent, "TARGET_PACKAGE", pkg, sizeof(pkg));

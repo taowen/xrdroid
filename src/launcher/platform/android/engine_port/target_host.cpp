@@ -418,7 +418,14 @@ jclass helper_load_class(JNIEnv* env, jobject host, const char* dotted_name) {
 jobject create_target_context(JNIEnv* env, jobject host, jobject resources,
                               jobject target_loader, jobject app_info,
                               const char* pkg) {
-  jclass cls = helper_load_class(env, host, "com.sanbuff.stub.TargetContext");
+  // XRDroid host context: same TargetContext overrides plus the private
+  // storage roots resolved by XrGuestLayout (the native path table maps the
+  // same roots).  Fall back to the original helper class if unavailable.
+  jclass cls = helper_load_class(env, host, "com.xrdroid.venture.XrStubContext");
+  if (!cls) {
+    clear_exception(env, "XrStubContext");
+    cls = helper_load_class(env, host, "com.sanbuff.stub.TargetContext");
+  }
   if (!cls)
     return nullptr;
   jmethodID ctor = env->GetMethodID(cls, "<init>", "(Landroid/content/Context;)V");
@@ -878,6 +885,7 @@ jobject make_application_info(JNIEnv* env, jobject host, jobject archive_app,
     set_string_field(env, info, ai_cls, "sourceDir", apk);
     set_string_field(env, info, ai_cls, "publicSourceDir", apk);
     char data_dir[512] = {};
+    char device_dir[512] = {};
     jobject host_app = jni_call_object(env, host, "getApplication",
                                        "()Landroid/app/Application;");
     if (host_app) {
@@ -886,9 +894,12 @@ jobject make_application_info(JNIEnv* env, jobject host, jobject archive_app,
           "()Landroid/content/pm/ApplicationInfo;");
       if (app_info) {
         jclass ha_cls = env->GetObjectClass(app_info);
-        if (ha_cls)
+        if (ha_cls) {
           read_string_field(env, app_info, ha_cls, "dataDir", data_dir,
                             sizeof(data_dir));
+          read_string_field(env, app_info, ha_cls, "deviceProtectedDataDir",
+                            device_dir, sizeof(device_dir));
+        }
         if (ha_cls)
           env->DeleteLocalRef(ha_cls);
         env->DeleteLocalRef(app_info);
@@ -896,10 +907,24 @@ jobject make_application_info(JNIEnv* env, jobject host, jobject archive_app,
       env->DeleteLocalRef(host_app);
     }
     if (data_dir[0]) {
-      set_string_field(env, info, ai_cls, "dataDir", data_dir);
-      set_string_field(env, info, ai_cls, "deviceProtectedDataDir", data_dir);
-      set_string_field(env, info, ai_cls, "credentialProtectedDataDir",
-                       data_dir);
+      // Guest data lives under <hostData>/app_xrdroid/<pkg> (the same roots
+      // XrGuestLayout/XrStubContext expose and the seccomp path table maps).
+      char guest_data[900] = {};
+      char guest_device[900] = {};
+      if (pkg && pkg[0])
+        snprintf(guest_data, sizeof(guest_data), "%s/app_xrdroid/%s",
+                 data_dir, pkg);
+      else
+        snprintf(guest_data, sizeof(guest_data), "%s", data_dir);
+      const char* device_base = device_dir[0] ? device_dir : data_dir;
+      if (pkg && pkg[0])
+        snprintf(guest_device, sizeof(guest_device), "%s/app_xrdroid/%s",
+                 device_base, pkg);
+      else
+        snprintf(guest_device, sizeof(guest_device), "%s", device_base);
+      set_string_field(env, info, ai_cls, "dataDir", guest_data);
+      set_string_field(env, info, ai_cls, "deviceProtectedDataDir", guest_device);
+      set_string_field(env, info, ai_cls, "credentialProtectedDataDir", guest_data);
     }
     if (native_dir && native_dir[0])
       set_string_field(env, info, ai_cls, "nativeLibraryDir", native_dir);
@@ -1739,6 +1764,7 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   bool created_ok = false;
   char launch_pkg[256] = {};
   char launch_cls[256] = {};
+  char launch_impl[256] = {};
   char apk[1024] = {};
   char native_dir[512] = {};
   char app_class[256] = {};
@@ -1885,6 +1911,26 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
     snprintf(expanded, sizeof(expanded), "%s%s", launch_pkg, launch_cls);
     snprintf(launch_cls, sizeof(launch_cls), "%s", expanded);
   }
+  // Activity aliases: the manifest entry (Intent component / ActivityInfo
+  // name) may be an <activity-alias>; Android instantiates the resolved
+  // targetActivity class while keeping the alias as the component name.
+  if (matched_ai) {
+    jclass matched_cls = env->GetObjectClass(matched_ai);
+    if (matched_cls) {
+      read_string_field(env, matched_ai, matched_cls, "targetActivity",
+                        launch_impl, sizeof(launch_impl));
+      env->DeleteLocalRef(matched_cls);
+    }
+  }
+  if (launch_impl[0] == '.' && launch_pkg[0]) {
+    char expanded[512];
+    snprintf(expanded, sizeof(expanded), "%s%s", launch_pkg, launch_impl);
+    snprintf(launch_impl, sizeof(launch_impl), "%s", expanded);
+  }
+  if (!launch_impl[0])
+    snprintf(launch_impl, sizeof(launch_impl), "%s", launch_cls);
+  if (strcmp(launch_impl, launch_cls) != 0)
+    host_log("launch: alias %s -> %s", launch_cls, launch_impl);
   if (!app_class[0] && archive_app) {
     jclass acls = env->GetObjectClass(archive_app);
     if (acls)
@@ -2054,14 +2100,14 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   }
 
   {
-    jobject act_clazz = class_for_name(env, launch_cls, loader);
+    jobject act_clazz = class_for_name(env, launch_impl, loader);
     if (act_clazz) {
       target_activity = new_instance(env, act_clazz);
       env->DeleteLocalRef(act_clazz);
     }
   }
   if (!target_activity) {
-    host_log("launch: target Activity instantiate failed %s", launch_cls);
+    host_log("launch: target Activity instantiate failed %s", launch_impl);
     goto done;
   }
   instr = get_obj_field(env, host, activity_cls, "mInstrumentation",
@@ -2386,7 +2432,7 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
     env->DeleteLocalRef(act_cls);
   }
   install_window_callback(env, host, target_activity);
-  host_log("hosted target activity %s (%s)", launch_cls, launch_pkg);
+  host_log("hosted target activity %s (%s)", launch_impl, launch_pkg);
   ok = true;
 
 done:
@@ -3593,7 +3639,12 @@ jboolean JNICALL host_instr_finish_activity(JNIEnv* env, jclass,
 // Public entry points
 // ---------------------------------------------------------------------------
 
+static bool g_target_host_last_launch_ok = false;
+
+bool target_host_last_launch_ok() { return g_target_host_last_launch_ok; }
+
 bool target_host_launch(JNIEnv* env) {
+  g_target_host_last_launch_ok = false;
   if (!env)
     return false;
   patch_hidden_api_checks();
@@ -3637,38 +3688,23 @@ bool target_host_launch(JNIEnv* env) {
   }
   char launch_pkg[256] = {};
   char launch_cls[256] = {};
-  char launch_hosting[32] = {};
   intent_get_string_extra(env, stub_intent, "TARGET_PACKAGE", launch_pkg,
                           sizeof(launch_pkg));
   intent_get_string_extra(env, stub_intent, "TARGET_CLASS", launch_cls,
                           sizeof(launch_cls));
-  intent_get_string_extra(env, stub_intent, "TARGET_HOSTING", launch_hosting,
-                          sizeof(launch_hosting));
   if (launch_cls[0] == '.' && launch_pkg[0]) {
     char expanded[512];
     snprintf(expanded, sizeof(expanded), "%s%s", launch_pkg, launch_cls);
     snprintf(launch_cls, sizeof(launch_cls), "%s", expanded);
   }
-  // Explicit ownership contract: Android (XrComponentFactory) has already
-  // instantiated the guest Activity and is delivering it as the real Android
-  // Activity.  The native target host must not create a second component.
-  if (strcmp(launch_hosting, "direct") == 0) {
-    host_log("launch: direct hosted target %s/%s; Android owns component",
-             launch_pkg, launch_cls);
-    env->DeleteLocalRef(stub_intent);
-    env->DeleteLocalRef(activity_cls);
-    env->DeleteLocalRef(host);
-    return true;
-  }
   if (!launch_pkg[0] || !launch_cls[0]) {
-    // XRDroid hosts the guest Activity directly as the Android Activity;
-    // its launch Intent carries no original TARGET_PACKAGE/TARGET_CLASS, so
-    // there is no second virtual host to create here.
-    host_log("launch: no virtual target extras; direct hosted activity");
+    // Original Sanbuff launch contract: StubActivity always carries
+    // TARGET_PACKAGE and TARGET_CLASS for the native target host.
+    host_log("launch: missing TARGET_PACKAGE/TARGET_CLASS");
     env->DeleteLocalRef(stub_intent);
     env->DeleteLocalRef(activity_cls);
     env->DeleteLocalRef(host);
-    return true;
+    return false;
   }
   install_activity_client_proxy(env, host);
 
@@ -3677,6 +3713,7 @@ bool target_host_launch(JNIEnv* env) {
       strcmp(launch_pkg, existing->pkg) == 0 && launch_cls[0] &&
       strcmp(launch_cls, existing->cls) == 0) {
     host_log("adopted existing target session %s", launch_cls);
+    g_target_host_last_launch_ok = true;
     env->DeleteLocalRef(stub_intent);
     env->DeleteLocalRef(activity_cls);
     env->DeleteLocalRef(host);
@@ -3702,6 +3739,7 @@ bool target_host_launch(JNIEnv* env) {
   if (adopt) {
     adopt_target_window(env, adopt, host);
     host_log("adopted existing target session %s", launch_cls);
+    g_target_host_last_launch_ok = true;
     env->DeleteLocalRef(stub_intent);
     env->DeleteLocalRef(activity_cls);
     env->DeleteLocalRef(host);
@@ -3719,6 +3757,7 @@ bool target_host_launch(JNIEnv* env) {
   bool ok = launch_target(env, host, stub_intent, activity_cls, state);
   if (!ok)
     clear_host_state(env, state);
+  g_target_host_last_launch_ok = ok;
   env->DeleteLocalRef(stub_intent);
   env->DeleteLocalRef(activity_cls);
   env->DeleteLocalRef(host);

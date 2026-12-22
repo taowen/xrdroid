@@ -100,7 +100,6 @@ public final class XrActivityBridge {
             Log.w(TAG, "Native activity registration failed");
             return 0;
         }
-        StubActivity.bindCurrent(activity);
         try {
             // Original StubActivity.onCreate call: prepares the engine and
             // refreshes the native current stub binding.  XRDroid activities
@@ -129,7 +128,6 @@ public final class XrActivityBridge {
             instrumentActivities.values()
                     .removeIf(ref -> ref == null || ref.get() == null);
         }
-        StubActivity.clearCurrent(target);
         try {
             XrRuntime.unregisterActivity(target);
         } catch (RuntimeException | LinkageError error) {
@@ -260,7 +258,6 @@ public final class XrActivityBridge {
     private static boolean makeCurrent(Activity activity, int expectedIndex) {
         int current = XrRuntime.setCurrentActivity(activity);
         if (current <= 0 || current != expectedIndex) return false;
-        StubActivity.setCurrent(activity);
         return true;
     }
 

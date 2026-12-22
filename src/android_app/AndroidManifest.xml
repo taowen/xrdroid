@@ -59,6 +59,7 @@
     </queries>
 
     <application
+        android:name="com.sanbuff.virtual.VApp"
         android:process=":venture"
         android:largeHeap="true"
         android:appComponentFactory="com.xrdroid.venture.XrComponentFactory"
@@ -89,37 +90,6 @@
             </intent-filter>
         </activity>
 
-        <provider android:name=".XrComponentFactory$Startup" android:exported="false"
-            android:authorities="com.xrdroid.venture.game.init" android:process="com.xrdroid.venture" />
-
-        <!-- Expanded by build_apk.py. Each child has its own task identity and launch mode. -->
-        <activity android:name=".XrChildActivity__CHILD__" android:launchMode="__MODE__" android:exported="false" android:process="com.xrdroid.venture" android:taskAffinity="com.xrdroid.venture.game" android:excludeFromRecents="true" android:resizeableActivity="true" android:theme="@android:style/Theme.Material.NoActionBar" />
-        <activity android:name=".XrPanelActivity__ROOT__" android:launchMode="__MODE__" android:exported="false"
-            android:process="com.xrdroid.venture" android:taskAffinity="com.xrdroid.venture.game"
-            android:excludeFromRecents="true" android:resizeableActivity="true"
-            android:theme="@android:style/Theme.Material.NoActionBar" />
-        <activity android:name=".XrGameActivity__ROOT__" android:exported="false"
-            android:process="com.xrdroid.venture" android:taskAffinity="com.xrdroid.venture.game"
-            android:excludeFromRecents="true" android:launchMode="__MODE__"
-            android:screenOrientation="landscape" android:resizeableActivity="false"
-            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|smallestScreenSize"
-            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
-            <meta-data android:name="android.window.PROPERTY_XR_ACTIVITY_START_MODE" android:value="XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED" />
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="com.picovr.intent.category.VR" />
-                <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
-            </intent-filter>
-        </activity>
-
-        <receiver android:name=".XrPrivateReceiver" android:process="com.xrdroid.venture" android:exported="false" />
-
-        <!-- Non-exported slots for XrServices. Android owns service lifecycle. -->
-        <service android:name=".XrServiceTask__SLOT__" android:process="com.xrdroid.venture" android:exported="false" android:stopWithTask="true" />
-        <service android:name=".XrServiceApp__SLOT__" android:process="com.xrdroid.venture" android:exported="false" android:stopWithTask="false" />
-
-        <service android:name=".XrInspector" android:exported="false"
-            android:isolatedProcess="true" android:process=":xr_inspector" />
 
         <!-- Original Sanbuff component pool slots kept for component /
              process-role parity (:stub1, :actstubN, :rcvstubN, :svcstubN). -->
@@ -172,6 +142,9 @@
         <service android:name="com.sanbuff.stub.WebViewRendererStub1" android:exported="true" android:process=":wvr1" />
         <service android:name="com.sanbuff.stub.WebViewRendererStub2" android:exported="true" android:process=":wvr2" />
         <service android:name="com.sanbuff.stub.WebViewRendererStub3" android:exported="true" android:process=":wvr3" />
+
+        <service android:name=".XrInspector" android:exported="false"
+            android:isolatedProcess="true" android:process=":xr_inspector" />
 
         <activity android:name=".MetaSignInActivity" android:exported="false"
             android:windowSoftInputMode="adjustResize" />

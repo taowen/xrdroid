@@ -51,6 +51,9 @@ final class XrRuntime {
     static native int setCurrentActivity(android.app.Activity activity);
     static native void setPendingRootSlot(int slot);
     static native android.app.Activity[] registeredActivities();
+    // Result of the last target_host_launch() in this process (StubActivity
+    // nativeStubReentry path).
+    static native boolean stubLaunchOk();
     // Original request table (Sanbuff 0x2580c0 / 0x257bf8): eight entries
     // keyed by requestCode, updated in place for an existing code.
     static native void beginRequest(int activityIndex, int requestCode);
@@ -136,7 +139,7 @@ final class XrRuntime {
     }
 
     static Session publish(Context host, PackageInfo game, XrInspection.Entry launch,
-                           String imageId, int mode, String profile) throws IOException {
+                           String imageId, int mode, String profile, String root) throws IOException {
         String app = game.applicationInfo.className;
         String primary = game.applicationInfo.processName;
         String factory = game.applicationInfo.appComponentFactory;
@@ -144,13 +147,14 @@ final class XrRuntime {
                 app == null ? "" : app, launch.matchedCategory, imageId, launch.panel, mode,
                 primary == null ? game.packageName : primary, XrProcesses.providers(game),
                 XrProcesses.services(game, false), XrProcesses.services(game, true),
-                factory == null ? "" : factory, profile == null ? "" : profile);
+                factory == null ? "" : factory, profile == null ? "" : profile,
+                root == null ? "" : root);
     }
 
     private static native Session select(String files, String pkg, String entry, String implementation,
             String application, String category, String imageId, boolean panel, int mode, String primary,
-            String[] providers, String[] regular, String[] stopWithTask, String factory, String profile)
-            throws IOException;
+            String[] providers, String[] regular, String[] stopWithTask, String factory, String profile,
+            String root) throws IOException;
 
     private static final int READ_ONLY = -2;
     static Session selected(Context host) throws IOException {

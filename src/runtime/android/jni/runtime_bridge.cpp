@@ -63,7 +63,8 @@ extern "C" JNIEXPORT jint JNICALL XR_METHOD(componentIndex)(
 extern "C" JNIEXPORT jobject JNICALL XR_METHOD(select)(
     JNIEnv* env, jclass, jstring files, jstring pkg, jstring entry, jstring impl, jstring app,
     jstring category, jstring image, jboolean panel, jint mode, jstring primary, jobjectArray providers,
-    jobjectArray regular, jobjectArray stop_with_task, jstring factory, jstring profile) {
+    jobjectArray regular, jobjectArray stop_with_task, jstring factory, jstring profile,
+    jstring root) {
   try {
     Session s;
     s.pkg = text(env, pkg);
@@ -75,6 +76,7 @@ extern "C" JNIEXPORT jobject JNICALL XR_METHOD(select)(
     s.primary = text(env, primary);
     if (factory) s.factory = text(env, factory);
     if (profile) s.profile = text(env, profile);
+    if (root) s.root = text(env, root);
     ServiceDemand demand;
     auto collect = [&](jobjectArray names, int policy) {
       const auto count = env->GetArrayLength(names);

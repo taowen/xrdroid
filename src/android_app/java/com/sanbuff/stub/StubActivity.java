@@ -5,16 +5,16 @@ import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
 import android.util.Log;
+import android.view.WindowManager;
 import com.sanbuff.virtual.VApp;
+import com.xrdroid.venture.XrStubRuntime;
 
 /**
- * Original Sanbuff stub Activity entry point kept as the compatibility facade
- * for the native engine (com.sanbuff.stub.StubActivity, sInstance,
- * sLaunchIntent, nativeExc 13/14/20 and nativeStubReentry).
- *
- * XRDroid hosts each guest Activity as a generated subclass of the target
- * Activity; XrActivityBridge binds that live instance into these static fields
- * and into the native stub registry under the same activity index.
+ * Original Sanbuff stub Activity entry point: Android launches this Activity
+ * for the allocated slot, and its onCreate calls VApp.nativeStubReentry().
+ * The C++ target host creates the target Application and Activity and attaches
+ * their window to this stub; this class only preserves the original Android
+ * callbacks (lifecycle/result/permission) and nativeExc events.
  */
 public class StubActivity extends Activity {
     private static final String TAG = "VDeskStub";
@@ -24,26 +24,7 @@ public class StubActivity extends Activity {
     public static volatile Activity sInstance;
     public static volatile Intent sLaunchIntent;
 
-    /** Bind the currently hosted Activity for native StubActivity consumers. */
-    public static void bindCurrent(Activity activity) {
-        sInstance = activity;
-        sLaunchIntent = activity == null ? null : activity.getIntent();
-        sHideState = 0;
-    }
-
-    public static void setCurrent(Activity activity) {
-        sInstance = activity;
-    }
-
-    public static void clearCurrent(Activity activity) {
-        if (activity == null || sInstance == activity) {
-            sInstance = null;
-            sLaunchIntent = null;
-        }
-    }
-
-    public static void nativeStubActivityResult(int requestCode, int resultCode,
-            Intent data) {
+    public static void nativeStubActivityResult(int requestCode, int resultCode, Intent data) {
         try {
             VApp.nativeExc(VApp.NC_STUB_ACTIVITY_RESULT, Integer.valueOf(requestCode),
                     Integer.valueOf(resultCode), data);
@@ -61,39 +42,75 @@ public class StubActivity extends Activity {
     }
 
     public static void finishHost() {
-        Activity activity = sInstance;
+        final Activity activity = sInstance;
         if (activity == null || activity.isFinishing()) return;
         activity.getWindow().getDecorView().post(new Runnable() {
             @Override public void run() {
                 Activity current = sInstance;
                 if (current == null || current.isFinishing()) return;
-                try {
-                    current.finish();
-                } catch (Throwable error) {
-                    Log.w(TAG, "finishHost failed: " + error);
-                }
+                try { current.finish(); }
+                catch (Throwable error) { Log.w(TAG, "finishHost failed: " + error); }
             }
         });
     }
 
     @Override protected void onCreate(Bundle state) {
         super.onCreate(state);
-        bindCurrent(this);
+        sLaunchIntent = getIntent();
+        sInstance = this;
+        sHideState = 0;
+        try {
+            VApp.nativeSetFloatDialogMode(getIntent() == null ? 0
+                    : getIntent().getIntExtra("TARGET_FLOAT_MODE", 0));
+        } catch (Throwable error) {
+            Log.w(TAG, "nativeSetFloatDialogMode failed: " + error);
+        }
         try {
             VApp.nativeStubDisplay(getIntent() == null ? 0
                     : getIntent().getIntExtra("TARGET_DISPLAY", 0));
         } catch (Throwable error) {
             Log.w(TAG, "nativeStubDisplay failed: " + error);
         }
+        Intent intent = getIntent();
+        if (intent != null && (intent.getBooleanExtra("vdesk_nofocus", false)
+                || intent.getIntExtra("vdesk_nofocus_ms", 0) > 0)) {
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+            final int delay = intent.getIntExtra("vdesk_nofocus_ms", 0);
+            if (delay > 0) {
+                getWindow().getDecorView().postDelayed(new Runnable() {
+                    @Override public void run() {
+                        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE);
+                    }
+                }, delay);
+            }
+        }
+        boolean prepared;
         try {
-            VApp.nativeStubReentry();
+            prepared = XrStubRuntime.prepare(this);
         } catch (Throwable error) {
-            Log.w(TAG, "nativeStubReentry failed: " + error);
+            Log.e(TAG, "stub bootstrap failed", error);
+            prepared = false;
+        }
+        if (prepared) {
+            try {
+                VApp.nativeStubReentry();
+            } catch (Throwable error) {
+                Log.w(TAG, "nativeStubReentry failed: " + error);
+            }
+        }
+        try {
+            XrStubRuntime.afterReentry(this, prepared && XrStubRuntime.launchSucceeded());
+        } catch (Throwable error) {
+            Log.w(TAG, "post-reentry setup failed: " + error);
+        }
+        try {
+            VApp.nativeAgentCapture(getIntent());
+        } catch (Throwable error) {
+            Log.w(TAG, "nativeAgentCapture failed: " + error);
         }
     }
 
-    @Override protected void onActivityResult(int requestCode, int resultCode,
-            Intent data) {
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         nativeStubActivityResult(requestCode, resultCode, data);
     }
@@ -101,25 +118,35 @@ public class StubActivity extends Activity {
     @Override public void onRequestPermissionsResult(int requestCode,
             final String[] permissions, final int[] grants) {
         super.onRequestPermissionsResult(requestCode, permissions, grants);
-        getWindow().getDecorView().post(new Runnable() {
-            @Override public void run() {
-                try {
-                    VApp.nativeExc(VApp.NC_STUB_PERMISSION_RESULT,
-                            Integer.valueOf(requestCode), permissions, grants);
-                } catch (Throwable error) {
-                    Log.w(TAG, "nativeStubPermissionResult failed: " + error);
+        try {
+            getWindow().getDecorView().post(new Runnable() {
+                @Override public void run() {
+                    try {
+                        VApp.nativeExc(VApp.NC_STUB_PERMISSION_RESULT,
+                                Integer.valueOf(requestCode), permissions, grants);
+                    } catch (Throwable error) {
+                        Log.w(TAG, "nativeStubPermissionResult failed: " + error);
+                    }
                 }
-            }
-        });
+            });
+        } catch (Throwable error) {
+            Log.w(TAG, "nativeStubPermissionResult post failed: " + error);
+        }
     }
 
-    @Override public void onResume() {
+    @Override protected void onPause() {
+        super.onPause();
+        nativeStubLifecycle(STUB_EV_PAUSE);
+    }
+
+    @Override protected void onResume() {
         super.onResume();
         nativeStubLifecycle(STUB_EV_RESUME);
     }
 
-    @Override public void onPause() {
-        super.onPause();
-        nativeStubLifecycle(STUB_EV_PAUSE);
+    @Override protected void onDestroy() {
+        Log.i(TAG, "onDestroy: isFinishing=" + isFinishing()
+                + " changingConfigurations=" + isChangingConfigurations());
+        super.onDestroy();
     }
 }

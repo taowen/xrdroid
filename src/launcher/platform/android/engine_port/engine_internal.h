@@ -214,6 +214,7 @@ int engine_lookup_act_idx(const char* group, const char* component, int pid,
                           char* out, size_t size);
 int engine_read_cmdline(char* out, size_t size);
 void engine_stub_reentry();
+int engine_stub_register_current(JNIEnv* env);
 jobject engine_app_init(JNIEnv* env, jobject app);
 void engine_stub_attach_current(JNIEnv* env);
 int engine_stub_register_activity(JNIEnv* env, jobject activity, int hint);
@@ -253,6 +254,7 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent);
 
 // --- target_host.cpp --------------------------------------------------------
 bool target_host_launch(JNIEnv* env);
+bool target_host_last_launch_ok();
 void target_host_on_resume(JNIEnv* env, jobject host);
 void target_host_on_pause(JNIEnv* env, jobject host);
 bool target_host_on_activity_result(JNIEnv* env, jobject host, int request_code,

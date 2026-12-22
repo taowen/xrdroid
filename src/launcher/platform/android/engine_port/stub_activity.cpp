@@ -238,9 +238,85 @@ int engine_read_cmdline(char* out, size_t size) {
 // Also gives the engine entry hook a stable observable state.
 int g_stub_reentry_pending = 0;
 
+namespace {
+int stub_register_activity(JNIEnv* env, jobject activity, int hint);
+}
+
 // 0x17dadc - stub re-entry post-processing.
 void engine_stub_reentry() {
   g_stub_reentry_pending = 0;  // 0x27dadc: DAT_01460258 = 0
+}
+
+// Register the live StubActivity instance created by Android in this stub
+// process.  The root slot number comes from the concrete stub class
+// (StubActivityActN -> N); the base StubActivity falls back to the pending
+// root slot or the monotonic registry.  This keeps the native Activity table
+// authoritative for lifecycle/result/permission callbacks on the stub host.
+int engine_stub_register_current(JNIEnv* env) {
+  if (!env)
+    return 0;
+  jclass stub_cls = env->FindClass("com/sanbuff/stub/StubActivity");
+  if (!stub_cls) {
+    env->ExceptionClear();
+    return 0;
+  }
+  jfieldID fid = env->GetStaticFieldID(stub_cls, "sInstance",
+                                       "Landroid/app/Activity;");
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    fid = nullptr;
+  }
+  jobject activity = fid ? env->GetStaticObjectField(stub_cls, fid) : nullptr;
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    activity = nullptr;
+  }
+  env->DeleteLocalRef(stub_cls);
+  if (!activity)
+    return 0;
+  int existing = stub_activity_index_from_instance(env, activity);
+  if (existing > 0) {
+    env->DeleteLocalRef(activity);
+    return existing;
+  }
+  int hint = 0;
+  jclass obj_cls = env->GetObjectClass(activity);
+  jclass class_cls = env->FindClass("java/lang/Class");
+  if (obj_cls && class_cls) {
+    jmethodID get_name =
+        env->GetMethodID(class_cls, "getName", "()Ljava/lang/String;");
+    jstring name = get_name
+                       ? static_cast<jstring>(
+                             env->CallObjectMethod(obj_cls, get_name))
+                       : nullptr;
+    if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+      name = nullptr;
+    }
+    if (name) {
+      const char* utf = env->GetStringUTFChars(name, nullptr);
+      if (utf) {
+        const char* mark = strstr(utf, "StubActivityAct");
+        if (mark) {
+          int value = atoi(mark + strlen("StubActivityAct"));
+          if (value > 0 && value <= 10)
+            hint = value;
+        }
+        env->ReleaseStringUTFChars(name, utf);
+      } else {
+        env->ExceptionClear();
+      }
+      env->DeleteLocalRef(name);
+    }
+    env->DeleteLocalRef(class_cls);
+  } else if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+  }
+  if (obj_cls)
+    env->DeleteLocalRef(obj_cls);
+  int index = stub_register_activity(env, activity, hint);
+  env->DeleteLocalRef(activity);
+  return index;
 }
 
 

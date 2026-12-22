@@ -168,6 +168,11 @@ Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
+Java_com_xrdroid_venture_XrRuntime_stubLaunchOk(JNIEnv*, jclass) {
+  return desk::target_host_last_launch_ok() ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrRuntime_setProcessCmdline(JNIEnv* env, jclass,
                                                      jstring name) {
   if (!name)

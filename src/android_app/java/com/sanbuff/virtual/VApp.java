@@ -1,16 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.sanbuff.virtual;
 
+import android.app.Application;
+import android.content.Context;
 import android.content.Intent;
+import android.util.Log;
 
-/** JNI surface of the ported libnative engine (original class and method
- * signatures). XRDroid hosts the same engine code in libventure through the
- * readable reconstruction under src/launcher/platform/android/engine_port/.
- * Only the native declarations needed to match the original signatures live
- * here; the Sanbuff Application lifecycle is not duplicated. */
-public final class VApp {
-    static { System.loadLibrary("venture"); }
-
+/** Original Sanbuff Application base combined with the JNI surface of the
+ * ported libnative engine.  Like the original VApp.onCreate this prepares the
+ * private host directories and reports the Application to nativeExc(1) before
+ * any component of the process is created.  The original Sanbuff host app
+ * (VDeskApp) added desktop-only agent services here; XRDroid uses the same
+ * application class for the launcher, stub activity, stub service and stub
+ * receiver processes. */
+public class VApp extends Application {
     public static final int NC_APP_INIT = 1;
     public static final int NC_STUB_ACTIVITY_RESULT = 13;
     public static final int NC_STUB_LIFECYCLE = 14;
@@ -24,7 +27,35 @@ public final class VApp {
     public static final int NC_STUB_SVC_ARGS = 22;
     public static final int NC_CHROMIUM_LOCATE = 23;
 
-    private VApp() {}
+    private static Context sAppContext;
+    private static boolean sNativeInitialized;
+
+    static {
+        System.loadLibrary("venture");
+    }
+
+    public static Context getAppContext() {
+        return sAppContext;
+    }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        sAppContext = this;
+        if (sNativeInitialized) return;
+        sNativeInitialized = true;
+        try {
+            boolean dirs = nativePrepareDirs(getFilesDir().getAbsolutePath());
+            Log.i("VApp", "nativePrepareDirs=" + dirs + " process="
+                    + Application.getProcessName());
+        } catch (Throwable error) {
+            Log.w("VApp", "nativePrepareDirs failed", error);
+        }
+        try {
+            nativeExc(NC_APP_INIT, this, null, null);
+        } catch (Throwable error) {
+            Log.w("VApp", "nativeExc(NC_APP_INIT) failed", error);
+        }
+    }
 
     public static native void nativeAgentCapture(Intent intent);
     public static native int nativeAllocateActIdx(String group, String component);

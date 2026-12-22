@@ -70,6 +70,7 @@ extern int engine_lookup_act_idx(const char* group, const char* component,
 extern int is_host_process();
 extern void engine_release_capture_mappings();
 extern void engine_stub_reentry();
+extern int engine_stub_register_current(JNIEnv* env);
 extern void engine_stub_attach_current(JNIEnv* env);
 extern bool engine_prepare_stub_reentry(JNIEnv* env);
 
@@ -243,6 +244,10 @@ Java_com_sanbuff_virtual_VApp_nativeSetFloatWindowMetrics(JNIEnv*, jclass,
 // 0x198d6c (36 bytes) -> 0x198d24
 JNIEXPORT void JNICALL
 Java_com_sanbuff_virtual_VApp_nativeStubReentry(JNIEnv* env, jclass) {
+  if (!desk::ensure_engine_initialized(env)) {
+    desk::throw_engine_unavailable(env);
+    return;
+  }
   // 0x197fa4 / 0x198838: reading the launch Intent arms the engine
   // (g_engine_armed = 1) when TARGET_PACKAGE / TARGET_APK are present.
   if (!desk::engine_prepare_stub_reentry(env))
@@ -250,6 +255,7 @@ Java_com_sanbuff_virtual_VApp_nativeStubReentry(JNIEnv* env, jclass) {
   desk::g_vapp.reentry_flag = 0;    // 0x16ca994
   desk::g_vapp.reentry_active = 1;  // 0x16ca998
   desk::engine_stub_reentry();      // 0x17dadc
+  desk::engine_stub_register_current(env);
   desk::engine_stub_attach_current(env);
   desk::target_host_launch(env);
 }

@@ -288,13 +288,6 @@ def main() -> None:
                     component.set(name_key, name.split("__", 1)[0] + f"W{worker}_{index}")
                     component.set(f"{{{android}}}process", f":xr_worker{worker}")
                     app.append(component)
-    for worker in range(workers):
-        ET.SubElement(app, "provider", {
-            name_key: f".XrWorkerStartup{worker}",
-            f"{{{android}}}authorities": f"com.xrdroid.venture.game.worker{worker}",
-            f"{{{android}}}process": f":xr_worker{worker}",
-            f"{{{android}}}exported": "false",
-        })
     # Every manifest component must have a real DEX class. XRDroid's host
     # components map to guest targets at runtime (XrComponentFactory), but
     # third-party hook frameworks can instantiate components by loading the

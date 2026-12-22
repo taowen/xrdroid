@@ -226,13 +226,8 @@ public final class XrLibraryActivity extends Activity {
                     new AlertDialog.Builder(this).setTitle(name)
                             .setMessage(game.packageName + "\n\n退出会关闭当前窗口，未保存的进度可能丢失。")
                             .setNegativeButton("取消", null)
-                            .setPositiveButton("退出应用", (dialog, which) -> worker.execute(() -> {
-                                try {
-                                    getContentResolver().call(XrComponentFactory.STARTUP, "exit", current.id, null);
-                                } catch (RuntimeException e) {
-                                    android.util.Log.w("XrGame", "Private task unavailable", e);
-                                }
-                            })).show();
+                            .setPositiveButton("退出应用", (dialog, which) -> worker.execute(() ->
+                                    XrComponentFactory.finishSession(this, current.id))).show();
                     return true;
                 }
             } catch (java.io.IOException e) {

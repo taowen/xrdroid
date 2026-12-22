@@ -21,10 +21,10 @@ public final class XrComponentFactory extends AppComponentFactory {
     private static final String PAYLOAD = "com.xrdroid.venture.PAYLOAD";
     private static final String CATEGORY = "com.xrdroid.venture.MATCHED_CATEGORY";
     private static final String IMMERSIVE = "org.khronos.openxr.intent.category.IMMERSIVE_HMD";
-    // Original launch Intent contract (Sanbuff MainActivity.doLaunch /
-    // StubActivity). XRDroid publishes these exact fields so the C++ engine
-    // sees one canonical launch description; TARGET_HOSTING explicitly marks
-    // which side owns component creation.
+    // Original launch Intent contract (Sanbuff MainActivity.doLaunch ->
+    // StubActivityActN).  The launcher starts the stub component in its own
+    // process with exactly these TARGET_* extras; the native target host
+    // creates the target Application/Activity from them.
     static final String TARGET = "com.xrdroid.venture.TARGET";
     private static final String TARGET_PACKAGE = "TARGET_PACKAGE";
     private static final String TARGET_CLASS = "TARGET_CLASS";
@@ -33,10 +33,6 @@ public final class XrComponentFactory extends AppComponentFactory {
     private static final String TARGET_APP_CLASS = "TARGET_APP_CLASS";
     private static final String TARGET_NATIVE_DIR = "TARGET_NATIVE_DIR";
     private static final String TARGET_PROFILE = "TARGET_PROFILE";
-    private static final String TARGET_HOSTING = "TARGET_HOSTING";
-    // Android (XrComponentFactory) instantiates the guest Activity directly;
-    // the native target_host reentry must not create a second virtual host.
-    private static final String HOSTING_DIRECT = "direct";
     private static final String EXTRA = "com.xrdroid.venture.GAME";
     private static final String TAG = "XrGame";
     private static final String SELECTED = "xr-session.json";
@@ -82,10 +78,17 @@ public final class XrComponentFactory extends AppComponentFactory {
     // path table read by the native seccomp SIGSYS handler to map virtual
     // /data and external paths onto the private roots.  Called before the
     // process filter is armed and before any guest class is loaded.
-    private static native void configureGuest(String pkg, String dataDir, String deviceDataDir,
+    static native void configureGuest(String pkg, String dataDir, String deviceDataDir,
             String externalFilesDir, String externalCacheDir, String obbDir);
 
     private static boolean isRoot(String name) {
+        return name.startsWith(PANEL) || name.startsWith(SLOT)
+                || name.startsWith("com.sanbuff.stub.StubActivity");
+    }
+
+    // Old direct-hosting slots only; concrete StubActivityActN components are
+    // normal host Activities created by Android and must not be intercepted.
+    private static boolean isLegacyRoot(String name) {
         return name.startsWith(PANEL) || name.startsWith(SLOT);
     }
 
@@ -93,7 +96,6 @@ public final class XrComponentFactory extends AppComponentFactory {
         java.util.List<ActivityManager.AppTask> tasks = new java.util.ArrayList<>();
         if (!new File(host.getFilesDir(), SELECTED).isFile()) return tasks;
         int[] ids = XrRuntime.taskIds(host.getFilesDir().getPath(), pkg);
-        if (ids.length == 0) return tasks;
         ActivityManager manager = host.getSystemService(ActivityManager.class);
         android.util.SparseArray<ActivityManager.AppTask> available = new android.util.SparseArray<>();
         for (ActivityManager.AppTask task : manager.getAppTasks()) {
@@ -103,7 +105,13 @@ public final class XrComponentFactory extends AppComponentFactory {
             ComponentName root = info.baseActivity;
             if (root == null || !PROCESS.equals(root.getPackageName())) continue;
             String name = root.getClassName();
-            if (isRoot(name) || name.startsWith(XrComponentSlots.ACTIVITY)) available.put(info.taskId, task);
+            if (isRoot(name)) available.put(info.taskId, task);
+        }
+        if (ids.length == 0) {
+            // Native stub hosting does not register task ids in the Java task
+            // ledger; the selected package has one stub task per allocation.
+            for (int i = 0; i < available.size(); i++) tasks.add(available.valueAt(i));
+            return tasks;
         }
         for (int id : ids) {
             ActivityManager.AppTask task = available.get(id);
@@ -132,7 +140,11 @@ public final class XrComponentFactory extends AppComponentFactory {
         ActivityManager manager = host.getSystemService(ActivityManager.class);
         java.util.List<ActivityManager.RunningAppProcessInfo> processes = manager.getRunningAppProcesses();
         if (processes != null) for (ActivityManager.RunningAppProcessInfo process : processes) {
-            if (PROCESS.equals(process.processName) || XrProcesses.workerIndex(process.processName) >= 0) return true;
+            String name = process.processName;
+            if (name == null) continue;
+            if (name.equals(PROCESS) || name.startsWith(PROCESS + ":actstub")
+                    || name.equals(PROCESS + ":stub1")
+                    || XrProcesses.workerIndex(name) >= 0) return true;
         }
         return false;
     }
@@ -191,8 +203,7 @@ public final class XrComponentFactory extends AppComponentFactory {
                 .putExtra(TARGET_APK, new File(runtime, "game.apk").getPath())
                 .putExtra(TARGET_APP_CLASS, session.application == null ? "" : session.application)
                 .putExtra(TARGET_NATIVE_DIR, new File(runtime, "lib").getPath())
-                .putExtra(TARGET_PROFILE, session.profile)
-                .putExtra(TARGET_HOSTING, HOSTING_DIRECT);
+                .putExtra(TARGET_PROFILE, session.profile);
     }
 
     private static String labelOf(Activity host, PackageInfo game) {
@@ -224,16 +235,26 @@ public final class XrComponentFactory extends AppComponentFactory {
         // Resolve the profile once and store it in the immutable session so
         // launcher, root Activity slot and guest components all agree.
         String profile = deviceProfileId(packageFolder);
-        XrRuntime.Session next = XrRuntime.publish(host, game, launch, imageId, mode, profile);
-        int actIdx = allocateRootSlot(pkg, next.profile);
+        int actIdx = allocateRootSlot(pkg, profile);
+        // Original MainActivity.doLaunch: a positive slot index selects
+        // StubActivityActN; zero falls back to the base StubActivity.  The
+        // same concrete component name is stored in Session.root.
+        String stub = actIdx > 0 && actIdx <= 10
+                ? "com.sanbuff.stub.StubActivityAct" + actIdx
+                : "com.sanbuff.stub.StubActivity";
+        XrRuntime.Session next = XrRuntime.publish(host, game, launch, imageId, mode, profile, stub);
         Log.i(TAG, "Published " + next.trace() + " package=" + pkg + " entry=" + next.entry
-                + " category=" + next.category + " profile=" + next.profile + " actSlot=" + actIdx);
-        Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(host, next.root)
-                .addCategory(panel ? Intent.CATEGORY_LAUNCHER : IMMERSIVE)
-                .putExtra(CATEGORY, next.category)
-                .putExtra(XrActivityBridge.EXTRA_ACTIVITY_INDEX, actIdx)
-                .putExtra(EXTRA, pkg).putExtra(SESSION, next.id).putExtra(TARGET, entry).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        describeTarget(intent, next, entry, labelOf(host, game), packageFolder);
+                + " category=" + next.category + " profile=" + next.profile
+                + " actSlot=" + actIdx + " stub=" + stub);
+        Intent intent = new Intent().setComponent(new ComponentName(host, stub))
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra(TARGET_CLASS, entry)
+                .putExtra(TARGET_LABEL, labelOf(host, game))
+                .putExtra(TARGET_APK, new File(new File(packageFolder, ".runtime"), "game.apk").getPath())
+                .putExtra(TARGET_PACKAGE, pkg)
+                .putExtra(TARGET_APP_CLASS, next.application == null ? "" : next.application)
+                .putExtra(TARGET_NATIVE_DIR, new File(new File(packageFolder, ".runtime"), "lib").getPath())
+                .putExtra(TARGET_PROFILE, next.profile);
         host.startActivity(intent);
         host.finish();
     }
@@ -246,48 +267,11 @@ public final class XrComponentFactory extends AppComponentFactory {
         return XrRuntime.selected(context).pkg;
     }
 
-    private static ClassLoader guestLoader;
-    private static String guestLoaderSession;
-    private static int guestLoaderRole = Integer.MIN_VALUE;
-
+    // Sanbuff creates the target Application/Activity inside the stub process
+    // through the native target host (com.sanbuff.stub.StubActivityActN).
+    // The host process itself never swaps its ClassLoader for a guest image.
     @Override public ClassLoader instantiateClassLoader(ClassLoader cl, ApplicationInfo info) {
-        int workerIndex = XrProcesses.workerIndex(Application.getProcessName());
-        boolean worker = workerIndex >= 0;
-        if (!worker && !PROCESS.equals(Application.getProcessName())) return cl;
-        File files = new File(info.dataDir, "files");
-        if (guestLoader != null) {
-            // LoadedApk/Resources can call back into the factory while the
-            // application is still attaching.  Reuse the initialized loader
-            // for the same immutable session and reject a different one.
-            final XrRuntime.Session current;
-            try { current = XrRuntime.readOnly(files.getPath()); }
-            catch (IOException e) { throw new IllegalStateException("Cannot read private session", e); }
-            if (current.id.equals(guestLoaderSession) && guestLoaderRole == workerIndex) {
-                Log.i(TAG, "Reusing guest class loader " + current.trace());
-                return guestLoader;
-            }
-            throw new IllegalStateException("Private process already bound to another session");
-        }
-        final XrRuntime.Session current;
-        try { current = XrRuntime.read(files.getPath(), workerIndex); }
-        catch (IOException e) { throw new IllegalStateException("Cannot read private session", e); }
-        if (!worker) XrLaunchStatus.begin(files, current.id);
-        try {
-            XrLaunchStatus.enter("准备应用目录");
-            prepareGuestLayout(info, files, current, workerIndex);
-            XrLaunchStatus.enter("进程限制");
-            XrRuntime.restrict(worker ? "worker " + workerIndex : "primary");
-            XrLaunchStatus.enter("加载应用");
-            ClassLoader guest = loadGuest(cl, current);
-            guestLoader = guest;
-            guestLoaderSession = current.id;
-            guestLoaderRole = workerIndex;
-            XrLaunchStatus.enter("创建 Application");
-            return guest;
-        } catch (RuntimeException | LinkageError e) {
-            XrLaunchStatus.failed(e);
-            throw e;
-        }
+        return cl;
     }
 
     private static String path(File file) {
@@ -341,7 +325,7 @@ public final class XrComponentFactory extends AppComponentFactory {
     // Quota values are in MiB; 0 disables the corresponding statfs/sysinfo
     // override.  deviceProfileId is an optional virtual device configuration
     // identity used for root Activity slot separation.
-    private static void applyGuestConfig(File folder) {
+    static void applyGuestConfig(File folder) {
         File file = new File(folder, "xr-config.json");
         if (!file.isFile()) return;
         try {
@@ -353,6 +337,23 @@ public final class XrComponentFactory extends AppComponentFactory {
         } catch (Exception e) {
             Log.w(TAG, "Ignoring invalid private config: " + file, e);
         }
+    }
+
+    // Closes stub-hosted tasks belonging to the selected session (the native
+    // stub process has no Java Startup provider in stub hosting mode).
+    static int finishSession(Context host, String sessionId) {
+        int closed = 0;
+        try {
+            String pkg = selectedPackage(host);
+            for (ActivityManager.AppTask task : new java.util.ArrayList<>(tasks(host, pkg))) {
+                try { task.finishAndRemoveTask(); closed++; }
+                catch (IllegalArgumentException gone) { /* already removed */ }
+                catch (RuntimeException error) { Log.w(TAG, "finish task failed", error); }
+            }
+        } catch (IOException | RuntimeException error) {
+            Log.w(TAG, "Cannot finish private session", error);
+        }
+        return closed;
     }
 
     static String takeLaunchError(Context host) {
@@ -723,7 +724,7 @@ public final class XrComponentFactory extends AppComponentFactory {
     @Override public Activity instantiateActivity(ClassLoader cl, String name, Intent intent)
             throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         boolean child = name.startsWith(XrComponentSlots.ACTIVITY);
-        if (!child && !isRoot(name)) return super.instantiateActivity(cl, name, intent);
+        if (!child && !isLegacyRoot(name)) return super.instantiateActivity(cl, name, intent);
         if (intent != null) intent.setExtrasClassLoader(cl);
         if (!matches(name, intent)) {
             Log.w(TAG, "Discarding expired private activity: " + name);
