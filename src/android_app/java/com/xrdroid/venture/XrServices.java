@@ -71,17 +71,22 @@ final class XrServices {
         return XrComponentFactory.routeComponent(intent, slot, info.name);
     }
 
+    private static final java.util.HashSet<String> isolatedWarned = new java.util.HashSet<>();
+
     private static boolean available(ServiceInfo info) {
+        if (info == null || !info.enabled) return false;
         // Isolated-process services are hosted in the regular same-UID worker
         // slot: guest code works, but Android's isolated UID cannot be
         // reproduced without a manifest-declared isolated host service.
-        // Do not silently downgrade: mark the degradation in logcat.
-        if (info != null && info.enabled
-                && (info.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0) {
-            android.util.Log.w("XrGame", "Isolated service degraded to shared-UID worker: "
-                    + info.name);
+        // Report the degradation once per service instead of silently
+        // downgrading or spamming logcat.
+        if ((info.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0) {
+            boolean warn;
+            synchronized (isolatedWarned) { warn = isolatedWarned.add(info.name); }
+            if (warn) android.util.Log.w("XrGame",
+                    "Isolated service degraded to shared-UID worker: " + info.name);
         }
-        return info != null && info.enabled;
+        return true;
     }
 
     // Android holds the dispatcher until unbind or teardown. A new bind after

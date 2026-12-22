@@ -118,6 +118,19 @@ public final class XrComponentFactory extends AppComponentFactory {
         return false;
     }
 
+    // Original MainActivity.doLaunch keys the root slot by package plus the
+    // stable active device-profile id.  XRDroid has no device profiles, so the
+    // private image identity is the stable per-guest configuration key (the
+    // same value is used by the launcher and by Startup in the guest process).
+    private static int allocateRootSlot(String pkg, String imageId) {
+        try {
+            return XrEngine.nativeAllocateActIdx(pkg, imageId);
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "nativeAllocateActIdx unavailable: " + error);
+            return 0;
+        }
+    }
+
     static void launch(Activity host, PackageInfo game, XrInspection.Entry launch, String imageId) throws IOException {
         String entry = launch.name;
         boolean panel = launch.panel;
@@ -135,16 +148,7 @@ public final class XrComponentFactory extends AppComponentFactory {
             }
         }
         XrRuntime.Session next = XrRuntime.publish(host, game, launch, imageId, mode);
-        int actIdx = 0;
-        try {
-            // Original MainActivity.doLaunch keys the root slot by package
-            // and the stable active device-profile id; XRDroid has no device
-            // profiles, so the private image identity is the stable per-guest
-            // configuration key (same across sessions of this image).
-            actIdx = XrEngine.nativeAllocateActIdx(pkg, imageId);
-        } catch (RuntimeException | LinkageError error) {
-            Log.w(TAG, "nativeAllocateActIdx unavailable: " + error);
-        }
+        int actIdx = allocateRootSlot(pkg, imageId);
         Log.i(TAG, "Published " + next.trace() + " package=" + pkg + " entry=" + next.entry
                 + " category=" + next.category + " actSlot=" + actIdx);
         Intent intent = new Intent(Intent.ACTION_MAIN).setClassName(host, next.root)
@@ -544,12 +548,7 @@ public final class XrComponentFactory extends AppComponentFactory {
             } else {
                 // Original MainActivity.doLaunch: allocate the root Activity
                 // slot in the process that owns the configured engine.
-                int slot = 0;
-                try {
-                    slot = XrEngine.nativeAllocateActIdx(active.pkg, active.imageId);
-                } catch (RuntimeException | LinkageError error) {
-                    Log.w(TAG, "nativeAllocateActIdx unavailable: " + error);
-                }
+                int slot = allocateRootSlot(active.pkg, active.imageId);
                 XrActivityBridge.setPendingLaunchSlot(slot);
                 Log.i(TAG, "Root activity slot=" + slot);
                 lifecycle.install(app, context, active.entry);

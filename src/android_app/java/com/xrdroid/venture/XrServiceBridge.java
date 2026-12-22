@@ -18,6 +18,7 @@ import java.util.WeakHashMap;
  */
 public final class XrServiceBridge {
     private static final String TAG = "XrGame";
+    private static final int START_NOT_STICKY = Service.START_NOT_STICKY;
     private static final WeakHashMap<Object, String> targets = new WeakHashMap<>();
 
     private XrServiceBridge() {}
@@ -42,7 +43,7 @@ public final class XrServiceBridge {
      */
     public static int start(Object service, Intent envelope, Intent delivered,
             int startId) {
-        if (!(service instanceof Service)) return 2;
+        if (!(service instanceof Service)) return START_NOT_STICKY;
         Intent args = null;
         if (envelope != null && delivered != null) {
             String target = targetClass(envelope, delivered);
@@ -61,10 +62,10 @@ public final class XrServiceBridge {
                     com.sanbuff.virtual.VApp.NC_STUB_SVC_ARGS, service, args,
                     Integer.valueOf(startId));
             if (result instanceof Integer) return ((Integer) result).intValue();
-            return 2;
+            return START_NOT_STICKY;
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "nativeExc(22) service start unavailable: " + error);
-            return 2;
+            return START_NOT_STICKY;
         }
     }
 

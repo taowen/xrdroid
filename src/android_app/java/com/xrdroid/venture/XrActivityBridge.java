@@ -121,10 +121,10 @@ public final class XrActivityBridge {
     /** Unified registration: native stub table + original StubActivity statics.
      * The native call returns the slot it actually registered; Java state is
      * updated only after success so a rejected registration can be retried. */
-    private static boolean registerNative(Activity activity, int index) {
+    private static void registerNative(Activity activity, int index) {
         synchronized (nativeRegistered) {
             Integer registered = nativeRegistered.get(activity);
-            if (registered != null && registered == index) return true;
+            if (registered != null && registered == index) return;
         }
         int registered = 0;
         try {
@@ -135,7 +135,7 @@ public final class XrActivityBridge {
         if (registered != index) {
             Log.w(TAG, "Native activity registration failed index=" + index
                     + " registered=" + registered);
-            return false;
+            return;
         }
         synchronized (nativeRegistered) {
             nativeRegistered.put(activity, index);
@@ -150,7 +150,6 @@ public final class XrActivityBridge {
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "nativeStubReentry unavailable: " + error);
         }
-        return true;
     }
 
     /** Lifecycle pre-create hook: assigns identity and registers natively. */
@@ -160,11 +159,6 @@ public final class XrActivityBridge {
         int index = ensureIndex(target, state);
         registerNative(target, index);
         return index;
-    }
-
-    /** Retry native registration after a failed attach before dispatching an event. */
-    private static void ensureNative(Activity activity, int index) {
-        registerNative(activity, index);
     }
 
     static void detach(Object activity) {
@@ -195,15 +189,16 @@ public final class XrActivityBridge {
             if (current == null || XrComponentLoader.isHostInstrumentation(current)) return;
             Object wrapper = XrComponentLoader.newHostInstrumentation();
             if (wrapper == null) return;
+            int index = activityIndex(activity);
             synchronized (instrumentDelegates) {
                 instrumentDelegates.put(wrapper, current);
-                instrumentSlots.put(wrapper, activityIndex(activity));
+                instrumentSlots.put(wrapper, index);
             }
             field.set(activity, wrapper);
             synchronized (instrumentedActivities) {
                 instrumentedActivities.put(activity, Boolean.TRUE);
             }
-            Log.i(TAG, "Host instrumentation installed index=" + activityIndex(activity));
+            Log.i(TAG, "Host instrumentation installed index=" + index);
         } catch (Throwable error) {
             Log.w(TAG, "Host instrumentation unavailable: " + error);
         }
@@ -307,7 +302,7 @@ public final class XrActivityBridge {
         if (!(activity instanceof Activity)) return false;
         Activity target = (Activity) activity;
         int index = activityIndex(target);
-        ensureNative(target, index);
+        registerNative(target, index);
         StubActivity.setCurrent(target);
         try {
             XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_ACTIVITY_RESULT,
@@ -325,7 +320,7 @@ public final class XrActivityBridge {
     private static void dispatchPermissionResult(Activity activity, int requestCode,
             String[] permissions, int[] grants) {
         int index = activityIndex(activity);
-        ensureNative(activity, index);
+        registerNative(activity, index);
         StubActivity.setCurrent(activity);
         try {
             XrEngine.nativeExc(com.sanbuff.virtual.VApp.NC_STUB_PERMISSION_RESULT,
@@ -365,7 +360,7 @@ public final class XrActivityBridge {
         if (!(activity instanceof Activity)) return;
         Activity target = (Activity) activity;
         int index = activityIndex(target);
-        ensureNative(target, index);
+        registerNative(target, index);
         StubActivity.setCurrent(target);
         try {
             XrRuntime.setCurrentActivity(index);

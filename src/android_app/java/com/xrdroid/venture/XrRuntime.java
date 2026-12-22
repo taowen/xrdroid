@@ -32,10 +32,9 @@ final class XrRuntime {
     // Virtual storage/memory quotas (Sanbuff 0x3380ac); MiB, 0 disables.
     static native void configureQuota(int statfsDataMb, int statfsSystemMb, int memoryMb);
     // Unified Activity slot/instance registry.  XrActivityBridge assigns one
-    // positive index per Activity instance; the same index is registered in
-    // the native stub table (g_stub_activities), used for task/lifecycle
-    // handles and for the original request table.
-    // Returns the native slot actually registered, or 0 on failure.
+    // positive index per Activity instance; the same index is stored in the
+    // native stub registry, used for task/lifecycle handles and the original
+    // request table.  Returns the native slot actually registered, or 0.
     static native int registerActivity(android.app.Activity activity, int index);
     static native void unregisterActivity(int index);
     static native void setCurrentActivity(int index);
