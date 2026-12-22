@@ -1,25 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.xrdroid.venture;
 
-import android.app.Application;
 import android.content.pm.ComponentInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.ServiceInfo;
 import java.util.ArrayList;
 
-/** Manifest process groups are stable across cold starts, regardless of
- * component launch order. A worker is a same-UID process, never an isolated UID. */
+/** Manifest process declarations used to validate the private launch plan.
+ * Components keep their manifest process names so the session records the
+ * policies (regular/stopWithTask) and provider declarations it was built for. */
 final class XrProcesses {
-    static final String MAIN = "com.xrdroid.venture";
-    static final String WORKER = MAIN + ":xr_worker";
-    static final String PROVIDER = MAIN + ".XrWorkerStartup";
-    final int current = workerIndex(Application.getProcessName());
-
-    static int workerIndex(String process) {
-        if (process != null && process.startsWith(WORKER))
-            for (int i = 0; i < XrSlots.WORKERS; i++) if (process.equals(WORKER + i)) return i;
-        return -1;
-    }
+    private XrProcesses() {}
 
     // Preserve each declaration. Native planning needs the per-policy demand,
     // including processes declared only by a provider.
@@ -40,13 +31,5 @@ final class XrProcesses {
 
     private static void include(ArrayList<String> names, ComponentInfo info) {
         if (info.enabled && info.processName != null) names.add(info.processName);
-    }
-
-    boolean local(ComponentInfo info) {
-        return current == index(info);
-    }
-
-    int index(ComponentInfo info) {
-        return info.processName == null ? -1 : XrRuntime.processIndex(info.processName);
     }
 }

@@ -11,12 +11,6 @@ inline void fail(JNIEnv* env, const std::exception& e, const char* type = "java/
     if (auto cls = env->FindClass(type)) env->ThrowNew(cls, e.what());
 }
 
-inline jfieldID field(JNIEnv* env, jclass type, const char* name, const char* signature) {
-  auto id = env->GetFieldID(type, name, signature);
-  if (!id) throw std::runtime_error("Unable to read Framework field");
-  return id;
-}
-
 inline std::string text(JNIEnv* env, jstring value) {
   if (!value) throw std::runtime_error("Missing runtime field");
   auto out = android::utf8(env, value);

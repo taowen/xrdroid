@@ -45,7 +45,6 @@ void enter_host_attach(JNIEnv* env);
 int init_art_bridge(JNIEnv* env);
 void framework_cache_init(JNIEnv* env);
 const char* framework_cache_status();
-unsigned long long framework_cache_lookup_count();
 int init_seccomp_arm_with_diag(char* out, size_t size);
 void configure_quota(int statfs_data_mb, int statfs_system_mb, int memory_mb);
 bool configure_guest_paths(const char* package, const char* data,
@@ -245,11 +244,6 @@ Java_com_xrdroid_venture_XrRuntime_prepareFrameworkCacheNative(JNIEnv* env, jcla
   return venture::android::java_string(env, status);
 }
 
-extern "C" JNIEXPORT jint JNICALL Java_com_xrdroid_venture_XrRuntime_frameworkCacheLookups(
-    JNIEnv*, jclass) {
-  return static_cast<jint>(desk::framework_cache_lookup_count());
-}
-
 extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrRuntime_configureQuota(
     JNIEnv*, jclass, jint statfs_data_mb, jint statfs_system_mb, jint memory_mb) {
   desk::configure_quota(static_cast<int>(statfs_data_mb),
@@ -315,40 +309,4 @@ extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_co
     if (auto type = env->FindClass("java/lang/IllegalStateException"))
       env->ThrowNew(type, (std::string("Guest layout: ") + e.what()).c_str());
   }
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_com_xrdroid_venture_XrRuntime_registerActivity(JNIEnv* env, jclass,
-                                                    jobject activity,
-                                                    jint hint) {
-  return static_cast<jint>(
-      desk::engine_stub_register_activity(env, activity, static_cast<int>(hint)));
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_com_xrdroid_venture_XrRuntime_activityIndex(JNIEnv* env, jclass,
-                                                 jobject activity) {
-  return static_cast<jint>(desk::engine_stub_activity_index(env, activity));
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_com_xrdroid_venture_XrRuntime_unregisterActivity(JNIEnv* env, jclass,
-                                                      jobject activity) {
-  return static_cast<jint>(desk::engine_stub_unregister_activity(env, activity));
-}
-
-extern "C" JNIEXPORT jint JNICALL
-Java_com_xrdroid_venture_XrRuntime_setCurrentActivity(JNIEnv* env, jclass,
-                                                      jobject activity) {
-  return static_cast<jint>(desk::engine_stub_set_current_activity(env, activity));
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_xrdroid_venture_XrRuntime_setPendingRootSlot(JNIEnv*, jclass, jint slot) {
-  desk::engine_stub_set_pending_root_slot(static_cast<int>(slot));
-}
-
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_com_xrdroid_venture_XrRuntime_registeredActivities(JNIEnv* env, jclass) {
-  return desk::engine_stub_registered_activities(env);
 }

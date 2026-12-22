@@ -18,10 +18,10 @@ import java.io.IOException;
  * StubServiceSvcN, StubReceiverRcvN/SvcN).
  *
  * The stub components themselves are created by Android from
- * com.sanbuff.stub.  Before the original native reentry (nativeStubReentry /
+ * com.sanbuff.stub. Before the original native reentry (nativeStubReentry /
  * nativeExc(22) / receiver dispatch) this class prepares the guest layout,
  * path table, native target binding and seccomp filter from the same
- * TARGET_* launch extras StubActivity carries.  It also records staged startup
+ * TARGET_* launch extras StubActivity carries. It also records staged startup
  * checkpoints instead of declaring success as soon as resume happens. */
 public final class XrStubRuntime {
     private static final String TAG = "XrGame";
@@ -29,7 +29,7 @@ public final class XrStubRuntime {
             new java.util.concurrent.atomic.AtomicLong();
     private static boolean sWatchdogStarted;
     private static boolean sRestricted;
-    private static String sPreparedRole;
+    private static String sPreparedKey;
 
     private XrStubRuntime() {}
 
@@ -71,49 +71,66 @@ public final class XrStubRuntime {
         catch (RuntimeException error) { return null; }
     }
 
+    private static String nonNull(String value) { return value == null ? "" : value; }
+
+    /** Shared stub-process configuration from TARGET_* extras. */
+    private static void configureTarget(Context host, String pkg, String apk, String libDir,
+            String appClass, String profileId, String processName, String role,
+            boolean reportStatus) {
+        if (reportStatus) XrLaunchStatus.enter("准备应用目录");
+        File folder = new File(new File(host.getFilesDir(), "xrdroid"), pkg);
+        XrGuestLayout layout = XrGuestLayout.resolve(host, pkg, folder);
+        XrComponentFactory.configureGuest(pkg, layout.dataRoot.getPath(),
+                layout.deviceRoot.getPath(),
+                layout.externalFilesRoot == null ? "" : layout.externalFilesRoot.getPath(),
+                layout.externalCacheRoot == null ? "" : layout.externalCacheRoot.getPath(),
+                layout.obbRoot.getPath());
+
+        if (reportStatus) XrLaunchStatus.enter("配置原生目标");
+        String application = appClass == null || appClass.isEmpty()
+                ? "android.app.Application" : appClass;
+        if (!XrRuntime.configureEngineTarget(pkg, apk, libDir, application,
+                layout.dataRoot.getPath(), host.getPackageName(),
+                host.getApplicationInfo().dataDir, profileId))
+            throw new IllegalStateException("Cannot configure native engine target");
+        XrStubRoutes.setConfig(pkg, apk, application, nonNull(libDir),
+                profileId, host.getPackageName());
+        XrComponentFactory.applyGuestConfig(folder);
+        try { XrRuntime.setProcessCmdline(processName); }
+        catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "Cannot set process cmdline: " + error);
+        }
+
+        if (reportStatus) XrLaunchStatus.enter("进程限制");
+        XrRuntime.prepareArt(nonNull(libDir));
+        if (!sRestricted) {
+            XrRuntime.restrict(role + " " + pkg);
+            sRestricted = true;
+        }
+        if (reportStatus) XrLaunchStatus.enter("启动目标组件");
+    }
+
     /** Shared stub-process preparation for service and receiver stubs. */
     private static synchronized boolean prepareStubProcess(Context host, Intent intent,
                                                            String role) {
         String pkg = extra(intent, "TARGET_PACKAGE");
         String apk = extra(intent, "TARGET_APK");
-        String libDir = extra(intent, "TARGET_NATIVE_DIR");
-        String appClass = extra(intent, "TARGET_APP_CLASS");
-        String profile = extra(intent, "TARGET_PROFILE");
-        String processName = extra(intent, "TARGET_GUEST_PROCESS");
         if (pkg == null || pkg.isEmpty() || apk == null || apk.isEmpty()) {
             Log.e(TAG, role + " intent misses TARGET_PACKAGE/TARGET_APK");
             return false;
         }
-        if (role.equals(sPreparedRole)) return true;
+        String libDir = nonNull(extra(intent, "TARGET_NATIVE_DIR"));
+        String appClass = extra(intent, "TARGET_APP_CLASS");
+        String profile = extra(intent, "TARGET_PROFILE");
+        String processName = extra(intent, "TARGET_GUEST_PROCESS");
+        String profileId = profile == null || profile.isEmpty() ? "default" : profile;
+        String guestProcess = processName == null || processName.isEmpty() ? pkg : processName;
+        String key = role + "|" + pkg + "|" + profileId;
+        if (key.equals(sPreparedKey)) return true;
         try {
-            File folder = new File(new File(host.getFilesDir(), "xrdroid"), pkg);
-            XrGuestLayout layout = XrGuestLayout.resolve(host, pkg, folder);
-            XrComponentFactory.configureGuest(pkg, layout.dataRoot.getPath(),
-                    layout.deviceRoot.getPath(),
-                    layout.externalFilesRoot == null ? "" : layout.externalFilesRoot.getPath(),
-                    layout.externalCacheRoot == null ? "" : layout.externalCacheRoot.getPath(),
-                    layout.obbRoot.getPath());
-            String application = appClass == null || appClass.isEmpty()
-                    ? "android.app.Application" : appClass;
-            String profileId = profile == null || profile.isEmpty() ? "default" : profile;
-            XrStubRoutes.setConfig(pkg, apk, application, libDir == null ? "" : libDir,
-                    profileId, host.getPackageName());
-            if (!XrRuntime.configureEngineTarget(pkg, apk, libDir, application,
-                    layout.dataRoot.getPath(), host.getPackageName(),
-                    host.getApplicationInfo().dataDir, profileId))
-                throw new IllegalStateException("Cannot configure native engine target");
-            XrComponentFactory.applyGuestConfig(folder);
-            String guestProcess = processName == null || processName.isEmpty() ? pkg : processName;
-            try { XrRuntime.setProcessCmdline(guestProcess); }
-            catch (RuntimeException | LinkageError error) {
-                Log.w(TAG, "Cannot set process cmdline: " + error);
-            }
-            XrRuntime.prepareArt(libDir == null ? "" : libDir);
-            if (!sRestricted) {
-                XrRuntime.restrict(role + " " + pkg);
-                sRestricted = true;
-            }
-            sPreparedRole = role;
+            configureTarget(host, pkg, apk, libDir, appClass, profileId, guestProcess,
+                    role, false);
+            sPreparedKey = key;
             Log.i(TAG, "Stub process ready role=" + role + " pkg=" + pkg
                     + " profile=" + profileId + " process=" + guestProcess);
             return true;
@@ -131,13 +148,13 @@ public final class XrStubRuntime {
         }
         String pkg = extra(intent, "TARGET_PACKAGE");
         String apk = extra(intent, "TARGET_APK");
-        String libDir = extra(intent, "TARGET_NATIVE_DIR");
-        String appClass = extra(intent, "TARGET_APP_CLASS");
-        String profile = extra(intent, "TARGET_PROFILE");
         if (pkg == null || pkg.isEmpty() || apk == null || apk.isEmpty()) {
             Log.e(TAG, "StubActivity intent misses TARGET_PACKAGE/TARGET_APK");
             return false;
         }
+        String libDir = nonNull(extra(intent, "TARGET_NATIVE_DIR"));
+        String appClass = extra(intent, "TARGET_APP_CLASS");
+        String profile = extra(intent, "TARGET_PROFILE");
         XrRuntime.Session session = null;
         String sessionId = null;
         try {
@@ -149,39 +166,10 @@ public final class XrStubRuntime {
         if (sessionId == null || sessionId.isEmpty()) sessionId = pkg;
         XrLaunchStatus.begin(stub.getFilesDir(), sessionId);
         try {
-            XrLaunchStatus.enter("准备应用目录");
-            File files = stub.getFilesDir();
-            File folder = new File(new File(files, "xrdroid"), pkg);
-            XrGuestLayout layout = XrGuestLayout.resolve(stub, pkg, folder);
-            XrComponentFactory.configureGuest(pkg, layout.dataRoot.getPath(),
-                    layout.deviceRoot.getPath(),
-                    layout.externalFilesRoot == null ? "" : layout.externalFilesRoot.getPath(),
-                    layout.externalCacheRoot == null ? "" : layout.externalCacheRoot.getPath(),
-                    layout.obbRoot.getPath());
-            XrLaunchStatus.enter("配置原生目标");
-            String application = appClass == null || appClass.isEmpty()
-                    ? "android.app.Application" : appClass;
             String profileId = profile == null || profile.isEmpty()
                     ? (session == null ? "default" : session.profile) : profile;
-            if (!XrRuntime.configureEngineTarget(pkg, apk, libDir, application,
-                    layout.dataRoot.getPath(), stub.getPackageName(),
-                    stub.getApplicationInfo().dataDir, profileId))
-                throw new IllegalStateException("Cannot configure native engine target");
-            XrStubRoutes.setConfig(pkg, apk, application, libDir == null ? "" : libDir,
-                    profileId, stub.getPackageName());
-            XrComponentFactory.applyGuestConfig(folder);
-            String processName = pkg;
-            try { XrRuntime.setProcessCmdline(processName); }
-            catch (RuntimeException | LinkageError error) {
-                Log.w(TAG, "Cannot set process cmdline: " + error);
-            }
-            XrLaunchStatus.enter("进程限制");
-            XrRuntime.prepareArt(libDir == null ? "" : libDir);
-            if (!sRestricted) {
-                XrRuntime.restrict("actstub " + pkg);
-                sRestricted = true;
-            }
-            XrLaunchStatus.enter("启动目标组件");
+            configureTarget(stub, pkg, apk, libDir, appClass, profileId, pkg,
+                    "actstub", true);
             Log.i(TAG, "Stub bootstrap pkg=" + pkg + " profile=" + profileId
                     + " apk=" + apk + " slot=" + stub.getClass().getSimpleName());
             startWatchdog();

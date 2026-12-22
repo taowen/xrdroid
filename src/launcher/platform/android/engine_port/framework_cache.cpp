@@ -21,10 +21,7 @@
 
 namespace desk {
 
-// Diagnostics and idempotence state for the ported cache.  The count includes
-// only lookups made by consumers after initialization was attempted (the
-// initialization walk itself goes through the same helpers).
-std::atomic<unsigned long long> g_fw_lookup_calls{0};
+// Idempotence state for the ported cache.
 std::atomic<bool> g_fw_ready{false};
 std::atomic<bool> g_fw_complete{false};
 std::atomic<bool> g_fw_initializing{false};
@@ -32,12 +29,6 @@ std::mutex g_fw_mutex;
 char g_fw_status[256] = {};
 
 namespace {
-
-void note_lookup() {
-  if (g_fw_ready.load(std::memory_order_acquire) &&
-      !g_fw_initializing.load(std::memory_order_relaxed))
-    g_fw_lookup_calls.fetch_add(1, std::memory_order_relaxed);
-}
 
 
 const char* const kFrameworkClassNames[] = {
@@ -1006,7 +997,6 @@ jmethodID framework_get_dynamic_method(JNIEnv* env, const char* class_name,
     out_descriptor[0] = '\0';
   if (!env || !class_name || !method_name)
     return nullptr;
-  note_lookup();
   for (size_t i = 0; i < kFrameworkDynamicCount; i++) {
     const auto& d = kFrameworkDynamicSeeds[i];
     if (strcmp(d.class_name, class_name) != 0 ||
@@ -1043,7 +1033,6 @@ jmethodID framework_get_dynamic_method(JNIEnv* env, const char* class_name,
 jclass framework_find_class(JNIEnv* env, const char* name) {
   if (!env || !name)
     return nullptr;
-  note_lookup();
   size_t slot = class_slot(env, name);
   if (slot == kFrameworkClassCount) {
     // Not part of the pre-seeded list: allocate one of the overflow slots so
@@ -1101,7 +1090,6 @@ jmethodID framework_get_method(JNIEnv* env, const char* class_name,
                                bool is_static, bool seed_only) {
   if (!env || !class_name || !name || !sig)
     return nullptr;
-  note_lookup();
   for (size_t i = 0; i < kFrameworkMemberCount; i++) {
     const auto& s = kFrameworkMemberSeeds[i];
     bool static_flag = s.kind == kFwStaticMethod;
@@ -1150,7 +1138,6 @@ jfieldID framework_get_field(JNIEnv* env, const char* class_name,
                              const char* name, const char* sig, bool is_static) {
   if (!env || !class_name || !name || !sig)
     return nullptr;
-  note_lookup();
   for (size_t i = 0; i < kFrameworkMemberCount; i++) {
     const auto& s = kFrameworkMemberSeeds[i];
     bool static_flag = s.kind == kFwStaticField;
@@ -1406,8 +1393,5 @@ const char* framework_cache_status() {
   return g_fw_status[0] ? g_fw_status : "not_initialized";
 }
 
-unsigned long long framework_cache_lookup_count() {
-  return g_fw_lookup_calls.load(std::memory_order_relaxed);
-}
 
 }  // namespace desk

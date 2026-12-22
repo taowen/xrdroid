@@ -56,10 +56,8 @@ Session publish_session(const fs::path& files, Session s, bool panel, int mode, 
       s.category.empty() || s.image.empty() || mode < 0 || mode > 4)
     throw std::runtime_error("Invalid private launch");
   s.id = session_id();
-  if (s.root.empty()) {
-    s.root = panel ? "com.xrdroid.venture.XrPanelActivity" : "com.xrdroid.venture.XrGameActivity";
-    if (mode) s.root += std::to_string(mode);
-  }
+  if (s.root.empty())
+    s.root = "com.sanbuff.stub.StubActivity";
   if (s.primary.empty()) s.primary = s.pkg;
   if (s.profile.empty()) s.profile = "default";
   plan_workers(s, demand);

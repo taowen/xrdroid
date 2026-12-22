@@ -256,7 +256,7 @@ LaunchTarget resolve_entry(const android::Manifest& manifest) {
 
 // Only the private image participates in component binding. Keep original
 // manifests and method bodies intact. Only the framework overrides
-// emitted by XrComponentLoader may need a method access change.
+// emitted by the engine component helpers may need a method access change.
 using android::dex::ComponentKind;
 using android::dex::ComponentTypes;
 

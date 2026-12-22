@@ -125,12 +125,9 @@ elseif(ANDROID)
   # platform_service.cpp holds only JNI entry points: in the library itself, so no archive drops it.
   target_sources(venture PRIVATE platform/android/xr_inspection.cpp platform/android/window_style.cpp platform/android/platform_service.cpp
     platform/android/documents.cpp platform/android/sign_in.cpp
-    ../runtime/android/core/dispatcher.cpp ../runtime/android/core/session_manager.cpp
-    ../runtime/android/activity/slot_allocator.cpp ../runtime/android/activity/task_manager.cpp
-    ../runtime/android/service/service_manager.cpp
-    ../runtime/android/package/component_registry.cpp ../runtime/android/package/provider_registry.cpp
-    ../runtime/android/jni/provider_bridge.cpp ../runtime/android/jni/intent_bridge.cpp
-    ../runtime/android/jni/runtime_bridge.cpp ../runtime/android/jni/service_bridge.cpp)
+    ../runtime/android/core/session_manager.cpp
+    ../runtime/android/activity/task_manager.cpp
+    ../runtime/android/jni/runtime_bridge.cpp)
 else()
   # The headset check is shown on Linux arm64 only (headset_check.h); built everywhere here.
   target_sources(venture_launcher_core PRIVATE platform/posix/headset_check.cpp)

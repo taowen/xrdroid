@@ -99,9 +99,11 @@ public final class XrComponentFactory extends AppComponentFactory {
         if (processes != null) for (ActivityManager.RunningAppProcessInfo process : processes) {
             String name = process.processName;
             if (name == null) continue;
-            if (name.equals(PROCESS) || name.startsWith(PROCESS + ":actstub")
-                    || name.equals(PROCESS + ":stub1")
-                    || XrProcesses.workerIndex(name) >= 0) return true;
+            if (name.equals(PROCESS)
+                    || name.startsWith(PROCESS + ":actstub")
+                    || name.startsWith(PROCESS + ":svcstub")
+                    || name.startsWith(PROCESS + ":rcvstub")
+                    || name.equals(PROCESS + ":stub1")) return true;
         }
         return false;
     }

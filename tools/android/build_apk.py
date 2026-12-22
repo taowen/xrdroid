@@ -23,8 +23,6 @@ builds install over each other.
 from __future__ import annotations
 
 import argparse
-import copy
-import xml.etree.ElementTree as ET
 import os
 import re
 import shutil
@@ -44,38 +42,6 @@ def exe(directory: Path, name: str) -> Path:
     if not path.exists():
         sys.exit(f"build_apk: missing {path}")
     return path
-
-
-def package_manager_delegate(java_bin: Path, sdk: Path, target: Path) -> None:
-    """Generate forwarding methods from the public SDK, without private framework APIs."""
-    api = subprocess.check_output([exe(java_bin, "javap"), "-public", "-classpath", sdk,
-                                   "android.content.pm.PackageManager"], text=True)
-    lines = ["package com.xrdroid.venture;", "import android.content.pm.PackageManager;",
-             "class ForwardingPackageManager extends PackageManager {",
-             "  private final PackageManager system;",
-             "  ForwardingPackageManager(PackageManager system) { this.system = system; }"]
-    for line in api.splitlines():
-        signature = line.strip().replace("$", ".").replace("public abstract ", "public ")
-        method = re.fullmatch(r"public (?!static |final )(.+) (\w+)\(([^()]*)\)(.*);", signature)
-        if not method:
-            continue
-        result, name, args, throws = method.groups()
-        params = []
-        # Commas inside generic type arguments do not delimit parameters.
-        depth = start = 0
-        for i, c in enumerate(args + ","):
-            if c == "<":
-                depth += 1
-            elif c == ">":
-                depth -= 1
-            elif c == "," and not depth and args:
-                params.append(args[start:i].strip())
-                start = i + 1
-        decl = ", ".join(f"{t} p{i}" for i, t in enumerate(params))
-        call = ", ".join(f"p{i}" for i in range(len(params)))
-        prefix = "" if result == "void" else "return "
-        lines.append(f"  @Override public {result} {name}({decl}){throws} {{ {prefix}system.{name}({call}); }}")
-    target.write_text("\n".join(lines + ["}"]), encoding="utf-8")
 
 
 def run(command: list, **kwargs) -> None:
@@ -244,109 +210,14 @@ def main() -> None:
         shutil.copyfile(out / "classes.dex", target)
     libs = [stripped(lib, work / "lib" / lib.name) for lib in args.lib]
     linked = work / "linked.apk"
-    # In ActivityInfo.LAUNCH_* order. A distinct component lets ActivityTaskManager
-    # deliver onNewIntent and activity results without simulating a task stack.
-    limits = Path(__file__).resolve().parents[2] / "src/runtime/android/core/slot_limits.h"
-    slot_definitions = limits.read_text(encoding="utf-8")
-    capacities = {name: int(value) for name, value in re.findall(
-        r"inline constexpr int (\w+) = (\d+);", slot_definitions)}
-    modes = [(name, capacities[name]) for name in
-             ("standard", "singleTop", "singleTask", "singleInstance", "singleInstancePerTask")]
-    services = capacities["services"]
-    worker_slots = re.search(r"worker_services\{([^}]+)\}", slot_definitions)
-    if not worker_slots:
-        raise ValueError("Missing private worker capacity")
-    worker_services = [int(value) for value in worker_slots[1].split(",")]
-    workers = len(worker_services)
-    manifest = work / "AndroidManifest.xml"
-    android = "http://schemas.android.com/apk/res/android"
-    ET.register_namespace("android", android)
-    tree = ET.parse(args.manifest)
-    app = tree.getroot().find("application")
-    name_key = f"{{{android}}}name"
-    for template in list(app):
-        name = template.get(name_key, "")
-        if name.endswith("__ROOT__"):
-            variants = [(str(mode) if mode else "", label) for mode, (label, _) in enumerate(modes)]
-        elif name.endswith("__CHILD__"):
-            variants = [(f"{mode}_{i}", label) for mode, (label, count) in enumerate(modes) for i in range(count)]
-        elif name.endswith("__SLOT__"):
-            variants = [(str(i), None) for i in range(services)]
-        else:
-            continue
-        app.remove(template)
-        for suffix, label in variants:
-            component = copy.deepcopy(template)
-            component.set(name_key, name.split("__", 1)[0] + suffix)
-            if label:
-                component.set(f"{{{android}}}launchMode", label)
-            app.append(component)
-        if name.endswith("__SLOT__"):
-            for worker, count in enumerate(worker_services):
-                for index in range(count):
-                    component = copy.deepcopy(template)
-                    component.set(name_key, name.split("__", 1)[0] + f"W{worker}_{index}")
-                    component.set(f"{{{android}}}process", f":xr_worker{worker}")
-                    app.append(component)
-    # Every manifest component must have a real DEX class. XRDroid's host
-    # components map to guest targets at runtime (XrComponentFactory), but
-    # third-party hook frameworks can instantiate components by loading the
-    # manifest class name directly. Generate concrete placeholder classes for
-    # the expanded host component slots so that path resolves like standard
-    # Android while XrGuestClassLoader still returns the bound guest subclass.
-    stub_dir = work / "gen" / "com" / "xrdroid" / "venture"
-    stub_dir.mkdir(parents=True, exist_ok=True)
-    source_dir = Path(__file__).resolve().parents[2] / "src/android_app/java/com/xrdroid/venture"
-    generated = {}
-    for element in app:
-        if element.tag not in ("activity", "service", "receiver", "provider"):
-            continue
-        name = element.get(name_key, "")
-        if not name.startswith(".") or "$" in name:
-            continue
-        simple = name[1:]
-        if (source_dir / (simple + ".java")).is_file() or simple in generated:
-            continue
-        if simple.startswith(("XrPanelActivity", "XrGameActivity", "XrChildActivity")):
-            body = f"public class {simple} extends android.app.Activity {{\n  public {simple}() {{}}\n}}\n"
-        elif simple.startswith(("XrServiceTask", "XrServiceApp")):
-            body = (f"public class {simple} extends android.app.Service {{\n"
-                    f"  public {simple}() {{}}\n"
-                    f"  @Override public android.os.IBinder onBind(android.content.Intent intent) {{ return null; }}\n}}\n")
-        elif simple == "XrPrivateReceiver":
-            body = (f"public class {simple} extends com.xrdroid.venture.XrComponentFactory.DroppedDelivery {{\n"
-                    f"  public {simple}() {{}}\n}}\n")
-        elif simple.startswith("XrWorkerStartup"):
-            body = (f"public class {simple} extends com.xrdroid.venture.XrComponentFactory.Startup {{\n"
-                    f"  public {simple}() {{}}\n}}\n")
-        else:
-            continue
-        generated[simple] = body
-        (stub_dir / (simple + ".java")).write_text(
-            "// Generated by build_apk.py: concrete manifest component slot.\n"
-            "package com.xrdroid.venture;\n" + body, encoding="utf-8")
-    if len(app.findall("service")) > 1000:
-        raise ValueError("Too many services in the generated Android manifest")
-    tree.write(manifest, encoding="utf-8", xml_declaration=True)
-    (work / "gen" / "XrSlots.java").write_text(
-        "package com.xrdroid.venture; final class XrSlots {"
-        f" static final int WORKERS = {workers}; }}",
-        encoding="utf-8")
-    run([exe(tools, "aapt2"), "link", "-o", linked, "-I", args.android_jar, "--manifest", manifest,
+    run([exe(tools, "aapt2"), "link", "-o", linked, "-I", args.android_jar, "--manifest", args.manifest,
          "--java", work / "gen", "--min-sdk-version", args.min_sdk, "--target-sdk-version", args.target_sdk,
          "--version-code", str(version_code(args.version)), "--version-name", args.version,
          "-A", work / "assets", "--auto-add-overlay", flat])
 
     # The app's classes and R.
-    package_manager_delegate(java_bin, args.android_jar, work / "gen" / "ForwardingPackageManager.java")
-    # Compile-only descriptor for Android's ContentResolver callbacks. The
-    # platform supplies the interface; never put a replacement in the APK.
-    framework = work / "framework-sourcepath"
-    provider = framework / "android/content/IContentProvider.java"
-    provider.parent.mkdir(parents=True, exist_ok=True)
-    provider.write_text("package android.content; public interface IContentProvider {}", encoding="utf-8")
     dex([str(p) for p in (work / "gen").rglob("*.java")] + java_files(args.java), "app", work / "dex",
-        args.jar_classes, sourcepath=[framework])
+        args.jar_classes)
 
     # Assemble: native libraries stored (loaded straight from the APK), dex deflated.
     unaligned = work / "unaligned.apk"

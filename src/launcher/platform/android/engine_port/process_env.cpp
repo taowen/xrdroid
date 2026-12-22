@@ -186,7 +186,7 @@ void engine_publish_cmdline_marker(const char* fallback) {
 // paths (/data/data/<pkg>, /data/user/0/<pkg>, /data/user_de/0/<pkg> and the
 // external files/cache/obb roots) onto the host app's private storage.  The
 // external /files and /cache subtrees map to the same directories Java's
-// XrGuestContext.getExternalFilesDir()/getExternalCacheDir() expose.  The
+// XrStubContext.getExternalFilesDir()/getExternalCacheDir() expose.  The
 // table is published with a release store before the seccomp filters are
 // armed and is only read with an acquire load from the SIGSYS handler.
 namespace {

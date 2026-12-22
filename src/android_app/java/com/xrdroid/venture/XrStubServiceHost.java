@@ -14,7 +14,6 @@ import android.util.Log;
 import dalvik.system.DelegateLastClassLoader;
 import java.io.File;
 import java.lang.reflect.Field;
-import java.lang.reflect.Method;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -48,7 +47,7 @@ public final class XrStubServiceHost {
         catch (RuntimeException error) { return null; }
     }
 
-    private static Field findField(Class<?> type, String name, Class<?> fieldType) {
+    private static Field findField(Class<?> type, String name) {
         for (Class<?> c = type; c != null; c = c.getSuperclass()) {
             try {
                 Field field = c.getDeclaredField(name);
@@ -61,7 +60,7 @@ public final class XrStubServiceHost {
     }
 
     private static void setField(Object owner, String name, Object value) {
-        Field field = findField(owner.getClass(), name, value == null ? Object.class : value.getClass());
+        Field field = findField(owner.getClass(), name);
         if (field == null) return;
         try { field.set(owner, value); }
         catch (Throwable error) { Log.w(TAG, "Cannot set " + name + ": " + error); }
@@ -134,6 +133,12 @@ public final class XrStubServiceHost {
         } catch (Throwable error) {
             Log.e(TAG, "Target service runtime prepare failed", error);
             loader = null;
+            resources = null;
+            appInfo = null;
+            application = null;
+            appContext = null;
+            packageName = null;
+            factory = null;
             return false;
         }
     }

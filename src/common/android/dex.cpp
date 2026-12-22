@@ -68,7 +68,7 @@ struct Reader {
     if (index >= u32(0x40)) malformed();
     return string(u32(u32(0x44) + std::uint64_t(index) * 4), u32(0x3c), u32(0x38));
   }
-  // Match only callbacks actually overridden by XrComponentLoader. Never
+  // Match only component callbacks the engine rewrites. Never
   // change overloads with the same name, direct methods, or bytecode.
   bool callback(ComponentKind kind, std::uint32_t owner, std::uint32_t method) const {
     const auto id = u32(0x5c) + std::uint64_t(method) * 8;
