@@ -32,7 +32,11 @@ public final class XrActivityBridge {
     // Host Instrumentation wrapper -> its delegate / owning Activity.  These
     // records describe Java framework hooks, not component identity.
     private static final WeakHashMap<Object, Object> instrumentDelegates = new WeakHashMap<>();
-    private static final WeakHashMap<Object, Activity> instrumentActivities = new WeakHashMap<>();
+    // Weak values: the Activity strongly owns its wrapper through
+    // Activity.mInstrumentation, so a strong Activity value would keep the
+    // weak map key alive forever and leak every destroyed Activity.
+    private static final WeakHashMap<Object, java.lang.ref.WeakReference<Activity>>
+            instrumentActivities = new WeakHashMap<>();
     private static final WeakHashMap<Object, Boolean> instrumentedActivities = new WeakHashMap<>();
 
     private XrActivityBridge() {}
@@ -118,6 +122,13 @@ public final class XrActivityBridge {
     static void detach(Object activity) {
         if (!(activity instanceof Activity)) return;
         Activity target = (Activity) activity;
+        synchronized (instrumentedActivities) {
+            instrumentedActivities.remove(target);
+        }
+        synchronized (instrumentDelegates) {
+            instrumentActivities.values()
+                    .removeIf(ref -> ref == null || ref.get() == null);
+        }
         StubActivity.clearCurrent(target);
         try {
             XrRuntime.unregisterActivity(target);
@@ -139,7 +150,8 @@ public final class XrActivityBridge {
             if (index <= 0) return;
             synchronized (instrumentDelegates) {
                 instrumentDelegates.put(wrapper, current);
-                instrumentActivities.put(wrapper, activity);
+                instrumentActivities.put(wrapper,
+                        new java.lang.ref.WeakReference<>(activity));
             }
             field.set(activity, wrapper);
             synchronized (instrumentedActivities) {
@@ -168,9 +180,11 @@ public final class XrActivityBridge {
 
     private static void noteInstrumentedRequest(Object instrumentation, int requestCode) {
         if (requestCode < 0) return;
-        Activity activity;
+        Activity activity = null;
         synchronized (instrumentDelegates) {
-            activity = instrumentActivities.get(instrumentation);
+            java.lang.ref.WeakReference<Activity> ref =
+                    instrumentActivities.get(instrumentation);
+            if (ref != null) activity = ref.get();
         }
         int index = activityIndex(activity);
         if (index <= 0) return;

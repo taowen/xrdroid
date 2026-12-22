@@ -5,8 +5,8 @@
 #include <random>
 
 namespace venture::private_app {
-NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE(Session, pkg, entry, implementation, application, category,
-                                  image, id, root, primary, workers)
+NLOHMANN_DEFINE_TYPE_NON_INTRUSIVE_WITH_DEFAULT(Session, pkg, entry, implementation, application,
+                                               category, image, id, root, primary, workers, factory)
 
 static void validate_workers(const Session& session) {
   if (session.workers.size() > limits::workers)

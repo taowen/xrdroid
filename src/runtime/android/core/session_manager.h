@@ -10,6 +10,8 @@ struct Session {
   std::string pkg, entry, implementation, application, category, image, id, root;
   std::string primary;
   std::vector<std::string> workers;
+  // Target manifest's android:appComponentFactory (optional).
+  std::string factory;
   int process_index(const std::string& name) const;
 };
 

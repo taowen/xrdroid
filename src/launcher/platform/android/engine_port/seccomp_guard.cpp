@@ -867,6 +867,22 @@ int sc_install_range_action(uint32_t nr, const ScRange* ranges, int nranges,
 
 }  // namespace
 
+// Probe a host path from inside the SIGSYS handler without issuing a trapped
+// libc call.  Used for the per-process /proc/<pid>/cmdline markers.
+bool raw_path_exists(const char* path) {
+  if (!path || !*path)
+    return false;
+#if defined(SYS_newfstatat)
+  struct stat st {};
+  long rc = raw_syscall6(SYS_newfstatat, AT_FDCWD,
+                         reinterpret_cast<long>(path),
+                         reinterpret_cast<long>(&st), 0, 0, 0);
+  return rc == 0;
+#else
+  return false;
+#endif
+}
+
 // 0x2a9838 - PLT-mode seccomp shield arming.
 // bits:
 //   1 - virtualized prctl(PR_GET_DUMPABLE) -> 0 (ERRNO 0 rule on arg0 == 3)

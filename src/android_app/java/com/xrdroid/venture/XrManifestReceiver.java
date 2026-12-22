@@ -31,7 +31,18 @@ final class XrManifestReceiver extends BroadcastReceiver {
     static BroadcastReceiver instantiate(ClassLoader loader, String name, Intent intent)
             throws ClassNotFoundException, InstantiationException, IllegalAccessException {
         Class<?> bound = XrComponentLoader.bind(loader.loadClass(name).asSubclass(BroadcastReceiver.class));
-        return FACTORY.instantiateReceiver(bound.getClassLoader(), bound.getName(), intent);
+        ClassLoader boundLoader = bound.getClassLoader();
+        AppComponentFactory factory = XrComponentFactory.guestFactoryFor(boundLoader);
+        if (factory != null) {
+            try {
+                BroadcastReceiver receiver = factory.instantiateReceiver(
+                        boundLoader, bound.getName(), intent);
+                if (receiver != null) return receiver;
+            } catch (Throwable error) {
+                Log.w("XrGame", "Guest AppComponentFactory receiver failed", error);
+            }
+        }
+        return FACTORY.instantiateReceiver(boundLoader, bound.getName(), intent);
     }
 
     static BroadcastReceiver create(ClassLoader loader, ActivityInfo info)

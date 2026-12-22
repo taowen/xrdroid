@@ -37,11 +37,13 @@ final class XrProviders extends XrComponents<ProviderInfo> {
     // Called from the bootstrap provider, after Application.attach and before
     // Application.onCreate. attachInfo dispatches onCreate itself.
     void install(Application app) {
-        AppComponentFactory factory = new AppComponentFactory();
+        ClassLoader loader = app.getClassLoader();
+        AppComponentFactory factory = XrComponentFactory.guestFactoryFor(loader);
+        if (factory == null) factory = new AppComponentFactory();
         for (int index : startup) {
             ProviderInfo info = entries[index];
             try {
-                ContentProvider provider = factory.instantiateProvider(app.getClassLoader(), info.name);
+                ContentProvider provider = factory.instantiateProvider(loader, info.name);
                 ProviderInfo attached = new ProviderInfo(info);
                 attached.authority = XrRuntime.providerAuthorities(index);
                 provider.attachInfo(app, attached);

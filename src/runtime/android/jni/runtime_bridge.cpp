@@ -10,12 +10,13 @@ jobject snapshot(JNIEnv* env, const Session& s) {
   if (!cls) return nullptr;
   auto init = env->GetMethodID(cls, "<init>",
       "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
-      "Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+      "Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
+      "Ljava/lang/String;)V");
   if (!init) return nullptr;
-  jvalue fields[8]{};
+  jvalue fields[9]{};
   int i = 0;
   for (const auto* field : {&s.pkg, &s.entry, &s.implementation, &s.application,
-                            &s.category, &s.image, &s.id, &s.root}) {
+                            &s.category, &s.image, &s.id, &s.root, &s.factory}) {
     auto value = android::java_string(env, *field);
     if (!value) return nullptr;
     fields[i++].l = value;
@@ -61,7 +62,7 @@ extern "C" JNIEXPORT jint JNICALL XR_METHOD(componentIndex)(
 extern "C" JNIEXPORT jobject JNICALL XR_METHOD(select)(
     JNIEnv* env, jclass, jstring files, jstring pkg, jstring entry, jstring impl, jstring app,
     jstring category, jstring image, jboolean panel, jint mode, jstring primary, jobjectArray providers,
-    jobjectArray regular, jobjectArray stop_with_task) {
+    jobjectArray regular, jobjectArray stop_with_task, jstring factory) {
   try {
     Session s;
     s.pkg = text(env, pkg);
@@ -71,6 +72,7 @@ extern "C" JNIEXPORT jobject JNICALL XR_METHOD(select)(
     s.category = text(env, category);
     s.image = text(env, image);
     s.primary = text(env, primary);
+    if (factory) s.factory = text(env, factory);
     ServiceDemand demand;
     auto collect = [&](jobjectArray names, int policy) {
       const auto count = env->GetArrayLength(names);
@@ -102,6 +104,18 @@ extern "C" JNIEXPORT jobject JNICALL XR_METHOD(read)(JNIEnv* env, jclass, jstrin
 extern "C" JNIEXPORT jint JNICALL XR_METHOD(processIndex)(JNIEnv* env, jclass, jstring name) {
   try { return runtime().process_index(text(env, name)); }
   catch (const std::exception& e) { fail(env, e); return -1; }
+}
+
+// Guest process name for a session role (-1 = primary, >=0 = worker index).
+// Mirrors the worker ordering used by session_manager.cpp::plan_workers.
+extern "C" JNIEXPORT jstring JNICALL XR_METHOD(processName)(
+    JNIEnv* env, jclass, jstring files, jint worker) {
+  try {
+    const auto session = read_session(paths::from_utf8(text(env, files)));
+    if (worker < 0) return android::java_string(env, session.primary);
+    if (worker >= static_cast<jint>(session.workers.size())) return nullptr;
+    return android::java_string(env, session.workers[worker]);
+  } catch (const std::exception& e) { fail(env, e, "java/io/IOException"); return nullptr; }
 }
 
 extern "C" JNIEXPORT jstring JNICALL XR_METHOD(activity)(JNIEnv* env, jclass, jstring name, jint mode) {

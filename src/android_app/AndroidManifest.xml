@@ -60,6 +60,7 @@
 
     <application
         android:process=":venture"
+        android:largeHeap="true"
         android:appComponentFactory="com.xrdroid.venture.XrComponentFactory"
         android:label="@string/app_name"
         android:icon="@drawable/ic_launcher"

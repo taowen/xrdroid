@@ -200,22 +200,42 @@ public final class XrComponentFactory extends AppComponentFactory {
         return XrRuntime.selected(context).pkg;
     }
 
+    private static ClassLoader guestLoader;
+    private static String guestLoaderSession;
+    private static int guestLoaderRole = Integer.MIN_VALUE;
+
     @Override public ClassLoader instantiateClassLoader(ClassLoader cl, ApplicationInfo info) {
         int workerIndex = XrProcesses.workerIndex(Application.getProcessName());
         boolean worker = workerIndex >= 0;
         if (!worker && !PROCESS.equals(Application.getProcessName())) return cl;
         File files = new File(info.dataDir, "files");
+        if (guestLoader != null) {
+            // LoadedApk/Resources can call back into the factory while the
+            // application is still attaching.  Reuse the initialized loader
+            // for the same immutable session and reject a different one.
+            final XrRuntime.Session current;
+            try { current = XrRuntime.readOnly(files.getPath()); }
+            catch (IOException e) { throw new IllegalStateException("Cannot read private session", e); }
+            if (current.id.equals(guestLoaderSession) && guestLoaderRole == workerIndex) {
+                Log.i(TAG, "Reusing guest class loader " + current.trace());
+                return guestLoader;
+            }
+            throw new IllegalStateException("Private process already bound to another session");
+        }
         final XrRuntime.Session current;
         try { current = XrRuntime.read(files.getPath(), workerIndex); }
         catch (IOException e) { throw new IllegalStateException("Cannot read private session", e); }
         if (!worker) XrLaunchStatus.begin(files, current.id);
         try {
             XrLaunchStatus.enter("准备应用目录");
-            prepareGuestLayout(info, files, current);
+            prepareGuestLayout(info, files, current, workerIndex);
             XrLaunchStatus.enter("进程限制");
             XrRuntime.restrict(worker ? "worker " + workerIndex : "primary");
             XrLaunchStatus.enter("加载应用");
             ClassLoader guest = loadGuest(cl, current);
+            guestLoader = guest;
+            guestLoaderSession = current.id;
+            guestLoaderRole = workerIndex;
             XrLaunchStatus.enter("创建 Application");
             return guest;
         } catch (RuntimeException | LinkageError e) {
@@ -229,7 +249,7 @@ public final class XrComponentFactory extends AppComponentFactory {
     }
 
     private static void prepareGuestLayout(ApplicationInfo info, File files,
-            XrRuntime.Session current) {
+            XrRuntime.Session current, int workerIndex) {
         if (!current.pkg.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))
             throw new IllegalStateException("Invalid game");
         active = current;
@@ -249,6 +269,24 @@ public final class XrComponentFactory extends AppComponentFactory {
                 info.packageName == null ? "" : info.packageName,
                 info.dataDir == null ? "" : info.dataDir))
             throw new IllegalStateException("Cannot configure native engine target");
+        // Android exposes a distinct /proc/<pid>/cmdline per process: primary
+        // is the package name, a worker is its mapped guest process (e.g.
+        // com.example.app:push).  Native libraries derive per-process files
+        // and locks from this name, so a shared marker would collide.
+        String guestProcess = null;
+        if (workerIndex >= 0) {
+            try { guestProcess = XrRuntime.processName(files.getPath(), workerIndex); }
+            catch (RuntimeException | LinkageError error) {
+                Log.w(TAG, "Cannot resolve worker process name: " + error);
+            }
+        }
+        if (guestProcess == null || guestProcess.isEmpty())
+            guestProcess = workerIndex < 0 ? current.pkg : current.pkg + ":worker" + workerIndex;
+        try { XrRuntime.setProcessCmdline(guestProcess); }
+        catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "Cannot set process cmdline: " + error);
+        }
+        Log.i(TAG, "Guest process=" + guestProcess + " worker=" + workerIndex);
         applyGuestConfig(folder);
     }
 
@@ -308,13 +346,90 @@ public final class XrComponentFactory extends AppComponentFactory {
         } catch (IOException | ClassNotFoundException e) { throw new IllegalStateException(e); }
     }
 
+    // Android normally loads the target manifest's android:appComponentFactory
+    // and instantiates every component through it.  Third-party factories
+    // (safe-mode wrappers, plugin hooks) must observe the same construction
+    // path; keep a per-process instance like LoadedApk.getAppFactory().
+    private static AppComponentFactory guestFactory;
+    private static String guestFactoryName;
+
+    static AppComponentFactory guestFactoryFor(ClassLoader loader) {
+        return guestFactory(loader);
+    }
+
+    private static synchronized AppComponentFactory guestFactory(ClassLoader loader) {
+        String name = active == null ? "" : active.factory;
+        if (name == null || name.isEmpty() || name.equals(XrComponentFactory.class.getName()))
+            return null;
+        if (guestFactory != null && name.equals(guestFactoryName)) return guestFactory;
+        try {
+            Object value = loader.loadClass(name).getDeclaredConstructor().newInstance();
+            if (!(value instanceof AppComponentFactory)) {
+                Log.w(TAG, "Guest AppComponentFactory is not a factory: " + name);
+                return null;
+            }
+            guestFactory = (AppComponentFactory) value;
+            guestFactoryName = name;
+            Log.i(TAG, "Guest AppComponentFactory=" + name);
+            return guestFactory;
+        } catch (Throwable error) {
+            Log.w(TAG, "Guest AppComponentFactory unavailable: " + name, error);
+            return null;
+        }
+    }
+
+    private static Application instantiateApplicationBound(Class<?> bound)
+            throws InstantiationException, IllegalAccessException, ClassNotFoundException {
+        ClassLoader loader = bound.getClassLoader();
+        AppComponentFactory factory = guestFactory(loader);
+        if (factory != null) {
+            try {
+                Application app = factory.instantiateApplication(loader, bound.getName());
+                if (app != null) return app;
+            } catch (Throwable error) {
+                Log.w(TAG, "Guest AppComponentFactory application failed", error);
+            }
+        }
+        return new AppComponentFactory().instantiateApplication(loader, bound.getName());
+    }
+
+    private static Activity instantiateActivityBound(Class<?> bound, Intent intent)
+            throws InstantiationException, IllegalAccessException, ClassNotFoundException {
+        ClassLoader loader = bound.getClassLoader();
+        AppComponentFactory factory = guestFactory(loader);
+        if (factory != null) {
+            try {
+                Activity activity = factory.instantiateActivity(loader, bound.getName(), intent);
+                if (activity != null) return activity;
+            } catch (Throwable error) {
+                Log.w(TAG, "Guest AppComponentFactory activity failed", error);
+            }
+        }
+        return new AppComponentFactory().instantiateActivity(loader, bound.getName(), intent);
+    }
+
+    private static Service instantiateServiceBound(Class<?> bound, Intent intent)
+            throws InstantiationException, IllegalAccessException, ClassNotFoundException {
+        ClassLoader loader = bound.getClassLoader();
+        AppComponentFactory factory = guestFactory(loader);
+        if (factory != null) {
+            try {
+                Service service = factory.instantiateService(loader, bound.getName(), intent);
+                if (service != null) return service;
+            } catch (Throwable error) {
+                Log.w(TAG, "Guest AppComponentFactory service failed", error);
+            }
+        }
+        return new AppComponentFactory().instantiateService(loader, bound.getName(), intent);
+    }
+
     @Override public Application instantiateApplication(ClassLoader cl, String name)
             throws InstantiationException, IllegalAccessException, ClassNotFoundException {
         if (folder == null) return super.instantiateApplication(cl, name);
         if (!active.application.isEmpty()) {
             Class<?> bound = XrComponentLoader.bind(cl.loadClass(active.application).asSubclass(Application.class));
             return created("Application", name, active.application,
-                    super.instantiateApplication(bound.getClassLoader(), bound.getName()));
+                    instantiateApplicationBound(bound));
         }
         return created("Application", name, Application.class.getName(), new LocalApplication());
     }
@@ -449,8 +564,7 @@ public final class XrComponentFactory extends AppComponentFactory {
         if (context != null && name.startsWith(XrComponentSlots.SERVICE)) {
             String target = context.services.resolve(name);
             Class<?> bound = XrComponentLoader.bind(cl.loadClass(target).asSubclass(Service.class));
-            return created("Service", name, target,
-                    super.instantiateService(bound.getClassLoader(), bound.getName(), intent));
+            return created("Service", name, target, instantiateServiceBound(bound, intent));
         }
         return super.instantiateService(cl, name, intent);
     }
@@ -574,8 +688,7 @@ public final class XrComponentFactory extends AppComponentFactory {
         if (target == null) throw new ActivityNotFoundException("Invalid private target");
         String type = target.targetActivity == null ? target.name : target.targetActivity;
         Class<?> bound = bindActivity(cl, target);
-        return created("Activity", name, type,
-                super.instantiateActivity(bound.getClassLoader(), bound.getName(), intent));
+        return created("Activity", name, type, instantiateActivityBound(bound, intent));
     }
 
     // A declared Application always takes precedence. The framework calls

@@ -11,12 +11,20 @@
 
 namespace desk {
 
+// Private-app return stub (seccomp_guard.cpp).  Used from the SIGSYS handler
+// to probe per-process marker files without re-entering a trapped syscall.
+bool raw_path_exists(const char* path);
+
 // ---------------------------------------------------------------------------
 // Small file helpers
 // ---------------------------------------------------------------------------
 namespace {
 char g_self_cmdline[256] = {};
 bool g_self_cmdline_cached = false;
+// Guest-visible process name used for /proc/<pid>/cmdline in this process.
+// Primary process = package name; worker = the mapped guest process name
+// (for example com.ss.android.ugc.aweme:push).
+char g_process_cmdline[256] = {};
 
 void read_self_cmdline_uncached() {
   if (g_self_cmdline_cached)
@@ -128,14 +136,8 @@ const char* sandbox_root() {
   return g_sandbox_root;
 }
 
-// Publish the guest process identity read by /proc/<pid>/cmdline after the
-// seccomp rewriter redirects it to <g_engine_root>/.cmdline.
-bool write_cmdline_marker(const char* value) {
-  if (!value || !*value || !g_engine_root[0])
-    return false;
-  char path[700];
-  int n = snprintf(path, sizeof(path), "%s/.cmdline", g_engine_root);
-  if (n <= 0 || static_cast<size_t>(n) >= sizeof(path))
+bool write_text_file(const char* path, const char* value) {
+  if (!path || !value)
     return false;
   FILE* fp = fopen(path, "w");
   if (!fp)
@@ -143,6 +145,41 @@ bool write_cmdline_marker(const char* value) {
   const bool wrote = fputs(value, fp) >= 0;
   const bool closed = fclose(fp) == 0;
   return wrote && closed;
+}
+
+// Publish the guest process identity read by /proc/<pid>/cmdline after the
+// seccomp rewriter redirects it.  Each process gets its own marker so a
+// worker (com.pkg:push) and the primary process (com.pkg) never observe or
+// overwrite each other's identity; libraries such as libalog derive per-process
+// file names from /proc/self/cmdline.  The legacy .cmdline file remains as a
+// fallback for reads of unrelated host pids.
+bool write_cmdline_marker(const char* value) {
+  if (!value || !*value || !g_engine_root[0])
+    return false;
+  char path[760];
+  int n = snprintf(path, sizeof(path), "%s/.cmdline.%d", g_engine_root,
+                   static_cast<int>(getpid()));
+  if (n <= 0 || static_cast<size_t>(n) >= sizeof(path))
+    return false;
+  const bool own = write_text_file(path, value);
+  char legacy[700];
+  int m = snprintf(legacy, sizeof(legacy), "%s/.cmdline", g_engine_root);
+  if (m > 0 && static_cast<size_t>(m) < sizeof(legacy))
+    (void)write_text_file(legacy, value);
+  return own;
+}
+
+bool engine_set_process_cmdline(const char* value) {
+  if (!value || !*value)
+    return false;
+  snprintf(g_process_cmdline, sizeof(g_process_cmdline), "%s", value);
+  return write_cmdline_marker(value);
+}
+
+void engine_publish_cmdline_marker(const char* fallback) {
+  const char* value = g_process_cmdline[0] ? g_process_cmdline : fallback;
+  if (value && *value)
+    (void)write_cmdline_marker(value);
 }
 
 // XRDroid guest path table.  The launcher maps its private package virtual
@@ -284,6 +321,44 @@ const char* rewrite_data_path(const char* path, char* out, size_t out_size) {
   }
 
   if (strncmp(path, "/proc/", 6) == 0 && strstr(path, "/cmdline")) {
+    const char* rest = path + 6;
+    int pid = 0;
+    bool numeric = false;
+    if (strcmp(rest, "self/cmdline") == 0 ||
+        strcmp(rest, "thread-self/cmdline") == 0) {
+      pid = static_cast<int>(getpid());
+      numeric = true;
+    } else {
+      const char* p = rest;
+      while (*p >= '0' && *p <= '9') {
+        pid = pid * 10 + (*p - '0');
+        if (pid > 100000000) {
+          pid = 0;
+          break;
+        }
+        ++p;
+      }
+      if (pid > 0 && strcmp(p, "/cmdline") == 0)
+        numeric = true;
+    }
+    const int self = static_cast<int>(getpid());
+    if (numeric && pid == self) {
+      n = snprintf(out, out_size, "%s/.cmdline.%d", sandbox_root(), pid);
+      return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
+    }
+    if (numeric) {
+      char candidate[800];
+      int c = snprintf(candidate, sizeof(candidate), "%s/.cmdline.%d",
+                       sandbox_root(), pid);
+      if (c > 0 && static_cast<size_t>(c) < sizeof(candidate)) {
+        bool exists = false;
+        exists = raw_path_exists(candidate);
+        if (exists) {
+          n = snprintf(out, out_size, "%s", candidate);
+          return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
+        }
+      }
+    }
     n = snprintf(out, out_size, "%s/.cmdline", sandbox_root());
     return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
   }

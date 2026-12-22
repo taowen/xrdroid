@@ -10,7 +10,16 @@ RuntimeDispatcher& runtime() {
 
 void RuntimeDispatcher::attach(const fs::path& files, const Session& selected, int worker) {
   std::lock_guard lock(mutex_);
-  if (session_) throw std::runtime_error("Process already attached to a private session");
+  if (session_) {
+    // Framework hooks can re-enter class-loader creation for the same host
+    // process (for example when loading guest resources).  Reusing the same
+    // immutable session and role is a no-op; any other session/role is still
+    // rejected so one process can never host two private sessions.
+    if (session_->id == selected.id && worker_ == worker &&
+        session_->pkg == selected.pkg)
+      return;
+    throw std::runtime_error("Process already attached to a different private session");
+  }
   if (worker < -1 || worker >= limits::workers || selected.workers.size() > limits::workers)
     throw std::runtime_error("Invalid private worker plan");
   if (worker < 0) {

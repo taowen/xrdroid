@@ -163,6 +163,17 @@ Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
   }
 }
 
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_xrdroid_venture_XrRuntime_setProcessCmdline(JNIEnv* env, jclass,
+                                                     jstring name) {
+  if (!name)
+    return JNI_FALSE;
+  const auto value = venture::android::utf8(env, name);
+  if (env->ExceptionCheck())
+    return JNI_FALSE;
+  return desk::engine_set_process_cmdline(value.c_str()) ? JNI_TRUE : JNI_FALSE;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL Java_com_xrdroid_venture_XrRuntime_restrictProcess(
     JNIEnv* env, jclass) {
   try {

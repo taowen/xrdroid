@@ -287,7 +287,7 @@ bool engine_configure_target(const char* package, const char* apk,
     ensure_dir(g_engine_root);
     // Guest /proc/<pid>/cmdline reads are redirected to the sandbox
     // .cmdline marker; publish the identity before seccomp is armed.
-    write_cmdline_marker(g_target_package);
+    engine_publish_cmdline_marker(g_target_package);
   }
   // Original 0x197b0c path: the target native library directory is added to
   // LD_LIBRARY_PATH before any guest/preload library is loaded.
@@ -426,7 +426,7 @@ bool engine_configure_from_intent(JNIEnv* env, jobject intent) {
     ensure_dir(virtual_root);
   }
   if (g_engine_root[0])
-    write_cmdline_marker(g_target_package);
+    engine_publish_cmdline_marker(g_target_package);
   apply_target_library_path();
 
   // debug.vdesk.preload may name an extra library placed in TARGET_NATIVE_DIR.

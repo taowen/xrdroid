@@ -20,6 +20,11 @@ final class XrRuntime {
     // root, and the host application identity/data directory.
     static native boolean configureEngineTarget(String pkg, String apk, String libDir,
             String application, String guestDataDir, String hostPackage, String hostDataDir);
+    // Per-process guest identity for /proc/<pid>/cmdline (primary = package,
+    // worker = mapped guest process name such as pkg:push).
+    static native boolean setProcessCmdline(String processName);
+    // Guest process name of a session role (-1 primary, >=0 worker index).
+    static native String processName(String files, int worker);
     private static native boolean restrictProcess();
 
     // ART rebind stage (libart Runtime::SetJavaDebuggable and optional noverify).
@@ -105,6 +110,7 @@ final class XrRuntime {
 
     static final class Session {
         final String pkg, entry, implementation, application, category, imageId, id, root;
+        final String factory;
 
         // Log correlation only. Never publish the full session token.
         String trace() {
@@ -113,7 +119,8 @@ final class XrRuntime {
         }
 
         private Session(String pkg, String entry, String implementation, String application,
-                        String category, String imageId, String id, String root) {
+                        String category, String imageId, String id, String root,
+                        String factory) {
             this.pkg = pkg;
             this.entry = entry;
             this.implementation = implementation;
@@ -122,6 +129,7 @@ final class XrRuntime {
             this.imageId = imageId;
             this.id = id;
             this.root = root;
+            this.factory = factory == null ? "" : factory;
         }
     }
 
@@ -129,19 +137,25 @@ final class XrRuntime {
                            String imageId, int mode) throws IOException {
         String app = game.applicationInfo.className;
         String primary = game.applicationInfo.processName;
+        String factory = game.applicationInfo.appComponentFactory;
         return select(host.getFilesDir().getPath(), game.packageName, launch.name, launch.implementation,
                 app == null ? "" : app, launch.matchedCategory, imageId, launch.panel, mode,
                 primary == null ? game.packageName : primary, XrProcesses.providers(game),
-                XrProcesses.services(game, false), XrProcesses.services(game, true));
+                XrProcesses.services(game, false), XrProcesses.services(game, true),
+                factory == null ? "" : factory);
     }
 
     private static native Session select(String files, String pkg, String entry, String implementation,
             String application, String category, String imageId, boolean panel, int mode, String primary,
-            String[] providers, String[] regular, String[] stopWithTask) throws IOException;
+            String[] providers, String[] regular, String[] stopWithTask, String factory) throws IOException;
 
     private static final int READ_ONLY = -2;
     static Session selected(Context host) throws IOException {
         return read(host.getFilesDir().getPath(), READ_ONLY);
+    }
+    // Reads the session snapshot without attaching the process runtime.
+    static Session readOnly(String files) throws IOException {
+        return read(files, READ_ONLY);
     }
     static native Session read(String files, int worker) throws IOException;
     static native int processIndex(String process);
