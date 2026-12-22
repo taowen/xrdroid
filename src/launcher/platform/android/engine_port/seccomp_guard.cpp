@@ -571,7 +571,9 @@ void sc_sigsys_handler(int, siginfo_t*, void* uctx) {
   auto rewrite_path = [&](int idx, char* buf) {
     if (idx < 0 || idx > 5)
       return;
-    uintptr_t uptr = static_cast<uintptr_t>(a[idx]);
+    // Android heap pointers may carry a top-byte tag (e.g. 0xb4......).
+    // Strip it before validating and dereferencing the user string.
+    uintptr_t uptr = static_cast<uintptr_t>(a[idx]) & 0x00ffffffffffffffULL;
     if (uptr < 0x1000 || uptr >= 0x0000800000000000ULL)
       return;
     const char* p = reinterpret_cast<const char*>(uptr);

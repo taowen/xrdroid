@@ -73,6 +73,26 @@ std::vector<std::string> exports(std::span<const std::uint8_t> library) {
   return out;
 }
 
+std::vector<std::string> needed(std::span<const std::uint8_t> library) {
+  Reader r{library};
+  std::vector<std::string> out;
+  if (!header(r)) return out;
+  const auto all = sections(r);
+  for (const auto &s : all) {
+    if (s.type != kDynamic || s.link >= all.size()) continue;
+    const auto step = r.wide ? 16u : 8u;
+    for (std::uint64_t at = s.offset; at + step <= s.offset + s.size; at += step) {
+      const auto tag = r.word(at);
+      if (tag == 0) break;
+      if (tag == 1) {  // DT_NEEDED
+        if (auto name = r.string(all[s.link].offset, all[s.link].size, r.word(at + step / 2)); !name.empty())
+          out.push_back(std::move(name));
+      }
+    }
+  }
+  return out;
+}
+
 std::string soname(std::span<const std::uint8_t> library) {
   Reader r{library};
   if (!header(r)) return {};

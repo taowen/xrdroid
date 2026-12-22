@@ -173,9 +173,9 @@ int check_virtual_permissions(JNIEnv* env) {
 
 // 0x17cec4 - sandbox.stamp lease: timestamp must be within 86400 s.
 bool check_sandbox_stamp() {
-  char path[260];
-  snprintf(path, sizeof(path), "/data/user/%d/com.vdesk/files/sandbox.stamp",
-           static_cast<int>(getuid() / 100000));
+  char path[604];
+  if (!build_private_path("sandbox.stamp", path, sizeof(path)))
+    return false;
   int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0)
     return false;
@@ -220,25 +220,21 @@ void crash_signal_handler(int sig, siginfo_t* info, void*) {
     (void)raise(sig);
 }
 
-bool process_is_com_vdesk() {
-  char cmd[256] = {};
-  if (read_cmdline_raw(cmd, sizeof(cmd)) != 0)
-    return false;
-  return strcmp(cmd, "com.vdesk") == 0;
-}
-
 // 0x33bfe4 - arm crash logging when debug.vdesk.initcrash == "1" in the
-// host com.vdesk process.
+// host process.
 void host_attach_crash_log() {
   char value[PROP_VALUE_MAX] = {};
   int len = __system_property_get("debug.vdesk.initcrash", value);
   if (len <= 0 || value[0] != '1' || g_initcrash_fd >= 0)
     return;
-  if (!process_is_com_vdesk())
+  if (is_host_process() == 0)
     return;
-  char path[128];
-  snprintf(path, sizeof(path), "/data/user/0/com.vdesk/initcrash_%d.txt",
-           static_cast<int>(getpid()));
+  char name[64];
+  snprintf(name, sizeof(name), "initcrash_%d.txt", static_cast<int>(getpid()));
+  char path[600] = {};
+  if (!build_host_data_path(name, path, sizeof(path)))
+    snprintf(path, sizeof(path), "/data/user/%d/%s",
+             static_cast<int>(getuid() / 100000), name);
   int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);  // 0x241 / 0x180
   if (fd < 0)
     return;

@@ -209,10 +209,9 @@ void executor_binder_hook_command(const char* command, char* out, size_t size) {
 
 // --- crashcap lease (0x33b3a4 / 0x33b350 / 0x33b374) -----------------------
 bool crashcap_prepare_path(char* path, size_t path_size) {
-  int uid = static_cast<int>(getuid());
-  char out_dir[256];
-  snprintf(out_dir, sizeof(out_dir), "/data/user/%d/com.vdesk/files/out",
-           uid / 100000);
+  char out_dir[600];
+  if (!build_private_path("out", out_dir, sizeof(out_dir)))
+    return false;
   if (mkdir(out_dir, 0770) != 0 && errno != EEXIST)
     return false;
   long long stamp = static_cast<long long>(time(nullptr)) * 1000LL;

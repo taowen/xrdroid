@@ -3,6 +3,7 @@
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
 #include "engine_internal.h"
+#include "xr_guest_paths.h"
 
 #include <atomic>
 #include <mutex>
@@ -13,26 +14,85 @@ namespace desk {
 // ---------------------------------------------------------------------------
 // Small file helpers
 // ---------------------------------------------------------------------------
+namespace {
+char g_self_cmdline[256] = {};
+bool g_self_cmdline_cached = false;
+
+void read_self_cmdline_uncached() {
+  if (g_self_cmdline_cached)
+    return;
+  char buf[256] = {};
+  int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
+  if (fd < 0)
+    return;
+  ssize_t n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n < 1)
+    return;
+  buf[n] = '\0';
+  snprintf(g_self_cmdline, sizeof(g_self_cmdline), "%s", buf);
+  g_self_cmdline_cached = true;
+}
+}  // namespace
+
+// Capture /proc/self/cmdline before seccomp-BPF path redirection turns
+// /proc/*/cmdline into the sandbox .cmdline file.  The configured process
+// identity stays valid for later host/stub role checks.
+void cache_self_cmdline() { read_self_cmdline_uncached(); }
+
 int read_cmdline_raw(char* buf, size_t size) {
   if (!buf || size < 2)
     return -1;
-  int fd = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
-  if (fd < 0)
+  if (!g_self_cmdline_cached)
+    read_self_cmdline_uncached();
+  if (!g_self_cmdline_cached)
     return -1;
-  ssize_t n = read(fd, buf, size - 1);
-  close(fd);
-  if (n < 1)
-    return -1;
-  buf[n] = '\0';
+  snprintf(buf, size, "%s", g_self_cmdline);
   return 0;
 }
 
-// 0x250c64 - "/data/user/<uid/100000>/com.vdesk/files/<name>"
+bool host_data_root(char* out, size_t size) {
+  if (!out || size < 2)
+    return false;
+  out[0] = '\0';
+  if (g_host_data_dir[0]) {
+    snprintf(out, size, "%s", g_host_data_dir);
+  } else if (g_host_package[0]) {
+    snprintf(out, size, "/data/user/%d/%s",
+             static_cast<int>(getuid() / 100000), g_host_package);
+  } else {
+    return false;
+  }
+  return out[0] != '\0';
+}
+
+bool host_files_root(char* out, size_t size) {
+  char base[512] = {};
+  if (!host_data_root(base, sizeof(base)))
+    return false;
+  int n = snprintf(out, size, "%s/files", base);
+  return n > 0 && static_cast<size_t>(n) < size;
+}
+
+bool build_host_data_path(const char* name, char* out, size_t size) {
+  if (!name || !*name || !out || size < 2)
+    return false;
+  char base[512] = {};
+  if (!host_data_root(base, sizeof(base)))
+    return false;
+  int n = snprintf(out, size, "%s/%s", base, name);
+  return n > 0 && static_cast<size_t>(n) < size;
+}
+
+// 0x250c64 - private host files path.  XRDroid resolves the host app data
+// directory from the selected Session instead of assuming com.vdesk.
 bool build_private_path(const char* name, char* out, size_t size) {
   if (!name || !*name || !out || size < 0x40)
     return false;
-  int n = snprintf(out, size, "/data/user/%d/com.vdesk/files/%s",
-                   static_cast<int>(getuid() / 100000), name);
+  char base[512] = {};
+  if (!host_files_root(base, sizeof(base)))
+    return false;
+  int n = snprintf(out, size, "%s/%s", base, name);
   return n > 0 && static_cast<size_t>(n) < size;
 }
 
@@ -44,21 +104,54 @@ const char* sandbox_root() {
   if (!g_sandbox_root_set) {
     g_sandbox_root_set = true;
     const char* from_env = getenv("VDESK_SANDBOX_ROOT");
-    if (from_env && *from_env)
+    if (from_env && *from_env) {
       snprintf(g_sandbox_root, sizeof(g_sandbox_root), "%s", from_env);
-    else
+    } else if (g_engine_root[0]) {
+      // Original rewrite_data_path prefers the resolved engine root
+      // (<dataDir>/virtual[/<profile>]); the renderer's .cmdline marker and
+      // guest virtual trees live there, not under the host files/virtual
+      // fallback.
+      snprintf(g_sandbox_root, sizeof(g_sandbox_root), "%s", g_engine_root);
+    } else if (g_host_data_dir[0]) {
+      snprintf(g_sandbox_root, sizeof(g_sandbox_root), "%s/files/virtual",
+               g_host_data_dir);
+    } else if (g_host_package[0]) {
       snprintf(g_sandbox_root, sizeof(g_sandbox_root),
-               "/data/user/%d/com.vdesk/files/virtual",
+               "/data/user/%d/%s/files/virtual",
+               static_cast<int>(getuid() / 100000), g_host_package);
+    } else {
+      snprintf(g_sandbox_root, sizeof(g_sandbox_root),
+               "/data/user/%d/files/virtual",
                static_cast<int>(getuid() / 100000));
+    }
   }
   return g_sandbox_root;
 }
 
+// Publish the guest process identity read by /proc/<pid>/cmdline after the
+// seccomp rewriter redirects it to <g_engine_root>/.cmdline.
+bool write_cmdline_marker(const char* value) {
+  if (!value || !*value || !g_engine_root[0])
+    return false;
+  char path[700];
+  int n = snprintf(path, sizeof(path), "%s/.cmdline", g_engine_root);
+  if (n <= 0 || static_cast<size_t>(n) >= sizeof(path))
+    return false;
+  FILE* fp = fopen(path, "w");
+  if (!fp)
+    return false;
+  const bool wrote = fputs(value, fp) >= 0;
+  const bool closed = fclose(fp) == 0;
+  return wrote && closed;
+}
+
 // XRDroid guest path table.  The launcher maps its private package virtual
 // paths (/data/data/<pkg>, /data/user/0/<pkg>, /data/user_de/0/<pkg> and the
-// external data/obb roots) onto the host app's private storage.  The table is
-// published with a release store before the seccomp filters are armed and is
-// only read with an acquire load from the SIGSYS handler.
+// external files/cache/obb roots) onto the host app's private storage.  The
+// external /files and /cache subtrees map to the same directories Java's
+// XrGuestContext.getExternalFilesDir()/getExternalCacheDir() expose.  The
+// table is published with a release store before the seccomp filters are
+// armed and is only read with an acquire load from the SIGSYS handler.
 namespace {
 struct XrGuestMapping {
   char from[256];
@@ -67,7 +160,7 @@ struct XrGuestMapping {
   uint16_t to_len;
 };
 struct XrGuestTable {
-  XrGuestMapping items[8];
+  XrGuestMapping items[16];
   int count;
 };
 XrGuestTable g_xr_guest_tables[2] = {};
@@ -96,27 +189,20 @@ void add_xr_guest_mapping(XrGuestTable& table, const std::string& from,
 std::mutex g_xr_guest_mutex;
 
 bool configure_guest_paths(const char* package, const char* data,
-                           const char* device_data, const char* external,
-                           const char* obb) {
+                           const char* device_data, const char* external_files,
+                           const char* external_cache, const char* obb) {
   std::lock_guard<std::mutex> lock(g_xr_guest_mutex);
   if (!package || !*package || !data || !*data)
     throw std::runtime_error("Guest path mapping requires package and data root");
   const int slot = (g_xr_guest_writer + 1) % 2;
   XrGuestTable& table = g_xr_guest_tables[slot];
   table.count = 0;
-  const std::string pkg(package);
-  add_xr_guest_mapping(table, "/data/data/" + pkg, data);
-  add_xr_guest_mapping(table, "/data/user/0/" + pkg, data);
-  if (device_data && *device_data)
-    add_xr_guest_mapping(table, "/data/user_de/0/" + pkg, device_data);
-  if (external && *external) {
-    add_xr_guest_mapping(table, "/storage/emulated/0/Android/data/" + pkg, external);
-    add_xr_guest_mapping(table, "/sdcard/Android/data/" + pkg, external);
-  }
-  if (obb && *obb) {
-    add_xr_guest_mapping(table, "/storage/emulated/0/Android/obb/" + pkg, obb);
-    add_xr_guest_mapping(table, "/sdcard/Android/obb/" + pkg, obb);
-  }
+  const auto mappings = venture::xr_guest_paths::build_mappings(
+      package, data, device_data ? device_data : "",
+      external_files ? external_files : "",
+      external_cache ? external_cache : "", obb ? obb : "");
+  for (const auto& mapping : mappings)
+    add_xr_guest_mapping(table, mapping.from, mapping.to);
   if (table.count == 0)
     throw std::runtime_error("Guest path mapping is empty");
   g_xr_guest_writer = slot;
@@ -151,6 +237,23 @@ const char* rewrite_data_path(const char* path, char* out, size_t out_size) {
       memcpy(out + m.to_len, path + m.from_len, suffix);
       out[m.to_len + suffix] = '\0';
       return out;
+    }
+  }
+
+  // The host application's own private storage is never virtualized: the
+  // host APK's runtime image (including .runtime/lib) and host files live
+  // under /data/user/0/<host> (or /data/data/<host>).  Leave those syscalls
+  // untouched so the linker and framework can open the host package's files.
+  if (g_host_package[0]) {
+    static const char* const kHostPrefixes[] = {"/data/data/", "/data/user/0/",
+                                                "/data/user_de/0/"};
+    const size_t pkg_len = strlen(g_host_package);
+    for (const char* prefix : kHostPrefixes) {
+      const size_t plen = strlen(prefix);
+      if (strncmp(path, prefix, plen) == 0 &&
+          strncmp(path + plen, g_host_package, pkg_len) == 0 &&
+          (path[plen + pkg_len] == '\0' || path[plen + pkg_len] == '/'))
+        return nullptr;
     }
   }
 
@@ -250,15 +353,17 @@ const char* stub_role_from_cmdline() {
 // Process role / runtime bootstrap (libnative 0x1a5ffc..0x23bbd8)
 // ===========================================================================
 
-// 0x2a5ffc - cached: true when argv[0] is "com.vdesk".
+// 0x2a5ffc - cached: true in the host application's main process.
 int is_host_process() {
   static int cached = -1;
   if (cached < 0) {
     char buf[256] = {};
     if (read_cmdline_raw(buf, sizeof(buf)) != 0)
       cached = 0;
+    else if (g_host_package[0])
+      cached = strcmp(buf, g_host_package) == 0 ? 1 : 0;
     else
-      cached = strcmp(buf, "com.vdesk") == 0 ? 1 : 0;
+      cached = strchr(buf, ':') == nullptr ? 1 : 0;
   }
   return cached;
 }
@@ -290,9 +395,9 @@ void init_runtime() {
   done = true;
   if (is_host_process() != 0 || host_probe() != 0)
     return;
-  char path[256];
-  snprintf(path, sizeof(path), "/data/user/%d/com.vdesk/files/diag/crashcap.until",
-           static_cast<int>(getuid() / 100000));
+  char path[600];
+  if (!build_private_path("diag/crashcap.until", path, sizeof(path)))
+    return;
   int fd = open(path, O_RDONLY | O_CLOEXEC);
   if (fd < 0)
     return;

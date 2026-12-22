@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <dirent.h>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -15,7 +16,8 @@
 #include <unistd.h>
 
 namespace desk {
-void ensure_engine_initialized(JNIEnv* env);
+bool ensure_engine_initialized(JNIEnv* env);
+std::string engine_init_status();
 VAppState g_vapp{};
 // g_engine_armed is defined in engine_runtime.cpp so libvhost.so links too.
 
@@ -65,14 +67,14 @@ int purge_capture_streams(const char* base_dir) {
 // Engine helpers used before their definitions below.
 extern int engine_lookup_act_idx(const char* group, const char* component,
                                  int pid, char* out, size_t size);
-extern int engine_read_cmdline(char* out, size_t size);
+extern int is_host_process();
 extern void engine_release_capture_mappings();
 extern void engine_stub_reentry();
 extern void engine_stub_attach_current(JNIEnv* env);
 extern bool engine_prepare_stub_reentry(JNIEnv* env);
 
 // 0x14f314 - called with the UTF-8 path passed to nativePrepareDirs().
-// Creates <base>/cap and <base>/out, then (only in the main `com.vdesk`
+// Creates <base>/cap and <base>/out, then (only in the trusted host main
 // process) clears stale capture state left in the private directory.
 bool prepare_private_dirs(const char* base) {
   if (!base || !*base)
@@ -84,9 +86,7 @@ bool prepare_private_dirs(const char* base) {
   make_dir_0770(cap);
   make_dir_0770(out);
 
-  char cmdline[128];
-  bool is_main = engine_read_cmdline(cmdline, sizeof(cmdline)) == 0 &&
-                 strcmp(cmdline, "com.vdesk") == 0;
+  const bool is_main = is_host_process() != 0;
   if (is_main) {
     clear_capture_dir(cap);
     purge_capture_streams(base);
@@ -157,6 +157,14 @@ extern int engine_locate_symbols_from_apk(const char* apk, const char* entry,
                                           uint64_t out[6], char* error,
                                           size_t error_size);          // 0xd458c
 
+void throw_engine_unavailable(JNIEnv* env) {
+  if (!env || env->ExceptionCheck())
+    return;
+  std::string message = "Native engine unavailable: " + engine_init_status();
+  if (jclass type = env->FindClass("java/lang/IllegalStateException"))
+    env->ThrowNew(type, message.c_str());
+}
+
 }  // namespace desk
 
 // --- exported JNI functions ---------------------------------------------------
@@ -168,7 +176,10 @@ JNIEXPORT jboolean JNICALL
 Java_com_sanbuff_virtual_VApp_nativePrepareDirs(JNIEnv* env, jclass, jstring dir) {
   if (!env || !dir)
     return JNI_FALSE;
-  desk::ensure_engine_initialized(env);
+  if (!desk::ensure_engine_initialized(env)) {
+    desk::throw_engine_unavailable(env);
+    return JNI_FALSE;
+  }
   const char* utf = env->GetStringUTFChars(dir, nullptr);
   if (!utf)
     return JNI_FALSE;
@@ -245,7 +256,10 @@ Java_com_sanbuff_virtual_VApp_nativeStubReentry(JNIEnv* env, jclass) {
 JNIEXPORT jobject JNICALL
 Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
                                         jobject a, jobject b, jobject c) {
-  desk::ensure_engine_initialized(env);
+  if (!desk::ensure_engine_initialized(env)) {
+    desk::throw_engine_unavailable(env);
+    return nullptr;
+  }
   switch (code) {
     case 1: {  // NC_APP_INIT
       return desk::engine_app_init(env, a);

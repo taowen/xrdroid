@@ -35,6 +35,8 @@ int allocate_activity_index(const char* group, const char* component, int pid);
 // --- platform_jni.cpp ----------------------------------------------------------
 extern jobject g_agent_controller;
 extern char g_data_dir[512];       // application data directory (0x1a6728)
+extern char g_host_package[256];   // XRDroid host package (replaces com.vdesk)
+extern char g_host_data_dir[512];  // host app data dir (XRDroid Session host)
 extern char g_target_profile[128]; // virtual user/profile segment
 char* engine_target_dispatch(const char* target, const char* command, int level);
 int engine_profile_metrics(const char* name, int* width, int* height,

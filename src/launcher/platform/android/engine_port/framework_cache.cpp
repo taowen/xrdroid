@@ -11,9 +11,13 @@
 
 #include "engine_internal.h"
 
+#include "common/log.h"
+
+#include <algorithm>
 #include <atomic>
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace desk {
 
@@ -259,6 +263,7 @@ struct FrameworkMemberSeed {
   const char* class_name;
   const char* member_name;
   const char* signature;
+  const char* fallback_signature = nullptr;
 };
 
 const FrameworkMemberSeed kFrameworkMemberSeeds[] = {
@@ -464,8 +469,8 @@ const FrameworkMemberSeed kFrameworkMemberSeeds[] = {
     {kFwMethod, "android/content/Context", "getDataDir", "()Ljava/io/File;"},
     {kFwMethod, "android/content/Context", "registerReceiver", "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;"},
     {kFwMethod, "android/content/IntentFilter", "<init>", "()V"},
-    {kFwMethod, "android/content/IntentFilter", "addAction", "(Ljava/lang/String;)V"},
-    {kFwMethod, "android/content/IntentFilter", "addAction", "(Ljava/lang/String;)Landroid/content/IntentFilter;"},
+    {kFwMethod, "android/content/IntentFilter", "addAction", "(Ljava/lang/String;)V",
+     "(Ljava/lang/String;)Landroid/content/IntentFilter;"},
     {kFwMethod, "com/sanbuff/stub/StubReceiverBase", "<init>", "()V"},
     {kFwStaticField, "com/sanbuff/stub/StubActivity", "sLaunchIntent", "Landroid/content/Intent;"},
     {kFwStaticField, "com/sanbuff/stub/StubActivity", "sInstance", "Lcom/sanbuff/stub/StubActivity;"},
@@ -1096,9 +1101,12 @@ jmethodID framework_get_method(JNIEnv* env, const char* class_name,
     const auto& s = kFrameworkMemberSeeds[i];
     bool static_flag = s.kind == kFwStaticMethod;
     if (s.kind == kFwMethod || s.kind == kFwStaticMethod) {
+      const bool signature_match =
+          strcmp(s.signature, sig) == 0 ||
+          (s.fallback_signature && strcmp(s.fallback_signature, sig) == 0);
       if (static_flag == is_static &&
           strcmp(s.class_name, class_name) == 0 &&
-          strcmp(s.member_name, name) == 0 && strcmp(s.signature, sig) == 0) {
+          strcmp(s.member_name, name) == 0 && signature_match) {
         if (g_fw_members[i].method)
           return g_fw_members[i].method;
         jclass cls = framework_find_class(env, class_name);
@@ -1175,6 +1183,50 @@ jfieldID framework_get_field(JNIEnv* env, const char* class_name,
 // enter_host_attach() once the engine runs in the host process.  Resolved
 // entries are retained permanently; a later call after a partial result only
 // retries the unresolved entries without duplicating global references.
+namespace {
+
+// Log unresolved classes/members in small batches so logcat line limits never
+// truncate the diagnostic list.
+void log_missing_framework_entries() {
+  std::vector<std::string> missing;
+  for (size_t i = 0; i < kFrameworkClassCount; i++)
+    if (!g_fw_classes[i]) missing.emplace_back(kFrameworkClassNames[i]);
+  for (size_t i = 0; i < kFrameworkMemberCount; i++) {
+    const auto& s = kFrameworkMemberSeeds[i];
+    const bool is_field = s.kind == kFwField || s.kind == kFwStaticField;
+    const bool resolved = is_field ? g_fw_members[i].field != nullptr
+                                   : g_fw_members[i].method != nullptr;
+    if (resolved) continue;
+    std::string item(s.class_name);
+    item += "#";
+    item += s.member_name;
+    item += is_field ? ":" : "()";
+    missing.push_back(std::move(item));
+  }
+  for (size_t i = 0; i < kFrameworkDynamicCount; i++) {
+    if (!g_fw_dynamic_resolved[i]) {
+      std::string item(kFrameworkDynamicSeeds[i].class_name);
+      item += "#";
+      item += kFrameworkDynamicSeeds[i].method_name;
+      missing.push_back(std::move(item));
+    }
+  }
+  // Log in small batches so logcat line limits never truncate the list.
+  const size_t kBatch = 8;
+  for (size_t base = 0; base < missing.size(); base += kBatch) {
+    std::string batch;
+    const size_t end = std::min(base + kBatch, missing.size());
+    for (size_t i = base; i < end; ++i) {
+      if (!batch.empty()) batch += ", ";
+      batch += missing[i];
+    }
+    venture::log::warn("xrdroid", "Framework cache unresolved [{}/{}]: {}", base + 1,
+                       missing.size(), batch);
+  }
+}
+
+}  // namespace
+
 void framework_cache_init(JNIEnv* env) {
   if (!env)
     return;
@@ -1253,10 +1305,16 @@ void framework_cache_init(JNIEnv* env) {
                                 s.signature, s.kind == kFwStaticField);
       resolved = g_fw_members[i].field;
     } else {
-      if (!g_fw_members[i].method)
+      if (!g_fw_members[i].method) {
         g_fw_members[i].method =
             framework_get_method(env, s.class_name, s.member_name,
                                  s.signature, s.kind == kFwStaticMethod, true);
+        if (!g_fw_members[i].method && s.fallback_signature)
+          g_fw_members[i].method =
+              framework_get_method(env, s.class_name, s.member_name,
+                                   s.fallback_signature,
+                                   s.kind == kFwStaticMethod, true);
+      }
       resolved = g_fw_members[i].method;
     }
     if (resolved)
@@ -1298,6 +1356,8 @@ void framework_cache_init(JNIEnv* env) {
                         stubs_ok == kFrameworkDynamicStubCount &&
                         members_ok == kFrameworkMemberCount &&
                         dynamic_ok == kFrameworkDynamicCount;
+  if (!complete)
+    log_missing_framework_entries();
   snprintf(g_fw_status, sizeof(g_fw_status),
            "%s classes=%zu/%zu stubs=%zu/%zu members=%zu/%zu dynamic=%zu/%zu",
            complete ? "ok" : "partial", classes_ok, kFrameworkClassCount,

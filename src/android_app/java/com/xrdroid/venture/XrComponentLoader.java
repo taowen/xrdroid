@@ -12,6 +12,7 @@ import com.android.dx.Comparison;
 import com.android.dx.Label;
 import com.android.dx.DexMaker;
 import com.android.dx.Local;
+import com.android.dx.MethodId;
 import com.android.dx.TypeId;
 import dalvik.system.InMemoryDexClassLoader;
 import java.lang.reflect.Modifier;
@@ -142,6 +143,7 @@ final class XrComponentLoader {
         init.returnVoid();
 
         TypeId<XrComponentFactory> factory = TypeId.get(XrComponentFactory.class);
+        TypeId bridge = TypeId.get(XrActivityBridge.class);
         if (application) {
             TypeId<Context> context = TypeId.get(Context.class);
             Code base = dex.declare(guest.getMethod(context, "getBaseContext"), Modifier.PUBLIC);
@@ -179,7 +181,7 @@ final class XrComponentLoader {
             Local<Intent> routed = start.newLocal(intent);
             // Register request ownership before Android starts the target;
             // helper ignores negative request codes.
-            start.invokeStatic(factory.getMethod(TypeId.VOID, "trackActivityRequest",
+            start.invokeStatic(bridge.getMethod(TypeId.VOID, "trackActivityRequest",
                     TypeId.get(Object.class), TypeId.INT), null,
                     start.getThis(guest), start.getParameter(1, TypeId.INT));
             start.invokeStatic(factory.getMethod(intent, "route", intent), routed, start.getParameter(0, intent));
@@ -192,17 +194,51 @@ final class XrComponentLoader {
             Code result = dex.declare(guest.getMethod(TypeId.VOID, "onActivityResult",
                     TypeId.INT, TypeId.INT, intent), Modifier.PUBLIC);
             Local<Boolean> accepted = result.newLocal(TypeId.BOOLEAN);
-            result.invokeStatic(factory.getMethod(TypeId.BOOLEAN, "acceptActivityResult",
-                    TypeId.get(Object.class), TypeId.INT), accepted,
-                    result.getThis(guest), result.getParameter(0, TypeId.INT));
-            Label drop = new Label();
-            result.compareZ(Comparison.EQ, drop, accepted);
             result.invokeSuper(parent.getMethod(TypeId.VOID, "onActivityResult",
                     TypeId.INT, TypeId.INT, intent), null,
                     result.getThis(guest), result.getParameter(0, TypeId.INT),
                     result.getParameter(1, TypeId.INT), result.getParameter(2, intent));
-            result.mark(drop);
+            result.invokeStatic(bridge.getMethod(TypeId.BOOLEAN, "acceptActivityResult",
+                    TypeId.get(Object.class), TypeId.INT), accepted,
+                    result.getThis(guest), result.getParameter(0, TypeId.INT));
             result.returnVoid();
+        }
+        if (activity && overridable(type, "onRequestPermissionsResult",
+                int.class, String[].class, int[].class)) {
+            TypeId<String[]> strings = TypeId.get(String[].class);
+            TypeId<int[]> ints = TypeId.get(int[].class);
+            Code permissions = dex.declare(guest.getMethod(TypeId.VOID,
+                    "onRequestPermissionsResult", TypeId.INT, strings, ints), Modifier.PUBLIC);
+            Local<Boolean> accepted = permissions.newLocal(TypeId.BOOLEAN);
+            permissions.invokeSuper(parent.getMethod(TypeId.VOID, "onRequestPermissionsResult",
+                    TypeId.INT, strings, ints), null,
+                    permissions.getThis(guest), permissions.getParameter(0, TypeId.INT),
+                    permissions.getParameter(1, strings), permissions.getParameter(2, ints));
+            permissions.invokeStatic(bridge.getMethod(TypeId.BOOLEAN,
+                    "acceptPermissionResult", TypeId.get(Object.class), TypeId.INT), accepted,
+                    permissions.getThis(guest), permissions.getParameter(0, TypeId.INT));
+            permissions.returnVoid();
+        }
+        if (activity && overridable(type, "onCreate", Bundle.class)) {
+            TypeId<Bundle> bundle = TypeId.get(Bundle.class);
+            Code create = dex.declare(guest.getMethod(TypeId.VOID, "onCreate", bundle), Modifier.PUBLIC);
+            create.invokeStatic(bridge.getMethod(TypeId.VOID, "installHostInstrumentation",
+                    TypeId.get(Object.class), bundle), null, create.getThis(guest),
+                    create.getParameter(0, bundle));
+            create.invokeSuper(parent.getMethod(TypeId.VOID, "onCreate", bundle), null,
+                    create.getThis(guest), create.getParameter(0, bundle));
+            create.returnVoid();
+        }
+        if (activity && overridable(type, "onSaveInstanceState", Bundle.class)) {
+            TypeId<Bundle> bundle = TypeId.get(Bundle.class);
+            Code save = dex.declare(guest.getMethod(TypeId.VOID, "onSaveInstanceState", bundle),
+                    Modifier.PUBLIC);
+            save.invokeSuper(parent.getMethod(TypeId.VOID, "onSaveInstanceState", bundle), null,
+                    save.getThis(guest), save.getParameter(0, bundle));
+            save.invokeStatic(bridge.getMethod(TypeId.VOID, "saveActivityOwner",
+                    TypeId.get(Object.class), bundle), null, save.getThis(guest),
+                    save.getParameter(0, bundle));
+            save.returnVoid();
         }
         if (newIntent) guardNewIntent(dex, guest, parent, Intent.class);
         if (newIntentWithCaller)
@@ -233,4 +269,87 @@ final class XrComponentLoader {
             throw new ClassNotFoundException("Unexpected generated component identity: " + name);
         return record(type, bound, "subclass");
     }
+
+    private static Class<?> hostInstrumentation;
+
+    static synchronized boolean isHostInstrumentation(Object value) {
+        return hostInstrumentation != null && hostInstrumentation.isInstance(value);
+    }
+
+    static synchronized Object newHostInstrumentation() throws Exception {
+        if (hostInstrumentation == null) hostInstrumentation = createHostInstrumentation();
+        return hostInstrumentation.getDeclaredConstructor().newInstance();
+    }
+
+    // Original HostInstrumentation equivalent generated against the hidden
+    // Instrumentation.execStartActivity(...) -> ActivityResult signatures.
+    // The generated methods note the request code and delegate through
+    // XrComponentFactory.delegateExecStartActivity.
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static Class<?> createHostInstrumentation() throws Exception {
+        Class.forName("android.app.Instrumentation$ActivityResult");
+        DexMaker dex = new DexMaker();
+        TypeId wrapper = TypeId.get("Lcom/xrdroid/venture/guest/XrHostInstrumentation;");
+        TypeId parent = TypeId.get("Landroid/app/Instrumentation;");
+        TypeId obj = TypeId.get(Object.class);
+        TypeId context = TypeId.get(Context.class);
+        TypeId binder = TypeId.get("Landroid/os/IBinder;");
+        TypeId activity = TypeId.get(Activity.class);
+        TypeId string = TypeId.get(String.class);
+        TypeId intent = TypeId.get(Intent.class);
+        TypeId bundle = TypeId.get(Bundle.class);
+        TypeId user = TypeId.get("Landroid/os/UserHandle;");
+        dex.declare(wrapper, "XrHostInstrumentation.java", Modifier.PUBLIC, parent);
+        Code ctor = dex.declare(wrapper.getConstructor(), Modifier.PUBLIC);
+        ctor.invokeDirect(parent.getConstructor(), null, ctor.getThis(wrapper));
+        ctor.returnVoid();
+        hostOverload(dex, wrapper, obj, context, binder, activity, string, intent, bundle, user,
+                1, context, binder, binder, activity, intent, TypeId.INT, bundle);
+        hostOverload(dex, wrapper, obj, context, binder, activity, string, intent, bundle, user,
+                2, context, binder, binder, string, intent, TypeId.INT, bundle);
+        hostOverload(dex, wrapper, obj, context, binder, activity, string, intent, bundle, user,
+                3, context, binder, binder, string, intent, TypeId.INT, bundle, user);
+        ClassLoader loader = new InMemoryDexClassLoader(ByteBuffer.wrap(dex.generate()),
+                XrComponentFactory.class.getClassLoader());
+        return loader.loadClass("com.xrdroid.venture.guest.XrHostInstrumentation");
+    }
+
+    @SuppressWarnings({"rawtypes", "unchecked"})
+    private static void hostOverload(DexMaker dex, TypeId wrapper, TypeId obj,
+            TypeId context, TypeId binder, TypeId activity, TypeId string,
+            TypeId intent, TypeId bundle, TypeId user, int overload, TypeId... parameters) {
+        TypeId activityResult = TypeId.get("Landroid/app/Instrumentation$ActivityResult;");
+        Code code = dex.declare(wrapper.getMethod(activityResult, "execStartActivity", parameters),
+                Modifier.PUBLIC);
+        // DexMaker requires every parameter local to be allocated before the
+        // first instruction is emitted.
+        Local p0 = code.getParameter(0, context);
+        Local p1 = code.getParameter(1, binder);
+        Local p2 = code.getParameter(2, binder);
+        Local p3 = code.getParameter(3, overload == 1 ? activity : string);
+        Local p4 = code.getParameter(4, intent);
+        Local requestCode = code.getParameter(5, TypeId.INT);
+        Local options = code.getParameter(6, bundle);
+        Local extra = null;
+        if (overload == 3) extra = code.getParameter(7, user);
+        Local self = code.getThis(wrapper);
+        // All local slots must be allocated before any instruction is added.
+        Local none = code.newLocal(obj);
+        Local tag = code.newLocal(TypeId.INT);
+        Local result = code.newLocal(obj);
+        Local cast = code.newLocal(activityResult);
+        code.loadConstant(none, null);
+        code.loadConstant(tag, overload);
+        Local targetActivity = overload == 1 ? p3 : none;
+        Local targetString = overload == 1 ? none : p3;
+        Local userArg = overload == 3 ? extra : none;
+        MethodId helper = TypeId.get(XrActivityBridge.class).getMethod(obj,
+                "delegateExecStartActivity", obj, obj, obj, obj, obj, obj, obj,
+                TypeId.INT, obj, obj, TypeId.INT);
+        code.invokeStatic(helper, result, self, p0, p1, p2, targetActivity,
+                targetString, p4, requestCode, options, userArg, tag);
+        code.cast(cast, result);
+        code.returnValue(cast);
+    }
+
 }

@@ -48,21 +48,31 @@ unsigned long long framework_cache_lookup_count();
 int init_seccomp_arm_with_diag(char* out, size_t size);
 void configure_quota(int statfs_data_mb, int statfs_system_mb, int memory_mb);
 bool configure_guest_paths(const char* package, const char* data,
-                           const char* device_data, const char* external,
-                           const char* obb);
+                           const char* device_data, const char* external_files,
+                           const char* external_cache, const char* obb);
+bool engine_configure_target(const char* package, const char* apk,
+                             const char* lib_dir, const char* app_class,
+                             const char* guest_data_dir,
+                             const char* host_package,
+                             const char* host_data_dir);
 }  // namespace desk
 
 namespace desk {
 
+namespace {
+std::mutex g_engine_init_mutex;
+bool g_engine_initialized = false;
+std::string g_engine_init_status = "uninitialized";
+}  // namespace
+
 // Lazy initialization triggered by the original JNI entries (nativeExc) so
 // the exported names stay aligned with the recovered libnative surface.
-void ensure_engine_initialized(JNIEnv* env) {
-  static std::mutex mutex;
-  static bool initialized = false;
-  static std::string status = "uninitialized";
-  std::lock_guard lock(mutex);
-  if (initialized)
-    return;
+// A failed attempt leaves the engine uninitialized so a later call can retry;
+// the failure is never cached as success.
+bool ensure_engine_initialized(JNIEnv* env) {
+  std::lock_guard lock(g_engine_init_mutex);
+  if (g_engine_initialized)
+    return true;
   try {
     JavaVM* vm = nullptr;
     if (!env || env->GetJavaVM(&vm) != JNI_OK || !vm)
@@ -88,16 +98,23 @@ void ensure_engine_initialized(JNIEnv* env) {
     // (0x17c9fc -> 0x1816dc / 0x182460) and crash-log hook.
     enter_host_attach(env);
     if (env->ExceptionCheck()) env->ExceptionClear();
-    status = "ok engine=seccomp-bpf port=full";
+    g_engine_init_status = "ok engine=seccomp-bpf port=full";
+    g_engine_initialized = true;
   } catch (const std::exception& e) {
     if (env && env->ExceptionCheck()) env->ExceptionClear();
-    status = std::string("failed: ") + e.what();
+    g_engine_init_status = std::string("failed: ") + e.what();
+    g_engine_initialized = false;
   }
-  initialized = true;
-  if (status.rfind("ok", 0) == 0)
-    venture::log::info("xrdroid", "Native engine port {}", status);
+  if (g_engine_initialized)
+    venture::log::info("xrdroid", "Native engine port {}", g_engine_init_status);
   else
-    venture::log::warn("xrdroid", "Native engine port {}", status);
+    venture::log::warn("xrdroid", "Native engine port {}", g_engine_init_status);
+  return g_engine_initialized;
+}
+
+std::string engine_init_status() {
+  std::lock_guard lock(g_engine_init_mutex);
+  return g_engine_init_status;
 }
 
 }  // namespace desk
@@ -105,6 +122,46 @@ void ensure_engine_initialized(JNIEnv* env) {
 // ---------------------------------------------------------------------------
 // XRDroid JNI entry points backed by the engine port modules.
 // ---------------------------------------------------------------------------
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_xrdroid_venture_XrRuntime_initEngineNative(JNIEnv* env, jclass) {
+  desk::ensure_engine_initialized(env);
+  return venture::android::java_string(env, desk::engine_init_status());
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
+    JNIEnv* env, jclass, jstring package, jstring apk, jstring lib_dir,
+    jstring app_class, jstring guest_data, jstring host_package,
+    jstring host_data) {
+  try {
+    const auto pkg = venture::android::utf8(env, package);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid target package");
+    const auto apk_path = venture::android::utf8(env, apk);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid target apk");
+    const auto libraries = venture::android::utf8(env, lib_dir);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid library directory");
+    const auto app = venture::android::utf8(env, app_class);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid application class");
+    const auto data = venture::android::utf8(env, guest_data);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid guest data directory");
+    const auto host_pkg = venture::android::utf8(env, host_package);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid host package");
+    const auto host_data_dir = venture::android::utf8(env, host_data);
+    if (env->ExceptionCheck()) throw std::runtime_error("invalid host data directory");
+    return desk::engine_configure_target(pkg.c_str(), apk_path.c_str(),
+                                         libraries.c_str(), app.c_str(),
+                                         data.c_str(), host_pkg.c_str(),
+                                         host_data_dir.c_str())
+               ? JNI_TRUE
+               : JNI_FALSE;
+  } catch (const std::exception& e) {
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (auto type = env->FindClass("java/lang/IllegalStateException"))
+      env->ThrowNew(type, (std::string("Engine target: ") + e.what()).c_str());
+    return JNI_FALSE;
+  }
+}
+
 extern "C" JNIEXPORT jboolean JNICALL Java_com_xrdroid_venture_XrRuntime_restrictProcess(
     JNIEnv* env, jclass) {
   try {
@@ -113,7 +170,9 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_xrdroid_venture_XrRuntime_restric
     if (rc >= 0) {
       if (diag[0])
         venture::log::info("xrdroid", "seccomp port {}", diag);
-      return JNI_TRUE;
+      // init_seccomp_arm() returns 0 when the filter was already installed
+      // and the number of installed layers on first success.
+      return rc > 0 ? JNI_TRUE : JNI_FALSE;
     }
     std::string message = "Private process: seccomp arm FAIL";
     if (diag[0]) message += std::string(": ") + diag;
@@ -131,9 +190,13 @@ extern "C" JNIEXPORT jstring JNICALL
 Java_com_xrdroid_venture_XrRuntime_prepareFrameworkCacheNative(JNIEnv* env, jclass) {
   std::string status;
   try {
-    desk::framework_cache_init(env);
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    status = desk::framework_cache_status();
+    if (!desk::ensure_engine_initialized(env)) {
+      status = desk::engine_init_status();
+    } else {
+      desk::framework_cache_init(env);
+      if (env->ExceptionCheck()) env->ExceptionClear();
+      status = desk::framework_cache_status();
+    }
   } catch (const std::exception& e) {
     if (env->ExceptionCheck()) env->ExceptionClear();
     status = std::string("failed: ") + e.what();
@@ -208,6 +271,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_co
     desk::configure_guest_paths(layout.package.c_str(), layout.data_root.c_str(),
                                 layout.device_root.c_str(),
                                 layout.external_files_root.c_str(),
+                                layout.external_cache_root.c_str(),
                                 layout.obb_root.c_str());
   } catch (const std::exception& e) {
     if (env->ExceptionCheck()) env->ExceptionClear();

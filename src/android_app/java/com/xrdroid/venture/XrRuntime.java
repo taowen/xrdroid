@@ -11,6 +11,15 @@ final class XrRuntime {
     static { System.loadLibrary("venture"); }
     private XrRuntime() {}
 
+    // Engine JNI bootstrap (libnative JNI_OnLoad + host attach equivalent).
+    // Returns "ok ..." or "failed: ..."; failures are retryable and never
+    // cached as initialized.
+    private static native String initEngineNative();
+    // Publish the selected XRDroid Session target to the ported C++ engine:
+    // package, private runtime APK/lib dir, application class, guest data
+    // root, and the host application identity/data directory.
+    static native boolean configureEngineTarget(String pkg, String apk, String libDir,
+            String application, String guestDataDir, String hostPackage, String hostDataDir);
     private static native boolean restrictProcess();
 
     // ART rebind stage (libart Runtime::SetJavaDebuggable and optional noverify).
@@ -22,14 +31,22 @@ final class XrRuntime {
     static native int frameworkCacheLookups();
     // Virtual storage/memory quotas (Sanbuff 0x3380ac); MiB, 0 disables.
     static native void configureQuota(int statfsDataMb, int statfsSystemMb, int memoryMb);
-    // Activity result request ownership (Sanbuff 0x2580c0 / 0x18adb0 through
-    // nativeExc 0x17d0c0 codes 13 and 20).  Owner is the guest Activity's
-    // System.identityHashCode.
-    static native void beginRequest(int owner, int requestCode);
-    static native boolean consumeRequest(int owner, int requestCode);
+    // Activity/permission result request ownership (Sanbuff 0x2580c0 /
+    // 0x18adb0 through nativeExc 0x17d0c0 codes 13 and 20).  The owner is the
+    // per-Activity positive index assigned by XrActivityBridge; Activity and
+    // permission callbacks share the original single request table.
+    static native void beginRequest(int activityIndex, int requestCode);
+    static native boolean consumeRequest(int activityIndex, int requestCode);
+    static native boolean consumePermissionRequest(int activityIndex, int requestCode);
 
     static void prepareArt(String libraries) {
-        XrEngine.initialize();
+        String engine;
+        try {
+            engine = initEngineNative();
+        } catch (RuntimeException error) {
+            engine = "failed: " + error;
+        }
+        logStatus("Native engine", engine);
         String cache;
         try {
             cache = prepareFrameworkCacheNative();

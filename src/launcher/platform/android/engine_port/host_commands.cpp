@@ -4,6 +4,7 @@
 // platform_internal.h.
 
 #include "platform_internal.h"
+#include "engine_internal.h"
 
 #include <cctype>
 
@@ -266,6 +267,14 @@ std::string shell_command(const char* args) {
     return msg;
   }
   const std::string& prog = parts[0];
+  char host_files[600] = {};
+  if (!host_files_root(host_files, sizeof(host_files)))
+    snprintf(host_files, sizeof(host_files), "/data/user/%d/files",
+             static_cast<int>(getuid() / 100000));
+  char alias_files[400] = {};
+  if (g_host_package[0])
+    snprintf(alias_files, sizeof(alias_files), "/data/data/%s/files",
+             g_host_package);
   for (size_t i = 1; i < parts.size(); ++i) {
     const std::string& arg = parts[i];
     if (!arg.empty() && arg[0] == '-') {
@@ -284,12 +293,20 @@ std::string shell_command(const char* args) {
     } else {
       if (arg.find("..") != std::string::npos)
         return "ERR shell 禁止 .. 路径";
-      if (arg[0] == '/' &&
-          strncmp(arg.c_str(), "/data/user/0/com.vdesk/files", 28) != 0 &&
-          strncmp(arg.c_str(), "/data/data/com.vdesk/files", 26) != 0) {
-        char msg[400];
-        snprintf(msg, sizeof(msg), "ERR shell 路径越界: %s", arg.c_str());
-        return msg;
+      if (arg[0] == '/') {
+        const size_t flen = strlen(host_files);
+        bool inside = strncmp(arg.c_str(), host_files, flen) == 0 &&
+                      (arg.size() == flen || arg[flen] == '/');
+        if (!inside && alias_files[0]) {
+          const size_t alen = strlen(alias_files);
+          inside = strncmp(arg.c_str(), alias_files, alen) == 0 &&
+                   (arg.size() == alen || arg[alen] == '/');
+        }
+        if (!inside) {
+          char msg[400];
+          snprintf(msg, sizeof(msg), "ERR shell 路径越界: %s", arg.c_str());
+          return msg;
+        }
       }
     }
   }
@@ -300,7 +317,7 @@ std::string shell_command(const char* args) {
   std::string out;
   bool timed_out = false;
   int exit_code = 0;
-  if (!run_subprocess(argv.data(), "/data/user/0/com.vdesk/files", 10000,
+  if (!run_subprocess(argv.data(), host_files, 10000,
                       &out, &timed_out, &exit_code))
     return "ERR shell: fork/exec 失败";
   if (timed_out)

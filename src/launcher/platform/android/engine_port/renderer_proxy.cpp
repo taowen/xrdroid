@@ -51,15 +51,8 @@ int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
   }
 
   // 0x2bd2a4 timestamp + 0x2bd2ec `.cmdline` marker in the private dir.
-  if (process_name && *process_name && g_engine_root[0]) {
-    char cmdline_path[700];
-    snprintf(cmdline_path, sizeof(cmdline_path), "%s/.cmdline", g_engine_root);
-    FILE* fp = fopen(cmdline_path, "w");
-    if (fp) {
-      fputs(process_name, fp);
-      fclose(fp);
-    }
-  }
+  if (process_name && *process_name)
+    write_cmdline_marker(process_name);
   write_selinux_context("u:r:isolated_app:s0:c512,c768");
   init_host_features();
   g_renderer_ready = 1;

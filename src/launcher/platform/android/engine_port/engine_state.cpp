@@ -22,6 +22,8 @@ jmethodID g_svc_args_method = nullptr;
 // DAT_017cae44 (target package), DAT_017caf44 (target APK), DAT_017cb344
 // (target lib dir) and DAT_017cb544 (application class) in libnative.
 char g_data_dir[512] = {};
+char g_host_package[256] = {};
+char g_host_data_dir[512] = {};
 char g_engine_root[600] = {};  // <dataDir>/virtual
 char g_target_package[256] = {};
 char g_target_profile[128] = {};
@@ -225,10 +227,16 @@ const char* activity_index_path() {
   if (g_engine_root[0]) {
     snprintf(g_actidx_path, sizeof(g_actidx_path), "%s/actidx.bin",
              g_engine_root);
-  } else {
+  } else if (g_host_data_dir[0]) {
+    snprintf(g_actidx_path, sizeof(g_actidx_path),
+             "%s/files/virtual/actidx.bin", g_host_data_dir);
+  } else if (g_host_package[0]) {
     int user = static_cast<int>(getuid() / 100000);
     snprintf(g_actidx_path, sizeof(g_actidx_path),
-             "/data/user/%d/com.vdesk/files/virtual/actidx.bin", user);
+             "/data/user/%d/%s/files/virtual/actidx.bin", user,
+             g_host_package);
+  } else {
+    g_actidx_path[0] = '\0';
   }
   return g_actidx_path;
 }
@@ -236,11 +244,70 @@ const char* activity_index_path() {
 // ---------------------------------------------------------------------------
 // Target application launch parameters (0x197b0c / 0x17eab4 / 0x198838)
 // ---------------------------------------------------------------------------
+// XRDroid Session -> engine target state.  The Java launcher knows the
+// private package image (<pkg>/.runtime/game.apk and .runtime/lib) and the
+// guest data root; publish them with explicit flags so refresh_target_paths()
+// never falls back to the original Sanbuff target_apk/base.apk layout.
+bool engine_configure_target(const char* package, const char* apk,
+                             const char* lib_dir, const char* app_class,
+                             const char* guest_data_dir,
+                             const char* host_package,
+                             const char* host_data_dir) {
+  if (!package || !*package || !apk || !*apk)
+    return false;
+  cache_self_cmdline();
+  snprintf(g_target_package, sizeof(g_target_package), "%s", package);
+  snprintf(g_target_apk, sizeof(g_target_apk), "%s", apk);
+  g_target_apk_explicit = true;
+  if (lib_dir && *lib_dir) {
+    snprintf(g_target_lib, sizeof(g_target_lib), "%s", lib_dir);
+    g_target_lib_explicit = true;
+  } else {
+    g_target_lib[0] = '\0';
+    g_target_lib_explicit = false;
+  }
+  if (app_class && *app_class) {
+    snprintf(g_app_class, sizeof(g_app_class), "%s", app_class);
+    g_target_app_class_explicit = true;
+  } else {
+    snprintf(g_app_class, sizeof(g_app_class), "android.app.Application");
+    g_target_app_class_explicit = false;
+  }
+  g_target_profile[0] = '\0';
+  if (guest_data_dir && *guest_data_dir)
+    snprintf(g_data_dir, sizeof(g_data_dir), "%s", guest_data_dir);
+  if (host_package && *host_package)
+    snprintf(g_host_package, sizeof(g_host_package), "%s", host_package);
+  if (host_data_dir && *host_data_dir)
+    snprintf(g_host_data_dir, sizeof(g_host_data_dir), "%s", host_data_dir);
+  refresh_target_paths();
+  if (g_data_dir[0])
+    ensure_dir(g_data_dir);
+  if (g_engine_root[0]) {
+    ensure_dir(g_engine_root);
+    // Guest /proc/<pid>/cmdline reads are redirected to the sandbox
+    // .cmdline marker; publish the identity before seccomp is armed.
+    write_cmdline_marker(g_target_package);
+  }
+  // Original 0x197b0c path: the target native library directory is added to
+  // LD_LIBRARY_PATH before any guest/preload library is loaded.
+  apply_target_library_path();
+  return true;
+}
+
 void ensure_default_data_dir() {
   if (g_data_dir[0])
     return;
-  snprintf(g_data_dir, sizeof(g_data_dir), "/data/user/%d/com.vdesk",
-           static_cast<int>(getuid() / 100000));
+  if (g_host_data_dir[0]) {
+    snprintf(g_data_dir, sizeof(g_data_dir), "%s", g_host_data_dir);
+    return;
+  }
+  int user = static_cast<int>(getuid() / 100000);
+  if (g_host_package[0])
+    snprintf(g_data_dir, sizeof(g_data_dir), "/data/user/%d/%s", user,
+             g_host_package);
+  else
+    snprintf(g_data_dir, sizeof(g_data_dir), "/data/user/%d", user);
 }
 
 // Reads StubActivity.sLaunchIntent.  The field is assigned in
@@ -276,6 +343,18 @@ void apply_target_library_path() {
   if (!g_target_lib[0])
     return;
   const char* old = getenv("LD_LIBRARY_PATH");
+  if (old && *old) {
+    const char* begin = old;
+    for (const char* p = old;; ++p) {
+      if (*p == ':' || *p == '\0') {
+        if (static_cast<size_t>(p - begin) == strlen(g_target_lib) &&
+            memcmp(begin, g_target_lib, static_cast<size_t>(p - begin)) == 0)
+          return;
+        if (*p == '\0') break;
+        begin = p + 1;
+      }
+    }
+  }
   char combined[1400];
   if (old && *old)
     snprintf(combined, sizeof(combined), "%s:%s", old, g_target_lib);
@@ -346,6 +425,8 @@ bool engine_configure_from_intent(JNIEnv* env, jobject intent) {
     snprintf(virtual_root, sizeof(virtual_root), "%s/virtual", g_data_dir);
     ensure_dir(virtual_root);
   }
+  if (g_engine_root[0])
+    write_cmdline_marker(g_target_package);
   apply_target_library_path();
 
   // debug.vdesk.preload may name an extra library placed in TARGET_NATIVE_DIR.

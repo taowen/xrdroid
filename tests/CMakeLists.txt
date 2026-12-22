@@ -49,6 +49,7 @@ add_executable(venture_tests
   runtime/engine_choice_test.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/cpu/engine_choice.cpp
   runtime/guest_entry_test.cpp
+  runtime/xr_guest_paths_test.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/cpu/guest_entry.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/cpu/stubs.cpp
   runtime/native_entry_test.cpp
@@ -56,7 +57,8 @@ add_executable(venture_tests
   ${PROJECT_SOURCE_DIR}/src/common/sha256_portable.cpp
 
 )
-target_include_directories(venture_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/runtime ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
+target_include_directories(venture_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/runtime ${CMAKE_CURRENT_SOURCE_DIR}/runtime
+  ${PROJECT_SOURCE_DIR}/src/launcher/platform/android/engine_port)
 target_link_libraries(venture_tests PRIVATE venture_common doctest::doctest miniz)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
   enable_language(ASM)

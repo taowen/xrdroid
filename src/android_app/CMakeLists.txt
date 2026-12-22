@@ -132,6 +132,26 @@ list(APPEND venture_a32_assets
   --asset licenses/gnu-runtime/COPYING3=${venture_legacy_notices}/COPYING3
   --asset game/lib/armeabi-v7a/platform_alias.so=${venture_a32_dir}/bin/libventure_platform_alias.so)
 
+# The guest games link libc++_shared.so (Unity/NDK default).  The host APK
+# bundles the NDK's copy next to libventure.so, the same way the original
+# Sanbuff APK ships libc++_shared.so in jniLibs, so the guest linker namespace
+# resolves it from the host native library directory.
+if(CMAKE_HOST_WIN32)
+  set(_venture_ndk_host_tag windows-x86_64)
+else()
+  set(_venture_ndk_host_tag linux-x86_64)
+endif()
+if(VENTURE_ANDROID_ABI STREQUAL "armeabi-v7a")
+  set(_venture_ndk_triple arm-linux-androideabi)
+else()
+  set(_venture_ndk_triple aarch64-linux-android)
+endif()
+set(venture_libcxx_shared
+  "${VENTURE_ANDROID_NDK}/toolchains/llvm/prebuilt/${_venture_ndk_host_tag}/sysroot/usr/lib/${_venture_ndk_triple}/libc++_shared.so")
+if(NOT EXISTS "${venture_libcxx_shared}")
+  message(FATAL_ERROR "Missing NDK libc++_shared.so: ${venture_libcxx_shared}")
+endif()
+
 set(venture_apk ${CMAKE_BINARY_DIR}/apk/venture-${PROJECT_VERSION}-android-arm64.apk)
 add_custom_command(OUTPUT ${venture_apk}
   COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
@@ -156,9 +176,11 @@ add_custom_command(OUTPUT ${venture_apk}
     --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_vrintegration>=$<TARGET_FILE:venture_vrintegration>
     --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_gles>=$<TARGET_FILE:venture_gles>
     --asset game/platform_alias.so=$<TARGET_FILE:venture_platform_alias>
+    --asset game/lib/arm64-v8a/libxr_frida_stub.so=$<TARGET_FILE:venture_frida_stub>
     ${venture_a32_assets}
     --strip ${CMAKE_STRIP}
     --lib $<TARGET_FILE:venture>
+    --lib ${venture_libcxx_shared}
     # Keep the 2D launcher free of VR entry libraries (#264). The headset
     # check loads the same page-aligned asset that ARM64 games receive.
     --stored-asset game/lib/arm64-v8a/libopenxr_loader.so=$<TARGET_FILE:venture_openxr_loader>
@@ -170,12 +192,13 @@ add_custom_command(OUTPUT ${venture_apk}
     --work ${CMAKE_CURRENT_BINARY_DIR}/apk-work
     --out ${venture_apk}
   DEPENDS venture venture_quest_layer venture_platform_loader venture_vrapi venture_vrintegration venture_openxr_loader
-    venture_gles
+    venture_gles venture_frida_stub
     ${venture_audit_target} ${venture_audit_java}
     venture_platform_alias venture_game_libraries_a32 ${venture_a32_outputs} ${CMAKE_CURRENT_SOURCE_DIR}/AndroidManifest.xml
     ${dexmaker} ${dalvik_dx} ${venture_app_java} ${venture_app_res} ${venture_sdl_java_files} ${venture_game_java} ${venture_game_meta_java}
     ${PROJECT_SOURCE_DIR}/src/runtime/android/core/slot_limits.h
     ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py ${PROJECT_SOURCE_DIR}/src/launcher/assets/venture.svg
+    ${venture_libcxx_shared}
   COMMENT "Packaging the Venture APK"
   VERBATIM)
 add_custom_target(venture_apk ALL DEPENDS ${venture_apk})

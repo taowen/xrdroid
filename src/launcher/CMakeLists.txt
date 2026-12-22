@@ -100,6 +100,11 @@ elseif(ANDROID)
   file(GLOB VENTURE_ENGINE_PORT_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/platform/android/engine_port/*.cpp")
   add_library(venture_engine_port STATIC ${VENTURE_ENGINE_PORT_SOURCES})
+  # Empty arm64 shared object packaged as a substitute for blocked guest
+  # Frida gadget libraries (see XrPrivateLibrary::prepare).
+  add_library(venture_frida_stub SHARED platform/android/xr_frida_stub.cpp)
+  set_target_properties(venture_frida_stub PROPERTIES OUTPUT_NAME xr_frida_stub)
+  target_link_options(venture_frida_stub PRIVATE -nostdlib -Wl,--build-id=none)
   target_include_directories(venture_engine_port PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/platform/android/engine_port
     ${PROJECT_SOURCE_DIR}/src)

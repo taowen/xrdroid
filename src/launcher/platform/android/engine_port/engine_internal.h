@@ -97,6 +97,11 @@ void ensure_default_data_dir();
 bool current_launch_intent(JNIEnv* env, jobject* out);
 void apply_target_library_path();
 bool engine_configure_from_intent(JNIEnv* env, jobject intent);
+bool engine_configure_target(const char* package, const char* apk,
+                             const char* lib_dir, const char* app_class,
+                             const char* guest_data_dir,
+                             const char* host_package,
+                             const char* host_data_dir);
 bool engine_prepare_stub_reentry(JNIEnv* env);
 
 // --- process_env.cpp --------------------------------------------------------
@@ -112,7 +117,13 @@ extern int g_property_bridge_connected;
 extern int g_property_bridge_pid;
 
 int read_cmdline_raw(char* buf, size_t size);
+void cache_self_cmdline();
+int is_host_process();
+bool host_data_root(char* out, size_t size);
+bool host_files_root(char* out, size_t size);
 bool build_private_path(const char* name, char* out, size_t size);
+bool build_host_data_path(const char* name, char* out, size_t size);
+bool write_cmdline_marker(const char* value);
 const char* sandbox_root();
 const char* rewrite_data_path(const char* path, char* out, size_t out_size);
 int parse_stub_pid_from_cmdline();
@@ -208,6 +219,7 @@ void engine_stub_permission_result(JNIEnv* env, int request_code,
 int engine_stub_lifecycle_index();
 void engine_stub_permission_record(int activity_index, int request_code);
 int engine_stub_permission_index(int request_code);
+bool engine_stub_permission_take(int activity_index, int request_code);
 jobject engine_stub_find_activity(JNIEnv* env, int index);
 int engine_stub_slot_of_activity(JNIEnv* env, jobject activity);
 int engine_stub_slot_of_token(JNIEnv* env, jobject token);

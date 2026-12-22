@@ -194,6 +194,14 @@ public final class XrComponentFactory extends AppComponentFactory {
         configureGuest(current.pkg, layout.dataRoot.getPath(), layout.deviceRoot.getPath(),
                 path(layout.externalFilesRoot), path(layout.externalCacheRoot),
                 layout.obbRoot.getPath());
+        File runtime = new File(folder, ".runtime");
+        String application = current.application == null || current.application.isEmpty()
+                ? "android.app.Application" : current.application;
+        if (!XrRuntime.configureEngineTarget(current.pkg, path(new File(runtime, "game.apk")),
+                path(new File(runtime, "lib")), application, layout.dataRoot.getPath(),
+                info.packageName == null ? "" : info.packageName,
+                info.dataDir == null ? "" : info.dataDir))
+            throw new IllegalStateException("Cannot configure native engine target");
         applyGuestConfig(folder);
     }
 
@@ -241,8 +249,11 @@ public final class XrComponentFactory extends AppComponentFactory {
             File apk = new File(runtime, "game.apk");
             if (!apk.isFile() || apk.canWrite()) throw new IOException("Game image must be read-only");
             String libraries = new File(runtime, "lib").getPath();
+            String[] extracted = new File(libraries).list();
             Log.i(TAG, "Pinned " + current.trace() + " process=" + Application.getProcessName()
-                    + " package=" + current.pkg + " entry=" + current.entry);
+                    + " package=" + current.pkg + " entry=" + current.entry
+                    + " native=" + (extracted == null ? 0 : extracted.length)
+                    + " libcxx=" + new File(libraries, "libc++_shared.so").isFile());
             XrRuntime.prepareArt(libraries);
             // Keep boot classes first, then the private APK, then host dependencies.
             // Generated subclasses must still resolve this exact bridge.
@@ -443,28 +454,6 @@ public final class XrComponentFactory extends AppComponentFactory {
         }
     }
 
-    // Called by the generated Activity subclass before startActivityForResult
-    // forwards to Android, recording which component instance issued it.
-    public static void trackActivityRequest(Object activity, int requestCode) {
-        if (activity == null || requestCode < 0) return;
-        try {
-            XrRuntime.beginRequest(System.identityHashCode(activity), requestCode);
-        } catch (RuntimeException | LinkageError ignored) {}
-    }
-
-    // Called by the generated Activity subclass before forwarding
-    // onActivityResult.  A result whose request code belongs to another
-    // component instance is dropped; unknown requests (issued outside the
-    // generated override) keep Android's normal delivery.
-    public static boolean acceptActivityResult(Object activity, int requestCode) {
-        if (activity == null) return false;
-        try {
-            return XrRuntime.consumeRequest(System.identityHashCode(activity), requestCode);
-        } catch (RuntimeException | LinkageError error) {
-            return true;
-        }
-    }
-
     public static Intent deliver(Activity receiver, Intent intent) {
         return deliverActivity(receiver.getComponentName().getClassName(), intent, receiver.getClassLoader());
     }
@@ -534,6 +523,9 @@ public final class XrComponentFactory extends AppComponentFactory {
         @Override public boolean onCreate() {
             Application app = (Application) getContext().getApplicationContext();
             if (context == null) guestContext(app.getBaseContext());
+            // Engine application init runs after attachBaseContext and before
+            // guest Application.onCreate, matching VApp.onCreate's ordering.
+            XrEngine.initialize(app);
             Log.i(TAG, "Framework cache lookups=" + XrRuntime.frameworkCacheLookups());
             XrLaunchStatus.enter("注册应用组件");
             if (XrProcesses.workerIndex(Application.getProcessName()) >= 0) context.providers.install(app);

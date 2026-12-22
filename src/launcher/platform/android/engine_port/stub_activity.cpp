@@ -315,6 +315,11 @@ struct StubPermRequest {
 };
 StubPermRequest g_stub_perm_requests[16] = {};
 int g_stub_perm_count = 0;
+// Recently consumed (activity_index, request_code) pairs reject duplicate
+// result delivery while still allowing genuinely untracked callbacks through.
+StubPermRequest g_stub_perm_consumed[16] = {};
+int g_stub_perm_consumed_count = 0;
+int g_stub_perm_consumed_next = 0;
 pthread_mutex_t g_stub_perm_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 int stub_register_activity(JNIEnv* env, jobject activity, int index) {
@@ -514,24 +519,33 @@ int engine_stub_lifecycle_index() {
   return g_stub_lifecycle_current;
 }
 
-// 0x2580c0 - record a pending permission request {activity_index,
-// request_code}.  A repeated request code updates its activity index; the
-// table holds at most 8 entries and drops the oldest entry when full.
+// 0x2580c0 - record a pending request {activity_index, request_code}.  The
+// single table accepts the same request code for different activities, while
+// a repeated registration of the same pair is idempotent so one logical
+// request never leaves a residual entry after its result is delivered.
 void engine_stub_permission_record(int activity_index, int request_code) {
   if (activity_index < 1)
     return;
   pthread_mutex_lock(&g_stub_perm_mutex);
   for (int i = 0; i < g_stub_perm_count; i++) {
-    if (g_stub_perm_requests[i].request_code == request_code) {
-      g_stub_perm_requests[i].activity_index = activity_index;
+    if (g_stub_perm_requests[i].activity_index == activity_index &&
+        g_stub_perm_requests[i].request_code == request_code) {
       pthread_mutex_unlock(&g_stub_perm_mutex);
       return;
     }
   }
-  if (g_stub_perm_count >= 8) {
+  for (int i = 0; i < g_stub_perm_consumed_count; i++) {
+    if (g_stub_perm_consumed[i].activity_index == activity_index &&
+        g_stub_perm_consumed[i].request_code == request_code) {
+      g_stub_perm_consumed[i] =
+          g_stub_perm_consumed[--g_stub_perm_consumed_count];
+      break;
+    }
+  }
+  if (g_stub_perm_count >= 16) {
     for (int i = 1; i < g_stub_perm_count; i++)
       g_stub_perm_requests[i - 1] = g_stub_perm_requests[i];
-    g_stub_perm_count = 7;
+    g_stub_perm_count = 15;
   }
   g_stub_perm_requests[g_stub_perm_count].activity_index = activity_index;
   g_stub_perm_requests[g_stub_perm_count].request_code = request_code;
@@ -549,12 +563,62 @@ int engine_stub_permission_index(int request_code) {
       for (int j = i; j + 1 < g_stub_perm_count; j++)
         g_stub_perm_requests[j] = g_stub_perm_requests[j + 1];
       g_stub_perm_count--;
+      g_stub_perm_consumed[g_stub_perm_consumed_next].activity_index = index;
+      g_stub_perm_consumed[g_stub_perm_consumed_next].request_code = request_code;
+      g_stub_perm_consumed_next = (g_stub_perm_consumed_next + 1) % 16;
+      if (g_stub_perm_consumed_count < 16)
+        g_stub_perm_consumed_count++;
       pthread_mutex_unlock(&g_stub_perm_mutex);
       return index;
     }
   }
   pthread_mutex_unlock(&g_stub_perm_mutex);
   return -1;
+}
+
+// Owner-aware consume used by the Java callback bridge: locate the exact
+// (activity_index, request_code) record before removing it.  A wrong owner or
+// an unrelated pending request is never deleted.  A duplicate callback for a
+// recently consumed pair is rejected; a request code with no pending or
+// consumed record is delivered as an untracked callback.
+bool engine_stub_permission_take(int activity_index, int request_code) {
+  pthread_mutex_lock(&g_stub_perm_mutex);
+  int match = -1;
+  bool other_owner = false;
+  for (int i = 0; i < g_stub_perm_count; i++) {
+    if (g_stub_perm_requests[i].request_code != request_code)
+      continue;
+    if (g_stub_perm_requests[i].activity_index == activity_index) {
+      match = i;
+      break;
+    }
+    other_owner = true;
+  }
+  if (match >= 0) {
+    for (int j = match; j + 1 < g_stub_perm_count; j++)
+      g_stub_perm_requests[j] = g_stub_perm_requests[j + 1];
+    g_stub_perm_count--;
+    g_stub_perm_consumed[g_stub_perm_consumed_next].activity_index = activity_index;
+    g_stub_perm_consumed[g_stub_perm_consumed_next].request_code = request_code;
+    g_stub_perm_consumed_next = (g_stub_perm_consumed_next + 1) % 16;
+    if (g_stub_perm_consumed_count < 16)
+      g_stub_perm_consumed_count++;
+    pthread_mutex_unlock(&g_stub_perm_mutex);
+    return true;
+  }
+  if (other_owner) {
+    pthread_mutex_unlock(&g_stub_perm_mutex);
+    return false;
+  }
+  for (int i = 0; i < g_stub_perm_consumed_count; i++) {
+    if (g_stub_perm_consumed[i].activity_index == activity_index &&
+        g_stub_perm_consumed[i].request_code == request_code) {
+      pthread_mutex_unlock(&g_stub_perm_mutex);
+      return false;
+    }
+  }
+  pthread_mutex_unlock(&g_stub_perm_mutex);
+  return true;
 }
 
 void engine_stub_permission_discard(int request_code) {
@@ -568,6 +632,12 @@ void engine_stub_permission_discard(int request_code) {
       g_stub_perm_count--;
       break;
     }
+  }
+  for (int i = 0; i < g_stub_perm_consumed_count;) {
+    if (g_stub_perm_consumed[i].request_code == request_code)
+      g_stub_perm_consumed[i] = g_stub_perm_consumed[--g_stub_perm_consumed_count];
+    else
+      ++i;
   }
   pthread_mutex_unlock(&g_stub_perm_mutex);
 }

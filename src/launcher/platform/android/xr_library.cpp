@@ -2,6 +2,7 @@
 #include "xr_library.h"
 #include "common/android/archive.h"
 #include "common/android/dex.h"
+#include "common/android/elf.h"
 #include <algorithm>
 #include "common/android/game_adapter.h"
 #include "launcher/headset_play.h"
@@ -21,6 +22,82 @@
 namespace venture::xr_library {
 namespace {
 fs::path library() { return android::app().data.parent_path() / "xrdroid"; }
+
+// Guests from modded stores may bundle Frida Gadget under libfrda*.so and
+// load it unconditionally from a static initializer.  Never extract or map
+// those libraries; write an inert host-built placeholder under the same leaf
+// so System.loadLibrary() succeeds without starting the gadget.
+bool is_guest_frida_library(std::string_view leaf) {
+  return leaf.starts_with("libfrda") || leaf.starts_with("libfrida");
+}
+
+std::vector<std::uint8_t> read_frida_stub() {
+  android::Archive host(android::app().apk);
+  constexpr std::string_view kStub =
+      "assets/game/lib/arm64-v8a/libxr_frida_stub.so";
+  const auto* entry = host.find(kStub);
+  if (!entry)
+    throw std::runtime_error("Host APK lacks Frida substitute library");
+  auto bytes = host.read(*entry, 1 << 20);
+  if (bytes.empty())
+    throw std::runtime_error("Empty Frida substitute library");
+  return bytes;
+}
+
+std::unordered_set<std::string> host_bundled_libraries(const std::string& abi) {
+  android::Archive host(android::app().apk);
+  std::unordered_set<std::string> result;
+  const std::string prefix = "lib/" + abi + "/";
+  for (const auto& entry : host.entries())
+    if (entry.name.starts_with(prefix) && entry.name.ends_with(".so"))
+      result.insert(entry.name.substr(prefix.size()));
+  return result;
+}
+
+// Every DT_NEEDED of the extracted guest libraries must resolve from the
+// guest image, the host APK's bundled libraries (visible through the host
+// native library directory), or the public NDK/system libraries.  Failing
+// here reports missing dependencies such as libc++_shared.so before launch.
+void verify_guest_libraries(const fs::path& stage, const std::string& abi,
+                            const std::unordered_set<std::string>& guest_libs) {
+  const auto host_libs = host_bundled_libraries(abi);
+  static const std::unordered_set<std::string> kSystemLibs = {
+      "libandroid.so", "libaaudio.so", "libamidi.so", "libbinder_ndk.so",
+      "libc.so", "libcamera2ndk.so", "libdl.so", "libEGL.so",
+      "libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so", "libjnigraphics.so",
+      "liblog.so", "libm.so", "libmediandk.so", "libnativewindow.so",
+      "libneuralnetworks.so", "libOpenMAXAL.so", "libOpenSLES.so",
+      "libstdc++.so", "libsync.so", "libvulkan.so", "libz.so",
+      "libinput.so", "libsqlite.so", "libc++abi.so",
+      "libunwindstack.so", "libbase.so", "libcutils.so", "libutils.so",
+      "libhidlbase.so", "libhardware.so", "libhwbinder.so", "libbinder.so",
+      "libui.so", "libgui.so", "libsensor.so", "libharfbuzz_ng.so"};
+  std::vector<std::string> unresolved;
+  for (const auto& leaf : guest_libs) {
+    std::ifstream in(stage / "lib" / leaf, std::ios::binary | std::ios::ate);
+    if (!in) continue;
+    const auto size = static_cast<std::size_t>(in.tellg());
+    in.seekg(0);
+    std::vector<std::uint8_t> bytes(size);
+    if (!size || !in.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(size)))
+      continue;
+    for (const auto& dep : android::elf::needed(bytes))
+      if (!guest_libs.contains(dep) && !host_libs.contains(dep) &&
+          !kSystemLibs.contains(dep))
+        unresolved.push_back(dep + " (needed by " + leaf + ")");
+  }
+  if (!unresolved.empty()) {
+    std::string list;
+    for (const auto& item : unresolved) {
+      if (!list.empty()) list += ", ";
+      list += item;
+    }
+    log::warn("xrdroid", "Unresolved native dependencies: {}", list);
+    throw std::runtime_error("Native library dependencies unresolved: " + list);
+  }
+  log::info("xrdroid", "Native libraries {} verified (host bundled {})",
+            guest_libs.size(), host_libs.size());
+}
 
 // Both launchers can import. Serialize their writers and publish an entire
 // version at once, including its expansion files. Saves live outside this tree.
@@ -129,7 +206,8 @@ Json image_key(const fs::path& source, jlong version, const android::native_host
           {"replace", replacements}, {"layer", plan.quest_layer}, {"extensions", plan.layer_extensions},
           {"target", plan.raise_target_sdk}, {"meta", plan.meta_java}, {"broker", plan.platform_broker},
           {"lowerApi", plan.lower_api_version}, {"native", plan.native_libraries},
-          {"permissions", plan.xr_permissions}, {"categories", plan.add_categories}, {"metadata", plan.set_metadata}};
+          {"permissions", plan.xr_permissions}, {"categories", plan.add_categories}, {"metadata", plan.set_metadata},
+          {"frida", 1}};
 }
 Json image_hashes(const fs::path& runtime) {
   Json result{{"game.apk", hash_file(runtime / "game.apk")}};
@@ -324,8 +402,11 @@ static std::string prepare(JNIEnv* env, jclass owner, const ComponentTypes& desc
     fs::remove_all(parts);
     fs::permissions(apk, fs::perms::owner_read);
     android::Archive archive(apk);
+    std::vector<std::uint8_t> frida_stub;
     constexpr std::string_view prefix = "lib/arm64-v8a/";
     bool has_native = false, has_arm64 = false;
+    int neutralized_frida = 0;
+    std::unordered_set<std::string> guest_libs;
     for (const auto& item : archive.entries()) {
       if (item.name.starts_with("lib/") && item.name.ends_with(".so")) has_native = true;
       if (!item.name.starts_with(prefix) || !item.name.ends_with(".so")) continue;
@@ -337,14 +418,25 @@ static std::string prepare(JNIEnv* env, jclass owner, const ComponentTypes& desc
       std::ofstream out;
       out.exceptions(std::ios::failbit | std::ios::badbit);
       out.open(dest, std::ios::binary);
-      archive.extract(item, [&](std::span<const uint8_t> data) {
-        out.write(reinterpret_cast<const char*>(data.data()), data.size());
-      });
+      if (is_guest_frida_library(leaf)) {
+        if (frida_stub.empty()) frida_stub = read_frida_stub();
+        out.write(reinterpret_cast<const char*>(frida_stub.data()), frida_stub.size());
+        ++neutralized_frida;
+      } else {
+        archive.extract(item, [&](std::span<const uint8_t> data) {
+          out.write(reinterpret_cast<const char*>(data.data()), data.size());
+        });
+      }
       out.close();
       fs::permissions(dest, fs::perms::owner_read | fs::perms::owner_exec);
+      guest_libs.insert(leaf);
     }
     if (panel && has_native && !has_arm64)
       throw std::runtime_error("This app contains native libraries but none for arm64-v8a");
+    if (neutralized_frida > 0)
+      log::info("xrdroid", "Neutralized guest Frida libraries: {}", neutralized_frida);
+
+    verify_guest_libraries(stage, plan.abi, guest_libs);
     std::ofstream stamp;
     stamp.exceptions(std::ios::failbit | std::ios::badbit);
     stamp.open(stage / "image.json");
