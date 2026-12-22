@@ -22,7 +22,7 @@ public final class XrComponentFactory extends AppComponentFactory {
     private static final String PAYLOAD = "com.xrdroid.venture.PAYLOAD";
     private static final String CATEGORY = "com.xrdroid.venture.MATCHED_CATEGORY";
     private static final String IMMERSIVE = "org.khronos.openxr.intent.category.IMMERSIVE_HMD";
-    private static final String TARGET = "com.xrdroid.venture.TARGET";
+    static final String TARGET = "com.xrdroid.venture.TARGET";
     private static final String EXTRA = "com.xrdroid.venture.GAME";
     private static final String TAG = "XrGame";
     private static final String SELECTED = "xr-session.json";

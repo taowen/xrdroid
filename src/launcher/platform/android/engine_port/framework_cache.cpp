@@ -264,18 +264,19 @@ struct FrameworkMemberSeed {
   const char* member_name;
   const char* signature;
   const char* fallback_signature = nullptr;
+  const char* fallback_name = nullptr;
 };
 
 const FrameworkMemberSeed kFrameworkMemberSeeds[] = {
-    {kFwField, "android/content/pm/ApplicationInfo", "deviceEncryptedDataDir", "Ljava/lang/String;"},
-    {kFwField, "android/content/pm/ApplicationInfo", "credentialEncryptedDataDir", "Ljava/lang/String;"},
+    {kFwField, "android/content/pm/ApplicationInfo", "deviceEncryptedDataDir", "Ljava/lang/String;", nullptr, "deviceProtectedDataDir"},
+    {kFwField, "android/content/pm/ApplicationInfo", "credentialEncryptedDataDir", "Ljava/lang/String;", nullptr, "credentialProtectedDataDir"},
     {kFwField, "android/content/pm/ApplicationInfo", "sharedLibraryInfos", "Ljava/util/List;"},
     {kFwField, "android/app/ActivityThread$ActivityClientRecord", "targetActivity", "Landroid/content/ComponentName;"},
-    {kFwField, "android/app/ActivityThread$ActivityClientRecord", "mActivityInfo", "Landroid/content/pm/ActivityInfo;"},
+    {kFwField, "android/app/ActivityThread$ActivityClientRecord", "mActivityInfo", "Landroid/content/pm/ActivityInfo;", nullptr, "activityInfo"},
     {kFwField, "android/os/BinderProxy", "mNativeData", "J"},
     {kFwField, "android/content/pm/ApplicationInfo", "targetSdkVersion", "I"},
     {kFwStaticField, "android/content/res/CompatibilityInfo", "DEFAULT_COMPATIBILITY_INFO", "Landroid/content/res/CompatibilityInfo;"},
-    {kFwStaticField, "android/content/pm/ParceledListSlice", "CREATOR", "Landroid/os/Parcelable$Creator;"},
+    {kFwStaticField, "android/content/pm/ParceledListSlice", "CREATOR", "Landroid/os/Parcelable$Creator;", "Landroid/os/Parcelable$ClassLoaderCreator;"},
     {kFwStaticField, "android/app/ApplicationErrorReport$ParcelableCrashInfo", "CREATOR", "Landroid/os/Parcelable$Creator;"},
     {kFwMethod, "android/app/ActivityThread", "getDeclaredClasses", "()[Ljava/lang/Class;"},
     {kFwStaticMethod, "java/lang/System", "identityHashCode", "(Ljava/lang/Object;)I"},
@@ -399,7 +400,7 @@ const FrameworkMemberSeed kFrameworkMemberSeeds[] = {
     {kFwField, "android/app/ActivityThread", "mServices", "Landroid/util/ArrayMap;"},
     {kFwField, "android/app/ActivityThread", "mH", "Landroid/app/ActivityThread$H;"},
     {kFwField, "android/app/ActivityThread", "mBoundApplication", "Landroid/app/ActivityThread$AppBindData;"},
-    {kFwField, "android/app/ActivityThread", "mProcessState", "I"},
+    {kFwField, "android/app/ActivityThread", "mProcessState", "I", nullptr, "mLastProcessState"},
     {kFwField, "android/app/ActivityThread$AppBindData", "config", "Landroid/content/res/Configuration;"},
     {kFwField, "android/app/ActivityThread$AppBindData", "compatInfo", "Landroid/content/res/CompatibilityInfo;"},
     {kFwField, "android/app/ActivityThread$CreateServiceData", "token", "Landroid/os/IBinder;"},
@@ -462,7 +463,7 @@ const FrameworkMemberSeed kFrameworkMemberSeeds[] = {
     {kFwMethod, "android/app/Application", "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;"},
     {kFwField, "android/app/LoadedApk", "mAppDir", "Ljava/lang/String;"},
     {kFwField, "android/app/job/JobInfo", "service", "Landroid/content/ComponentName;"},
-    {kFwField, "android/app/servertransaction/LaunchActivityItem", "intent", "Landroid/content/Intent;"},
+    {kFwField, "android/app/servertransaction/LaunchActivityItem", "intent", "Landroid/content/Intent;", nullptr, "mIntent"},
     {kFwField, "android/app/servertransaction/LaunchActivityItem", "mIntent", "Landroid/content/Intent;"},
     {kFwField, "android/content/ComponentName", "mClass", "Ljava/lang/String;"},
     {kFwMethod, "android/content/Context", "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;"},
@@ -526,9 +527,9 @@ const FrameworkMemberSeed kFrameworkMemberSeeds[] = {
     {kFwField, "android/view/DisplayInfo", "logicalHeight", "I"},
     {kFwField, "android/view/DisplayInfo", "appWidth", "I"},
     {kFwField, "android/view/DisplayInfo", "appHeight", "I"},
-    {kFwField, "android/view/DisplayInfo", "densityDpi", "I"},
+    {kFwField, "android/view/DisplayInfo", "densityDpi", "I", nullptr, "logicalDensityDpi"},
     {kFwField, "android/view/DisplayInfo", "logicalDensityDpi", "I"},
-    {kFwField, "android/view/DisplayInfo", "refreshRate", "F"},
+    {kFwField, "android/view/DisplayInfo", "refreshRate", "F", nullptr, "renderFrameRate"},
     {kFwField, "android/view/DisplayInfo", "supportedModes", "[Landroid/view/Display$Mode;"},
     {kFwField, "android/view/DisplayInfo", "defaultModeId", "I"},
     {kFwField, "android/view/DisplayInfo", "modeId", "I"},
@@ -592,7 +593,8 @@ const FrameworkMemberSeed kFrameworkMemberSeeds[] = {
     {kFwMethod, "java/util/Map", "remove", "(Ljava/lang/Object;)Ljava/lang/Object;"},
     {kFwMethod, "android/app/ActivityThread", "performLaunchActivity", "(Landroid/app/ActivityThread$ActivityClientRecord;Landroid/content/Intent;)Landroid/app/Activity;"},
     {kFwMethod, "android/app/Instrumentation", "newActivity", "(Ljava/lang/ClassLoader;Ljava/lang/String;Landroid/content/Intent;)Landroid/app/Activity;"},
-    {kFwMethod, "android/app/ActivityThread", "handleLaunchActivity", "(Landroid/app/ActivityThread$ActivityClientRecord;Landroid/app/servertransaction/PendingTransactionActions;Landroid/content/Intent;)Landroid/app/Activity;"},
+    {kFwMethod, "android/app/ActivityThread", "handleLaunchActivity", "(Landroid/app/ActivityThread$ActivityClientRecord;Landroid/app/servertransaction/PendingTransactionActions;Landroid/content/Intent;)Landroid/app/Activity;",
+     "(Landroid/app/ActivityThread$ActivityClientRecord;Landroid/app/servertransaction/PendingTransactionActions;ILandroid/content/Intent;)Landroid/app/Activity;"},
     {kFwStaticMethod, "android/os/BinderProxy", "getInstance", "(JJ)Landroid/os/BinderProxy;"},
     {kFwMethod, "sun/misc/Unsafe", "allocateInstance", "(Ljava/lang/Class;)Ljava/lang/Object;"},
     {kFwMethod, "sun/misc/Unsafe", "getLong", "(Ljava/lang/Object;J)J"},
@@ -1153,20 +1155,39 @@ jfieldID framework_get_field(JNIEnv* env, const char* class_name,
     const auto& s = kFrameworkMemberSeeds[i];
     bool static_flag = s.kind == kFwStaticField;
     if (s.kind == kFwField || s.kind == kFwStaticField) {
+      const bool primary_name = strcmp(s.member_name, name) == 0;
+      const bool fallback_name =
+          s.fallback_name && strcmp(s.fallback_name, name) == 0;
+      const bool primary_sig = strcmp(s.signature, sig) == 0;
+      const bool fallback_sig =
+          s.fallback_signature && strcmp(s.fallback_signature, sig) == 0;
       if (static_flag == is_static &&
           strcmp(s.class_name, class_name) == 0 &&
-          strcmp(s.member_name, name) == 0 && strcmp(s.signature, sig) == 0) {
+          (primary_name || fallback_name) &&
+          (primary_sig || (s.fallback_signature && fallback_sig))) {
         if (g_fw_members[i].field)
           return g_fw_members[i].field;
         jclass cls = framework_find_class(env, class_name);
         if (!cls)
           return nullptr;
-        jfieldID fid = is_static ? env->GetStaticFieldID(cls, name, sig)
-                                 : env->GetFieldID(cls, name, sig);
-        if (env->ExceptionCheck()) {
-          env->ExceptionClear();
-          return nullptr;
+        const char* try_names[2] = {s.member_name, s.fallback_name};
+        const char* try_sigs[2] = {s.signature, s.fallback_signature};
+        jfieldID fid = nullptr;
+        for (int t = 0; t < 2 && !fid; t++) {
+          const char* field_name = t == 0 ? try_names[0]
+                                          : (s.fallback_name ? s.fallback_name : s.member_name);
+          const char* field_sig = t == 0 ? try_sigs[0]
+                                         : (s.fallback_signature ? s.fallback_signature : s.signature);
+          if (!field_name || !field_sig) continue;
+          fid = is_static ? env->GetStaticFieldID(cls, field_name, field_sig)
+                          : env->GetFieldID(cls, field_name, field_sig);
+          if (env->ExceptionCheck()) {
+            env->ExceptionClear();
+            fid = nullptr;
+          }
         }
+        if (!fid)
+          return nullptr;
         g_fw_members[i].field = fid;
         return fid;
       }
@@ -1310,6 +1331,12 @@ void framework_cache_init(JNIEnv* env) {
         g_fw_members[i].field =
             framework_get_field(env, s.class_name, s.member_name,
                                 s.signature, s.kind == kFwStaticField);
+      if (!g_fw_members[i].field && s.fallback_name)
+        g_fw_members[i].field =
+            framework_get_field(env, s.class_name, s.fallback_name,
+                                s.fallback_signature ? s.fallback_signature
+                                                     : s.signature,
+                                s.kind == kFwStaticField);
       resolved = g_fw_members[i].field;
     } else {
       if (!g_fw_members[i].method)

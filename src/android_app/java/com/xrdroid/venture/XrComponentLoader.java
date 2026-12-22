@@ -82,10 +82,25 @@ final class XrComponentLoader {
             code.returnValue(result);
         }
         code.mark(forward);
+        if (method.equals("onStartCommand")) {
+            code.invokeStatic(TypeId.get(XrServiceBridge.class).getMethod(TypeId.VOID,
+                    "noteStart", TypeId.get(Object.class), intent, intent, TypeId.INT),
+                    null, self, args[0], delivered, args[2]);
+        }
         args[0] = delivered;
         code.invokeSuper(parent.getMethod(resultType, method, types), result, self, args);
         if (result == null) code.returnVoid();
         else code.returnValue(result);
+    }
+
+    private static void serviceDestroy(DexMaker dex, TypeId<Object> guest, TypeId<Object> parent) {
+        if (!overridable(android.app.Service.class, "onDestroy")) return;
+        Code code = dex.declare(guest.getMethod(TypeId.VOID, "onDestroy"), Modifier.PUBLIC);
+        Local<Object> self = code.getThis(guest);
+        code.invokeStatic(TypeId.get(XrServiceBridge.class).getMethod(TypeId.VOID,
+                "noteDestroy", TypeId.get(Object.class)), null, self);
+        code.invokeSuper(parent.getMethod(TypeId.VOID, "onDestroy"), null, self);
+        code.returnVoid();
     }
 
     private static String loaderId(Class<?> type) {
@@ -173,6 +188,7 @@ final class XrComponentLoader {
             serviceCallback(dex, guest, parent, type, "onUnbind", TypeId.BOOLEAN, false, Intent.class);
             serviceCallback(dex, guest, parent, type, "onRebind", TypeId.VOID, null, Intent.class);
             serviceCallback(dex, guest, parent, type, "onTaskRemoved", TypeId.VOID, null, Intent.class);
+            serviceDestroy(dex, guest, parent);
         }
         if (navigation) {
             TypeId<Intent> intent = TypeId.get(Intent.class);

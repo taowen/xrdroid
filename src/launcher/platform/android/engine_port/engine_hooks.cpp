@@ -65,6 +65,11 @@ void init_property_bridge(JNIEnv* env) {
     g_stub_pid = parse_stub_pid_from_cmdline();
     snprintf(g_stub_role, sizeof(g_stub_role), "%s",
              stub_role_from_cmdline());
+    // XRDroid hosts original stub roles inside its own app/worker processes,
+    // whose cmdline has no :svcstub/:rcvstub/:actstub marker.  Mark the
+    // property bridge connected with the process pid so original native
+    // service dispatch (engine_stub_svc_args) runs in this process.
+    if (g_stub_pid <= 0) g_stub_pid = static_cast<int>(getpid());
     if (g_stub_pid > 0 && env)
       property_bridge_publish_pid(g_stub_pid);
   }

@@ -3,6 +3,7 @@
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
 #include "engine_internal.h"
+#include "common/log.h"
 
 namespace desk {
 
@@ -362,6 +363,7 @@ struct ServiceSlot {
   int start_id;        // +0x110: latest onStartCommand startId
   int running;         // +0x114: running flag
   unsigned long long last_used;
+  bool hosted;         // XRDroid: Service instance already created by Java
 };
 // Original registry appends to a dynamically growing container (capacity is
 // doubled when full) instead of evicting older services at a fixed limit.
@@ -1521,6 +1523,65 @@ void engine_stub_svc_args(JNIEnv* env, jobject args, int code) {
   if (!service_intent)
     return;
 
+  // XRDroid hosted service path: the generated guest Service subclass already
+  // exists and forwards its start through nativeExc(22) with this marker.
+  // Record the start in the original service/pending/reference tables and
+  // post ServiceStartAck, without asking ActivityThread to instantiate a
+  // second Service instance.
+  bool hosted_service = false;
+  {
+    jclass intent_cls2 = env->FindClass("android/content/Intent");
+    if (intent_cls2) {
+      jmethodID get_boolean = env->GetMethodID(
+          intent_cls2, "getBooleanExtra", "(Ljava/lang/String;Z)Z");
+      if (get_boolean) {
+        jstring key = env->NewStringUTF("XRDROID_HOSTED_SERVICE");
+        hosted_service =
+            env->CallBooleanMethod(args, get_boolean, key, JNI_FALSE) == JNI_TRUE;
+        if (key)
+          env->DeleteLocalRef(key);
+      }
+      if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        hosted_service = false;
+      }
+      env->DeleteLocalRef(intent_cls2);
+    } else if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+    }
+  }
+  if (hosted_service) {
+    pthread_mutex_lock(&g_service_mutex);
+    int slot_idx = service_slot_find_locked(cls);
+    if (slot_idx < 0) {
+      slot_idx = service_slot_alloc_locked();
+      if (slot_idx >= 0)
+        service_slot_store_locked(env, slot_idx, cls, nullptr, code);
+    }
+    if (slot_idx >= 0) {
+      ServiceSlot& slot = g_service_slots[slot_idx];
+      slot.hosted = true;
+      slot.running = 1;
+      slot.start_id = code;
+      service_slot_touch_locked(slot_idx);
+    }
+    service_pending_append_locked(cls, code);
+    pthread_mutex_unlock(&g_service_mutex);
+    if (slot_idx >= 0) {
+      service_ref_inc(cls);
+      if (!schedule_service_start_ack(env, code)) {
+        pthread_mutex_lock(&g_service_mutex);
+        service_pending_remove_start_locked(cls, code);
+        pthread_mutex_unlock(&g_service_mutex);
+        service_ref_dec(cls);
+      }
+      venture::log::info("xrdroid", "Hosted service start class={} startId={}", cls,
+                         code);
+    }
+    env->DeleteLocalRef(service_intent);
+    return;
+  }
+
   jobject at = nullptr;
   jclass at_cls = nullptr;
   if (!get_current_activity_thread(env, &at, &at_cls)) {
@@ -1725,7 +1786,19 @@ bool engine_stub_stop_service(JNIEnv* env, jobject at, jclass at_cls,
   if (ref_idx >= 0)
     refs = g_service_refs[ref_idx].count;
   if (!was_running && refs > 0) {
-    // A stop was already requested while references were still held.
+    // A stop was already requested while references are still held.
+    pthread_mutex_unlock(&g_service_mutex);
+    return true;
+  }
+  if (g_service_slots[idx].hosted) {
+    // Java owns the hosted Service instance; clear the original record
+    // without sending ActivityThread STOP_SERVICE for an unregistered token.
+    if (was_running)
+      g_service_slots[idx].running = 0;
+    if (refs <= 0) {
+      service_pending_remove_class_locked(cls);
+      service_slot_release_locked(env, idx);
+    }
     pthread_mutex_unlock(&g_service_mutex);
     return true;
   }

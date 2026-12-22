@@ -26,7 +26,6 @@ final class XrProcesses {
     static String[] services(PackageInfo pkg, boolean stopWithTask) {
         ArrayList<String> names = new ArrayList<>();
         if (pkg.services != null) for (ServiceInfo service : pkg.services) {
-            if ((service.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0) continue;
             if (((service.flags & ServiceInfo.FLAG_STOP_WITH_TASK) != 0) == stopWithTask)
                 include(names, service);
         }

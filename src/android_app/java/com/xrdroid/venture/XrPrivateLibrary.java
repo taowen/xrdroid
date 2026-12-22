@@ -15,7 +15,7 @@ final class XrPrivateLibrary {
         if (game.receivers != null) for (android.content.pm.ActivityInfo info : game.receivers)
             if (info.enabled) receivers.add(info.name);
         if (game.services != null) for (android.content.pm.ServiceInfo info : game.services)
-            if ((info.flags & android.content.pm.ServiceInfo.FLAG_ISOLATED_PROCESS) == 0) services.add(info.name);
+            services.add(info.name);
         return prepareGame(game.packageName, game.getLongVersionCode(), game.applicationInfo.className,
                 activities.toArray(new String[0]), receivers.toArray(new String[0]), services.toArray(new String[0]), panel);
     }

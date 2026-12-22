@@ -72,7 +72,10 @@ final class XrServices {
     }
 
     private static boolean available(ServiceInfo info) {
-        return info != null && info.enabled && (info.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) == 0;
+        // Isolated-process services are hosted in the regular same-UID worker
+        // slot: guest code works, but Android's isolated UID cannot be
+        // reproduced without a manifest-declared isolated host service.
+        return info != null && info.enabled;
     }
 
     // Android holds the dispatcher until unbind or teardown. A new bind after
