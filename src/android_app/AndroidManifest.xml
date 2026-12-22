@@ -93,6 +93,20 @@
 
         <!-- Original Sanbuff component pool slots kept for component /
              process-role parity (:stub1, :actstubN, :rcvstubN, :svcstubN). -->
+        <activity android:name=".XrImmersiveActivity" android:exported="false"
+            android:process=":actstub1" android:taskAffinity="com.xrdroid.venture.game"
+            android:screenOrientation="landscape" android:resizeableActivity="false"
+            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|smallestScreenSize"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
+            <meta-data android:name="pvr.app.type" android:value="vr" />
+            <meta-data android:name="android.window.PROPERTY_XR_ACTIVITY_START_MODE"
+                android:value="XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="com.picovr.intent.category.VR" />
+                <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
+            </intent-filter>
+        </activity>
         <activity android:name="com.sanbuff.stub.StubActivity" android:exported="true" android:process=":stub1" android:taskAffinity="com.xrdroid.venture.stub" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density" android:theme="@android:style/Theme.Material.NoActionBar" />
         <service android:name="com.sanbuff.stub.StubService" android:exported="false" android:process=":stub1" />
         <activity android:name="com.sanbuff.stub.StubActivityAct1" android:exported="true" android:process=":actstub1" android:taskAffinity="com.xrdroid.venture.stub.act1" android:configChanges="mcc|mnc|locale|touchscreen|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density" android:theme="@android:style/Theme.Material.NoActionBar" />

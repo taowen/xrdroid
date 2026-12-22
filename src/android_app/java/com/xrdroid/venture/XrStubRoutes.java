@@ -44,6 +44,8 @@ final class XrStubRoutes {
         String libDir = "";
         String profile = "";
         String hostPkg = "";
+        String process;
+        String session;
         boolean valid() { return !pkg.isEmpty() && !apk.isEmpty(); }
     }
 
@@ -55,6 +57,10 @@ final class XrStubRoutes {
     private static final Config config = new Config();
     private static PackageInfo archive;
     private static String archivePath;
+    private static final Map<String, Integer> receiverSlots = new LinkedHashMap<>();
+
+    static String processName() { return config.process; }
+    static String hostPackage() { return config.hostPkg; }
     private static Map<String, ServiceInfo> services = new LinkedHashMap<>();
     private static Map<String, List<IntentFilter>> serviceFilters = new LinkedHashMap<>();
     private static Map<String, Component> receivers = new LinkedHashMap<>();
@@ -63,13 +69,15 @@ final class XrStubRoutes {
     private XrStubRoutes() {}
 
     static void setConfig(String pkg, String apk, String appClass, String libDir,
-                          String profile, String hostPkg) {
+                          String profile, String hostPkg, String process, String session) {
         config.pkg = nonNull(pkg);
         config.apk = nonNull(apk);
         config.appClass = nonNull(appClass);
         config.libDir = nonNull(libDir);
         config.profile = nonNull(profile);
         config.hostPkg = nonNull(hostPkg);
+        config.process = process;
+        config.session = session;
     }
 
     private static String nonNull(String value) { return value == null ? "" : value; }
@@ -93,6 +101,7 @@ final class XrStubRoutes {
 
     private static synchronized void ensureArchive(Context host) {
         if (archive != null && config.apk.equals(archivePath)) return;
+        receiverSlots.clear();
         archivePath = config.apk;
         archive = null;
         services = new LinkedHashMap<>();
@@ -110,13 +119,15 @@ final class XrStubRoutes {
         }
         if (archive == null) return;
         if (archive.services != null) for (ServiceInfo info : archive.services) {
-            if (info == null || info.name == null) continue;
+            if (info == null || info.name == null || !info.enabled) continue;
             services.put(info.name, info);
         }
         if (archive.receivers != null) for (android.content.pm.ActivityInfo info : archive.receivers) {
-            if (info == null || info.name == null) continue;
+            if (info == null || info.name == null || !info.enabled) continue;
             receivers.put(info.name, new Component(info.name, info.processName));
         }
+        for (Component receiver : receivers.values())
+            receiverSlots.putIfAbsent(receiver.process, receiverSlots.size() + 1);
         parseFilters(host);
     }
 
@@ -167,6 +178,7 @@ final class XrStubRoutes {
             int depth = xml.getDepth();
             String tag = xml.getName();
             if (event == XmlResourceParser.END_TAG) {
+                if (depth == outer) break;
                 if (filter != null && depth == outer + 2) {
                     if (filter.countActions() > 0 && component != null && index != null)
                         index.computeIfAbsent(component, k -> new ArrayList<>()).add(filter);
@@ -178,7 +190,8 @@ final class XrStubRoutes {
                 continue;
             }
             if (event != XmlResourceParser.START_TAG) continue;
-            if ("manifest".equals(tag) && outer == 0) { outer = depth; continue; }
+            if ("application".equals(tag) && depth == 2) { outer = depth; continue; }
+            if (outer == 0) continue;
             if (depth == outer + 1) {
                 if ("receiver".equals(tag)) index = receiverFilters;
                 else if ("service".equals(tag)) index = serviceFilters;
@@ -251,23 +264,32 @@ final class XrStubRoutes {
         if (component != null) {
             if (!isGuestPackage(component.getPackageName())) return null;
             ensureArchive(host);
-            return qualify(config.pkg, component.getClassName());
+            String name = qualify(config.pkg, component.getClassName());
+            return services.containsKey(name) ? name : null;
         }
         ensureArchive(host);
         if (source.getPackage() != null && !isGuestPackage(source.getPackage())) return null;
         String found = matchFilter(host, source, serviceFilters);
-        if (found == null && source.getPackage() == null && services.size() == 1)
-            found = services.keySet().iterator().next();
-        return found;
+        return services.containsKey(found) ? found : null;
     }
 
-    private static int slotOf(String kind, String cls) {
-        int h = (kind + ":" + cls).hashCode();
-        return 1 + Math.floorMod(h, SLOTS);
+    private static String stubFor(String prefix, Map<String, Integer> slots, String process) {
+        Integer slot = slots.get(process);
+        if (slot == null || slot > SLOTS) {
+            Log.e(TAG, "No " + prefix + " slot for process " + process);
+            return null;
+        }
+        return prefix + slot;
     }
 
-    private static String serviceStub(String cls) {
-        return STUB_SERVICE + slotOf("svc", cls);
+    private static String serviceStub(Context host, String process, boolean reserve) {
+        int index = XrRuntime.serviceSlot(host.getNoBackupFilesDir().getPath(),
+                config.session, process, SLOTS, reserve);
+        if (index <= 0) {
+            if (reserve) Log.e(TAG, "No available service process for " + process);
+            return null;
+        }
+        return STUB_SERVICE + index;
     }
 
     private static String guestProcess(String service) {
@@ -293,6 +315,7 @@ final class XrStubRoutes {
         routed.putExtra("TARGET_APP_CLASS", config.appClass);
         routed.putExtra("TARGET_NATIVE_DIR", config.libDir);
         routed.putExtra("TARGET_PROFILE", config.profile);
+        routed.putExtra("TARGET_SESSION", config.session);
         routed.putExtra(action, targetClass);
         if (processName != null && !processName.isEmpty())
             routed.putExtra("TARGET_GUEST_PROCESS", processName);
@@ -304,7 +327,8 @@ final class XrStubRoutes {
         String service = resolveServiceClass(host, source);
         if (service == null) return null;
         String processName = guestProcess(service);
-        String stub = serviceStub(service);
+        String stub = serviceStub(host, guestProcess(service), true);
+        if (stub == null) return null;
         Intent routed = buildStubIntent(stub, source, "TARGET_SERVICE_CLASS", service, processName);
         try {
             if (foreground && android.os.Build.VERSION.SDK_INT >= 26)
@@ -323,10 +347,13 @@ final class XrStubRoutes {
     static boolean stopService(Context host, Intent source) {
         String service = resolveServiceClass(host, source);
         if (service == null) return false;
-        String stub = serviceStub(service);
-        Intent routed = buildStubIntent(stub, source, "TARGET_SERVICE_CLASS", service, config.pkg);
+        String stub = serviceStub(host, guestProcess(service), false);
+        if (stub == null) return false;
+        Intent routed = buildStubIntent(stub, source, "TARGET_SERVICE_CLASS", service, guestProcess(service));
         try {
-            boolean stopped = host.stopService(routed);
+            // Stopping the Android stub would also stop every sibling.
+            routed.putExtra("XRDROID_STOP_SERVICE", true);
+            boolean stopped = host.startService(routed) != null;
             Log.i(TAG, "Stub stopService " + service + " stopped=" + stopped);
             return stopped;
         } catch (RuntimeException error) {
@@ -345,15 +372,27 @@ final class XrStubRoutes {
         return doBind(host, source, connection, 0, null, flags);
     }
 
+    static boolean bindService(Context host, Intent source, android.content.ServiceConnection
+            connection, Context.BindServiceFlags flags, java.util.concurrent.Executor executor) {
+        return doBind(host, source, connection, 0, executor, flags);
+    }
+
     private static boolean doBind(Context host, Intent source, android.content.ServiceConnection
             connection, int flags, java.util.concurrent.Executor executor,
             Context.BindServiceFlags bindFlags) {
         String service = resolveServiceClass(host, source);
         if (service == null) return false;
-        String stub = serviceStub(service);
+        String stub = serviceStub(host, guestProcess(service), true);
+        if (stub == null) return false;
         Intent routed = buildStubIntent(stub, source, "TARGET_SERVICE_CLASS",
                 service, guestProcess(service));
+        // Android caches onBind results by Intent.filterEquals, ignoring extras.
+        // A sibling can keep the stub alive after this target is destroyed.
+        // Do not let Android return the previous instance's cached Binder.
+        routed.setIdentifier(service + ":" + java.util.UUID.randomUUID());
         try {
+            if (bindFlags != null && executor != null)
+                return host.bindService(routed, bindFlags, executor, connection);
             if (bindFlags != null)
                 return host.bindService(routed, connection, bindFlags);
             if (executor != null)
@@ -374,7 +413,7 @@ final class XrStubRoutes {
             if (!isGuestPackage(component.getPackageName())) return 0;
             String name = qualify(config.pkg, component.getClassName());
             Component receiver = receivers.get(name);
-            matched.add(receiver != null ? receiver : new Component(name, config.pkg));
+            if (receiver != null) matched.add(receiver);
         } else if (source.getPackage() != null && !isGuestPackage(source.getPackage())) {
             return 0;
         } else if (!receiverFilters.isEmpty()) {
@@ -387,14 +426,11 @@ final class XrStubRoutes {
                     }
                 }
             }
-        } else if (source.getPackage() != null && isGuestPackage(source.getPackage())) {
-            // No filter information available: route the broadcast to a generic
-            // stub receiver; the stub records it like the original stub does.
-            matched.add(new Component("", config.pkg));
         }
         int count = 0;
         for (Component receiver : matched) {
-            String stub = STUB_RECEIVER + slotOf("rcv", receiver.name);
+            String stub = stubFor(STUB_RECEIVER, receiverSlots, receiver.process);
+            if (stub == null) continue;
             Intent routed = buildStubIntent(stub, source, "TARGET_RECEIVER_CLASS",
                     receiver.name, receiver.process);
             try {

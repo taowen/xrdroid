@@ -26,6 +26,10 @@ public class VApp extends Application {
     public static final int NC_PROP = 21;
     public static final int NC_STUB_SVC_ARGS = 22;
     public static final int NC_CHROMIUM_LOCATE = 23;
+    public static final int NC_SERVICE_STOP = 25;
+    public static final int NC_SERVICE_BIND = 26;
+    public static final int NC_SERVICE_UNBIND = 27;
+    public static final int NC_SERVICE_DESTROY = 28;
 
     private static Context sAppContext;
     private static boolean sNativeInitialized;

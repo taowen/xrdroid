@@ -9,13 +9,14 @@
 //   engine_hooks.cpp      JNI registration hooks and property bridge
 //   process_policy.cpp    UNIXProcess bridge, signal guard, conscrypt hooks
 //   host_runtime.cpp      stub registry, compat state, crash log, host attach
-//   framework_cache.cpp   Android Framework class/field/method cache (0x1816dc/0x182460)
+//   framework/cache.cpp   Android Framework class/field/method cache (0x1816dc/0x182460)
 //   capture_runtime.cpp   capture wait/notify state and ring counters
 //   zygote_bridge.cpp     zygote preload helpers, credentials and SELinux label
 //   stub_activity.cpp     VApp engine delegates and stub activity registry
 //   renderer_proxy.cpp    WebView renderer init and AIBinder proxy
-//   device_profile.cpp    debug.vdesk device profiles, WebJS/WebSummary and target Service dispatch
-//   target_host.cpp       in-process target Application / Activity hosting
+//   device_profile.cpp    debug.vdesk device profiles, WebJS/WebSummary
+//   service/              target Service dispatch and framework integration
+//   host/                 in-process target Application / Activity hosting
 
 #pragma once
 
@@ -160,7 +161,7 @@ void init_property_bridge(JNIEnv* env);
 void init_signal_guard(JNIEnv* env);
 void init_process_policy(JNIEnv* env);
 
-// --- framework_cache.cpp ----------------------------------------------------
+// --- framework/cache.cpp ----------------------------------------------------
 // Android Framework class/field/method cache (0x1816dc / 0x182460).
 void framework_cache_init(JNIEnv* env);
 jclass framework_find_class(JNIEnv* env, const char* name);
@@ -246,7 +247,7 @@ int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
 // --- renderer_proxy.cpp -----------------------------------------------------
 jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent);
 
-// --- target_host.cpp --------------------------------------------------------
+// --- host/ --------------------------------------------------------
 bool target_host_launch(JNIEnv* env);
 bool target_host_last_launch_ok();
 bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
@@ -269,11 +270,11 @@ int engine_profile_summary(const char* name, char* out, size_t size);
 int engine_profile_user_agent(const char* name, char* out, size_t size);
 int engine_profile_webjs(const char* name, char* out, size_t size);
 int engine_profile_websummary(const char* name, char* out, size_t size);
-void engine_stub_svc_args(JNIEnv* env, jobject args, int code,
-                          jobject service_obj);
+
+// --- service/dispatcher.cpp -------------------------------------------------
+void engine_stub_svc_args(JNIEnv* env, jobject args, int code);
 bool engine_stub_stop_service(JNIEnv* env, jobject at, jclass at_cls,
                               const char* cls, int start_id);
-bool engine_stub_stop_service_instance(JNIEnv* env, jobject service);
 bool engine_stub_stop_service_by_name(JNIEnv* env, const char* cls,
                                       int start_id);
 void engine_stub_service_complete(JNIEnv* env, int start_id,

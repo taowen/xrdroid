@@ -4,7 +4,7 @@
 // engine_port/ (the readable reconstruction of libnative.so).  The restored
 // engine keeps its original symbol layout: VApp.nativeExc and friends live in
 // engine_port/vapp_jni.cpp, the seccomp-BPF engine in seccomp_guard.cpp, the
-// framework cache and its consumers in framework_cache.cpp / target_host.cpp /
+// framework cache and its consumers in framework/cache.cpp / host/ /
 // device_profile.cpp.  This adapter only:
 //   * provides the process globals that jni_onload.cpp used to define;
 //   * runs the safe initialization stages once per private process;

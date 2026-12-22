@@ -23,6 +23,10 @@ final class XrRuntime {
             String deviceProfile);
     // Per-process guest identity for /proc/<pid>/cmdline (primary = package,
     // worker = mapped guest process name such as pkg:push).
+    static native int serviceSlot(String root, String session, String process, int count,
+                                  boolean reserve);
+    static native boolean claimServiceSlot(String root, String session, String process, int slot);
+
     static native boolean setProcessCmdline(String processName);
     private static native boolean restrictProcess();
 

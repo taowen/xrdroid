@@ -39,6 +39,7 @@ public class StubActivity extends Activity {
     }
 
     @Override protected void onCreate(Bundle state) {
+        XrStubRuntime.prepareWebView(this);
         super.onCreate(state);
         sLaunchIntent = getIntent();
         sInstance = this;

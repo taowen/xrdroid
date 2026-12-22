@@ -35,7 +35,7 @@ public final class XrComponentFactory extends AppComponentFactory {
     private static final String TARGET_PROFILE = "TARGET_PROFILE";
     private static final String PROCESS = "com.xrdroid.venture";
 
-    private XrComponentFactory() {}
+    public XrComponentFactory() {}
 
     static native void pinGame(String path, String imageId);
 
@@ -208,12 +208,14 @@ public final class XrComponentFactory extends AppComponentFactory {
         String stub = actIdx > 0 && actIdx <= 10
                 ? "com.sanbuff.stub.StubActivityAct" + actIdx
                 : "com.sanbuff.stub.StubActivity";
+        if (!panel) stub = XrImmersiveActivity.class.getName();
         XrRuntime.Session next = XrRuntime.publish(host, game, launch, imageId, mode, profile, stub);
         Log.i(TAG, "Published " + next.trace() + " package=" + pkg + " entry=" + next.entry
                 + " category=" + next.category + " profile=" + next.profile
                 + " actSlot=" + actIdx + " stub=" + stub);
         Intent intent = new Intent().setComponent(new ComponentName(host, stub))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("TARGET_PANEL", panel)
                 .putExtra(TARGET_CLASS, entry)
                 .putExtra(TARGET_LABEL, labelOf(host, game))
                 .putExtra(TARGET_APK, new File(new File(packageFolder, ".runtime"), "game.apk").getPath())
@@ -221,6 +223,9 @@ public final class XrComponentFactory extends AppComponentFactory {
                 .putExtra(TARGET_APP_CLASS, next.application == null ? "" : next.application)
                 .putExtra(TARGET_NATIVE_DIR, new File(new File(packageFolder, ".runtime"), "lib").getPath())
                 .putExtra(TARGET_PROFILE, next.profile);
+        if (!panel) intent.setAction(Intent.ACTION_MAIN)
+                .addCategory("com.picovr.intent.category.VR")
+                .addCategory("org.khronos.openxr.intent.category.IMMERSIVE_HMD");
         host.startActivity(intent);
         host.finish();
     }

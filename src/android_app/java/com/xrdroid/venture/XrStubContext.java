@@ -9,9 +9,17 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.os.Bundle;
+import android.view.WindowManager;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Proxy;
 import android.os.Handler;
 import java.util.concurrent.Executor;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.ProviderInfo;
+import android.util.Log;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.List;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.database.DatabaseErrorHandler;
@@ -37,9 +45,59 @@ public final class XrStubContext extends ContextWrapper {
     public String mPkg;
     public Resources mRes;
     private XrGuestLayout layout;
+    private WindowManager windows;
+    private PackageManager guestPackages;
+
+    @Override public synchronized PackageManager getPackageManager() {
+        if (mAppInfo == null || mPkg == null) return super.getPackageManager();
+        if (guestPackages == null)
+            guestPackages = XrArchivePackages.create(getBaseContext(), mAppInfo);
+        return guestPackages;
+    }
 
     public XrStubContext(Context base) {
         super(base);
+    }
+
+    // Activity, receiver and service hosts call this between attach and onCreate.
+    public void installProviders(ProviderInfo[] providers) throws ReflectiveOperationException {
+        if (providers == null || providers.length == 0) return;
+        String process = XrStubRoutes.processName();
+        if (process == null || process.isEmpty()) process = mPkg;
+        String host = XrStubRoutes.hostPackage();
+        List<ProviderInfo> local = new ArrayList<>();
+        HashSet<String> declared = new HashSet<>();
+        for (ProviderInfo info : providers) {
+            if (info == null || info.authority == null) continue;
+            for (String name : info.authority.split(";")) declared.add(name);
+            String owner = info.processName == null ? mPkg : info.processName;
+            if (!info.enabled || (!info.multiprocess && !process.equals(owner))) continue;
+            local.add(new ProviderInfo(info));
+        }
+        if (local.isEmpty()) return;
+        local.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
+        Class<?> type = Class.forName("android.app.ActivityThread");
+        Object thread = type.getMethod("currentActivityThread").invoke(null);
+        java.lang.reflect.Method install = type.getDeclaredMethod(
+                "installContentProviders", Context.class, List.class);
+        install.setAccessible(true);
+        for (ProviderInfo info : local) {
+            info.applicationInfo = mAppInfo;
+            info.packageName = mPkg;
+            // Some libraries derive authorities from the host operation package.
+            for (String name : info.authority.split(";")) {
+                if (host.isEmpty() || !name.startsWith(mPkg + ".")) continue;
+                String alias = host + name.substring(mPkg.length());
+                if (declared.add(alias)) info.authority += ";" + alias;
+            }
+            try {
+                install.invoke(thread, this, java.util.Collections.singletonList(info));
+            } catch (java.lang.reflect.InvocationTargetException error) {
+                throw new IllegalStateException("Provider initialization failed " + info.name
+                        + " in " + process, error.getCause());
+            }
+        }
+        Log.i("XrGame", "Provider initialization process=" + process + " count=" + local.size());
     }
 
     private XrGuestLayout layout() {
@@ -85,6 +143,38 @@ public final class XrStubContext extends ContextWrapper {
         target.mLoader = mLoader;
         target.mPkg = mPkg;
         target.mRes = mRes;
+    }
+
+    private static boolean isToastPresenter() {
+        for (StackTraceElement frame : Thread.currentThread().getStackTrace())
+            if ("android.widget.ToastPresenter".equals(frame.getClassName())) return true;
+        return false;
+    }
+
+    @Override public Object getSystemService(String name) {
+        // Activity.attach and Dialog require the concrete WindowManagerImpl.
+        // Only ToastPresenter needs a layout adapter for its host-owned token.
+        if (!WINDOW_SERVICE.equals(name) || !isToastPresenter())
+            return super.getSystemService(name);
+        if (windows == null) {
+            WindowManager base = (WindowManager) super.getSystemService(name);
+            if (base == null) return null;
+            // ToastPresenter uses the guest package for its layout. The window
+            // session belongs to the host UID, even when the view is a guest view.
+            windows = (WindowManager) Proxy.newProxyInstance(WindowManager.class.getClassLoader(),
+                    new Class<?>[]{WindowManager.class}, (proxy, method, args) -> {
+                        if (args != null && args.length == 2
+                                && args[1] instanceof WindowManager.LayoutParams) {
+                            WindowManager.LayoutParams params = (WindowManager.LayoutParams) args[1];
+                            if (params.type == WindowManager.LayoutParams.TYPE_TOAST
+                                    && mPkg != null && mPkg.equals(params.packageName))
+                                params.packageName = XrStubRoutes.hostPackage();
+                        }
+                        try { return method.invoke(base, args); }
+                        catch (InvocationTargetException e) { throw e.getCause(); }
+                    });
+        }
+        return windows;
     }
 
     @Override public Context getApplicationContext() {
@@ -225,7 +315,7 @@ public final class XrStubContext extends ContextWrapper {
     }
     @Override public boolean bindService(Intent intent, BindServiceFlags flags, Executor executor,
             ServiceConnection connection) {
-        boolean routed = XrStubRoutes.bindService(getBaseContext(), intent, connection, flags);
+        boolean routed = XrStubRoutes.bindService(getBaseContext(), intent, connection, flags, executor);
         if (routed) return true;
         if (XrStubRoutes.isGuestTarget(intent)) return false;
         return super.bindService(intent, flags, executor, connection);

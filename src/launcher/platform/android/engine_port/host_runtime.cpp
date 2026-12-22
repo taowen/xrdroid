@@ -270,7 +270,7 @@ void host_attach_crash_log() {
 }  // namespace
 
 // 0x17c9fc - host attach stage (crash handler, JNI caches, activity hooks).
-// The framework class/member cache itself lives in framework_cache.cpp.
+// The framework class/member cache itself lives in framework/cache.cpp.
 void enter_host_attach(JNIEnv* env) {
   host_attach_crash_log();  // 0x33bfe4
   if (env) {

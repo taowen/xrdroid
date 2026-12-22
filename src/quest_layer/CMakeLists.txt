@@ -58,7 +58,7 @@ if(TARGET Vulkan::Headers)
   target_link_libraries(venture_quest_layer_core PRIVATE Vulkan::Headers)
 endif()
 if(ANDROID)
-  target_sources(venture_quest_layer_core PRIVATE android_overlay.cpp unity_pause_bridge.cpp pico_hand_pinch.cpp
+  target_sources(venture_quest_layer_core PRIVATE android_window.cpp android_overlay.cpp unity_pause_bridge.cpp pico_hand_pinch.cpp
     ${PROJECT_SOURCE_DIR}/src/runtime/xr/hands.cpp
     ${PROJECT_SOURCE_DIR}/src/runtime/xr/stats_panel.cpp)
   target_link_libraries(venture_quest_layer_core PUBLIC log EGL GLESv3 vulkan)

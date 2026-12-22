@@ -8,51 +8,49 @@ import android.util.Log;
 import com.sanbuff.virtual.VApp;
 import com.xrdroid.venture.XrStubRuntime;
 import com.xrdroid.venture.XrStubServiceHost;
-import java.util.ArrayList;
-
-/** Original Sanbuff service base forwarding onStartCommand to nativeExc(22).
- * XRDroid prepares the stub process (guest layout/path table/target binding)
- * and hands the target Service instance to the native service table through
- * the original nativeExc(22) entry point. */
+/** One Android service per guest process. Target callbacks run on the main thread. */
 public class StubService extends Service {
-    private static final String TAG = "StubService";
-    private final ArrayList<Service> hosted = new ArrayList<>();
+    private Object dispatch(int event, Intent envelope, int startId) {
+        try {
+            return VApp.nativeExc(event, this, envelope, startId);
+        } catch (RuntimeException | LinkageError error) {
+            Log.e("StubService", "Dispatch failed event=" + event, error);
+            return null;
+        }
+    }
 
-    public StubService() {}
+    @Override public IBinder onBind(Intent intent) {
+        if (intent == null || !XrStubRuntime.prepareService(this, intent)) return null;
+        return (IBinder) dispatch(VApp.NC_SERVICE_BIND, intent, 0);
+    }
 
-    @Override public IBinder onBind(Intent intent) { return null; }
-
-    @Override public void onCreate() { super.onCreate(); }
+    @Override public boolean onUnbind(Intent intent) {
+        dispatch(VApp.NC_SERVICE_UNBIND, intent, 0);
+        return false;
+    }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        try {
-            boolean prepared = intent != null && XrStubRuntime.prepareService(this, intent);
-            Service target = prepared ? XrStubServiceHost.start(this, intent, startId) : null;
-            if (target != null) {
-                synchronized (hosted) { hosted.add(target); }
-                // Hosted branch of the original native service dispatcher: the
-                // target Service instance already exists (with XrStubContext as
-                // base), nativeExc(22) records start/pending state and returns
-                // the original result (2 / START_NOT_STICKY).
-                intent.putExtra("XRDROID_HOSTED_SERVICE", true);
-            }
-            Object result = VApp.nativeExc(VApp.NC_STUB_SVC_ARGS, this, intent,
-                    Integer.valueOf(startId));
-            if (result instanceof Integer) return ((Integer) result).intValue();
-        } catch (Throwable error) {
-            Log.w(TAG, "stub svc args failed: " + error);
+        if (intent == null || !XrStubRuntime.prepareService(this, intent)) return START_NOT_STICKY;
+        if (intent.getBooleanExtra("XRDROID_STOP_SERVICE", false)) {
+            dispatch(VApp.NC_SERVICE_STOP, intent, startId);
+        } else {
+            intent.putExtra("XRDROID_START_FLAGS", flags);
+            dispatch(VApp.NC_STUB_SVC_ARGS, intent, startId);
         }
         return START_NOT_STICKY;
     }
 
+    // JNI adapters. Only the native dispatcher owns service instances.
+    public final Service createTarget(Intent envelope) throws Exception {
+        return XrStubServiceHost.create(this, envelope);
+    }
+
+    public final Object invokeTarget(Service service, Intent envelope, int event, int startId) {
+        return XrStubServiceHost.invoke(service, envelope, event, startId);
+    }
+
     @Override public void onDestroy() {
-        Service[] copy;
-        synchronized (hosted) { copy = hosted.toArray(new Service[0]); hosted.clear(); }
-        for (Service service : copy) {
-            try { VApp.nativeExc(25, service, Integer.valueOf(-1), null); }
-            catch (Throwable error) { Log.w(TAG, "stub svc stop failed: " + error); }
-            XrStubServiceHost.stop(service);
-        }
-        super.onDestroy();
+        try { dispatch(VApp.NC_SERVICE_DESTROY, null, 0); }
+        finally { super.onDestroy(); }
     }
 }

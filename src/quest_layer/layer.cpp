@@ -25,6 +25,7 @@
 #endif
 #ifdef __ANDROID__
 #include <openxr/openxr_platform.h>
+#include "quest_layer/android_window.h"
 #endif
 
 #include <algorithm>
@@ -45,20 +46,13 @@
 namespace venture::quest_layer {
 namespace {
 #ifdef __ANDROID__
-// The loader supplies its Android initialization data to every API layer.
-// Keep the loader-owned handles together, never the temporary init chain.
-std::mutex android_init_mutex;
-XrLoaderInitInfoAndroidKHR android_init{};
-
 XRAPI_ATTR XrResult XRAPI_CALL initialize_android(const XrLoaderInitInfoBaseHeaderKHR* info) {
   if (!info || info->type != XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR) return XR_ERROR_VALIDATION_FAILURE;
   const auto& init = *reinterpret_cast<const XrLoaderInitInfoAndroidKHR*>(info);
   if (!init.applicationVM || !init.applicationContext) return XR_ERROR_VALIDATION_FAILURE;
-  std::lock_guard lock(android_init_mutex);
-  installUnityPauseBridge(static_cast<JavaVM*>(init.applicationVM));
-  android_init = init;
-  android_init.next = nullptr;
-  return XR_SUCCESS;
+  auto* vm = static_cast<JavaVM*>(init.applicationVM);
+  installUnityPauseBridge(vm);
+  return AndroidWindow::remember(vm, static_cast<jobject>(init.applicationContext));
 }
 #endif
 constexpr Extension kEmulated[] = {
@@ -76,6 +70,9 @@ std::mutex trackerMutex;
 std::unordered_map<XrHandTrackerEXT,Tracker> trackers;
 #endif
 struct Instance {
+#ifdef __ANDROID__
+  AndroidWindow window;
+#endif
   XrInstance handle = XR_NULL_HANDLE;
   PFN_xrGetInstanceProcAddr next = nullptr;
   std::set<std::string, std::less<>> emulated;  // enabled by the game, answered here
@@ -1600,14 +1597,13 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   XrInstanceCreateInfoAndroidKHR android_info{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR, info->next, nullptr, nullptr};
   auto* item = static_cast<const XrBaseInStructure*>(info->next);
   while (item && item->type != XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR) item = item->next;
-  if (!item) {
-    std::lock_guard lock(android_init_mutex);
-    if (android_init.applicationContext && enable(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME)) {
-      android_info.applicationVM = android_init.applicationVM;
-      android_info.applicationActivity = android_init.applicationContext;
-      forwarded.next = &android_info;
-      records::write("Forwarding Android loader context to instance creation");
-    }
+  // Do not mutate caller memory or drop unknown structures preceding Android.
+  if (item && info->next == item) {
+    android_info = *reinterpret_cast<const XrInstanceCreateInfoAndroidKHR*>(item);
+    if (state->window.bind(android_info)) forwarded.next = &android_info;
+  } else if (!item && state->window.bind(android_info) &&
+             enable(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME)) {
+    forwarded.next = &android_info;
   }
 #endif
   forwarded.enabledExtensionCount = static_cast<std::uint32_t>(names.size());

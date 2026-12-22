@@ -76,7 +76,7 @@ public final class XrStubRuntime {
     /** Shared stub-process configuration from TARGET_* extras. */
     private static void configureTarget(Context host, String pkg, String apk, String libDir,
             String appClass, String profileId, String processName, String role,
-            boolean reportStatus) {
+            boolean reportStatus, String sessionId) {
         if (reportStatus) XrLaunchStatus.enter("准备应用目录");
         File folder = new File(new File(host.getFilesDir(), "xrdroid"), pkg);
         XrGuestLayout layout = XrGuestLayout.resolve(host, pkg, folder);
@@ -94,7 +94,7 @@ public final class XrStubRuntime {
                 host.getApplicationInfo().dataDir, profileId))
             throw new IllegalStateException("Cannot configure native engine target");
         XrStubRoutes.setConfig(pkg, apk, application, nonNull(libDir),
-                profileId, host.getPackageName());
+                profileId, host.getPackageName(), processName, sessionId);
         XrComponentFactory.applyGuestConfig(folder);
         try { XrRuntime.setProcessCmdline(processName); }
         catch (RuntimeException | LinkageError error) {
@@ -125,11 +125,26 @@ public final class XrStubRuntime {
         String processName = extra(intent, "TARGET_GUEST_PROCESS");
         String profileId = profile == null || profile.isEmpty() ? "default" : profile;
         String guestProcess = processName == null || processName.isEmpty() ? pkg : processName;
-        String key = role + "|" + pkg + "|" + profileId;
+        String sessionId = extra(intent, "TARGET_SESSION");
+        if (sessionId == null || sessionId.isEmpty()) return false;
+        String key = sessionId + "|" + role + "|" + pkg + "|" + profileId + "|" + apk + "|" + guestProcess;
+        if (sPreparedKey != null && !key.equals(sPreparedKey)) {
+            Log.e(TAG, "Refusing to reuse a stub with a different guest process");
+            return false;
+        }
         if (key.equals(sPreparedKey)) return true;
         try {
+            if ("svcstub".equals(role)) {
+                String name = host.getClass().getSimpleName();
+                int slot = Integer.parseInt(name.substring("StubServiceSvc".length()));
+                if (!XrRuntime.claimServiceSlot(host.getNoBackupFilesDir().getPath(),
+                        sessionId, guestProcess, slot)) {
+                    Log.e(TAG, "Expired service reservation for " + guestProcess);
+                    return false;
+                }
+            }
             configureTarget(host, pkg, apk, libDir, appClass, profileId, guestProcess,
-                    role, false);
+                    role, false, sessionId);
             sPreparedKey = key;
             Log.i(TAG, "Stub process ready role=" + role + " pkg=" + pkg
                     + " profile=" + profileId + " process=" + guestProcess);
@@ -137,6 +152,25 @@ public final class XrStubRuntime {
         } catch (RuntimeException | LinkageError error) {
             Log.e(TAG, "Stub bootstrap failed role=" + role + " for " + pkg, error);
             return false;
+        }
+    }
+
+    private static boolean webViewReady;
+
+
+    // The headset can start WebView on its 3D-preload thread during Activity
+    // creation. Chromium must read the installed host identity before rebind.
+    public static void prepareWebView(Activity stub) {
+        if (webViewReady || stub.getIntent() == null) return;
+        String pkg = extra(stub.getIntent(), "TARGET_PACKAGE");
+        if (pkg == null || !pkg.matches("[a-zA-Z0-9_.]+")) return;
+        try {
+            android.webkit.WebView.setDataDirectorySuffix("xr-" + pkg + "-"
+                    + stub.getClass().getSimpleName());
+            android.webkit.CookieManager.getInstance();
+            webViewReady = true;
+        } catch (RuntimeException | LinkageError error) {
+            Log.w(TAG, "WebView initialization unavailable", error);
         }
     }
 
@@ -169,7 +203,7 @@ public final class XrStubRuntime {
             String profileId = profile == null || profile.isEmpty()
                     ? (session == null ? "default" : session.profile) : profile;
             configureTarget(stub, pkg, apk, libDir, appClass, profileId, pkg,
-                    "actstub", true);
+                    "actstub", true, sessionId);
             Log.i(TAG, "Stub bootstrap pkg=" + pkg + " profile=" + profileId
                     + " apk=" + apk + " slot=" + stub.getClass().getSimpleName());
             startWatchdog();

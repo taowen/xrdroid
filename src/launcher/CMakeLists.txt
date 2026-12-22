@@ -97,7 +97,7 @@ elseif(ANDROID)
   # Full Sanbuff 1.6 engine port (readable reconstruction of libnative.so):
   # nativeExc dispatch, stub activity/service targeting, framework cache and
   # its consumers, device profiles, capture parser, seccomp-BPF engine.
-  file(GLOB VENTURE_ENGINE_PORT_SOURCES CONFIGURE_DEPENDS
+  file(GLOB_RECURSE VENTURE_ENGINE_PORT_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/platform/android/engine_port/*.cpp")
   add_library(venture_engine_port STATIC ${VENTURE_ENGINE_PORT_SOURCES})
   # Empty arm64 shared object packaged as a substitute for blocked guest
