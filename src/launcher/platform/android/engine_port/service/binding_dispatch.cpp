@@ -116,16 +116,31 @@ static bool bind_service(JNIEnv* env, jobject host, jobject envelope, jobject re
   jobject token = nullptr;
   bool release_idle = false;
   bool launch = false;
-  auto request = env->NewGlobalRef(envelope);
-  auto callback = request && reply ? env->NewGlobalRef(reply) : nullptr;
+  std::string id;
+  if (!bind && !binding_identifier(env, envelope, id)) return false;
+  auto request = bind ? nullptr : env->NewGlobalRef(envelope);
+  auto callback = reply ? env->NewGlobalRef(reply) : nullptr;
   pthread_mutex_lock(&g_service_mutex);
   if (auto* bound = bindings_locked(name)) {
     auto& target = *bound->registration;
-    if ((local_token ? env->IsSameObject(target.token, local_token)
-                     : env->IsSameObject(target.owner, host)) &&
-        (!bind || (bound->waiters && env->IsSameObject(target.token, reservation)))) {
-      if (bind) --bound->waiters;
-      if (request && (!bind || callback) && !target.creating && !target.retiring &&
+    const bool owner = local_token ? env->IsSameObject(target.token, local_token)
+                                   : env->IsSameObject(target.owner, host);
+    bool accepted = owner && !bind;
+    if (owner && (!bind || env->IsSameObject(target.token, reservation))) {
+      for (auto it = bound->pending.begin(); it != bound->pending.end(); ++it) {
+        if (bind) {
+          if (!env->IsSameObject(it->envelope, envelope)) continue;
+          request = it->envelope;
+          accepted = !it->cancelled;
+          bound->pending.erase(it);
+          break;
+        }
+        if (id.empty() || it->identifier != id || it->cancelled) continue;
+        it->cancelled = true;
+        accepted = false;
+        break;
+      }
+      if (accepted && request && (!bind || callback) && !target.creating && !target.retiring &&
           target.publication == FrameworkPublication::published && (bind || bound->refs || bound->dispatching)) {
         if (!bound->filters) bound->filters = new (std::nothrow) BindingTable();
         if (bound->filters) token = env->NewLocalRef(target.token);
@@ -177,7 +192,7 @@ static jobject reserve_local_binding(JNIEnv* env, jobject request, bool allow_cr
       target->publication == FrameworkPublication::published &&
       admit_locked(target, target->bind_route)) {
     token = env->NewLocalRef(target->token);
-    if (token) ++bindings_locked(cls)->waiters;
+    if (token && !bindings_locked(cls)->reserve(env, request, {})) token = nullptr;
   }
   pthread_mutex_unlock(&g_service_mutex);
   if (owner && owner_token) submit_service(env, request, 0, owner, &token, owner_token);

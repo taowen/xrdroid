@@ -16,6 +16,11 @@ The fixture records a fresh UUID per instance and checks the main looper, dynami
 registration and the ActivityThread stack for CREATE, ARGS and STOP. The runner exercises
 bind-first and start-first reuse, stopping while bound, two connections with the same filter,
 and rejection of an incorrect stopSelfResult ID followed by a valid self-stop.
+During mixed binding the worker calls the real native reservation and
+dispatch methods. It tries a cloned Intent, the reserved object and a replay
+with one token. Only the reserved object may succeed, exactly once. The
+cached Binder must match the live service and the initial client must survive
+the probe's release. Look for reservation-connected and reservation-checked.
 The two-client scenario expects the same Binder object and a single final unbind.
 A passing instrumentation run prints status=PASS and INSTRUMENTATION_CODE: -1.
 

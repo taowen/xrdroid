@@ -7,6 +7,23 @@
 
 namespace desk::service {
 
+// Read before taking the registry lock. UNBIND may have crossed Binder.
+inline bool binding_identifier(JNIEnv* env, jobject envelope, std::string& key) {
+  auto cls = env->FindClass("android/content/Intent");
+  if (!cls) return false;
+  auto identifier = env->GetMethodID(cls, "getIdentifier", "()Ljava/lang/String;");
+  if (!identifier) return false;
+  auto id = static_cast<jstring>(env->CallObjectMethod(envelope, identifier));
+  if (env->ExceptionCheck()) return false;
+  if (id) {
+    const char* text = env->GetStringUTFChars(id, nullptr);
+    if (!text) return false;
+    key.assign(text);
+    env->ReleaseStringUTFChars(id, text);
+  }
+  return true;
+}
+
 // A pending Framework dispatch pins the filter queue across guest callbacks.
 struct BindingTable {
   struct Filter {
@@ -77,16 +94,7 @@ struct BindingTable {
     auto& q = queue.front();
     auto cls = env->FindClass("android/content/Intent");
     if (!cls) return nullptr;
-    auto identifier = env->GetMethodID(cls, "getIdentifier", "()Ljava/lang/String;");
-    if (!identifier) return nullptr;
-    auto id = static_cast<jstring>(env->CallObjectMethod(q.envelope, identifier));
-    if (env->ExceptionCheck()) return nullptr;
-    if (id) {
-      const char* text = env->GetStringUTFChars(id, nullptr);
-      if (!text) return nullptr;
-      key.assign(text);
-      env->ReleaseStringUTFChars(id, text);
-    }
+    if (!binding_identifier(env, q.envelope, key)) return nullptr;
     auto equals = env->GetMethodID(cls, "filterEquals", "(Landroid/content/Intent;)Z");
     if (!equals) return nullptr;
     for (auto& f : filters) {

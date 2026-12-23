@@ -98,9 +98,6 @@ public class StubService extends Service {
     }
 
     private Intent pendingPublication;
-    // Only covers cancellation between CREATE and the posted BIND.
-    // BindingTable owns all client membership once the queue accepts BIND.
-    private final java.util.HashSet<String> pendingBinds = new java.util.HashSet<>();
 
     @Override public IBinder onBind(Intent intent) {
         pendingPublication = null;
@@ -121,24 +118,20 @@ public class StubService extends Service {
         if (destroyed || registration == null || request == null || request != pendingPublication
                 || Looper.myLooper() != Looper.getMainLooper()) return false;
         pendingPublication = null;
-        String key = request.getIdentifier();
         Intent copy = new Intent(request);
         IBinder token = beginBinding(copy, registration);
         if (token == null) return false;
         registeredToken = registration;
-        pendingBinds.add(key);
         if (new Handler(Looper.getMainLooper()).post(() -> {
-            boolean live = pendingBinds.remove(key) && !destroyed;
-            if (!finishBinding(copy, token, live ? publish : null)) publish.accept(null);
+            if (!finishBinding(copy, token, destroyed ? null : publish)) publish.accept(null);
         })) return true;
-        pendingBinds.remove(key);
         finishBinding(copy, token, null);
         return false;
     }
 
     @Override public boolean onUnbind(Intent intent) {
         String key = intent == null ? null : intent.getIdentifier();
-        if (!destroyed && key != null && !key.isEmpty() && !pendingBinds.remove(key)) {
+        if (!destroyed && key != null && !key.isEmpty()) {
             try {
                 unbindTarget(intent);
             } catch (RuntimeException | LinkageError error) {
@@ -167,7 +160,6 @@ public class StubService extends Service {
     @Override public void onDestroy() {
         destroyed = true;
         pendingPublication = null;
-        pendingBinds.clear();
         try {
             // ActivityThread reports STOP after onDestroy. Give that transaction
             // the first chance to retire the actual registration.

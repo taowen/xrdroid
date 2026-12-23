@@ -138,6 +138,13 @@ bool admit_locked(Registration* target, Admission kind) {
   return true;
 }
 
+bool BindingState::reserve(JNIEnv* env, jobject envelope, const std::string& identifier) {
+  auto ref = env->NewGlobalRef(envelope);
+  if (!ref) return false;
+  pending.push_back({ref, identifier});
+  return true;
+}
+
 bool can_destroy_locked(const Registration* target) {
   auto* start = start_locked(target->cls);
   auto* bound = bindings_locked(target->cls);
@@ -221,6 +228,7 @@ void release_locked(JNIEnv* env, Registration* target) {
       bound->filters->clear(env);
       delete bound->filters;
     }
+    for (auto& item : bound->pending) env->DeleteGlobalRef(item.envelope);
     delete bound;
   }
   if (target->owner) env->DeleteGlobalRef(target->owner);

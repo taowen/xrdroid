@@ -1,4 +1,5 @@
 #include "dispatch_internal.h"
+#include "bindings.h"
 #include "common/log.h"
 #include <android/log.h>
 #include "process_slots.h"
@@ -304,6 +305,8 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
 
   char cls[sizeof(Registration::cls)] = {};
   if (!service_class_key(env, args, cls)) return;
+  std::string bind_id;
+  if (binding_host && !binding_identifier(env, args, bind_id)) return;
 
   // XR transports a stop as a start on the same non-exported stub. Read
   // only the outer envelope. Never turn a failed stop into a guest start.
@@ -569,8 +572,8 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
       pthread_mutex_lock(&g_service_mutex);
       auto* current = registration_locked(cls);
       if (current && !current->retiring && env->IsSameObject(current->token, token_local) &&
-          env->IsSameObject(current->owner, binding_host) && admit_locked(current, current->bind_route)) {
-        ++bindings_locked(cls)->waiters;
+          env->IsSameObject(current->owner, binding_host) && admit_locked(current, current->bind_route) &&
+          bindings_locked(cls)->reserve(env, args, bind_id)) {
         *binding_token = token_local;
         venture::log::info("xrdroid", "Framework bind admission route={} started={} class={}",
                            current->bind_route == Admission::direct ? "direct" : "remote",

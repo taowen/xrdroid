@@ -3,6 +3,7 @@
 #include "engine_internal.h"
 #include "start_records.h"
 #include <list>
+#include <string>
 
 namespace desk::service {
 
@@ -46,9 +47,18 @@ struct BindingKey {
 struct BindingState {
   Registration* registration;
   BindingTable* filters;
-  unsigned refs, waiters;
+  // CREATE may still be queued. Only the exact posted request can
+  // consume this reservation. A system UNBIND carries a different Intent.
+  struct Reservation {
+    jobject envelope;  // global until claimed or retired
+    std::string identifier;
+    bool cancelled = false;
+  };
+  std::list<Reservation> pending;
+  unsigned refs;
+  bool reserve(JNIEnv* env, jobject envelope, const std::string& identifier);
   bool dispatching, stop_claimed;
-  bool busy() const { return dispatching || refs || waiters; }
+  bool busy() const { return dispatching || refs || !pending.empty(); }
 };
 #if defined(__aarch64__)
 static_assert(sizeof(StartKey) == 0x118 && offsetof(StartKey, completion) == 0x108);

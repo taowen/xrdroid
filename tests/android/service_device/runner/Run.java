@@ -500,6 +500,10 @@ public final class Run extends Instrumentation {
         String id = expect("start",null);
         expect("bind",id);
         expect("local-connected",id);
+        launch(new Intent(i).putExtra("checkReservation",true));
+        expect("start",id);
+        expect("reservation-connected",id);
+        expect("reservation-checked",id);
         Client remote = new Client();
         remote.bind(i);
         remote.release();

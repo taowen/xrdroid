@@ -240,6 +240,24 @@ under src/launcher/platform/android/engine_port/service is split by responsibili
 - registry.cpp keeps start records, connection state and stop tokens separate.
 - process_slots.cpp tracks leases for the Android process roles.
 
+### Binding reservations
+
+The reference DEX onBind loads zero and returns it immediately. In the
+Ghidra exports for ELF 0x15c4c4 and 0x166ae4 the two calls to 0x193f80
+name scheduleCreateService and scheduleBindService. Both use the same
+token within each path. The second path can skip CREATE based on bit
+zero at offset 0x28. The audit checks the direct call sites in the APK.
+This evidence does not establish a particular cancellation algorithm.
+
+XRDroid still prepares the worker in onBind and checks the original
+publishService Intent before accepting a system publication. This single
+Java handoff ends before reservation. The worker keeps each pending
+envelope under its target registration. Only that exact object and token
+can consume a reservation. A copied object or replay cannot take another
+client's place. UNBIND can cross Binder, so it cancels by outer identifier
+within that registration. Cancellation keeps the service pinned until
+the posted callback releases the reservation. These are local safeguards.
+
 The XR adapter uses Android's registered stub for cross-process entry and
 publishes the target Binder through the system. In-process clients can reuse a
 live registration or create a sibling in a verified worker. A cold Activity

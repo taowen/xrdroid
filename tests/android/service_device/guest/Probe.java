@@ -167,6 +167,36 @@ public class Probe extends Service {
         i.setAction("local.rebind");
         i.removeExtra("round");
     }
+    // Exercise the actual worker registry between reservation and the main
+    // looper's delivery. A copied envelope has the same class and token.
+    private void checkReservation(Intent source) {
+        try {
+            ClassLoader loader = getApplication().getBaseContext().getClass().getClassLoader();
+            Class<?> bridge = Class.forName("com.xrdroid.venture.XrServiceConnection", false, loader);
+            java.lang.reflect.Method reserve = bridge.getDeclaredMethod("reserveLocal", Intent.class, boolean.class);
+            java.lang.reflect.Method dispatch = bridge.getDeclaredMethod("dispatchLocal", Intent.class,
+                    IBinder.class, boolean.class, java.util.function.Consumer.class);
+            reserve.setAccessible(true);
+            dispatch.setAccessible(true);
+            Intent request = new Intent().putExtra("TARGET_SERVICE_CLASS", getClass().getName())
+                    .putExtra("TARGET_PACKAGE", getPackageName())
+                    .putExtra("TARGET_APK", getApplicationInfo().sourceDir)
+                    .putExtra("VDSK_ORIG_INTENT", new Intent(source));
+            IBinder token = (IBinder) reserve.invoke(null, request, false);
+            if (token == null) throw new IllegalStateException("no reservation");
+            java.util.function.Consumer<IBinder> reply = value ->
+                    signal(value == binder ? "reservation-connected" : "reservation-wrong", null, 0);
+            if (Boolean.TRUE.equals(dispatch.invoke(null, new Intent(request), token, true, reply))
+                    || !Boolean.TRUE.equals(dispatch.invoke(null, request, token, true, reply))
+                    || Boolean.TRUE.equals(dispatch.invoke(null, request, token, true, reply))
+                    || !Boolean.TRUE.equals(dispatch.invoke(null, request, token, false, null)))
+                throw new IllegalStateException("reservation identity or replay");
+            signal("reservation-checked", null, 0);
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            Log.e("XrServiceProbe", "reservation test", error);
+            signal("reservation-failed", null, 0);
+        }
+    }
     private final ServiceConnection localClient = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder service) {
             if (name.getClassName().equals(Sibling.class.getName()))
@@ -178,6 +208,11 @@ public class Probe extends Service {
         }
     };
     @Override public int onStartCommand(Intent i, int flags, int id) {
+        if (i.getBooleanExtra("checkReservation", false)) {
+            signal("start", i, id);
+            checkReservation(i);
+            return START_NOT_STICKY;
+        }
         if (i.hasExtra("localBind")) {
             signal("start", i, id);
             if (i.getBooleanExtra("localBind", false)) {

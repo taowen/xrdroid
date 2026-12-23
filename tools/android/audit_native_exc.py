@@ -76,6 +76,9 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x1981C8, [0x19523C, 0x1A66F8, 0x19831C, 0x1969BC, 0x16C00C]),
             # CREATE and existing-token ARGS occupy separate branches.
             (0x16C00C, [0x16C32C, 0x16C44C, 0x17BCB4, 0x16C4FC, 0x17BDB8, 0x16C57C]),
+            # Two schedule calls in each body. CREATE is conditional at 0x166ae4.
+            (0x15C4C4, [0x15BA80, 0x193F80, 0x193F80, 0x17BFA4]),
+            (0x166AE4, [0x15BA80, 0x193F80, 0x193F80]),
             (0x17BCB4, [0x17AFE4, 0x17B564]),
             (0x17BDB8, [0x17B564]),
             (0x13D118, [0x141400]),
@@ -203,14 +206,14 @@ def check_service_start(method):
     print("  verified StubService DEX argument sequence", args.rstrip(", "))
 
 
-def show_calls(path):
+def show_calls(path, reference=False):
     from loguru import logger
     logger.disable("androguard")
     from androguard.core.dex import DEX
 
     # Show the actual invoke and preceding instructions. Nearby constants
     # alone do not establish the argument value across control-flow joins.
-    checked_start = False
+    checked_start = checked_bind = False
     with ZipFile(path) as archive:
         for name in archive.namelist():
             if not (name.startswith("classes") and name.endswith(".dex")):
@@ -221,6 +224,13 @@ def show_calls(path):
                             and method.get_name() == "onStartCommand"):
                         check_service_start(method)
                         checked_start = True
+                    if (reference and cls.get_name() == "Lcom/sanbuff/stub/StubService;"
+                            and method.get_name() == "onBind"):
+                        body = [(ins.get_name(), ins.get_output()) for ins in method.get_instructions()]
+                        if body != [("const/4", "v1, 0"), ("return-object", "v1")]:
+                            raise ValueError(f"unexpected reference onBind: {body}")
+                        print("  reference StubService.onBind returns null directly")
+                        checked_bind = True
                     previous = deque(maxlen=5)
                     for ins in method.get_instructions():
                         text = ins.get_name() + " " + ins.get_output()
@@ -228,6 +238,8 @@ def show_calls(path):
                             print(path.name, name, cls.get_name(), method.get_name())
                             print(*previous, text, sep="\n    ")
                         previous.append(text)
+    if reference and not checked_bind:
+        raise ValueError("reference StubService.onBind missing")
     if not checked_start:
         raise ValueError(f"{path} has no StubService.onStartCommand")
 
@@ -250,7 +262,7 @@ def main():
         if args.candidate:
             check_engine_exports(args.candidate)
     if args.calls or args.candidate:
-        show_calls(args.reference)
+        show_calls(args.reference, reference=True)
     if args.candidate:
         show_calls(args.candidate)
 
