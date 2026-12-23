@@ -18,6 +18,33 @@ public final class Bootstrap extends Application {
     static String initialProcess;
     private static java.io.File blockedPool;
     private static java.io.File pendingLease;
+    static Application networkHost;
+    static android.net.ConnectivityManager hostManager;
+
+    // Capture the installed Application in this process before the first
+    // guest service is scheduled. The runner lives in a different process.
+    private void captureHostNetwork() {
+        if (!"com.xrdroid.fixturehost".equals(getOpPackageName())
+                || checkSelfPermission(android.Manifest.permission.ACCESS_NETWORK_STATE)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) return;
+        try {
+            Class<?> type = Class.forName("android.app.ActivityThread");
+            Object thread = type.getMethod("currentActivityThread").invoke(null);
+            java.lang.reflect.Field apps = type.getDeclaredField("mAllApplications");
+            apps.setAccessible(true);
+            for (Object candidate : (java.util.List<?>) apps.get(thread)) {
+                Application other = (Application) candidate;
+                if (other != this && "com.xrdroid.fixturehost".equals(other.getPackageName())) {
+                    networkHost = other;
+                    hostManager = other.getSystemService(android.net.ConnectivityManager.class);
+                    return;
+                }
+            }
+            throw new AssertionError("missing installed Application");
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
 
     private void interruptRegistration() {
         java.io.File data = new java.io.File(getApplicationInfo().sourceDir).getParentFile();
@@ -163,6 +190,7 @@ public final class Bootstrap extends Application {
         Log.i("XrServiceProbe", "Application process=" + initialProcess);
         super.onCreate();
         verifyLoader(this, "create");
+        captureHostNetwork();
         sequence += "app";
         BroadcastReceiver probe = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {}

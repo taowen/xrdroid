@@ -1063,7 +1063,7 @@ Service. The pre-fix fixture in PID 24393 reached onStartCommand after
 Application and Activity network queries succeeded. A Service query then
 threw SecurityException in ConnectivityService.getNetworkCapabilities
 at AppOpsManager.checkPackage. The guest package did not own UID 10955.
-The verified CREATE callback now uses the guest Application context's
+In r258 the verified CREATE callback used the guest Application context's
 ConnectivityManager in that Service's own cache when the operation
 packages differ and the Application operation package matches the host.
 This leaves the Service package, its base context and system checks intact.
@@ -1082,6 +1082,34 @@ package errors at 04:28:35 preceded the comment tap, and the available
 stack shows checkOperationRawForDevice. There was no DownloadService
 start in this window or evidence of the fixture's ConnectivityService
 failure. This test does not diagnose server responses.
+
+On r258 a new query in PanelWorker.onCreate failed in PID 29236 with
+the same package check (UID 10964). B3110's Service.createServiceBaseContext
+uses the two-argument ContextImpl.createAppContext. ActivityThread calls
+Service.attach before onCreate but reports CREATE completion afterwards.
+
+In r259 XrStubServiceHost installs a process-local wrapper around the
+connectivity fetcher before scheduling the guest Service. It delegates
+to the original fetcher with the Application base only for an attached
+Service with the same LoadedApk and Application, a different operation
+package and an Application operation package matching the installed host.
+The wrapper preserves attribution tags. Other requests use the original
+context. This is a Framework adaptation using private fields. If installation
+fails, the CREATE fallback still cannot cover onCreate. Tagged contexts
+and custom wrappers remain untested. The NC1 evidence above does not
+establish equivalent internal handling in Sanbuff.
+
+The extended connectivity fixture passed on B3110 in PID 29838 (start)
+and PID 32679 (bind). Each reused its manager from onCreate and the
+installed Application kept its own distinct manager. Installed APK SHA-256
+was `2089924db76c39de3db4ff74116279b89a42efd83cf35d429cef7bd79ebf010c`.
+Activity, lateordered and service also passed. During the 04:38:24 to
+04:42:05 Douyin run, PID 820 opened comments, search and ranking tabs.
+Back resumed the original feed record (27558052 → 206560081 → 27558052).
+No am_crash or am_anr was recorded. Comments still showed a network
+error. The two AppOps package errors occurred at startup. No matching
+Service.onCreate exception was captured in Douyin. The earlier token
+wait and native SIGBUS remain unconfirmed by this regression.
 
 ### Package queries
 

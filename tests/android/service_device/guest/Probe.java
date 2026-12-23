@@ -7,6 +7,7 @@ import android.os.*;
 import android.util.Log;
 
 public class Probe extends Service {
+    private android.net.ConnectivityManager retained;
     public static final class Payload implements Parcelable {
         final int value;
         Payload(int value) { this.value = value; }
@@ -537,6 +538,7 @@ public class Probe extends Service {
         super.onCreate();
         // The service reservation still contains the two raw manifest rows.
         Bootstrap.restorePool("xr-service-1", 256 + 2 * 2560);
+        if (Bootstrap.networkHost != null) retained = Entry.checkServiceNetwork(this, null);
         creates++;
         android.content.pm.ApplicationInfo info = getApplicationInfo();
         String suffix = "/app_xrdroid/com.xrdroid.fixture";
@@ -582,8 +584,8 @@ public class Probe extends Service {
         Bootstrap.checkRegistration(2);
         if (i.hasExtra("expectedNetwork")) {
             long expected = i.getLongExtra("expectedNetwork", 0);
-            if (Entry.checkNetwork(this).getNetworkHandle() != expected
-                    || Entry.checkNetwork(getApplication()).getNetworkHandle() != expected)
+            if (retained == null || Entry.checkServiceNetwork(this, retained).getActiveNetwork()
+                    .getNetworkHandle() != expected)
                 throw new AssertionError("wrong network in bound worker");
         }
         if ("com.xrdroid.fixture.BROADCAST".equals(i.getAction())) boundApplication = getApplication();

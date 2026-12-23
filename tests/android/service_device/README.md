@@ -130,7 +130,11 @@ to the fixture host and guest. It checks getActiveNetworkInfo,
 getAllNetworkInfo and getNetworkCapabilities from the Application, Activity,
 started panel Service, receiver and a separately bound Service. A default
 network callback must match the host network handle. Look for network-host
-and network-bind with a different PID from actstub1. No server is contacted.
+and network-bind with a different PID from actstub1. Both Services query
+the network in onCreate and must retain the same manager through the
+first start or bind. The installed Application in each process must keep
+its separate manager. Look for XrServiceProbe's service network created
+and retained messages in each PID. No server is contacted.
 
 Use `-Suite retryregistration -HostApk <apk>` and `-Suite retryservice -HostApk <apk>`
 to interrupt the initial receiver publication. The isolated fixture makes

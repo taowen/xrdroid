@@ -22,6 +22,7 @@ public final class XrStubServiceHost {
     private final XrStubContext appContext;
     private final Application application;
     private final ClassLoader loader;
+    private final boolean earlyConnectivity;
 
     private static String extra(Intent intent, String key) {
         if (intent == null) return null;
@@ -83,6 +84,7 @@ public final class XrStubServiceHost {
                     appInfo.className, archive, envelope, entry);
             if (application == null) throw new IllegalStateException("Service Application initialization failed");
             loader = appContext.mLoader;
+            earlyConnectivity = XrServiceConnectivity.install(host, application, loadedApk);
         } catch (Throwable failure) {
             entry.rollback();
             throw failure;
@@ -112,8 +114,9 @@ public final class XrStubServiceHost {
         java.lang.reflect.Field field = android.app.Service.class.getDeclaredField("mToken");
         field.setAccessible(true);
         if (token == null || field.get(target) != token) return false;
-        XrStubContext.prepareServiceConnectivity(target.getBaseContext(),
-                worker.application.getBaseContext(), host);
+        if (!worker.earlyConnectivity)
+            XrStubContext.prepareServiceConnectivity(target.getBaseContext(),
+                    worker.application.getBaseContext(), host);
         return true;
     }
 }

@@ -16,6 +16,17 @@ public final class Entry extends android.app.Activity {
 
     // The connectivity suite observes the device network without making a request.
     private static Network panelNetwork;
+    static ConnectivityManager checkServiceNetwork(android.app.Service service, ConnectivityManager retained) {
+        ConnectivityManager actual = service.getSystemService(ConnectivityManager.class);
+        if (Bootstrap.networkHost == null || Bootstrap.hostManager == null
+                || Bootstrap.networkHost.getSystemService(ConnectivityManager.class) != Bootstrap.hostManager
+                || actual == Bootstrap.hostManager || (retained != null && retained != actual)
+                || !checkNetwork(service).equals(checkNetwork(service.getApplication())))
+            throw new AssertionError("service network owner mismatch");
+        android.util.Log.i("XrServiceProbe", "service network " + (retained == null ? "created" : "retained"));
+        return actual;
+    }
+
     @SuppressWarnings("deprecation")
     static Network checkNetwork(Context context) {
         ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
@@ -78,12 +89,17 @@ public final class Entry extends android.app.Activity {
     }
 
     public static final class PanelWorker extends android.app.Service {
+        private ConnectivityManager retained;
+        @Override public void onCreate() {
+            super.onCreate();
+            if (panelNetwork != null) retained = checkServiceNetwork(this, null);
+        }
         @Override public android.os.IBinder onBind(Intent intent) { return null; }
         @Override public int onStartCommand(Intent intent, int flags, int id) {
             if (getApplication() != Inbox.owner || Inbox.current == null ||
                     getClassLoader() != Inbox.current.getClassLoader())
                 throw new AssertionError("second main Application or loader");
-            if (panelNetwork != null) checkNetwork(this);
+            if (panelNetwork != null) checkServiceNetwork(this, retained);
             if (intent.getBooleanExtra("openChild", false))
                 Inbox.current.startActivity(new Intent(Inbox.current, PanelChild.class));
             if (intent.getBooleanExtra("queryWorker", false)) {
