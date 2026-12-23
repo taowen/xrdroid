@@ -166,6 +166,22 @@ public final class Entry extends android.app.Activity {
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
         if (request >= 91 && request <= 93) {
+            // The stub itself has an outer Framework dispatch frame. Require
+            // the guest's own frame before reaching that stub callback.
+            boolean dispatched = false;
+            for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+                if ("com.sanbuff.stub.StubActivity".equals(frame.getClassName())) break;
+                if ("android.app.Activity".equals(frame.getClassName())
+                        && "dispatchActivityResult".equals(frame.getMethodName())) {
+                    dispatched = true;
+                    break;
+                }
+            }
+            android.util.Log.i("XrServiceProbe", "guest dispatchActivityResult " + request + "=" + dispatched);
+            if (!dispatched) {
+                System.setProperty(CROSS, "missing-guest-dispatch");
+                return;
+            }
             String value = System.getProperty(CROSS, "");
             System.setProperty(CROSS, value + (code == RESULT_OK && data != null
                     && "cross".equals(data.getAction()) ? "/" + request : "/bad"));

@@ -15,10 +15,14 @@ public final class Run {
     private static native boolean deliverTwice(Recipient recipient, Intent data, boolean throwsOnce);
     public static final class Recipient extends android.app.Activity {
         int count;
+        boolean framework;
         Intent received;
         boolean crash;
         @Override protected void onActivityResult(int request, int result, Intent data) {
             count++;
+            for (StackTraceElement frame : Thread.currentThread().getStackTrace())
+                if ("android.app.Activity".equals(frame.getClassName())
+                        && "dispatchActivityResult".equals(frame.getMethodName())) framework = true;
             check(request == 42 && result == RESULT_OK);
             received = data;
             if (crash) throw new IllegalStateException("after side effect");
@@ -40,10 +44,19 @@ public final class Run {
         if (android.os.Looper.myLooper() == null) android.os.Looper.prepare();
         for (boolean crash : new boolean[]{false,true}) {
             Recipient recipient = new Recipient();
+            // ActivityThread normally supplies this during attach. API 36
+            // records the class name at the end of dispatchActivityResult.
+            java.lang.reflect.Field component = android.app.Activity.class.getDeclaredField("mComponent");
+            component.setAccessible(true);
+            component.set(recipient, new android.content.ComponentName("com.xrdroid.results", Recipient.class.getName()));
             recipient.crash = crash;
             Intent payload = new Intent("once");
             check(deliverTwice(recipient, payload, crash));
             check(recipient.count == 1 && recipient.received == payload);
+            if (!recipient.framework) {
+                System.out.println("FAIL guest dispatchActivityResult missing");
+                return;
+            }
         }
         Class<?> client = Class.forName("android.app.IApplicationThread");
         Class<?> tx = Class.forName("android.app.servertransaction.ClientTransaction");
@@ -93,7 +106,7 @@ public final class Run {
             parcel.recycle();
         }
         check(rank(new Intent("result").putExtra("payload",prefix + "y"),large) < 0);
-        System.out.println("PASS final Activity callback once including throw, empty result isolation, identity, URI parcel round-trip and long shared prefix");
+        System.out.println("PASS Framework dispatchActivityResult on final Activity once including throw, empty result isolation, identity, URI parcel round-trip and long shared prefix");
         System.out.println("PASS Framework ClientTransaction, result identity at enqueue, RemoteException and void schedule once");
     }
 }
