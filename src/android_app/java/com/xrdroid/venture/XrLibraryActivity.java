@@ -238,6 +238,18 @@ public final class XrLibraryActivity extends Activity {
                     ? Long.toString(game.getLongVersionCode()) : game.versionName;
             new AlertDialog.Builder(this).setTitle(name).setMessage(game.packageName + "\n" + version)
                     .setNegativeButton("取消", null)
+                    .setNeutralButton("设备档案", (d, which) -> {
+                        File apk = new File(game.applicationInfo.sourceDir);
+                        worker.execute(() -> {
+                            String id = XrComponentFactory.deviceProfileId(apk.getParentFile());
+                            runOnUiThread(() -> {
+                                if (isFinishing() || isDestroyed()) return;
+                                startActivity(new Intent(this, com.vdesk.DeviceProfileEditActivity.class)
+                                        .putExtra("id", id).putExtra("apk", apk.getPath())
+                                        .putExtra("label", name));
+                            });
+                        });
+                    })
                     .setPositiveButton("从私有库移除", (d, which) -> confirmRemoval(game, name)).show();
             return true;
         });

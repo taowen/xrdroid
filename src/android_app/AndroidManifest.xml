@@ -79,6 +79,11 @@
              Other headsets have no such library, so it is not required. -->
         <uses-native-library android:name="libopenxr.google.so" android:required="false" />
 
+        <activity android:name="com.vdesk.DeviceProfileEditActivity" android:exported="false"
+            android:label="设备档案" android:screenOrientation="userLandscape">
+            <layout android:defaultWidth="1024dp" android:defaultHeight="640dp"/>
+        </activity>
+
         <activity android:name=".XrLibraryActivity" android:label="XRDroid"
             android:icon="@drawable/ic_xrdroid" android:exported="true" android:launchMode="singleTask"
             android:taskAffinity="com.xrdroid.venture.library" android:process=":library"

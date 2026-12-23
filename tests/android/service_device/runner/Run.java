@@ -1130,6 +1130,59 @@ public final class Run extends Instrumentation {
         throw new AssertionError("Activity round trip timed out " + System.getProperty(key));
     }
 
+    private static void collectText(android.view.View view, StringBuilder out) {
+        if (view instanceof android.widget.TextView)
+            out.append(((android.widget.TextView) view).getText()).append('\n');
+        if (view instanceof android.view.ViewGroup) {
+            android.view.ViewGroup group = (android.view.ViewGroup) view;
+            for (int i = 0; i < group.getChildCount(); ++i) collectText(group.getChildAt(i), out);
+        }
+    }
+
+    private void checkProfileScreen(String id, File apk, String... expected) {
+        Intent intent = new Intent().setClassName(host, "com.vdesk.DeviceProfileEditActivity")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("id", id)
+                .putExtra("apk", apk.getPath());
+        android.app.Activity activity = startActivitySync(intent);
+        try {
+            StringBuilder text = new StringBuilder();
+            long end = SystemClock.elapsedRealtime() + 5000;
+            do {
+                runOnMainSync(() -> {
+                    text.setLength(0);
+                    collectText(activity.getWindow().getDecorView(), text);
+                });
+                if (text.indexOf("正在检查安装包") < 0) break;
+                SystemClock.sleep(20);
+            } while (SystemClock.elapsedRealtime() < end);
+            for (String value : expected)
+                require(text.indexOf(value) >= 0, "missing profile field " + value + " in " + text);
+            trace.append("profile-").append(id).append(' ');
+        } finally {
+            runOnMainSync(activity::finish);
+            waitForIdleSync();
+        }
+    }
+
+    private void checkProfiles(File guest) throws Exception {
+        checkProfileScreen("default", guest, "系统原生", "WebView：不注入", "无网页脚本",
+                "安装包未包含独立 WebView 库");
+        File local = File.createTempFile("xr-profile-", ".zip", host.getCacheDir());
+        try {
+            // An inert member must yield a compatibility miss, never a load.
+            try (java.util.zip.ZipOutputStream zip =
+                    new java.util.zip.ZipOutputStream(new FileOutputStream(local))) {
+                zip.putNextEntry(new java.util.zip.ZipEntry(
+                        "lib/" + Build.SUPPORTED_ABIS[0] + "/libwebviewchromium.so"));
+                zip.write(new byte[32]);
+                zip.closeEntry();
+            }
+            checkProfileScreen("p1", local, "MAR-AL00", "档案包含网页脚本", "内置 WebView 未识别");
+        } finally {
+            local.delete();
+        }
+    }
+
     private void checkHostDispatch() throws Exception {
         Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
         Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
@@ -1166,6 +1219,7 @@ public final class Run extends Instrumentation {
                 byte[] chunk = new byte[16384];
                 for (int n; (n = in.read(chunk)) > 0;) stream.write(chunk,0,n);
             }
+            if (!fallbackProbe && !orderedProbe) checkProfiles(apk);
             if (fallbackProbe) {
                 launchFallback(apk);
                 report.putString("status","PASS");

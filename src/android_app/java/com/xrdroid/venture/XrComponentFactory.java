@@ -285,7 +285,7 @@ public final class XrComponentFactory extends AppComponentFactory {
         }
     }
 
-    private static String deviceProfileId(File packageFolder) {
+    static String deviceProfileId(File packageFolder) {
         if (packageFolder == null) return DEFAULT_DEVICE_PROFILE_ID;
         File file = new File(packageFolder, "xr-config.json");
         if (!file.isFile()) return DEFAULT_DEVICE_PROFILE_ID;
