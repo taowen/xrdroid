@@ -304,8 +304,15 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         if not data.startswith(bytes.fromhex(opcode), next(elf.address_offsets(pc))):
             raise ValueError(f"unexpected renderer option access at {pc:#x}")
     print("  ELF renderer config +0x108 store/read verified")
-    verify(0x1BBFF4, sizes[0x1BBFF4], [0x1BCCF4, 0x1BCA38])
-    verify(0x1BCCF4, sizes[0x1BCCF4], [0x7EAB4])
+    verify(0x1BBFF4, sizes[0x1BBFF4], [0x14DE8C] * 3 + [0x1BCCF4, 0x1BCA38])
+    # MOV/STR of capacities to SP+0x40/0x30, then LDR X4 for each getStringExtra helper.
+    for pc, opcode in ((0x1BC070, "022080d2e22300f9"), (0x1BC088, "020880d2e21b00f9"),
+                       (0x1BC0AC, "e42340f9"), (0x1BC0C8, "e41b40f9"), (0x1BC0E4, "e42340f9")):
+        if not data.startswith(bytes.fromhex(opcode), next(elf.address_offsets(pc))):
+            raise ValueError(f"unexpected NC16 extra capacity at {pc:#x}")
+    print("  ELF NC16 package/profile/service capacities 256/64/256 verified")
+    verify(0x1BCCF4, sizes[0x1BCCF4], [0x1BCF38, 0x1BD2A4, 0x7EAB4, 0x1BD2EC,
+                                       0x13A9F8, 0x13ABB4, 0x9446C])
     verify(0x7EAB4, sizes[0x7EAB4], [0x80D50, 0x194A9C, 0x1887E8, 0x7EFEC, 0x7E238])
     # Base, path loop and descriptor layer all use the same installer.
     verify(0x233C80, sizes[0x233C80], [0x23502C] * 3)

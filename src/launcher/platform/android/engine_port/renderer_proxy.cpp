@@ -15,6 +15,29 @@ namespace desk {
 
 namespace {
 std::mutex renderer_mutex;
+constexpr size_t kBindProfileSize = 64;  // NC16 at 0x1bbff4
+
+// 0x1bca38 resolves the provider ApplicationInfo. Use the system-selected
+// package on PICO, where com.google.android.webview is not installed.
+jobject renderer_provider(JNIEnv* env) {
+  auto webview = env->FindClass("android/webkit/WebView");
+  if (!webview) return nullptr;
+  auto current = env->GetStaticMethodID(webview, "getCurrentWebViewPackage",
+                                        "()Landroid/content/pm/PackageInfo;");
+  if (!current) return nullptr;
+  auto provider = env->CallStaticObjectMethod(webview, current);
+  if (env->ExceptionCheck() || !provider) return nullptr;
+  auto info = env->GetObjectClass(provider);
+  if (!info) return nullptr;
+  auto app = env->GetFieldID(info, "applicationInfo", "Landroid/content/pm/ApplicationInfo;");
+  return app ? env->GetObjectField(provider, app) : nullptr;
+}
+
+bool available_directory(const char* path) {
+  struct stat info {};
+  if (lstat(path, &info) == 0) return S_ISDIR(info.st_mode);
+  return errno == ENOENT;
+}
 
 bool valid_component(const char* value, size_t capacity) {
   return strlen(value) < capacity && !strpbrk(value, "/:") &&
@@ -55,7 +78,8 @@ struct RendererImage {
       apk = image + "/base.apk";
       lib = image + "/lib";
       return root.size() < sizeof(g_engine_root) && apk.size() < sizeof(g_target_apk) &&
-             lib.size() < sizeof(g_target_lib) && lib.find(':') == lib.npos;
+             lib.size() < sizeof(g_target_lib) && lib.find(':') == lib.npos &&
+             available_directory(base.c_str()) && (!*profile || available_directory(root.c_str()));
     } catch (const std::exception&) {
       return false;
     }
@@ -82,7 +106,6 @@ struct RendererImage {
     if (process_name && *process_name)
       write_cmdline_marker(process_name);
     write_selinux_context("u:r:isolated_app:s0:c512,c768");
-    init_host_features();
     return true;
   }
 };
@@ -106,14 +129,14 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
   auto type = env->FindClass("com/sanbuff/stub/WebViewRendererStub");
   if (!type || !env->IsInstanceOf(service, type)) return nullptr;
   auto bind = env->GetMethodID(type, "bindRenderer",
-      "(Ljava/lang/String;Landroid/content/Intent;)Landroid/os/IBinder;");
+      "(Landroid/content/pm/ApplicationInfo;Ljava/lang/String;Landroid/content/Intent;)Landroid/os/IBinder;");
   auto release = bind ? env->GetMethodID(type, "release", "()V") : nullptr;
   if (!release) return nullptr;
   auto intent_type = env->FindClass("android/content/Intent");
   if (!intent_type || !env->IsInstanceOf(intent, intent_type)) return nullptr;
   // Preserve an overflow byte so NC16 cannot silently select a truncated name.
   char package[sizeof(g_target_package) + 1] = {};
-  char profile[sizeof(g_target_profile) + 1] = {};
+  char profile[kBindProfileSize + 1] = {};
   char wv_service[256 + 1] = {};
   intent_get_string_extra(env, intent, "TARGET_PACKAGE", package,
                           sizeof(package));
@@ -121,7 +144,7 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
                           sizeof(profile));
   intent_get_string_extra(env, intent, "TARGET_WV_SERVICE", wv_service,
                           sizeof(wv_service));
-  if (!package[0])
+  if (!package[0] || strlen(profile) >= kBindProfileSize)
     return nullptr;
   if (!wv_service[0])
     snprintf(wv_service, sizeof(wv_service),
@@ -139,9 +162,11 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
            "com.google.android.webview:sandboxed_process0:%s:0", wv_service);
   RendererImage image;
   if (!image.prepare(env, service, package, profile)) return nullptr;
+  auto provider = renderer_provider(env);
+  if (env->ExceptionCheck() || !provider) return nullptr;
   // Android starts the external child in its own process. Never hold the
   // renderer lock across the bind or publish a failed request to NC1.
-  auto binder = env->CallObjectMethod(service, bind, name, intent);
+  auto binder = env->CallObjectMethod(service, bind, provider, name, intent);
   if (env->ExceptionCheck() || !binder) return nullptr;
   if (image.publish(package, profile, process_name)) return binder;
   env->CallVoidMethod(service, release);

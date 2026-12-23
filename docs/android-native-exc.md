@@ -1131,7 +1131,12 @@ does not establish a renderer connection. The reference assumes
 com.google.android.webview. PICO B3110 uses com.android.webview with
 exported, isolated, external Chromium services.
 
-NC16 at 0x1bbff4 reads TARGET_WV_SERVICE into 256 bytes and defaults
+The NC16 helper at 0x1bbff4 passes capacities 256, 64 and 256 for
+TARGET_PACKAGE, TARGET_PROFILE and TARGET_WV_SERVICE. The audit verifies
+the ARM64 capacity loads and each call to 0x14de8c. The original uses
+snprintf. XRDroid rejects truncation to avoid aliasing a different
+profile. This limit applies to the NC16 Intent and leaves NC15 unchanged.
+NC16 reads TARGET_WV_SERVICE into 256 bytes and defaults
 to SandboxedProcessService0. XRDroid keeps that default. It rejects
 overlong names instead of binding a truncated class. The native dispatcher
 checks the stub owner and numbered Chromium class before shared renderer
@@ -1141,7 +1146,14 @@ reproduced this with an Application passed in the Service slot. It now
 checks rejection before publication and a separate successful child bind.
 This guard is specific to the Android child-service adapter.
 
-The reference calls 0x1bccf4 before 0x1bca38. XRDroid stages the paths
+The reference calls 0x1bccf4 before 0x1bca38. XRDroid checks the base
+and profile directory types before provider lookup and rechecks them at
+publication. Native code obtains ApplicationInfo from the active system
+WebView package and passes it to the Java isolated binding adapter.
+This differs from the original fixed PackageManager lookup. In PICO run
+r226 the renderer suite observed com.android.webview and a real Chromium
+IChildProcessService. Blocked paths and oversized profiles made no
+additional bind attempts. XRDroid stages the paths
 before binding and delays publication until the isolated child returns a
 live Binder. The Android child has its own process environment. This order
 keeps a provider miss or duplicate bind from replacing the NC1 package

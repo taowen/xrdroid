@@ -53,6 +53,11 @@ LD_LIBRARY_PATH unchanged and the rejected profile directory absent.
 The same process uses an attached stub to exercise a missing provider
 service, a blocked profile directory, a retry and a duplicate bind.
 The NC1 package and library path must survive all rejected requests.
+The renderer-preflight event requires zero additional isolated bind attempts
+for a blocked directory and profiles of 64 ASCII bytes or 22 three-byte
+characters. A 63-byte profile must reach the selected provider exactly once.
+The fixture inspects the delivered Intent and checks the original routing
+extras remain on the caller's Intent.
 The renderer-binding-recovered check injects onBindingDied on the real
 connection, waits for child Binder death and retries on the main thread.
 Late callbacks on the old connection must leave the replacement alive.

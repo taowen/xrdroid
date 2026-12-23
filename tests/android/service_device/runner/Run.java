@@ -2462,11 +2462,15 @@ public final class Run extends Instrumentation {
                     .getDeclaredMethod("attachBaseContext", Context.class);
             attach.setAccessible(true);
             class RendererContext extends ContextWrapper {
+                volatile int attempts;
+                volatile Intent delivered;
                 volatile ServiceConnection last;
                 volatile ComponentName component;
                 RendererContext(Context base) { super(base); }
                 @Override public boolean bindIsolatedService(Intent intent, int flags,
                         String instance, Executor executor, ServiceConnection connection) {
+                    attempts++;
+                    delivered = new Intent(intent);
                     last = connection;
                     component = intent.getComponent();
                     return super.bindIsolatedService(intent, flags, instance, executor, connection);
@@ -2492,11 +2496,19 @@ public final class Run extends Instrumentation {
                     (prefix + ":" + lib).equals(android.system.Os.getenv(key)),
                     "failed NC16 replaced NC15 state");
             trace.append("renderer-provider-miss-clean ");
+            int attempts = context.attempts;
             Intent retry = new Intent().putExtra("TARGET_PACKAGE", PKG)
-                    .putExtra("TARGET_PROFILE", "retry");
+                    .putExtra("TARGET_PROFILE", "p".repeat(63));
+            for (String oversized : new String[]{"p".repeat(64), "界".repeat(22)}) {
+                Intent invalid = new Intent(retry).putExtra("TARGET_PROFILE", oversized);
+                require(bindRendererOnMain(owner, invalid) == null && attempts == context.attempts,
+                        "NC16 oversized profile reached provider");
+            }
             Intent blockedBind = new Intent(retry).putExtra("TARGET_PROFILE", "blocked")
                     .putExtra("TARGET_PACKAGE", PKG + ".blocked");
             require(bindRendererOnMain(owner, blockedBind) == null, "blocked NC16 returned child");
+            require(context.attempts == attempts, "blocked NC16 attempted external bind");
+            trace.append("renderer-preflight ");
             require(PKG.equals(call(app, "nativeExc", signature, 1, host, null, null)) &&
                     (prefix + ":" + lib).equals(android.system.Os.getenv(key)),
                     "blocked NC16 replaced active image");
@@ -2504,6 +2516,13 @@ public final class Run extends Instrumentation {
             IBinder live = bindRendererOnMain(owner, retry);
             try {
                 require(live != null && live.isBinderAlive(), "NC16 retry failed");
+                String provider = android.webkit.WebView.getCurrentWebViewPackage().packageName;
+                require(context.attempts == attempts + 1 && provider.equals(context.component.getPackageName())
+                        && provider.equals(context.delivered.getPackage()) && context.delivered.getExtras() != null
+                        && !context.delivered.hasExtra("TARGET_PROFILE") && !context.delivered.hasExtra("TARGET_PACKAGE")
+                        && retry.hasExtra("TARGET_PACKAGE") && new File(base, "p".repeat(63)).isDirectory(),
+                        "NC16 provider or routing envelope mismatch");
+                trace.append("renderer-provider/").append(provider).append(' ');
                 rejected.removeExtra("TARGET_WV_SERVICE");
                 require(bindRendererOnMain(owner, rejected) == null && live.isBinderAlive(),
                         "duplicate NC16 replaced child");

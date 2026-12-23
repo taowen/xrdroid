@@ -5,12 +5,11 @@ import android.app.Service;
 import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
-import android.content.pm.PackageInfo;
+import android.content.pm.ApplicationInfo;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.Log;
-import android.webkit.WebView;
 import com.sanbuff.virtual.VApp;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -58,14 +57,12 @@ public class WebViewRendererStub extends Service {
 
     // Called by NC16 on this stub's main thread. The direct executor allows
     // Binder callbacks to complete independently of the waiting main looper.
-    private IBinder bindRenderer(String name, Intent original) {
+    private IBinder bindRenderer(ApplicationInfo provider, String name, Intent original) {
         if (child != null) {
             IBinder active = child.binder;
             if (active != null && active.isBinderAlive()) return null;
             release();
         }
-        PackageInfo provider = WebView.getCurrentWebViewPackage();
-        if (provider == null) return null;
         Intent target = new Intent(original).setComponent(new ComponentName(provider.packageName, name))
                 .setPackage(provider.packageName);
         for (String key : new String[]{"TARGET_PACKAGE", "TARGET_PROFILE", "TARGET_WV_SERVICE"})
