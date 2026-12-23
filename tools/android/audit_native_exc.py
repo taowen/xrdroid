@@ -155,7 +155,10 @@ def check_engine_exports(path):
     with ZipFile(path) as archive:
         # Earlier APKs also carried a DEX array inside the native engines.
         # Checking only classes.dex misses dormant Instrumentation overrides.
-        retired = (b"Lcom/sanbuff/stub/HostInstrumentation;",
+        retired = (b"Lcom/sanbuff/stub/StubReceiverBase$Delivery;",
+                   b"Lcom/sanbuff/stub/StubReceiverBase$DeliveryIntent;",
+                   b"Java_com_sanbuff_stub_StubReceiverBase_deliverGuest",
+                   b"Lcom/sanbuff/stub/HostInstrumentation;",
                    b"Lcom/sanbuff/stub/HostActivityClientProxy;",
                    b"Lcom/sanbuff/stub/HostWindowCallbackProxy;",
                    b"Lcom/xrdroid/venture/XrActivityInstrumentation;")

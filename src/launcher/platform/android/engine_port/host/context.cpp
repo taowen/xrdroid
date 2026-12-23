@@ -537,8 +537,8 @@ jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
   return app;
 }
 
-jobject instantiate_component(JNIEnv* env, jobject loaded, jobject loader, const char* name,
-                              jobject intent, bool receiver) {
+jobject instantiate_activity(JNIEnv* env, jobject loaded, jobject loader, const char* name,
+                              jobject intent) {
   if (!intent || env->PushLocalFrame(12) != JNI_OK) return nullptr;
   jclass type = env->GetObjectClass(loaded);
   auto factory = type ? app_factory(env, loaded, type) : nullptr;
@@ -549,10 +549,7 @@ jobject instantiate_component(JNIEnv* env, jobject loaded, jobject loader, const
   args[2].l = intent;
   jobject component = nullptr;
   if (args[1].l) {
-    component = receiver
-        ? call_obj(env, factory, factory_type, "instantiateReceiver",
-                   "(Ljava/lang/ClassLoader;Ljava/lang/String;Landroid/content/Intent;)Landroid/content/BroadcastReceiver;", args)
-        : call_obj(env, factory, factory_type, "instantiateActivity",
+    component = call_obj(env, factory, factory_type, "instantiateActivity",
                    "(Ljava/lang/ClassLoader;Ljava/lang/String;Landroid/content/Intent;)Landroid/app/Activity;", args);
   }
   if (env->ExceptionCheck()) clear_exception(env, "component factory");

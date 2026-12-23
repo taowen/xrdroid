@@ -19,7 +19,7 @@ jobject ready_worker_package(JNIEnv* env);
 jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
                                    jobject& loader, const char* name, jobject archive,
                                    jobject envelope = nullptr, bool immersive = false);
-jobject instantiate_component(JNIEnv* env, jobject loaded, jobject loader, const char* name,
-                              jobject intent, bool receiver);
+jobject instantiate_activity(JNIEnv* env, jobject loaded, jobject loader, const char* name,
+                              jobject intent);
 
 }  // namespace desk::host

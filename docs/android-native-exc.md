@@ -47,21 +47,24 @@ when reserving a dedicated worker. Native code sets the component on a
 private copy before the factory and callback. The ordered result retains
 the caller's original filter. XR normally nests the payload. Flat input
 preserves application extras while removing XR routing and provider keys.
-XRDroid requeues the system ReceiverData through ActivityThread.mH
-using the RECEIVER constant (fallback 113). This preserves the original
-ordered result, options and sender token across the main-loop boundary.
-A rejected post restores the original info and intent so the original
-stub can finish. On acceptance the stub relinquishes its PendingResult.
-A synchronous delivery returns ownership to Framework. With goAsync the
-guest owns completion. No second synthetic finish transaction is sent.
+XRDroid calls ApplicationThread.scheduleReceiver through the same native
+signature dispatcher as services. It passes the declared guest ActivityInfo
+and the worker's ApplicationInfo. Receiver-specific parameters preserve
+result data, ordering, sending user and API 36 sender metadata without
+changing the layout of ScheduleArgs. Only after successful submission does
+the incoming stub release its PendingResult. Framework creates its own
+ReceiverData and calls the target factory, onReceive and finish directly.
+The separate final ordered callback still returns the original caller Intent.
 
-PICO handleReceiver casts the Application base to ContextImpl. The guest
-uses XrStubContext. A local Delivery receiver therefore keeps the host
-ApplicationInfo for that cast and restores the guest component and loader
-before instantiating the target through its own LoadedApk factory.
-The guest callback runs inside the second Framework dispatch. This
-adapter differs from pure guest ReceiverData construction. It requires
-a system ReceiverData with accessible info and intent fields.
+PICO handleReceiver casts Application.getBaseContext() to ContextImpl.
+When the guest uses a context wrapper, a worker Handler.Callback scopes a
+ContextImpl built from its own LoadedApk to the matching application during
+handleReceiver. The previous base is restored in finally. Other threads
+can observe that base while the callback runs. The observer chains the
+previous callback and leaves other messages alone. It records guest runtime
+failures only after Framework marks that result finished. No extra finish
+is submitted. This context handling depends on private Framework fields.
+PICO uses the 12-argument form. The older 9-argument signature is unverified.
 
 ## Result request ownership
 

@@ -488,6 +488,22 @@ final class XrStubRoutes {
         return 0;
     }
 
+    static synchronized android.content.pm.ActivityInfo receiverInfo(Context host, String name,
+            android.content.pm.ApplicationInfo app) {
+        ensureArchive(host);
+        Component component = receivers.get(name);
+        if (component == null || !component.process.equals(app.processName)
+                || !config.pkg.equals(app.packageName) || archive == null) return null;
+        for (android.content.pm.ActivityInfo info : archive.receivers) {
+            if (!name.equals(info.name)) continue;
+            android.content.pm.ActivityInfo copy = new android.content.pm.ActivityInfo(info);
+            copy.applicationInfo = app;
+            copy.processName = app.processName;
+            return copy;
+        }
+        return null;
+    }
+
     // Receiver-side fallback for an already assigned worker. Never reserve
     // another process or fan out a second time while consuming the envelope.
     private static synchronized String receiverForAction(Context host, String action) {

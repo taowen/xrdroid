@@ -27,7 +27,9 @@ public final class Bootstrap extends Application {
         mainLoaderValid &= valid;
     }
 
+    static Context base;
     @Override protected void attachBaseContext(Context base) {
+        Bootstrap.base = base;
         super.attachBaseContext(base);
         verifyLoader(base, "attach");
         instance = this;

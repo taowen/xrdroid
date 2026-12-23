@@ -146,6 +146,7 @@ public final class Run extends Instrumentation {
         orderedMail(true, false, true);
         orderedMail(false, false, false);
         orderedMail(true, false, false);
+        failedMail(false);
         trace.append("ordered-worker ");
         Client client = new Client();
         client.bind(new Intent("com.xrdroid.fixture.BROADCAST").setClassName(PKG,PKG+".Probe")
@@ -157,6 +158,7 @@ public final class Run extends Instrumentation {
             orderedMail(true, true, true);
             orderedMail(false, true, false);
             orderedMail(true, true, false);
+            failedMail(true);
         } finally {
             client.release();
         }
@@ -164,12 +166,25 @@ public final class Run extends Instrumentation {
         expect("destroy", id);
         expectStub(false);
     }
+    private void failedMail(boolean worker) throws Exception {
+        for (String failure : new String[]{"sync", "finished", "abandoned"}) {
+            trace.append("throw-").append(failure).append(' ');
+            orderedMail(false, worker, false, failure);
+        }
+        // The same process must accept another delivery after the failure.
+        orderedMail(true, worker, false);
+    }
     private void orderedMail(boolean async, boolean serviceWorker, boolean actionOnly) throws Exception {
+        orderedMail(async, serviceWorker, actionOnly, null);
+    }
+    private void orderedMail(boolean async, boolean serviceWorker, boolean actionOnly,
+                             String failure) throws Exception {
         Context guest = (Context) host.getClassLoader().loadClass("com.xrdroid.venture.XrStubContext")
                 .getConstructor(Context.class).newInstance(host);
         Intent request = new Intent("com.xrdroid.fixture.MAIL").addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                 .setClassName(PKG, PKG+".Probe$Mail").putExtra("async", async)
                 .putExtra("observer", endpoint());
+        if (failure != null) request.putExtra("failure", failure);
         if (async) request.setComponent(null).setPackage(PKG);
         Bundle seed = new Bundle();
         seed.putInt("seed", 7);
@@ -206,9 +221,11 @@ public final class Run extends Instrumentation {
         }
         require(("mail/true/true/" + async + "/true/" + PKG + ":worker/" + PKG + ":worker").equals(event),
                 "incorrect receiver state or process " + event);
-        String reply = events.poll(10, TimeUnit.SECONDS);
+        String reply = events.poll(failure == null ? 10 : 3, TimeUnit.SECONDS);
         trace.append(reply).append(' ');
-        require((async ? "final/34/async/8/true/true" : "final/33/sync/8/true/true").equals(reply),
+        String expectedReply = failure != null ? "final/36/" + failure + "/8/true/true"
+                : async ? "final/34/async/8/true/true" : "final/33/sync/8/true/true";
+        require(expectedReply.equals(reply),
                 "lost ordered result " + reply);
         if (actionOnly) {
             // A miss after a hit must not reuse either receiver or result.

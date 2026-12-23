@@ -31,8 +31,17 @@ static_assert(sizeof(ScheduleArgs) == 0x40 && offsetof(ScheduleArgs, token) == 0
               offsetof(ScheduleArgs, int_count) == 0x38 && offsetof(ScheduleArgs, flag) == 0x3c);
 #endif
 
+// Receiver-only parameters which cannot share the single flag or int
+// slots of the reference ScheduleArgs record.
+struct ReceiverArgs {
+  jobject data;
+  jobject sender;
+  jboolean assume_delivered;
+};
+
 enum class ScheduleResult { unavailable, queued, threw };
 ScheduleResult schedule(JNIEnv* env, jobject at, jclass type, const char* name,
-                        const ScheduleArgs& args, jobject compat = nullptr);
+                        const ScheduleArgs& args, jobject compat = nullptr,
+                        const ReceiverArgs* receiver = nullptr);
 
 }  // namespace desk::framework

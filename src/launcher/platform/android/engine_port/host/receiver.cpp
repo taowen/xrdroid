@@ -1,5 +1,5 @@
 #include "context.h"
-#include "service/framework.h"
+#include "framework/application_thread.h"
 #include <android/log.h>
 #include <string>
 #include "engine_internal.h"
@@ -52,43 +52,66 @@ bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject cont
   return !failed;
 }
 
-// Reuse the real ReceiverData, including its original finish token, ordered
-// state and sender identity. Only the main looper may transfer ownership.
-// No new PendingResult constructor or synthetic AMS completion is needed.
-bool queue_receiver(JNIEnv* env, jobject stub, jobject context, jobject intent) {
+// 0x1948e0 -> 0x193f80. Framework owns the new ReceiverData, creates the
+// declared receiver and performs the ordered or asynchronous finish.
+bool schedule_receiver(JNIEnv* env, jobject stub, jobject loaded, jobject app,
+                       jobject app_info, jstring name, jobject intent) {
+  auto at = env->FindClass("android/app/ActivityThread");
+  auto current = at ? env->GetStaticMethodID(at, "currentActivityThread",
+      "()Landroid/app/ActivityThread;") : nullptr;
+  auto thread = current ? env->CallStaticObjectMethod(at, current) : nullptr;
+  if (!thread || env->ExceptionCheck()) return false;
   auto base = env->FindClass("android/content/BroadcastReceiver");
-  auto pending = base ? env->GetFieldID(base, "mPendingResult",
+  auto field = base ? env->GetFieldID(base, "mPendingResult",
       "Landroid/content/BroadcastReceiver$PendingResult;") : nullptr;
-  auto data = pending ? env->GetObjectField(stub, pending) : nullptr;
-  if (!data || env->ExceptionCheck()) return false;
-  auto type = env->FindClass("android/app/ActivityThread$ReceiverData");
-  if (!type || !env->IsInstanceOf(data, type)) return false;
-  auto info = env->GetFieldID(type, "info", "Landroid/content/pm/ActivityInfo;");
-  auto payload = info ? env->GetFieldID(type, "intent", "Landroid/content/Intent;") : nullptr;
-  if (!payload) return false;
-  auto original = env->GetObjectField(data, info);
-  if (!original || env->ExceptionCheck()) return false;
-  auto envelope = env->GetObjectField(data, payload);
-  if (!envelope || env->ExceptionCheck()) return false;
-  auto activity = env->FindClass("android/content/pm/ActivityInfo");
-  auto copy = activity ? env->GetMethodID(activity, "<init>", "(Landroid/content/pm/ActivityInfo;)V") : nullptr;
-  auto local = copy ? env->NewObject(activity, copy, original) : nullptr;
-  if (!local || env->ExceptionCheck()) return false;
-  auto message = env->FindClass("com/sanbuff/stub/StubReceiverBase$DeliveryIntent");
-  auto ctor = message ? env->GetMethodID(message, "<init>",
-      "(Landroid/content/Context;Landroid/content/Intent;Landroid/content/pm/ActivityInfo;)V") : nullptr;
-  auto delivery = ctor ? env->NewObject(message, ctor, context, intent, local) : nullptr;
-  if (!delivery || env->ExceptionCheck()) return false;
-  env->SetObjectField(data, info, local);
-  env->SetObjectField(data, payload, delivery);
-  if (service::enqueue_receiver(env, data)) {
-    env->SetObjectField(stub, pending, nullptr);
-    return true;
+  auto pending = field ? env->GetObjectField(stub, field) : nullptr;
+  if (!pending || env->ExceptionCheck()) return false;
+  auto type = env->FindClass("android/content/BroadcastReceiver$PendingResult");
+  if (!type) return false;
+  auto code = env->GetFieldID(type, "mResultCode", "I");
+  auto data = code ? env->GetFieldID(type, "mResultData", "Ljava/lang/String;") : nullptr;
+  auto extras = data ? env->GetFieldID(type, "mResultExtras", "Landroid/os/Bundle;") : nullptr;
+  auto ordered = extras ? env->GetFieldID(type, "mOrderedHint", "Z") : nullptr;
+  auto user = ordered ? env->GetFieldID(type, "mSendingUser", "I") : nullptr;
+  if (!user) return false;
+  framework::ScheduleArgs args{};
+  framework::ReceiverArgs result{};
+  args.intent = intent;
+  args.bundle = env->GetObjectField(pending, extras);
+  args.flag = env->GetBooleanField(pending, ordered);
+  args.ints[0] = env->GetIntField(pending, code);
+  args.ints[1] = env->GetIntField(pending, user);
+  args.ints[3] = -1;
+  args.int_count = 4;
+  result.data = env->GetObjectField(pending, data);
+  if (env->ExceptionCheck()) return false;
+  auto assume = env->GetFieldID(type, "mAssumeDeliveredHint", "Z");
+  if (!assume) {
+    env->ExceptionClear();  // older scheduleReceiver has no sender metadata
+  } else {
+    auto uid = env->GetFieldID(type, "mSentFromUid", "I");
+    auto sender = uid ? env->GetFieldID(type, "mSentFromPackage", "Ljava/lang/String;") : nullptr;
+    if (!sender) return false;
+    result.assume_delivered = env->GetBooleanField(pending, assume);
+    args.ints[3] = env->GetIntField(pending, uid);
+    result.sender = env->GetObjectField(pending, sender);
   }
-  if (env->ExceptionCheck()) clear_exception(env, "queue RECEIVER");
-  env->SetObjectField(data, info, original);
-  env->SetObjectField(data, payload, envelope);
-  return false;
+  auto compat_type = env->FindClass("android/content/res/CompatibilityInfo");
+  auto def = compat_type ? env->GetStaticFieldID(compat_type, "DEFAULT_COMPATIBILITY_INFO",
+      "Landroid/content/res/CompatibilityInfo;") : nullptr;
+  auto compat = def ? env->GetStaticObjectField(compat_type, def) : nullptr;
+  if (!compat || env->ExceptionCheck()) return false;
+  auto runtime = env->FindClass("com/xrdroid/venture/XrStubRuntime");
+  auto prepare = runtime ? env->GetStaticMethodID(runtime, "prepareReceiverInfo",
+      "(Ljava/lang/Object;Ljava/lang/Object;Landroid/app/Application;"
+      "Landroid/content/pm/ApplicationInfo;Ljava/lang/String;)Landroid/content/pm/ActivityInfo;") : nullptr;
+  if (!prepare) return false;
+  args.activity_info = env->CallStaticObjectMethod(runtime, prepare, thread, loaded, app, app_info, name);
+  if (!args.activity_info || env->ExceptionCheck()) return false;
+  auto status = framework::schedule(env, thread, at, "scheduleReceiver", args, compat, &result);
+  if (status != framework::ScheduleResult::queued) return false;
+  env->SetObjectField(stub, field, nullptr);
+  return true;
 }
 
 bool load_receiver_package(JNIEnv* env, jobject host_context, const char* pkg, const char* apk,
@@ -305,32 +328,13 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
     host_log("receiver: TargetContext failed");
     return false;
   }
-  if (!prepare_target_application(env, loaded_apk, target_ctx, loader, app_class, archive, envelope))
-    return false;
-  bool queued = queue_receiver(env, stub, target_ctx, original_intent);
-  if (env->ExceptionCheck()) clear_exception(env, "receiver enqueue");
+  auto app = prepare_target_application(env, loaded_apk, target_ctx, loader, app_class, archive, envelope);
+  if (!app) return false;
+  bool queued = schedule_receiver(env, stub, loaded_apk, app, app_info, receiver_name, original_intent);
+  if (env->ExceptionCheck()) clear_exception(env, "scheduleReceiver");
   __android_log_print(queued ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "XrGame",
-                      "Framework RECEIVER queued=%d class=%s", int(queued), cls);
+                      "Framework scheduleReceiver accepted=%d class=%s", int(queued), cls);
   return queued;
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_sanbuff_stub_StubReceiverBase_deliverGuest(JNIEnv* env, jclass, jobject stub,
-    jobject target_ctx, jobject loader, jstring name, jobject original_intent) {
-  char cls[512] = {};
-  if (!jni_copy_string(env, name, cls, sizeof(cls))) return;
-  auto loaded_apk = ready_worker_package(env);
-  if (!loaded_apk || env->ExceptionCheck()) return;
-  jobject receiver = instantiate_component(env, loaded_apk, loader, cls, original_intent, true);
-  if (!receiver) {
-    host_log("receiver: instantiate failed %s", cls);
-    return;
-  }
-  const char* completion = "none";
-  bool ok = deliver_broadcast(env, stub, receiver, target_ctx, original_intent, completion);
-  if (env->ExceptionCheck()) clear_exception(env, "receiver result transfer");
-  __android_log_print(ANDROID_LOG_INFO, "XrGame", "Receiver callback delivered=%d completion=%s class=%s",
-                      int(ok), completion, cls);
 }
 
 }  // namespace desk

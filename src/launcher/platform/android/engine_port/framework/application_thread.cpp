@@ -48,6 +48,12 @@ struct Fallback {
   jint count;
 };
 constexpr Fallback fallbacks[] = {
+    {"scheduleReceiver", "(Landroid/content/Intent;Landroid/content/pm/ActivityInfo;"
+                         "Landroid/content/res/CompatibilityInfo;ILjava/lang/String;"
+                         "Landroid/os/Bundle;ZZIIILjava/lang/String;)V", 12},
+    {"scheduleReceiver", "(Landroid/content/Intent;Landroid/content/pm/ActivityInfo;"
+                         "Landroid/content/res/CompatibilityInfo;ILjava/lang/String;"
+                         "Landroid/os/Bundle;ZII)V", 9},
     {"scheduleCreateService", "(Landroid/os/IBinder;Landroid/content/pm/ServiceInfo;"
                               "Landroid/content/res/CompatibilityInfo;I)V", 4},
     {"scheduleCreateService", "(Landroid/os/IBinder;Landroid/content/pm/ServiceInfo;"
@@ -89,13 +95,24 @@ jint process_state(JNIEnv* env, jobject at) {
 // 0x194320 counts every ASCII 'I', including those inside class names.
 // The later loop advances by parameter. Preserve the two distinct counts.
 bool pack(const DynamicMethod& m, const ScheduleArgs& args, jobject compat,
-          jint state, jvalue (&values)[20], jint& last_int) {
+          jint state, jvalue (&values)[20], jint& last_int, const ReceiverArgs* receiver) {
   std::string_view sig(m.descriptor);
   if (m.count < 1 || m.count > 20 || args.int_count < 0 || args.int_count > 4 ||
       sig.empty() || sig.front() != '(') return false;
+  if (receiver) {
+    // Result, ordered flag, user and process state have fixed meanings.
+    // API 34+ adds assumeDelivered, sender UID and package.
+    constexpr std::string_view prefix =
+        "(Landroid/content/Intent;Landroid/content/pm/ActivityInfo;"
+        "Landroid/content/res/CompatibilityInfo;ILjava/lang/String;Landroid/os/Bundle;";
+    if (!args.activity_info || !args.intent || sig.substr(0, prefix.size()) != prefix) return false;
+    auto tail = sig.substr(prefix.size());
+    if (!((m.count == 9 && tail == "ZII)V") ||
+          (m.count == 12 && tail == "ZZIIILjava/lang/String;)V"))) return false;
+  }
   sig.remove_prefix(1);
   const auto raw_i = std::count(sig.begin(), sig.end(), 'I');
-  int integer = 0;
+  int integer = 0, strings = 0, flags = 0;
   bool has_token = false, has_info = false, has_intent = false;
   for (int i = 0; i < m.count; ++i) {
     auto start = sig.find_first_not_of('[');
@@ -118,9 +135,13 @@ bool pack(const DynamicMethod& m, const ScheduleArgs& args, jobject compat,
       v.l = args.token;
       has_token = true;
     } else if (type == "Landroid/os/Bundle;") v.l = args.bundle;
-    else if (type == "Z") v.z = args.flag != 0;
+    else if (type == "Ljava/lang/String;" && receiver)
+      v.l = strings++ == 0 ? receiver->data : receiver->sender;
+    else if (type == "Z")
+      v.z = receiver && flags++ ? receiver->assume_delivered : args.flag != 0;
     else if (type == "I") {
       v.i = integer < args.int_count ? args.ints[integer] : integer + 1 == raw_i ? state : 0;
+      if (receiver && integer == 2) v.i = state;
       last_int = v.i;
       ++integer;
     }
@@ -132,7 +153,7 @@ bool pack(const DynamicMethod& m, const ScheduleArgs& args, jobject compat,
 }  // namespace
 
 ScheduleResult schedule(JNIEnv* env, jobject at, jclass type, const char* name,
-                        const ScheduleArgs& args, jobject compat) {
+                        const ScheduleArgs& args, jobject compat, const ReceiverArgs* receiver) {
   auto thread = application_thread(env, at, type);
   if (!thread) return ScheduleResult::unavailable;
   auto cls = env->FindClass(owner);
@@ -147,7 +168,7 @@ ScheduleResult schedule(JNIEnv* env, jobject at, jclass type, const char* name,
   jvalue values[20]{};
   const jint state = process_state(env, at);
   jint last_int = -1;
-  if (!pack(method, args, compat, state, values, last_int)) {
+  if (!pack(method, args, compat, state, values, last_int, receiver)) {
     venture::log::error("xrdroid", "Unsupported Framework schedule {} {}", name, std::string_view(method.descriptor));
     return ScheduleResult::unavailable;
   }

@@ -321,6 +321,85 @@ public final class XrStubRuntime {
         return true;
     }
 
+    private static android.content.pm.ApplicationInfo receiverOwner;
+
+    // A guest exception reaches us only after handleReceiver has called
+    // sendFinished. Never finish again or intercept unrelated handler errors.
+    private static boolean finishedReceiverFailure(Object data, RuntimeException failure)
+            throws ReflectiveOperationException {
+        StackTraceElement[] stack = failure.getStackTrace();
+        if (stack.length == 0) return false;
+        StackTraceElement top = stack[0];
+        boolean callback = failure.getCause() instanceof RuntimeException
+                && "android.app.ActivityThread".equals(top.getClassName())
+                && "handleReceiver".equals(top.getMethodName());
+        boolean duplicate = failure instanceof IllegalStateException
+                && "android.content.BroadcastReceiver$PendingResult".equals(top.getClassName())
+                && "sendFinished".equals(top.getMethodName());
+        if (!callback && !duplicate) return false;
+        java.lang.reflect.Field finished = android.content.BroadcastReceiver.PendingResult.class
+                .getDeclaredField("mFinished");
+        finished.setAccessible(true);
+        synchronized (data) { return finished.getBoolean(data); }
+    }
+
+    // handleReceiver casts Application.getBaseContext() to ContextImpl.
+    // Scope that base to this exact Framework message. No proxy receiver
+    // participates in factory lookup, PendingResult ownership or onReceive.
+    private static android.content.pm.ActivityInfo prepareReceiverInfo(Object thread,
+            Object loaded, android.app.Application app, android.content.pm.ApplicationInfo ai,
+            String name) throws ReflectiveOperationException {
+        android.content.pm.ActivityInfo info = XrStubRoutes.receiverInfo(app, name, ai);
+        if (info == null) return null;
+        if (receiverOwner != null) return receiverOwner == ai ? info : null;
+        Class<?> impl = Class.forName("android.app.ContextImpl");
+        if (impl.isInstance(app.getBaseContext())) return info;
+        java.lang.reflect.Method create = impl.getDeclaredMethod("createAppContext",
+                thread.getClass(), loaded.getClass());
+        create.setAccessible(true);
+        Context base = (Context) create.invoke(null, thread, loaded);
+        if (base.getApplicationContext() != app || base.getClassLoader() != app.getClassLoader())
+            return null;
+        java.lang.reflect.Field h = thread.getClass().getDeclaredField("mH");
+        h.setAccessible(true);
+        Handler handler = (Handler) h.get(thread);
+        java.lang.reflect.Field callback = Handler.class.getDeclaredField("mCallback");
+        callback.setAccessible(true);
+        Handler.Callback prior = (Handler.Callback) callback.get(handler);
+        java.lang.reflect.Field appBase = android.content.ContextWrapper.class.getDeclaredField("mBase");
+        appBase.setAccessible(true);
+        java.lang.reflect.Field metadata =
+                Class.forName("android.app.ActivityThread$ReceiverData").getDeclaredField("info");
+        metadata.setAccessible(true);
+        Handler.Callback scoped = new Handler.Callback() {
+            public boolean handleMessage(android.os.Message message) {
+                try {
+                    if (prior != null && prior.handleMessage(message)) return true;
+                    if (!metadata.getDeclaringClass().isInstance(message.obj)) return false;
+                    android.content.pm.ActivityInfo current =
+                            (android.content.pm.ActivityInfo) metadata.get(message.obj);
+                    if (current == null || current.applicationInfo != ai) return false;
+                    Object previous = appBase.get(app);
+                    appBase.set(app, base);
+                    try {
+                        handler.handleMessage(message);
+                    } catch (RuntimeException failure) {
+                        if (!finishedReceiverFailure(message.obj, failure)) throw failure;
+                        Log.e(TAG, "Guest receiver failed after result " + current.name, failure);
+                    } finally {
+                        if (appBase.get(app) == base) appBase.set(app, previous);
+                    }
+                    return true;
+                } catch (ReflectiveOperationException failure) {
+                    throw new IllegalStateException(failure);
+                }
+            }
+        };
+        callback.set(handler, scoped);
+        receiverOwner = ai;
+        return info;
+    }
+
     // The reference copies the routed Intent. A flat delivery must retain
     // application extras, but never the private XR routing and provider data.
     private static Intent receiverPayload(Intent envelope) {

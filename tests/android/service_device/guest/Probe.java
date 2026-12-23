@@ -36,11 +36,13 @@ public class Probe extends Service {
                         && frame.getMethodName().equals("handleMessage")) handler = true;
                 if (frame.getClassName().equals("android.app.ActivityThread")
                         && frame.getMethodName().equals("handleReceiver")) framework = true;
-                if (frame.getClassName().equals("com.sanbuff.stub.StubReceiverBase")
+                if (frame.getClassName().startsWith("com.sanbuff.stub.StubReceiverBase")
                         && frame.getMethodName().equals("onReceive")) nested = true;
             }
             Log.i("XrServiceProbe", "mail handler=" + handler + " framework=" + framework + " nested=" + nested);
             boolean valid = handler && framework && !nested
+                    && "android.app.ReceiverRestrictedContext".equals(context.getClass().getName())
+                    && intent.getClass() == Intent.class
                     && new ComponentName(context, Mail.class).equals(intent.getComponent())
                     && !intent.hasExtra("TARGET_SESSION") && !intent.hasExtra("TARGET_APK")
                     && !intent.hasExtra("XR_RECEIVER_WORKER")
@@ -63,10 +65,20 @@ public class Probe extends Service {
             if (!valid) return;
             Bundle extras = new Bundle();
             extras.putInt("reply", 8);
+            String failure = intent.getStringExtra("failure");
+            if (failure != null) {
+                setResult(36, failure, extras);
+                if (!failure.equals("sync")) {
+                    PendingResult pending = goAsync();
+                    if (failure.equals("finished")) pending.finish();
+                }
+                throw new IllegalStateException("fixture receiver " + failure);
+            }
             if (async) {
                 PendingResult result = goAsync();
                 new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                    result.setResult(34, "async", extras);
+                    boolean restored = ((ContextWrapper) app).getBaseContext() == Bootstrap.base;
+                    result.setResult(restored ? 34 : 99, restored ? "async" : "stale-base", extras);
                     result.finish();
                 }, 90);
             } else {

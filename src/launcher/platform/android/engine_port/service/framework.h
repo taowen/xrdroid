@@ -4,8 +4,6 @@
 
 namespace desk::service {
 
-bool enqueue_receiver(JNIEnv* env, jobject data);
-
 enum class BindingOp { bind, rebind, unbind };
 bool schedule_binding(JNIEnv* env, jobject at, jclass type, jobject token,
                       jobject intent, BindingOp op);

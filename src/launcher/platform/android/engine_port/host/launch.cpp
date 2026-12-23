@@ -430,7 +430,7 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
       goto done;
     }
   }
-  target_activity = instantiate_component(env, loaded_apk, loader, launch_impl, target_intent, false);
+  target_activity = instantiate_activity(env, loaded_apk, loader, launch_impl, target_intent);
   if (!target_activity) {
     host_log("launch: target Activity instantiate failed %s", launch_impl);
     goto done;

@@ -88,19 +88,20 @@ assets and native libraries into a temporary package with a minimal manifest.
 Its separate UID publishes the fixture session through XrRuntime.select and runs
 the real service and receiver workers. The script removes both test packages
 after the run. It never changes the selected session of com.xrdroid.venture.
-The ordered suite checks three successful broadcasts before binding the fixture service
-and repeats them while bound. The first removes both the receiver class and
-the nested Intent from a routed request. The guest must receive the flat
-extras and its resolved component without XR routing or provider fields.
-An unknown action immediately after the first success must return the
-untouched seed without calling the guest. The other two exercise an explicit synchronous and implicit asynchronous
-delivery. Check that the sender's filter is unchanged and each result is
-returned once. Both workers verify the Application, process and class loader.
-The service worker must use the same Application as the live service.
-Each target callback requires ActivityThread$H.handleMessage and
-ActivityThread.handleReceiver on the stack with no original
-StubReceiverBase.onReceive frame. A nested callback inside the first
-delivery would also have the two Framework frames and must fail.
+The ordered suite runs seven target callbacks in a dedicated receiver worker
+and seven in a bound service worker. Each group covers a flat action-only
+envelope, explicit sync, implicit async, three deliberate failures and an
+async follow-up. A separate unknown action leaves the original seed intact.
+The fixture requires a plain Intent, ReceiverRestrictedContext, matching
+Application, process, class loader and no XR routing or provider fields.
+The service worker also checks that the live Service owns that Application.
+
+Look for dynamic scheduleReceiver calls and the ActivityThread handler
+stack without any StubReceiverBase callback. The sync failure, finish before
+throw and goAsync without finish all return code 36 exactly once. Errors
+logged after the result are expected for those six cases. The follow-up
+checks that the original Application base has been restored on the main
+looper. The original caller must still see its own Intent filter.
 
 The service suite checks simultaneous direct and remote binding to one started
 service. The direct client must receive the same Binder object as the service.
