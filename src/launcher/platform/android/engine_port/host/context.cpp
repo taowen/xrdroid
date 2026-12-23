@@ -608,13 +608,15 @@ jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
       immersive_host = worker_application = worker_package = nullptr;
     }
     phase.store(attached ? InitPhase::ready : InitPhase::failed, std::memory_order_release);
-    if (attached && !immersive && !service::publish_registrations())
-      host_log("Application ready but receiver registration publication failed");
   }
   if (!attached) {
     host_log("Application initialization failed for %s", name);
     return nullptr;
   }
+  // A failed lease write leaves the Android registrations intact. Retry
+  // their snapshot only after the same Application has passed validation.
+  if (!immersive && !service::publish_registrations())
+    host_log("Application ready but receiver registration publication failed");
   env->DeleteLocalRef(loader);
   loader = attached;
   return env->NewLocalRef(worker_application);

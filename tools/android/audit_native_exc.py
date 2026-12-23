@@ -364,6 +364,31 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     first = elf.get_section_by_name(".plt")["sh_addr"] + 32
     imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    # NC1 counts successful receiver registrations, not just filters built.
+    # The transaction and the first reply word must both be zero. Missing
+    # and unreadable replies retain distinct nonzero status values.
+    verify(0x1AF380, sizes[0x1AF380], [0x1B00B4, 0x1B0220, 0x14C30C, 0x1AC8FC,
+                                      0x1AE2C8, imports["AParcel_setDataPosition"],
+                                      imports["AParcel_readInt32"], imports["AParcel_delete"]])
+    verify(0x1B0488, sizes[0x1B0488], [imports["AParcel_writeStrongBinder"],
+                                      imports["AParcel_writeString"], imports["AParcel_writeStrongBinder"],
+                                      0x1ACED4, 0x14C538, imports["AParcel_writeString"],
+                                      imports["AParcel_writeInt32"], imports["AParcel_writeInt32"]])
+    # Even zero successes skip the alternate registration loop. Only
+    # a negative return falls through to the call at 0x1a7038.
+    for pc, words in ((0x1A7014, "db200094 08000071 e8b79f1a 08010037"),
+                      (0x1A7038, "8c73ff97"),
+                      (0x1AFF80, "42280010"),  # request writer 0x1b0488
+                      (0x1AFF88, "e03f00b9 c87c8012 e83b00b9"),
+                      (0x1AFF94, "e83f40b9 08010071 e8079f1a e8020037"),
+                      (0x1AFFA8, "e82340f9 080100f1 e8179f1a 48020037"),
+                      (0x1AFFCC, "e1e30091 b04c0294 08000071 e8179f1a a8000037"),
+                      (0x1AFFE4, "a87c8012 e83b00b9"),
+                      (0x1AFFFC, "e83f40b9 08010071 e8079f1a e8000037 01000014"),
+                      (0x1B0010, "e83b40b9 08010071 e8179f1a 68000037 01000014 05000014"),
+                      (0x1B0028, "a80357b8 08050011 a80317b8")):
+        if not data.startswith(bytes.fromhex(words), next(elf.address_offsets(pc))):
+            raise ValueError(f"review NC1 receiver registration status at {pc:#x}")
     verify(0x1C9920, sizes[0x1C9920], [0x1C9ACC, 0x150448, 0x150B28, 0x150448,
                                       0x150B28, 0x1BD3BC, 0x150448, 0x150B28])
     verify(0x1C6080, sizes[0x1C6080], [0x1AD87C, imports["AParcel_writeInt32"],

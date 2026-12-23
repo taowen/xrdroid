@@ -20,7 +20,7 @@ public final class Run extends Instrumentation {
         }
     };
     private final StringBuilder trace = new StringBuilder();
-    private boolean leaseSeed, lease, panelReleased;
+    private boolean leaseSeed, lease, panelReleased, retryRegistration;
     private boolean diagnostics, dexHelper, renderer, paths, selection;
     private boolean panelProbe, webProbe, routeProbe, questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, displaced, providerProbe;
     private boolean lateProvider, emptyWorker;
@@ -45,9 +45,11 @@ public final class Run extends Instrumentation {
         panelProbe = args != null && "panel".equals(args.getString("suite"));
         emptyWorker = args != null && "lateempty".equals(args.getString("suite"));
         lateProvider = emptyWorker || (args != null && "lateprovider".equals(args.getString("suite")));
-        activityProbe = lateProvider || panelProbe || webProbe || (args != null && "activity".equals(args.getString("suite")));
+        retryRegistration = args != null && "retryregistration".equals(args.getString("suite"));
+        activityProbe = retryRegistration || lateProvider || panelProbe || webProbe || (args != null && "activity".equals(args.getString("suite")));
         lateOrdered = args != null && "lateordered".equals(args.getString("suite"));
-        orderedProbe = lateOrdered || (args != null && "ordered".equals(args.getString("suite")));
+        retryService = args != null && "retryservice".equals(args.getString("suite"));
+        orderedProbe = retryService || lateOrdered || (args != null && "ordered".equals(args.getString("suite")));
         start();
     }
 
@@ -283,7 +285,10 @@ public final class Run extends Instrumentation {
         require("partial/61".equals(result), "registered action lost " + action + " " + result);
         trace.append("partial/61 ");
     }
-    private boolean lateOrdered;
+    private boolean lateOrdered, retryService;
+    private File retryMarker() {
+        return new File(host.getNoBackupFilesDir(), "retry-registration");
+    }
     private int receiverPid() {
         String name = host.getPackageName() + ":rcvstub1";
         for (android.app.ActivityManager.RunningAppProcessInfo process :
@@ -344,6 +349,7 @@ public final class Run extends Instrumentation {
         } finally {
             if (lateOrdered) host.unbindService(early);
         }
+        if (retryService) require(retryMarker().createNewFile(), "service retry marker");
         Client client = new Client();
         client.bind(new Intent("com.xrdroid.fixture.BROADCAST").setClassName(PKG,PKG+".Probe")
                 .putExtra("receiver", endpoint()));
@@ -351,6 +357,10 @@ public final class Run extends Instrumentation {
         try {
             id = expect("bind", null);
             require(lastBindWorker == coldWorker, "rejected worker replaced before valid bind");
+            if (retryService) {
+                require(!retryMarker().exists(), "service did not restore pool");
+                trace.append("retry-service/").append(coldWorker).append(' ');
+            }
             trace.append("service-receiver ");
             registeredMail(true);
             registeredOnlyLookup(dedicatedAction);
@@ -2040,6 +2050,10 @@ public final class Run extends Instrumentation {
                     runOnMainSync(foreground::finish);
                 }
             }
+            if (retryRegistration) {
+                require("com.xrdroid.fixturehost".equals(host.getPackageName()), "isolated host required");
+                require(retryMarker().createNewFile(), "retry marker");
+            }
             host.startActivity(new Intent().setClassName(host, "com.sanbuff.stub.StubActivityAct1")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("TARGET_NATIVE_DIR", libs.getPath())
                     .putExtra("TARGET_PACKAGE", PKG).putExtra("TARGET_CLASS", PKG+".Entry$Inbox")
@@ -2047,6 +2061,10 @@ public final class Run extends Instrumentation {
                     .putExtra("TARGET_PANEL", true).putExtra("TARGET_PROFILE", "default"));
             Integer pid = ready.poll(15, TimeUnit.SECONDS);
             require(pid != null && pid > 0 && pid != android.os.Process.myPid(), "Activity not ready " + pid);
+            if (retryRegistration) {
+                require(pid.equals(child.poll(2, TimeUnit.SECONDS)), "missing recovery child");
+                trace.append("retry-child/").append(pid).append(' ');
+            }
             require(panelOwner(session, "default", slot, false) == pid
                     && panelOwner(session, "default", slot, true) == (panelProbe ? 0 : pid)
                     && panelOwner(session, "default", slot, PKG + ".Entry$PanelMail", PKG + ".PRIMARY_MAIL") == 0
@@ -2075,6 +2093,7 @@ public final class Run extends Instrumentation {
             String expected = panelProbe ? "/42/42/42/42/42/42" : "/42/54/42/42/54/42";
             require(expected.equals(series), "panel broadcast path " + series);
             trace.append("panel-broadcast").append(series).append(' ');
+            if (retryRegistration) return;
             if (panelProbe) {
                 // A new launcher selection must not reroute the running guest's
                 // private components into another copy of its Application.

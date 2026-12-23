@@ -644,6 +644,7 @@ static void create_returned(JNIEnv* env, jobject token) {
   }
   pthread_mutex_lock(&g_service_mutex);
   auto* current = registration_locked(env, token);
+  const bool published = current && !current->retiring && state == FrameworkPublication::published;
   if (current) {
     current->publication = state;
     if (state == FrameworkPublication::inconsistent) {
@@ -652,6 +653,10 @@ static void create_returned(JNIEnv* env, jobject token) {
     }
   }
   pthread_mutex_unlock(&g_service_mutex);
+  // A service-only process can bypass Application preparation on reuse.
+  // Retry any pending receiver table after Framework confirms this token.
+  if (published && !publish_registrations())
+    __android_log_print(ANDROID_LOG_WARN, "XrGame", "Receiver table still pending after CREATE for %s", name);
   __android_log_print(ANDROID_LOG_INFO, "XrGame", "Framework CREATE returned class=%s state=%d",
                       name, static_cast<int>(state));
 }

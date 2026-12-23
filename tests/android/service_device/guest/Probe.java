@@ -535,6 +535,8 @@ public class Probe extends Service {
     }
     @Override public void onCreate() {
         super.onCreate();
+        // The service reservation still contains the two raw manifest rows.
+        Bootstrap.restorePool("xr-service-1", 256 + 2 * 2560);
         creates++;
         android.content.pm.ApplicationInfo info = getApplicationInfo();
         String suffix = "/app_xrdroid/com.xrdroid.fixture";
@@ -577,6 +579,7 @@ public class Probe extends Service {
         return released.block(2000);
     }
     @Override public IBinder onBind(Intent i) {
+        Bootstrap.checkRegistration(2);
         if ("com.xrdroid.fixture.BROADCAST".equals(i.getAction())) boundApplication = getApplication();
         if ("com.xrdroid.fixture.ACTION".equals(i.getAction())) {
             Bundle snapshot = i.getBundleExtra("snapshot");

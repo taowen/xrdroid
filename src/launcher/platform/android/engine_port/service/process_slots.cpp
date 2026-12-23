@@ -13,6 +13,7 @@
 #include "process_slots.h"
 #include <algorithm>
 #include <mutex>
+#include <optional>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -133,7 +134,9 @@ struct PendingRegistrations {
   std::mutex mutex;
   std::string pool;
   int fd = -1;  // borrowed from the process lease
-  ReceiverRows rows;
+  // An empty table still needs a committed header. No value means the
+  // process has nothing left to publish on subsequent Application reuse.
+  std::optional<ReceiverRows> rows;
 
   void claim(const std::string& dir, int lease) {
     std::lock_guard<std::mutex> guard(mutex);
@@ -471,28 +474,30 @@ void desk::service::stage_registrations(ReceiverRows rows) {
 }
 
 bool desk::service::publish_registrations() {
-  // Take the snapshot before acquiring the pool lock. Claim takes these
-  // locks in the other order and no JNI call belongs inside either lock.
-  ReceiverRows rows;
+  // Claim takes the pool lock before the local mutex. Never wait for the
+  // pool with that mutex held. The process owns a single immutable lease.
   std::string pool;
-  int fd;
   {
     std::lock_guard<std::mutex> guard(pending_registrations.mutex);
-    fd = pending_registrations.fd;
-    if (fd < 0) return true;  // dedicated receiver or non-slot host
+    if (!pending_registrations.rows) return true;
     pool = pending_registrations.pool;
-    rows = std::move(pending_registrations.rows);
   }
-  if (rows.size() > kMaxReceivers) return false;
   File gate(pool);
   if (gate.fd < 0 || flock(gate.fd, LOCK_EX)) return false;
+  std::lock_guard<std::mutex> guard(pending_registrations.mutex);
+  if (!pending_registrations.rows) return true;
+  const int fd = pending_registrations.fd;
+  const auto& rows = *pending_registrations.rows;
+  if (rows.size() > kMaxReceivers) return false;
   Session session{};
   if (!read_session(fd, session) || ftruncate(fd, sizeof(Session))) return false;
   RegistrationHeader header{kRegistered, static_cast<uint32_t>(rows.size())};
   const auto bytes = rows.size() * sizeof(ReceiverRow);
   if (bytes && pwrite(fd, rows.data(), bytes, sizeof(Session) + sizeof(header)) != ssize_t(bytes))
     return false;
-  return pwrite(fd, &header, sizeof(header), sizeof(Session)) == sizeof(header);
+  if (pwrite(fd, &header, sizeof(header), sizeof(Session)) != sizeof(header)) return false;
+  pending_registrations.rows.reset();
+  return true;
 }
 
 desk::service::ReceiverRows desk::service::startup_receivers(

@@ -45,6 +45,8 @@ public final class Entry extends android.app.Activity {
             super.onResume();
             if (getApplication() != Inbox.owner || getIntent().hasExtra("TARGET_SESSION"))
                 throw new AssertionError("wrong child owner or leaked session");
+            // The later panel service must not mask a failed Activity retry.
+            Bootstrap.checkRegistration(1);
             sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
                     .setPackage("com.xrdroid.fixturehost")
                     .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
@@ -80,6 +82,7 @@ public final class Entry extends android.app.Activity {
         private static Inbox current;
         private android.webkit.WebView browser;
         private boolean releaseProcess;
+        private boolean retryRegistration;
         private int previousPid;
 
         private void checkRemoteProvider() {
@@ -101,6 +104,7 @@ public final class Entry extends android.app.Activity {
         @Override protected void onCreate(android.os.Bundle state) {
             super.onCreate(state);
             if (state != null) previousPid = state.getInt("previousPid");
+            retryRegistration = Bootstrap.restorePool("xr-activity-1", 256);
         }
 
         @Override protected void onSaveInstanceState(android.os.Bundle state) {
@@ -181,6 +185,11 @@ public final class Entry extends android.app.Activity {
                 throw new AssertionError("process name changed between Application and Activity");
             current = this;
             owner = getApplication();
+            if (retryRegistration) {
+                retryRegistration = false;
+                startActivity(new Intent(this, PanelChild.class));
+                return;
+            }
             android.app.NotificationManager notifications =
                     owner.getSystemService(android.app.NotificationManager.class);
             String channel = "fixture." + android.os.Process.myPid();

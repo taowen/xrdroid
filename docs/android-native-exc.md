@@ -308,8 +308,14 @@ name against DAT_017a1a80, checks the class at DAT_01560a70 and populates
 IntentFilter from DAT_01460a70 (0x800 bytes per receiver, 0x80 per action).
 It creates StubReceiverBase and calls LoadedApk.getReceiverDispatcher with
 registered=true. A negative return leads to 0x183e68, which constructs
-the filters again and calls Context.registerReceiver. The audit checks
-the getter and direct registration branches in the APK.
+the filters again and calls Context.registerReceiver. At 0x1a7018 the
+signed nonnegative test skips this fallback even for zero successes.
+The request writer at 0x1b0488 is passed to 0x1ae2c8. A missing reply
+leaves status -999 and a failed read sets -998. The counter at 0x1b0028
+advances only when both transaction status and the first reply word
+are zero. The audit checks these branches in the 1.6 APK. XRDroid uses
+Context registration with the declared permission and non-exported flag
+instead of reproducing the raw Binder request.
 
 The role selection at 0x1a18ec checks act (0x1a4900) and rcv
 (0x1a4960). For a numbered panel, XRDroid claims the Activity row at
@@ -374,6 +380,31 @@ broadcasts, which cannot bootstrap its Application. Explicit panel requests
 remain eligible during Application.onCreate, including with zero filters.
 This publication protocol is specific to XRDroid. The 1.6 NC1 calls alone
 do not establish a corresponding cross-process readiness protocol.
+
+Keep the snapshot until the header write succeeds. A pending empty table
+has to be distinguished from a completed write. On failure the next
+validated Application attachment or confirmed Framework Service CREATE
+can retry publication without registering Android receivers again. CREATE
+checks the token and publication state before releasing the registry lock.
+Only then can it take the pool lock. There is no background retry or
+promise of recovery while storage remains unavailable.
+
+The B3110 retryregistration and retryservice suites make only the isolated
+fixture host's pool file read-only during the first publication. The first
+component restores access and checks the unpublished lease size. On
+5370c24, panel PID 7831 reached its child but failed the registered-owner
+check. With just the Application retry, service PID 16116 reached CREATE
+state 1 and bound successfully, yet the dedicated receiver handled MAIL
+and returned 53. The result code alone would have hidden the routing error.
+With both retries, panel PID 14711 retained the child, service and receiver
+and returned 42/54/42/42/54/42. Service PID 16698 received registered MAIL
+itself and the partial filter still went to the dedicated receiver.
+With the additional early header checks, child PID 15380 verified one
+committed row before starting any panel service. Service PID 18395
+verified two rows at the first onBind. Both checked the tag, count and
+exact lease length. The installed APK SHA-256 for these runs was
+`f5fbf2b595ddf79e975b1811ae8874aa3b411c5a23ac0805960a68211df5d186`.
+These tests exercise a failed pool open, not a mid-write storage failure.
 
 On B3110 r240pre, binding with a missing session started service PID 29570
 but returned a null publication. A registered-only MAIL send kept its

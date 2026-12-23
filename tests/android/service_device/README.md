@@ -124,6 +124,15 @@ ActivityThread record. The recipient checks the actual remote Binder,
 authority, process and owning ApplicationInfo against the original
 provider's reply. The target Service must not receive the routing extra.
 
+Use `-Suite retryregistration -HostApk <apk>` and `-Suite retryservice -HostApk <apk>`
+to interrupt the initial receiver publication. The isolated fixture makes
+its own pool file read-only in Application.onCreate. The first component
+restores write access and verifies that the lease still contains only the
+session or the original raw rows. The child Activity checks the committed
+header before any panel Service runs. In the service-only suite the first
+onBind checks both registered rows before the registered-only MAIL probe.
+Expect retry-child or retry-service and the usual routing checks.
+
 Use `-Suite panel -HostApk <apk>` for a main process with zero NC1 actions.
 Only the primary filter is removed from the test APK. Its explicit receiver
 and started Service must both report the Activity PID. Dynamic listeners

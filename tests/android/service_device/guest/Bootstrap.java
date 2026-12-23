@@ -16,6 +16,48 @@ import android.util.Log;
 
 public final class Bootstrap extends Application {
     static String initialProcess;
+    private static java.io.File blockedPool;
+    private static java.io.File pendingLease;
+
+    private void interruptRegistration() {
+        java.io.File data = new java.io.File(getApplicationInfo().sourceDir).getParentFile();
+        while (data != null && !"com.xrdroid.fixturehost".equals(data.getName()))
+            data = data.getParentFile();
+        if (data == null) return;
+        java.io.File dir = new java.io.File(data, "no_backup");
+        if (!new java.io.File(dir, "retry-registration").isFile()) return;
+        java.io.File pool = new java.io.File(dir, "pool.ipc");
+        if (!pool.isFile() || !pool.setReadOnly()) throw new AssertionError("cannot block fixture pool");
+        blockedPool = pool;
+    }
+
+    static boolean restorePool(String lease, long expected) {
+        java.io.File pool = blockedPool;
+        if (pool == null) return false;
+        blockedPool = null;
+        if (!pool.setWritable(true, true)) throw new AssertionError("cannot restore fixture pool");
+        java.io.File dir = pool.getParentFile();
+        pendingLease = new java.io.File(dir, lease);
+        if (pendingLease.length() != expected)
+            throw new AssertionError("first publication unexpectedly succeeded");
+        if (!new java.io.File(dir, "retry-registration").delete()) throw new AssertionError("retry marker");
+        return true;
+    }
+
+    static void checkRegistration(int rows) {
+        if (pendingLease == null) return;
+        try (java.io.RandomAccessFile input = new java.io.RandomAccessFile(pendingLease, "r")) {
+            input.seek(256);
+            if (Integer.reverseBytes(input.readInt()) != 0x52454731
+                    || Integer.reverseBytes(input.readInt()) != rows
+                    || input.length() != 264 + rows * 2560)
+                throw new AssertionError("incomplete receiver publication");
+        } catch (java.io.IOException error) {
+            throw new AssertionError("missing registration before callback", error);
+        }
+        pendingLease = null;
+    }
+
     private static Bootstrap instance;
     private static String lookup;
     private static boolean managerCalled, fallbackCalled;
@@ -159,6 +201,7 @@ public final class Bootstrap extends Application {
         if ("com.xrdroid.fixture:worker".equals(getApplicationInfo().processName))
             ProviderFailure.check(this);
         Log.i("XrServiceProbe", "bootstrap " + getApplicationInfo().processName + " " + sequence);
+        interruptRegistration();
     }
 
     static boolean startedWithoutProviders(Context app) {
