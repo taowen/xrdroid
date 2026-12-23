@@ -251,6 +251,9 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x1BBFF4, sizes[0x1BBFF4], [0x1BCCF4, 0x1BCA38])
     verify(0x1BCCF4, sizes[0x1BCCF4], [0x7EAB4])
     verify(0x7EAB4, sizes[0x7EAB4], [0x80D50, 0x7EFEC, 0x7E238])
+    # Image ownership check and install-directory lookups in the original
+    # path translator. These are static call sites, not a runtime trace.
+    verify(0x1EC4E8, sizes[0x1EC4E8], [0x1ED2B8, 0x1ED47C, 0x1ED47C, 0x1ED47C])
     # Ghidra names the ApplicationPackageManager field DAT_00124b3e.
     pos = next(elf.address_offsets(0x24B3E))
     if data[pos:pos + 4] != b"mPM\0":

@@ -526,6 +526,11 @@ void sc_sigsys_handler(int, siginfo_t*, void* uctx) {
     }
   }
 
+  // The extracted library alias is for reads and metadata only. Mutating
+  // operations must never target a real file through a synthetic APK entry.
+  const bool read_library = nr == SYS_newfstatat || nr == SYS_statx ||
+      (nr == SYS_faccessat && !(a[2] & W_OK)) ||
+      (nr == SYS_openat && !(a[2] & (O_ACCMODE | O_CREAT | O_TRUNC | O_APPEND)));
   auto rewrite_path = [&](int idx, char* buf) {
     if (idx < 0 || idx > 5)
       return;
@@ -544,7 +549,7 @@ void sc_sigsys_handler(int, siginfo_t*, void* uctx) {
     memcpy(orig, p, len);
     orig[len] = '\0';
     char rewritten[512];
-    const char* r = rewrite_data_path(orig, rewritten, sizeof(rewritten));
+    const char* r = rewrite_data_path(orig, rewritten, sizeof(rewritten), read_library);
     if (!r)
       return;
     size_t rl = strlen(r);

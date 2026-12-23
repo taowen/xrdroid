@@ -118,7 +118,7 @@ bool engine_set_process_cmdline(const char* value);
 bool raw_path_exists(const char* path);
 void engine_publish_cmdline_marker(const char* fallback);
 const char* sandbox_root();
-const char* rewrite_data_path(const char* path, char* out, size_t out_size);
+const char* rewrite_data_path(const char* path, char* out, size_t out_size, bool read_library);
 int parse_stub_pid_from_cmdline();
 const char* stub_role_from_cmdline();
 int is_host_process();

@@ -240,10 +240,26 @@ bool publish_guest_paths(const GuestTarget& target) {
   return true;
 }
 
-// Path rewriter at 0x2ec4e8.  It covers the stable
-// mappings used by the virtual process: Chromium ".apk!/..." splits, the
-// adbd socket alias, and /proc/*/cmdline -> <root>/.cmdline.
-const char* rewrite_data_path(const char* path, char* out, size_t out_size) {
+// 0x1ec4e8 checks image ownership before resolving an APK entry. XRDroid
+// extracts arm64-v8a files directly into the selected library directory.
+// Both strings are immutable after guest_paths_ready is published.
+static const char* library_entry(std::string_view path, char* out, size_t capacity) {
+  const std::string_view image(g_target_apk), directory(g_target_lib);
+  constexpr std::string_view prefix = "!/lib/arm64-v8a/";
+  if (image.empty() || directory.empty() || !path.starts_with(image)) return nullptr;
+  path.remove_prefix(image.size());
+  if (!path.starts_with(prefix)) return nullptr;
+  path.remove_prefix(prefix.size());
+  if (path.size() <= 3 || !path.ends_with(".so") || path.find('/') != path.npos ||
+      directory.size() + path.size() + 2 > capacity) return nullptr;
+  memcpy(out, directory.data(), directory.size());
+  out[directory.size()] = '/';
+  memcpy(out + directory.size() + 1, path.data(), path.size());
+  out[directory.size() + 1 + path.size()] = 0;
+  return out;
+}
+
+const char* rewrite_data_path(const char* path, char* out, size_t out_size, bool read_library) {
   if (!path || !out || out_size < 2)
     return nullptr;
   int n = -1;
@@ -253,6 +269,9 @@ const char* rewrite_data_path(const char* path, char* out, size_t out_size) {
   // TSYNC is active during Framework bootstrap, before there is a
   // guest namespace. Do not cache a fallback root or redirect host I/O.
   if (!guest_paths_ready.load(std::memory_order_acquire)) return nullptr;
+  if (read_library) {
+    if (const char* entry = library_entry(path, out, out_size)) return entry;
+  }
   {
     const XrGuestTable& table = guest_paths;
     const size_t length = strlen(path);
@@ -289,26 +308,8 @@ const char* rewrite_data_path(const char* path, char* out, size_t out_size) {
     }
   }
 
-  const char* bang = strstr(path, ".apk!");
-  if (bang) {
-    const char* rest = bang + 5;  // points at "!" or "/"
-    if (*rest == '!')
-      ++rest;
-    if (strncmp(rest, "/lib/", 5) == 0) {
-      // <pkg>/lib/<abi>/<lib>.so is served from the sandbox root.
-      n = snprintf(out, out_size, "%s%s", sandbox_root(), rest + 4);
-    } else if (strncmp(rest, "/data/", 6) == 0 ||
-               strncmp(rest, "/storage/", 9) == 0 ||
-               strncmp(rest, "/sdcard/", 8) == 0) {
-      n = snprintf(out, out_size, "%s", rest);
-    } else {
-      const char* rel = (*rest == '/') ? rest + 1 : rest;
-      n = snprintf(out, out_size, "%s/%s", sandbox_root(), rel);
-    }
-    if (n < 1 || static_cast<size_t>(n) >= out_size)
-      return nullptr;
-    return out;
-  }
+  // Never reinterpret an unrelated APK suffix as an absolute filesystem path.
+  if (strstr(path, ".apk!")) return nullptr;
 
   if (strcmp(path, "/dev/socket/adbd") == 0) {
     n = snprintf(out, out_size, "/dev/null/adbd");
@@ -510,7 +511,7 @@ void register_path_filter(bool (*filter)(const char*, char*, size_t)) {
 bool data_path_filter(const char* path, char* out, size_t out_size) {
   if (!path || strncmp(path, "/data/", 6) != 0)
     return false;
-  return rewrite_data_path(path, out, out_size) != nullptr;
+  return rewrite_data_path(path, out, out_size, false) != nullptr;
 }
 
 

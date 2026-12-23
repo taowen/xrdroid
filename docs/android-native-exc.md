@@ -832,6 +832,29 @@ This is partial parity. XRDroid does not change ART debugging or verifier
 state or preload a library from a debug property. Library path selection
 still requires a target directory, which may be unknown at NC1.
 
+### APK library entry ownership
+
+The reference audit reads the Ghidra INDEX.tsv produced by
+sanbuff-cpp/tools/ghidra/DecompileAll.java and checks the ARM64 BL sites
+in the APK. In libnative 0x1ec4e8, the ownership test at 0x1ed2b8 precedes
+the install-directory lookups at 0x1ed47c. The exported C shows that the
+reference recognizes multiple install prefixes. Static order alone does
+not establish which branch ran on a device.
+
+XRDroid accepts the selected image followed by !/lib/arm64-v8a/<leaf>.so
+for reads and metadata after guest path publication. It uses the flat
+extraction directory from xr_library.cpp. The previous host-path exclusion
+could hide the selected entry, while a global .apk! suffix rule could
+redirect unrelated images. The scoped rule replaces both behaviors for
+library entries. Other install aliases and arbitrary archive contents
+remain outside this mapping. A bare game.apk is unchanged, so Cubism's
+Directory.CreateDirectory failure on that path remains unexplained.
+
+PICO B3110 reproduced ENOENT before the change. The paths, selection,
+immersive, quest, service and ordered suites passed with host APK SHA256
+68ca750f273db755e494674d58b09c363601fdc4afc5bf5dd359f94e51b1eabc.
+The fixture checks file identity and contents, not dynamic loading.
+
 ### Guest image and storage publication
 
 The ARM64 reference helper at ELF 0x7eab4 calls directory preparation at

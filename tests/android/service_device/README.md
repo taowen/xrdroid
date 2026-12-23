@@ -556,3 +556,11 @@ Activity reuse. On failure the probe verifies the original thread loader and
 ActivityThread.currentApplication after the main loop processes the failure.
 The same suite checks the local receiver registrations and provider
 indexes. Use the provider suite for imported authority and Binder records.
+
+### Selected APK library entry
+
+Both paths and selection emit apk-library-entry. They exercise the inferred
+and explicit extraction directories respectively. A one-byte fixture checks
+the inode and bytes via the selected ARM64 entry. The bare APK stays intact.
+Unrelated images, malformed names, other ABIs, traversal, deletion and
+append must never resolve to the extracted file through this alias.

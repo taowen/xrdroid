@@ -2136,6 +2136,7 @@ public final class Run extends Instrumentation {
             require((root + ":" + path + "/explicit").equals(android.system.Os.getenv(key)),
                     "losing library path published");
             require(!new File(root, "owner" + (1 - owner)).exists(), "losing directory created");
+            checkLibraryEntry(path + "/game.apk", path + "/explicit");
             Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
             require(winner.equals(call(app, "nativeExc",
                     new Class<?>[]{int.class, Object.class, Object.class, Object.class},
@@ -2148,6 +2149,31 @@ public final class Run extends Instrumentation {
             if (previous == null) android.system.Os.unsetenv(key);
             else android.system.Os.setenv(key, previous, true);
         }
+    }
+
+    private void checkLibraryEntry(String image, String directory) throws Exception {
+        File libs = new File(directory);
+        require(libs.mkdirs() && new File(image).createNewFile(), "image layout");
+        File entry = new File(libs, "libfixture.so");
+        try (FileOutputStream out = new FileOutputStream(entry)) { out.write(73); }
+        String relative = "!/lib/arm64-v8a/libfixture.so";
+        require(android.system.Os.stat(image).st_size == 0, "APK file identity");
+        require(android.system.Os.stat(image + relative).st_ino ==
+                android.system.Os.stat(entry.getPath()).st_ino, "library entry inode");
+        try (FileInputStream input = new FileInputStream(image + relative)) {
+            require(input.read() == 73 && input.read() == -1, "library entry bytes");
+        }
+        for (String other : new String[]{image + ".apk" + relative,
+                image + "!/lib/x86_64/libfixture.so", image + "!!/lib/arm64-v8a/libfixture.so",
+                image + "!/lib/arm64-v8a/../game.apk", image + "!/lib/arm64-v8aX/libfixture.so",
+                "/data/app/other/base.apk!" + entry.getPath()}) {
+            require(!new File(other).exists(), "unrelated image resolved " + other);
+        }
+        require(!new File(image + relative).delete() && entry.isFile(), "entry alias allowed deletion");
+        try (FileOutputStream ignored = new FileOutputStream(image + relative, true)) {
+            throw new AssertionError("entry alias allowed write");
+        } catch (FileNotFoundException expected) {}
+        trace.append("apk-library-entry ");
     }
 
     private void checkNc1Reentry(Class<?> app) throws Exception {
@@ -2206,6 +2232,7 @@ public final class Run extends Instrumentation {
                     new Class<?>[]{int.class, Object.class, Object.class, Object.class},
                     1, host, null, null);
             require(PKG.equals(selected), "rejected path changed the selected package");
+            checkLibraryEntry(image, root + "/image/lib");
             checkNc1Reentry(app);
             require(new File(host.getFilesDir(), "xrdroid/" + rejected).mkdirs(), "fixture folder");
             File leaked = new File("/data/user/0/" + rejected + "/files");
