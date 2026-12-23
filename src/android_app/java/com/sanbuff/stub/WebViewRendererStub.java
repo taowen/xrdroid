@@ -46,8 +46,7 @@ public class WebViewRendererStub extends Service {
     // Called by NC16 on this stub's main thread. The direct executor allows
     // Binder callbacks to complete independently of the waiting main looper.
     private IBinder bindRenderer(String name, Intent original) {
-        if (child != null || !name.matches("org\\.chromium\\.content\\.app\\.SandboxedProcessService[0-9]+"))
-            return null;
+        if (child != null) return null;
         PackageInfo provider = WebView.getCurrentWebViewPackage();
         if (provider == null) return null;
         Intent target = new Intent(original).setComponent(new ComponentName(provider.packageName, name))

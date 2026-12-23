@@ -2349,6 +2349,29 @@ public final class Run extends Instrumentation {
                 require((prefix + ":" + lib).equals(android.system.Os.getenv(key)), "invalid profile published");
             }
             trace.append("renderer-profile ");
+            Intent rejected = new Intent().putExtra("TARGET_PACKAGE", PKG + ".rejected")
+                    .putExtra("TARGET_PROFILE", "rejected");
+            require(call(app, "nativeExc", signature, 16, host, rejected, null) == null,
+                    "NC16 accepted Application as Service");
+            require(!new File(base, "rejected").exists() &&
+                    (prefix + ":" + lib).equals(android.system.Os.getenv(key)),
+                    "NC16 wrong owner published renderer state");
+            Object stub = host.getClassLoader().loadClass("com.sanbuff.stub.WebViewRendererStub0")
+                    .getConstructor().newInstance();
+            java.lang.reflect.Method attach = android.content.ContextWrapper.class
+                    .getDeclaredMethod("attachBaseContext", Context.class);
+            attach.setAccessible(true);
+            attach.invoke(stub, host);
+            for (String suffix : new String[]{"", "1x", "1".repeat(256)}) {
+                rejected.putExtra("TARGET_WV_SERVICE",
+                        "org.chromium.content.app.SandboxedProcessService" + suffix);
+                require(call(app, "nativeExc", signature, 16, stub, rejected, null) == null,
+                        "NC16 accepted invalid child");
+                require(!new File(base, "rejected").exists() &&
+                        (prefix + ":" + lib).equals(android.system.Os.getenv(key)),
+                        "NC16 invalid child published renderer state");
+            }
+            trace.append("renderer-invalid-bind-clean ");
             checkNc1Reentry(app);
             call(app, "nativeExc", signature, 15, host, PKG, "default");
             require((prefix + ":" + lib).equals(android.system.Os.getenv(key)), "duplicate NC15 path");

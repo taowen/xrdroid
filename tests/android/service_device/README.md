@@ -42,6 +42,9 @@ It checks profile roots, repeated setup, a similarly named directory and a
 long search path. A blocked profile exercises rollback for absent, empty,
 populated and already matching paths. Context fixtures cover a missing
 data directory and a legitimate data directory ending in /files.
+The :wvr0 check renderer-invalid-bind-clean passes an incorrect owner
+and invalid Chromium class names to NC16. Each rejection must leave
+LD_LIBRARY_PATH unchanged and the rejected profile directory absent.
 The :wvr1 stub uses a separate profile through NC16.
 This starts an isolated child of the current system WebView provider.
 The fixture requires Chromium's IChildProcessService descriptor and a

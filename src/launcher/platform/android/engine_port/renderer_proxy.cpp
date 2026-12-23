@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <sys/stat.h>
 
 namespace desk {
@@ -88,12 +89,17 @@ int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
 jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
   if (!env || !service || !intent || strcmp(stub_role_from_cmdline(), "wvr") != 0)
     return nullptr;
+  auto type = env->FindClass("com/sanbuff/stub/WebViewRendererStub");
+  if (!type || !env->IsInstanceOf(service, type)) return nullptr;
+  auto bind = env->GetMethodID(type, "bindRenderer",
+      "(Ljava/lang/String;Landroid/content/Intent;)Landroid/os/IBinder;");
+  if (!bind) return nullptr;
   auto intent_type = env->FindClass("android/content/Intent");
   if (!intent_type || !env->IsInstanceOf(intent, intent_type)) return nullptr;
   // Preserve an overflow byte so NC16 cannot silently select a truncated name.
   char package[sizeof(g_target_package) + 1] = {};
   char profile[sizeof(g_target_profile) + 1] = {};
-  char wv_service[256] = {};
+  char wv_service[256 + 1] = {};
   intent_get_string_extra(env, intent, "TARGET_PACKAGE", package,
                           sizeof(package));
   intent_get_string_extra(env, intent, "TARGET_PROFILE", profile,
@@ -105,6 +111,14 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
   if (!wv_service[0])
     snprintf(wv_service, sizeof(wv_service),
              "org.chromium.content.app.SandboxedProcessService0");
+  // Validate the entire request before NC16 publishes the NC15 image.
+  constexpr std::string_view prefix = "org.chromium.content.app.SandboxedProcessService";
+  std::string_view child(wv_service);
+  if (child.size() >= 256 || !child.starts_with(prefix)) return nullptr;
+  child.remove_prefix(prefix.size());
+  if (child.empty() || child.find_first_not_of("0123456789") != child.npos) return nullptr;
+  auto name = env->NewStringUTF(wv_service);
+  if (!name) return nullptr;
   char process_name[512];
   snprintf(process_name, sizeof(process_name),
            "com.google.android.webview:sandboxed_process0:%s:0", wv_service);
@@ -112,12 +126,7 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
     return nullptr;
   // Return the provider's published Binder. Android owns creation and
   // teardown of the isolated service, including its external-service UID.
-  auto type = env->FindClass("com/sanbuff/stub/WebViewRendererStub");
-  if (!type || !env->IsInstanceOf(service, type)) return nullptr;
-  auto bind = env->GetMethodID(type, "bindRenderer",
-      "(Ljava/lang/String;Landroid/content/Intent;)Landroid/os/IBinder;");
-  auto name = bind ? env->NewStringUTF(wv_service) : nullptr;
-  return name ? env->CallObjectMethod(service, bind, name, intent) : nullptr;
+  return env->CallObjectMethod(service, bind, name, intent);
 }
 
 }  // namespace desk

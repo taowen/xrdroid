@@ -1031,6 +1031,17 @@ does not establish a renderer connection. The reference assumes
 com.google.android.webview. PICO B3110 uses com.android.webview with
 exported, isolated, external Chromium services.
 
+NC16 at 0x1bbff4 reads TARGET_WV_SERVICE into 256 bytes and defaults
+to SandboxedProcessService0. XRDroid keeps that default. It rejects
+overlong names instead of binding a truncated class. The native dispatcher
+checks the stub owner and numbered Chromium class before shared renderer
+initialization. Previously a rejected call could still create the profile
+directory and append a library directory. The PICO renderer fixture
+reproduced this with an Application passed in the Service slot. It now
+checks rejection before publication and a separate successful child bind.
+This guard is specific to the Android child-service adapter. Provider
+failure after initialization is outside the scope of that rollback check.
+
 XRDroid keeps NC16 and its target initialization in C++. The stub binds
 the numbered Chromium service on the current WebView provider through
 Android bindIsolatedService and returns the child Binder unchanged.
