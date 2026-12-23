@@ -3,14 +3,28 @@
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
 #include "engine_internal.h"
+#include "vapp_native.h"
+#include <android/log.h>
 
 namespace desk {
+JavaVM* g_vm = nullptr;
+}
 
-// 0x2884ec - original is a bare `ret` (4 bytes).
-void init_engine_tables() {}
+// Common JavaVM and process metadata phase of the two engine loaders.
+// Keep guest-dependent work out of VApp class initialization, including
+// the :dex helper which returns before nativePrepareDirs and NC1.
+extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
+  JNIEnv* env = nullptr;
+  if (!vm || vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK || !env)
+    return JNI_ERR;
+  desk::g_vm = vm;
+  desk::init_property_bridge(env);
+  __android_log_print(ANDROID_LOG_INFO, "XrGame", "JNI_OnLoad engine role=%s slot=%d",
+                      desk::stub_role_from_cmdline(), desk::parse_stub_pid_from_cmdline());
+  return JNI_VERSION_1_6;
+}
 
-// 0x2e175c - original is a bare `return 0` (20 bytes).
-void bind_env(JavaVM*) {}
+namespace desk {
 
 // 0x19d33c - registers com.sanbuff.virtual.AgentMain native methods.
 int init_capture_decoder(JNIEnv* env) {

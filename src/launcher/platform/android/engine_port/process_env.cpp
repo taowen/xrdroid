@@ -495,11 +495,6 @@ void init_runtime() {
     arm_crash_capture(1);
 }
 
-// 0x288ea8 - pool IPC endpoint negotiation (helper daemon side).
-void init_runtime_second() {
-  g_stub_pid = -2;  // force the property bridge to recompute the stub pid
-}
-
 // 0x333b94 - 0 selects the PLT-hook engine ("debug.vdesk.engine" = p*),
 // otherwise the default seccomp-bpf redirection engine.
 int engine_select() {

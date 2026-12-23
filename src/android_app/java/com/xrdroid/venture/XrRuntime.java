@@ -11,10 +11,6 @@ final class XrRuntime {
     static { System.loadLibrary("venture"); }
     private XrRuntime() {}
 
-    // Engine JNI bootstrap (libnative JNI_OnLoad + host attach equivalent).
-    // Returns "ok ..." or "failed: ..."; failures are retryable and never
-    // cached as initialized.
-    private static native String initEngineNative();
     // Publish the selected XRDroid Session target to the ported C++ engine:
     // package, private runtime APK/lib dir, application class, guest data
     // root, and the host application identity/data directory.
@@ -46,11 +42,9 @@ final class XrRuntime {
     private static native boolean restrictProcess();
 
     // ART rebind stage (libart Runtime::SetJavaDebuggable and optional noverify).
-    // Both native calls return "ok ...", "partial ...", "unavailable ..." or
+    // The native call returns "ok ...", "partial ...", "unavailable ..." or
     // "failed: ..."; no failure is reported as plain success.
     private static native String prepareArtNative(String libraries);
-    // Framework class/member cache (Sanbuff 0x1816dc / 0x182460 / 0x189aac).
-    private static native String prepareFrameworkCacheNative();
     // Virtual storage/memory quotas (Sanbuff 0x3380ac); MiB, 0 disables.
     static native void configureQuota(int statfsDataMb, int statfsSystemMb, int memoryMb);
     static native boolean dispatchActivity(android.app.Activity stub);
@@ -69,20 +63,6 @@ final class XrRuntime {
     static native void exemptHiddenApi();
 
     static void prepareArt(String libraries) {
-        String engine;
-        try {
-            engine = initEngineNative();
-        } catch (RuntimeException error) {
-            engine = "failed: " + error;
-        }
-        logStatus("Native engine", engine);
-        String cache;
-        try {
-            cache = prepareFrameworkCacheNative();
-        } catch (RuntimeException error) {
-            cache = "failed: " + error;
-        }
-        logStatus("Framework cache", cache);
         String art;
         try {
             art = prepareArtNative(libraries);

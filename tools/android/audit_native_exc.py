@@ -201,7 +201,15 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x1A18EC, sizes[0x1A18EC], [0x1A4900, 0x1A4960])
     verify(0x1A1B78, sizes[0x1A1B78], [0x1A49C0])
     # This is separate from guest Context.registerReceiver calls.
-    verify(0x1A6728, sizes[0x1A6728], [0x1E0A5C, 0x1AF380, 0x183E68])
+    # Independent entry paths in 1.6. BL sites prove reachability only,
+    # not that a role or runtime condition selects a branch on this device.
+    verify(0x7CA50, sizes[0x7CA50], [0x1A5FFC, 0x1A6140, 0x233B94, 0x233C80,
+                                    0x1A5FFC, 0x1A6274, 0x1A6140, 0x7C9FC])
+    verify(0x1A6728, sizes[0x1A6728], [0x7F4AC, 0x1E0A5C, 0x1AF380, 0x183E68])
+    verify(0x7F4AC, sizes[0x7F4AC], [0x7EAB4])
+    verify(cases[15], cases[23] - cases[15], [0x1BCCF4])
+    verify(0x1BCCF4, sizes[0x1BCCF4], [0x7EAB4])
+    verify(0x7EAB4, sizes[0x7EAB4], [0x80D50, 0x7EFEC])
     # Ghidra names the ApplicationPackageManager field DAT_00124b3e.
     pos = next(elf.address_offsets(0x24B3E))
     if data[pos:pos + 4] != b"mPM\0":
@@ -645,7 +653,7 @@ def check_engine_exports(path):
             elf = ELFFile(io.BytesIO(data))
             names = {s.name for s in elf.get_section_by_name(".dynsym").iter_symbols()
                      if s["st_shndx"] != "SHN_UNDEF"}
-            required = {"SDL_main"} if lib == "venture" else {SYMBOL, *replies}
+            required = {"SDL_main"} if lib == "venture" else {SYMBOL, "JNI_OnLoad", *replies}
             if lib == "native":
                 required.add(binding)
                 imports = {s.name for s in elf.get_section_by_name(".dynsym").iter_symbols()
@@ -656,6 +664,8 @@ def check_engine_exports(path):
                     raise ValueError(f"missing NDK Binder imports: {binder - imports}")
                 print("libnative.so: NDK Binder conversions and strong reference imports present")
             forbidden = {SYMBOL, *replies} if lib == "venture" else {"SDL_main"}
+            forbidden.update({"Java_com_xrdroid_venture_XrRuntime_initEngineNative",
+                              "Java_com_xrdroid_venture_XrRuntime_prepareFrameworkCacheNative"})
             if lib != "native":
                 forbidden.update(n for n in names if n.startswith("Java_com_sanbuff_stub_"))
             if required - names or forbidden & names:

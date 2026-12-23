@@ -749,6 +749,34 @@ at compile time. Both engines need the ordered broadcast completion callback.
 libventure.so supplies SDL, the XR launcher and session management only.
 The base :stub1 component does not own a numbered Activity lease.
 
+## Load and startup boundaries
+
+The reference ARM64 JNI_OnLoad entry points are libnative 0x7ca50 and
+libvhost 0x2e45c. The worker library excludes the host and WebView renderer
+from its early engine-selection block. The seccomp install branch is
+conditional. Seeing a call in the ELF does not prove installation succeeded.
+The later host-attach decision is separate from early engine selection.
+
+In libnative the NC1 branch (0x7d134) reaches the application initializer
+at 0x1a6728. Its rebind path runs through 0x7f4ac to 0x7eab4. NC15 reaches
+the same helper through 0x1bccf4. These are conditional calls and neither
+command implies a successful ART change. The reference audit checks the
+direct branch sites against the original ELF and Ghidra function extents.
+
+Both XRDroid engine libraries publish their own JavaVM and process role
+in JNI_OnLoad. VApp.nativePrepareDirs normally triggers the first full
+engine initialization and Framework cache pass. The cache can retry missing
+entries during native target configuration. Java no longer calls separate
+engine and Framework preparation methods. The :dex helper still skips
+application initialization after the library loads.
+
+Remaining differences include guest-specific ART preparation from
+XrStubRuntime after target configuration, the separate renderer setup,
+and seccomp installation from the Java process restriction step. The
+isolated inspector has a separate restriction call. Early VM publication
+does not prove either runtime operation occurred. The XR launcher retains
+its own library and process ownership.
+
 ## Dispatch boundaries
 
 The two reference entry points select on the integer command. XRDroid

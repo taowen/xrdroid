@@ -132,7 +132,6 @@ const char* stub_role_from_cmdline();
 int is_host_process();
 int host_probe();
 void init_runtime();
-void init_runtime_second();
 void register_path_filter(bool (*filter)(const char*, char*, size_t));
 bool data_path_filter(const char* path, char* out, size_t out_size);
 
@@ -143,8 +142,6 @@ int init_seccomp_arm();
 int arm_plt_shield(int bits, int mode);
 
 // --- engine_hooks.cpp -------------------------------------------------------
-void init_engine_tables();
-void bind_env(JavaVM* vm);
 int init_capture_decoder(JNIEnv* env);
 int init_capture_recorder(JNIEnv* env);
 int init_host_hooks(JNIEnv* env);
@@ -160,6 +157,7 @@ void init_process_policy(JNIEnv* env);
 // --- framework/cache.cpp ----------------------------------------------------
 // Android Framework class/field/method cache (0x1816dc / 0x182460).
 void framework_cache_init(JNIEnv* env);
+const char* framework_cache_status();
 jclass framework_find_class(JNIEnv* env, const char* name);
 jmethodID framework_get_dynamic_method(JNIEnv* env, const char* class_name,
                                        const char* method_name,

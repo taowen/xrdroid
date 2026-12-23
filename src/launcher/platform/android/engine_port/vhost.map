@@ -1,5 +1,6 @@
 {
   global:
+    JNI_OnLoad;
     Java_com_sanbuff_virtual_VApp_nativeExc;
     Java_com_sanbuff_virtual_VApp_nativePrepareDirs;
     Java_com_sanbuff_virtual_VApp_nativeAllocateActIdx;

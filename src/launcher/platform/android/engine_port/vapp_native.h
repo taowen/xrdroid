@@ -24,7 +24,6 @@ extern VAppState g_vapp;
 
 // Shared process state written by the JNI entry layer.
 extern JavaVM* g_vm;             // 0x356ee8
-extern int g_role;               // 0x35768c (0 = virtual-app process)
 extern int g_zygote_preloaded;   // 0x17ca990
 extern int32_t g_engine_armed;   // 0x16c7478
 

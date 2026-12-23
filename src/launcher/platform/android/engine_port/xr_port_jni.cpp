@@ -1,15 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// Entry layer for the full Sanbuff 1.6 native engine port in
-// engine_port/ (the readable reconstruction of libnative.so).  The restored
-// engine keeps its original symbol layout: VApp.nativeExc and friends live in
-// native_exc.cpp and vapp_jni.cpp, the seccomp-BPF engine in seccomp_guard.cpp, the
-// framework cache and its consumers in framework/cache.cpp / host/ /
-// device_profile.cpp.  This adapter only:
-//   * provides the process globals that jni_onload.cpp used to define;
-//   * runs the safe initialization stages once per private process;
-//   * provides process initialization for the VApp JNI entry points.
-// PLT-shield mode is deliberately not started (seccomp-BPF only).
+// JNI adapters for the Android runtime. engine_hooks.cpp owns library
+// loading. VApp native entries complete initialization before guest use.
 #include "engine_internal.h"
 #include "vapp_native.h"
 #include "pending_stub.h"
@@ -24,28 +16,13 @@
 #include <mutex>
 #include <string>
 
-// Globals normally defined by the excluded jni_onload.cpp / vhost_jni.cpp.
 namespace desk {
-JavaVM* g_vm = nullptr;  // 0x356ee8
-int g_role = 1;          // 0x35768c: host role for the hosted private process
-}  // namespace desk
-
-namespace desk {
-// Initialization stages from jni_onload.cpp (0x7ca50).
-void init_runtime();
-void init_runtime_second();
-void init_engine_tables();
-void bind_env(JavaVM* vm);
-void init_property_bridge(JNIEnv* env);
 void init_host_features();
 int stub_registry_ready();
 int alloc_stub_slot();
 void set_stub_registry_enabled(bool enabled);
 void select_stub_slot(int slot);
 void enter_host_attach(JNIEnv* env);
-int init_art_bridge(JNIEnv* env);
-void framework_cache_init(JNIEnv* env);
-const char* framework_cache_status();
 int init_seccomp_arm_with_diag(char* out, size_t size);
 void configure_quota(int statfs_data_mb, int statfs_system_mb, int memory_mb);
 bool configure_guest_paths(const char* package, const char* data,
@@ -76,15 +53,9 @@ bool ensure_engine_initialized(JNIEnv* env) {
   if (g_engine_initialized)
     return true;
   try {
-    JavaVM* vm = nullptr;
-    if (!env || env->GetJavaVM(&vm) != JNI_OK || !vm)
-      throw std::runtime_error("JavaVM unavailable");
-    g_vm = vm;
+    if (!env || !g_vm)
+      throw std::runtime_error("Engine JNI_OnLoad did not publish the VM");
     init_runtime();
-    init_runtime_second();
-    init_engine_tables();
-    bind_env(vm);
-    init_property_bridge(env);
     if (stub_registry_ready() == 0) {
       const int slot = alloc_stub_slot();
       set_stub_registry_enabled(stub_registry_ready() == 0);
@@ -124,12 +95,6 @@ std::string engine_init_status() {
 // ---------------------------------------------------------------------------
 // XRDroid JNI entry points backed by the engine port modules.
 // ---------------------------------------------------------------------------
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_xrdroid_venture_XrRuntime_initEngineNative(JNIEnv* env, jclass) {
-  desk::ensure_engine_initialized(env);
-  return venture::android::java_string(env, desk::engine_init_status());
-}
-
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
     JNIEnv* env, jclass, jstring package, jstring apk, jstring lib_dir,
@@ -152,6 +117,15 @@ Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
     if (env->ExceptionCheck()) throw std::runtime_error("invalid host data directory");
     const auto profile_id = venture::android::utf8(env, profile);
     if (env->ExceptionCheck()) throw std::runtime_error("invalid device profile");
+    // Host attach did the first cache pass. Retry incomplete entries
+    // while the process still has its host ClassLoader.
+    if (!desk::ensure_engine_initialized(env)) {
+      desk::throw_engine_unavailable(env);
+      return JNI_FALSE;
+    }
+    desk::framework_cache_init(env);
+    if (env->ExceptionCheck()) return JNI_FALSE;
+    venture::log::info("xrdroid", "Framework cache {}", desk::framework_cache_status());
     return desk::engine_configure_target(pkg.c_str(), apk_path.c_str(),
                                          libraries.c_str(), app.c_str(),
                                          data.c_str(), host_pkg.c_str(),
@@ -235,28 +209,6 @@ extern "C" JNIEXPORT jboolean JNICALL Java_com_xrdroid_venture_XrRuntime_restric
       env->ThrowNew(type, (std::string("Private process: ") + e.what()).c_str());
     return JNI_FALSE;
   }
-}
-
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_xrdroid_venture_XrRuntime_prepareFrameworkCacheNative(JNIEnv* env, jclass) {
-  std::string status;
-  try {
-    if (!desk::ensure_engine_initialized(env)) {
-      status = desk::engine_init_status();
-    } else {
-      desk::framework_cache_init(env);
-      if (env->ExceptionCheck()) env->ExceptionClear();
-      status = desk::framework_cache_status();
-    }
-  } catch (const std::exception& e) {
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    status = std::string("failed: ") + e.what();
-  }
-  if (status.rfind("ok", 0) == 0)
-    venture::log::info("xrdroid", "Framework cache {}", status);
-  else
-    venture::log::warn("xrdroid", "Framework cache {}", status);
-  return venture::android::java_string(env, status);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrRuntime_configureQuota(
