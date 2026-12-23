@@ -321,8 +321,10 @@ jobject create_application_context(JNIEnv* env, jclass impl, jobject loaded, jcl
   return legacy ? env->CallStaticObjectMethod(impl, legacy, thread, loaded) : nullptr;
 }
 
-jobject prepare_application_impl(JNIEnv* env, jobject loaded, jobject context,
-                                 jobject& loader, const char* name, jobjectArray providers,
+// Return the validated loader across the JNI frame. The process already
+// holds the Application itself in worker_application on both success paths.
+jobject prepare_application_loader(JNIEnv* env, jobject loaded, jobject context,
+                                   jobject loader, const char* name, jobjectArray providers,
                                    jobject envelope, bool immersive, bool reuse) {
   auto begin = std::chrono::steady_clock::now();
   jclass type = env->GetObjectClass(loaded);
@@ -367,7 +369,7 @@ jobject prepare_application_impl(JNIEnv* env, jobject loaded, jobject context,
       env->SetObjectField(context, loader_field, previous_loader);
       return nullptr;
     }
-    return app;
+    return attached;
   }
   // A non-null field alone cannot prove that this worker completed onCreate.
   if (app) {
@@ -471,8 +473,9 @@ jobject prepare_application_impl(JNIEnv* env, jobject loaded, jobject context,
     immersive_host = env->NewGlobalRef(registration.previous);
     ok = immersive_host != nullptr;
   }
-  // Keep the provider batch reversible through onCreate and owner checks.
-  if (ok && providers) ok = call_void(env, context, ctx, "commitProviders", "()V");
+  // Loader finalization may throw. Keep the Application and provider
+  // registrations reversible until this last guest-context operation.
+  if (ok) ok = call_void(env, context, ctx, "commitApplication", "()V");
   if (!ok) {
     if (env->ExceptionCheck()) clear_exception(env, "retain Application owner");
     // A guest can register from attachBaseContext before its Application
@@ -501,8 +504,7 @@ jobject prepare_application_impl(JNIEnv* env, jobject loaded, jobject context,
       ApplicationRegistration::restore(env, context, loader_field, attached, previous_loader);
     return nullptr;
   }
-  // Return the loader through the context across the local JNI frame.
-  return app;
+  return attached;
 }
 }  // namespace
 
@@ -569,8 +571,6 @@ jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
   }
   if (!reuse) worker_package = env->NewGlobalRef(loaded);
   jobjectArray providers = nullptr;
-  jclass ctx = nullptr;
-  bool bound = false;
   bool ok = worker_package && !env->ExceptionCheck();
   if (ok && !reuse && archive) {
     jclass pkg = env->GetObjectClass(archive);
@@ -578,45 +578,28 @@ jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
     if (field) providers = static_cast<jobjectArray>(env->GetObjectField(archive, field));
     ok = field && !env->ExceptionCheck();
     if (ok && !immersive) {
-      ctx = env->GetObjectClass(context);
+      auto ctx = env->GetObjectClass(context);
       jvalue arg[1]{};
       arg[0].l = archive;
-      bound = ctx && call_void(env, context, ctx, "enterApplicationLoader",
-                              "(Landroid/content/pm/PackageInfo;)V", arg);
-      ok = bound;
+      ok = ctx && call_void(env, context, ctx, "enterApplicationLoader",
+                           "(Landroid/content/pm/PackageInfo;)V", arg);
     }
   }
-  auto app = ok ? prepare_application_impl(
+  auto attached = ok ? prepare_application_loader(
       env, loaded, context, loader, name, providers, envelope, immersive, reuse) : nullptr;
   if (env->ExceptionCheck()) {
     clear_exception(env, "application initialization");
-    app = nullptr;
+    attached = nullptr;
   }
-  if (bound) {
-    jvalue arg[1]{};
-    arg[0].z = app != nullptr;
-    if (!call_void(env, context, ctx, "finishApplicationLoader", "(Z)V", arg))
-      app = nullptr;
-  }
-  app = env->PopLocalFrame(app);
-  if (app) {
-    auto type = env->GetObjectClass(context);
-    auto attached = get_obj_field(env, context, type, "mLoader", "Ljava/lang/ClassLoader;");
-    if (type) env->DeleteLocalRef(type);
-    if (attached) {
-      env->DeleteLocalRef(loader);
-      loader = attached;
-    } else {
-      env->DeleteLocalRef(app);
-      app = nullptr;
-    }
-  }
+  attached = env->PopLocalFrame(attached);
   if (!reuse) {
-    if (!app) {
+    if (!attached) {
       // Keep NC1's observer for host callbacks, but retire the failed
       // guest policy even when its archive declared no providers.
       auto owner = env->GetObjectClass(context);
       if (owner) {
+        if (archive && !immersive)
+          call_void(env, context, owner, "rollbackApplicationLoader", "()V");
         call_void(env, context, owner, "discardActivityManagerRouting", "()V");
         env->DeleteLocalRef(owner);
       }
@@ -626,10 +609,15 @@ jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
       if (immersive_host) env->DeleteGlobalRef(immersive_host);
       immersive_host = worker_application = worker_package = nullptr;
     }
-    phase.store(app ? InitPhase::ready : InitPhase::failed, std::memory_order_release);
+    phase.store(attached ? InitPhase::ready : InitPhase::failed, std::memory_order_release);
   }
-  if (!app) host_log("Application initialization failed for %s", name);
-  return app;
+  if (!attached) {
+    host_log("Application initialization failed for %s", name);
+    return nullptr;
+  }
+  env->DeleteLocalRef(loader);
+  loader = attached;
+  return env->NewLocalRef(worker_application);
 }
 
 jobject instantiate_activity(JNIEnv* env, jobject loaded, jobject loader, const char* name,

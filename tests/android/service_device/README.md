@@ -388,7 +388,9 @@ The fixture checks that the context class loader of the main thread resolves
 the same guest class during attach, provider installation, Application.onCreate
 and component callbacks in the default process. Run with `-Suite rollback`
 to use a fresh fixture host and throw from Application.onCreate after the
-primary provider runs. The probe verifies the original thread loader and
+primary provider runs. The fixture first installs its own child loader.
+Successful fallback and provider launches must retain that choice through
+Activity reuse. On failure the probe verifies the original thread loader and
 ActivityThread.currentApplication after the main loop processes the failure.
 The same suite checks the local receiver registrations and provider
 indexes. Use the provider suite for imported authority and Binder records.

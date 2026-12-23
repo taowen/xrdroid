@@ -201,6 +201,13 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     first = elf.get_section_by_name(".plt")["sh_addr"] + 32
     imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    # finishReceiver looks up the guest LoadedApk loader for readBundle.
+    # This path does not imply a thread context loader assignment.
+    verify(0x1C4124, sizes[0x1C4124], [0x195994, 0x14DB10])
+    verify(0x195994, sizes[0x195994], [0x195B34])
+    verify(0x195B34, sizes[0x195B34], [0x14BF44, 0x196C54, 0x196C54,
+                                      0x196C54, imports["strcmp"], 0x196C54])
+    verify(0x14DB10, sizes[0x14DB10], [0x14C81C, 0x14C978])
     for handler, calls in (
             (0x1BDDE4, ("AParcel_readStrongBinder", "AIBinder_decStrong", "AParcel_writeInt32")),
             (0x1C4124, ("AParcel_readStrongBinder", "AParcel_writeStrongBinder",

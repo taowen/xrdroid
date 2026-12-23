@@ -16,6 +16,9 @@ import android.util.Log;
 
 public final class Bootstrap extends Application {
     private static Bootstrap instance;
+    private static final class GuestLoader extends ClassLoader {
+        GuestLoader(ClassLoader parent) { super(parent); }
+    }
     private static String sequence = "";
 
     private static boolean mainLoaderValid = true;
@@ -62,6 +65,8 @@ public final class Bootstrap extends Application {
             Log.e("XrServiceProbe", "application registration restricted", restricted);
             sequence += "/restricted";
         }
+        if (Boolean.getBoolean("com.xrdroid.fixture.replaceLoader"))
+            Thread.currentThread().setContextClassLoader(new GuestLoader(getClassLoader()));
         if (Boolean.getBoolean("com.xrdroid.fixture.failCreate")) {
             // Leave a live registration behind when Application.onCreate fails.
             registerReceiver(new BroadcastReceiver() {

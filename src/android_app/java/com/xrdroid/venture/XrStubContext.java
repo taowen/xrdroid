@@ -117,28 +117,42 @@ public final class XrStubContext extends ContextWrapper {
 
     private ClassLoader priorLoader;
     private ClassLoader bootstrapLoader;
+    private boolean loaderCaptured;
 
     // LoadedApk normally does this before Instrumentation.newApplication.
     // Consult the manifest, not the worker-specific ApplicationInfo copy.
     public void enterApplicationLoader(PackageInfo archive) {
+        Thread thread = Thread.currentThread();
+        priorLoader = thread.getContextClassLoader();
+        loaderCaptured = true;
         ApplicationInfo declared = archive.applicationInfo;
         if (archive.sharedUserId != null || declared == null || mLoader == null
                 || !archive.packageName.equals(declared.processName)
                 || !archive.packageName.equals(mPkg)) return;
-        Thread thread = Thread.currentThread();
-        priorLoader = thread.getContextClassLoader();
         bootstrapLoader = mLoader;
         thread.setContextClassLoader(bootstrapLoader);
     }
 
-    public void finishApplicationLoader(boolean success) {
-        if (!success) XrArchivePackages.select(null);
-        if (bootstrapLoader == null) return;
+    // Called before native publication, while Framework registration can
+    // still be undone. Keep an explicit guest choice only on success.
+    private void commitApplication() {
         Thread thread = Thread.currentThread();
-        // Respect a loader deliberately installed by the application.
-        if (thread.getContextClassLoader() == bootstrapLoader)
-            thread.setContextClassLoader(success ? mLoader : priorLoader);
-        bootstrapLoader = priorLoader = null;
+        if (bootstrapLoader != null && thread.getContextClassLoader() == bootstrapLoader
+                && bootstrapLoader != mLoader)
+            thread.setContextClassLoader(mLoader);
+        loaderCaptured = false;
+        priorLoader = bootstrapLoader = null;
+        pendingProviders = null;
+    }
+
+    private void rollbackApplicationLoader() {
+        try {
+            if (loaderCaptured) Thread.currentThread().setContextClassLoader(priorLoader);
+        } finally {
+            priorLoader = bootstrapLoader = null;
+            loaderCaptured = false;
+            XrArchivePackages.select(null);
+        }
     }
 
     // Activity, receiver and service hosts call this between attach and onCreate.
@@ -192,10 +206,6 @@ public final class XrStubContext extends ContextWrapper {
     // Only the first Application owns the process routing policy.
     public void discardActivityManagerRouting() {
         XrActivityManager.discard(mPkg);
-    }
-
-    public void commitProviders() {
-        pendingProviders = null;
     }
 
     // Called by native bootstrap if provider or Application setup fails.

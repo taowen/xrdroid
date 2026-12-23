@@ -473,14 +473,30 @@ which can differ from the process hosting an individual service.
 XRDroid now keeps the archive unchanged and passes it to the shared native
 bootstrap for Activity, Service and cold Receiver launches. A worker gets
 its own ApplicationInfo and ActivityInfo. The stub context binds the loader
-before the application factory runs and restores the previous value on
-failure if the guest did not independently replace it. Reuse does not
-rebind the thread. Immersive, shared-UID and custom application process
-cases keep the host thread policy, including any existing warning loader.
+before the application factory runs. A successful launch honors a loader
+chosen by the guest. A failed launch restores the exact pre-launch thread
+loader even when onCreate replaced it. Reuse does not rebind the thread.
+Shared-UID and custom application process cases retain the existing
+thread policy on entry. Immersive startup skips this binding.
+
+Native startup finalizes the thread loader while Application, receiver
+and provider registration can still roll back. Only then does it discard
+the pending provider batch. The JNI frame returns the validated LoadedApk
+loader directly. The Application comes from the same process-owned global
+reference used to validate reuse.
 
 This is a Framework compatibility change. The reference APK DEX and both
 ARM64 engines have no literal setContextClassLoader method name. That
 does not rule out an indirect call through Framework code.
+
+The ARM64 finishReceiver handler at ELF 0x1c4124 uses a separate loader
+for result data. The collector at 0x195994 calls 0x195b34, which checks
+the package of mBoundApplication.info and can read an mPackages weak
+reference. It caches the LoadedApk.getClassLoader result and passes the
+loader to the readBundle helper at 0x14db10. The audit checks the direct
+call chain. The indirect method identities come from the reference JNI
+cache in the Ghidra export at 0x182460. A main-thread loader test alone
+does not verify guest Parcelable delivery through this path.
 
 ## Process loading
 

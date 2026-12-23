@@ -1430,6 +1430,7 @@ public final class Run extends Instrumentation {
         trace.append("nc1-packages ");
         require(!guestPublished(), "guest active before launch");
         require(primaryProvider() == null, "dirty provider baseline");
+        System.setProperty(PKG + ".replaceLoader", "true");
         if (rollbackProbe) System.setProperty("com.xrdroid.fixture.failCreate", "true");
         File libs = new File(host.getCacheDir(), "fixture-libs");
         require(libs.isDirectory() || libs.mkdirs(), "fixture native directory");
@@ -1496,6 +1497,9 @@ public final class Run extends Instrumentation {
                 require("P81 P83 P85 P87 A82 A84 A86 A88 ".equals(claims), "queued claims " + claims);
                 require("ready".equals(System.getProperty(key)), "unclaimed callback " + System.getProperty(key));
                 checkResultRecovery(dispatch, false);
+                require((PKG + ".Bootstrap$GuestLoader").equals(main.getContextClassLoader().getClass().getName()),
+                        "successful Application lost its chosen loader");
+                trace.append("guest-loader ");
                 require(guestPublished(), "successful guest lost ActivityManager routing");
                 Object primary = primaryProvider();
                 require(primary != null, "successful guest lost its provider");
@@ -1684,6 +1688,7 @@ public final class Run extends Instrumentation {
         } catch (Throwable t) {
             report.putString("failure",android.util.Log.getStackTraceString(t));
         } finally {
+            if (fallbackProbe) System.clearProperty(PKG + ".replaceLoader");
             if (rollbackProbe) System.clearProperty("com.xrdroid.fixture.failCreate");
             if (apk != null) apk.delete();
             report.putString("events",trace.toString());
