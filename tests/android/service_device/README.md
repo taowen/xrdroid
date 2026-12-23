@@ -264,6 +264,16 @@ Two identical queued results for 91 must leave a third registration for
 20 intact. A leftover registration for 87 on Detail must disappear when
 Detail is destroyed. The caller must not resume until Detail finishes.
 
+The runner checks that ActivityThread.H has its original callback after
+each single delivery and after two transactions submitted together.
+On PICO API 36 the covered page must receive its results through
+TransactionExecutor.executeNonLifecycleItem without a foreground transition.
+Foreground requests 42–44 require ActivityThread.H.handleMessage
+and TransactionExecutor.execute on the callback stack. The registered
+recipient must be the caller. Both it and its Fragment must still be paused
+during the callback. The resumed-state checks after return detect a second
+resume from the pending lifecycle event.
+
 ### Application bootstrap and rollback
 
 The fixture checks that the context class loader of the main thread resolves

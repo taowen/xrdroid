@@ -156,24 +156,33 @@ at 0x193500 carries the result list at offset 0x30. The 0x19201c item
 builder consumes that slot for type 9. This differs from the equally sized
 ApplicationThread schedule arguments used for services and receivers.
 
-Operation 13 consumes the request once. The port builds a ResultInfo and
-resolves ActivityResultItem in the same order. Only missing signatures
-permit trying another method. On PICO API 36 the constructor takes the
-token and list. Both item execution and legacy deliverResults resolve
-ActivityThread.getActivityClient(token) at delivery. The registered
-record must still belong to this stub. No second record is allocated.
-The main thread temporarily directs the record's activity field to the
-recipient and aligns paused with the guest if NC14 is pending. The original
-values are restored before leaving JNI even if the callback throws.
-The token, intent, activityInfo and mActivities mapping stay unchanged.
+Operation 13 consumes the request once. C++ constructs ResultInfo and
+resolves ActivityResultItem in reference order. The reference builds a
+ClientTransaction at 0x190f04 and submits it at 0x191290. XRDroid obtains
+the local ApplicationThread and calls ClientTransaction.schedule. It accepts
+the void and RemoteException signatures. A scheduling failure does not replay
+an already consumed request. PICO API 36 uses the token/list item constructor,
+ClientTransaction(IApplicationThread) and addTransactionItem.
 
-The reference at 0x193500 submits a full ClientTransaction. XRDroid
-queues an item on the main handler and runs it synchronously within that
-callback. This limits how long the guest is visible through getActivityClient.
-Reentrant code can observe that change during dispatch. Executing an entire
-transaction against the stub could reenter NC13 and force RESUMED on PICO.
-TransactionExecutor and post-execution transitions remain different.
-The two obtain variants and legacy path still need older-device coverage.
+The system owns the queue. A temporary Handler.Callback matches only the
+exact in-process transaction object, never a request code, Intent or current
+page. It detaches when the last pending transaction is taken. Unrelated
+messages continue to the earlier callback. C++ checks the page, host and
+token at delivery, then temporarily directs the registered record to the
+target. Reentrant code can see this binding. The stub and original lifecycle
+state are restored on normal return and when Java throws.
+
+Foreground delivery goes through ActivityThread.H and TransactionExecutor.
+A guest awaiting NC14 starts this transaction in PAUSED. After dispatch,
+Activity.mResumed is read back only for the same page, instance and interval.
+A queued resume is a no-op if Android already completed it. On PICO API 36
+compat change 78294732 can force RESUMED even for a covered page. For that
+case the adapter uses TransactionExecutor.executeNonLifecycleItem with
+the last transition excluded. This keeps the detail page in front.
+The temporary callback scope and covered-page handling are port adaptations.
+On older transactions that expose getCallbacks instead of getTransactionItems,
+the covered-page path uses ActivityThread.handleSendResult on the registered
+record. Older platform signatures still need real-device coverage.
 
 ## Activity lifecycle
 
@@ -182,7 +191,8 @@ Activity. Pause goes to 0x191c54 and resume to 0x19151c. Both construct a
 transaction at 0x190f04 and submit at 0x191290. The reference also resolves
 performResume and performPause. Resolution alone does not prove invocation.
 
-XRDroid queues NC14 on the same main handler as NC13. A synchronous
+NC14 uses the main Looper through a separate stub Handler. NC13 reaches
+ActivityThread.H through the local ApplicationThread. A synchronous
 resume could overtake an already queued result, causing handleSendResult
 to pause and resume a second time. Stop completes any outstanding pause
 before performStop and invalidates the prior start interval. Delivery checks

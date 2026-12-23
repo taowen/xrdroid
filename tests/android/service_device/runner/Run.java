@@ -965,6 +965,14 @@ public final class Run extends Instrumentation {
     }
 
     private void checkBackgroundResults() throws Exception {
+        Class<?> at = Class.forName("android.app.ActivityThread");
+        Object thread = call(at, "currentActivityThread", new Class<?>[0]);
+        java.lang.reflect.Field h = at.getDeclaredField("mH");
+        h.setAccessible(true);
+        android.os.Handler handler = (android.os.Handler) h.get(thread);
+        java.lang.reflect.Field callbackField = android.os.Handler.class.getDeclaredField("mCallback");
+        callbackField.setAccessible(true);
+        Object initialCallback = callbackField.get(handler);
         String key = "com.xrdroid.fixture.cross";
         ClassLoader loader = host.getClassLoader();
         Class<?> app = loader.loadClass("com.sanbuff.virtual.VApp");
@@ -999,6 +1007,7 @@ public final class Run extends Instrumentation {
                 SystemClock.sleep(20);
             waitForIdleSync();
             require(received.equals(System.getProperty(key)), "cross result " + System.getProperty(key));
+            require(callbackField.get(handler) == initialCallback, "result scope retained for " + code);
         }
         FutureTask<Void> permission = new FutureTask<>(() -> {
             launch(adapter, 1, 93, null);
@@ -1025,6 +1034,8 @@ public final class Run extends Instrumentation {
         runOnMainSync(permission);
         permission.get();
         waitForIdleSync();
+        require(callbackField.get(handler) == initialCallback, "batched result scope retained");
+        trace.append("result-scope-restored ");
         FutureTask<Void> reuse = new FutureTask<>(() -> {
             String before = System.getProperty(key);
             android.app.Activity detail = (android.app.Activity) stub.getField("sInstance").get(null);

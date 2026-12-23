@@ -9,10 +9,7 @@
 #include <string_view>
 
 namespace desk::framework {
-namespace {
-constexpr char owner[] = "android/app/ActivityThread$ApplicationThread";
-
-static jobject application_thread(JNIEnv* env, jobject at, jclass at_cls) {
+jobject application_thread(JNIEnv* env, jobject at, jclass at_cls) {
   jmethodID get_thread = env->GetMethodID(
       at_cls, "getApplicationThread",
       "()Landroid/app/ActivityThread$ApplicationThread;");
@@ -40,6 +37,9 @@ static jobject application_thread(JNIEnv* env, jobject at, jclass at_cls) {
   }
   return app_thread;
 }
+
+namespace {
+constexpr char owner[] = "android/app/ActivityThread$ApplicationThread";
 
 // Some releases expose a method to JNI lookup but not to reflection.
 struct Fallback {

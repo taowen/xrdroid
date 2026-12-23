@@ -201,7 +201,7 @@ public final class Entry extends android.app.Activity {
         super.onActivityResult(request, code, data);
         if (request >= 91 && request <= 93) {
             boolean dispatched = false, framework = false, stub = false;
-            boolean item = false, send = false;
+            boolean item = false, send = false, background = false;
             for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
                 String type = frame.getClassName();
                 String method = frame.getMethodName();
@@ -209,12 +209,16 @@ public final class Entry extends android.app.Activity {
                 dispatched |= "android.app.Activity".equals(type) && "dispatchActivityResult".equals(method);
                 framework |= "android.app.ActivityThread".equals(type) && "deliverResults".equals(method);
                 send |= "android.app.ActivityThread".equals(type) && "handleSendResult".equals(method);
+                background |= "android.app.servertransaction.TransactionExecutor".equals(type)
+                        && "executeNonLifecycleItem".equals(method);
                 item |= "android.app.servertransaction.ActivityResultItem".equals(type) && "execute".equals(method);
             }
             boolean registered = registeredActivity() == this;
-            dispatched &= framework && send && item && !stub && registered;
+            dispatched &= framework && send && !stub && registered;
+            if (android.os.Build.VERSION.SDK_INT >= 36) dispatched &= item && background;
             android.util.Log.i("XrServiceProbe", "result item=" + item + " send=" + send
-                    + " deliver=" + framework + " stub=" + stub + " registered=" + registered);
+                    + " deliver=" + framework + " stub=" + stub + " registered=" + registered
+                    + " background=" + background);
             if (data != null && data.hasExtra("request")) {
                 dispatched &= data.getIntExtra("request", -1) == request
                         && data.getExtras().getClassLoader() == getClassLoader();
@@ -237,6 +241,24 @@ public final class Entry extends android.app.Activity {
         if (results >= 3) {
             android.util.Log.e("XrServiceProbe", "unexpected result " + request);
             System.setProperty(KEY, "unexpected-result-" + request);
+            return;
+        }
+        boolean executor = false, scheduled = false;
+        for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+            executor |= "android.app.servertransaction.TransactionExecutor".equals(frame.getClassName())
+                    && "execute".equals(frame.getMethodName());
+            scheduled |= "android.app.ActivityThread$H".equals(frame.getClassName())
+                    && "handleMessage".equals(frame.getMethodName());
+        }
+        boolean registered = registeredActivity() == this;
+        android.util.Log.i("XrServiceProbe", "return " + request + " executor=" + executor
+                + " scheduled=" + scheduled + " registered=" + registered);
+        if (resumes != pauses || fragment.isResumed()) {
+            System.setProperty(KEY, "premature-resume-" + request);
+            return;
+        }
+        if (!executor || !scheduled || !registered) {
+            System.setProperty(KEY, "missing-framework-transaction-" + request);
             return;
         }
         String expected = request == 42 ? "detail" : request == 43 ? "create" : "start";

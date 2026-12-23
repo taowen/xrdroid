@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "transaction.h"
 #include "jni_support.h"
+#include "framework/application_thread.h"
 
 namespace desk::host {
 namespace {
 constexpr auto item_class = "android/app/servertransaction/ActivityResultItem";
-constexpr auto execute_signature =
-    "(Landroid/app/ClientTransactionHandler;Landroid/app/ActivityThread$ActivityClientRecord;"
-    "Landroid/app/servertransaction/PendingTransactionActions;)V";
 
 // The reference probes the static factories before the token constructor
 // (0x18d300, descriptor array at 0x255958). Cache boot-class methods only.
@@ -25,17 +23,13 @@ bool missing_method(JNIEnv* env) {
   return missing;
 }
 
-enum class Factory { unknown, list, list_flag, token, legacy };
+enum class Factory { unknown, list, list_flag, token };
 struct ItemFactory {
   Factory kind = Factory::unknown;
   jmethodID method = nullptr;
 };
 
 ItemFactory resolve_item_factory(JNIEnv* env, jclass type) {
-  if (!env->GetMethodID(type, "execute", execute_signature)) {
-    if (!missing_method(env)) return {};
-    return {Factory::legacy};
-  }
   auto obtain = env->GetStaticMethodID(type, "obtain",
       "(Ljava/util/List;)Landroid/app/servertransaction/ActivityResultItem;");
   if (obtain) return {Factory::list, obtain};
@@ -46,8 +40,7 @@ ItemFactory resolve_item_factory(JNIEnv* env, jclass type) {
   if (!missing_method(env)) return {};
   auto ctor = env->GetMethodID(type, "<init>", "(Landroid/os/IBinder;Ljava/util/List;)V");
   if (ctor) return {Factory::token, ctor};
-  if (!missing_method(env)) return {};
-  return {Factory::legacy};
+  return {};
 }
 
 jobject result_item(JNIEnv* env, jobject token, jobject results) {
@@ -62,16 +55,38 @@ jobject result_item(JNIEnv* env, jobject token, jobject results) {
       return env->CallStaticObjectMethod(type, factory.method, results, JNI_FALSE);
     case Factory::token:
       return env->NewObject(type, factory.method, token, results);
-    case Factory::legacy:
-      return results;
     default:
       return nullptr;
   }
 }
+// 0x190f04 binds a local ApplicationThread to the transaction. Newer
+// versions carry the token on the item rather than the transaction.
+jobject result_transaction(JNIEnv* env, jobject client, jobject token, jobject item) {
+  auto type = env->FindClass("android/app/servertransaction/ClientTransaction");
+  if (!type) return nullptr;
+  auto obtain = env->GetStaticMethodID(type, "obtain",
+      "(Landroid/app/IApplicationThread;Landroid/os/IBinder;)Landroid/app/servertransaction/ClientTransaction;");
+  jobject transaction = nullptr;
+  if (obtain) {
+    transaction = env->CallStaticObjectMethod(type, obtain, client, token);
+  } else {
+    if (!missing_method(env)) return nullptr;
+    auto init = env->GetMethodID(type, "<init>", "(Landroid/app/IApplicationThread;)V");
+    if (!init) return nullptr;
+    transaction = env->NewObject(type, init, client);
+  }
+  if (!transaction || env->ExceptionCheck()) return nullptr;
+  auto add = env->GetMethodID(type, obtain ? "addCallback" : "addTransactionItem",
+      "(Landroid/app/servertransaction/ClientTransactionItem;)V");
+  if (!add) return nullptr;
+  env->CallVoidMethod(transaction, add, item);
+  return env->ExceptionCheck() ? nullptr : transaction;
+}
+
 }  // namespace
 
-// NC13 has already consumed the request. Keep the ResultInfo intact across
-// the main queue, including null data and the original guest parcelables.
+// NC13 already consumed the request. Preserve null data and guest
+// parcelables in the Framework transaction without another Intent copy.
 bool schedule_activity_result_transaction(JNIEnv* env, HostState* state,
                                           int request, int result, jobject data) {
   auto host = env->NewLocalRef(state->host);
@@ -90,16 +105,89 @@ bool schedule_activity_result_transaction(JNIEnv* env, HostState* state,
   if (!results || env->ExceptionCheck()) return false;
   auto payload = result_item(env, token, results);
   if (!payload || env->ExceptionCheck()) return false;
+  auto cls = env->FindClass("android/app/ActivityThread");
+  auto current = cls ? env->GetStaticMethodID(cls, "currentActivityThread",
+      "()Landroid/app/ActivityThread;") : nullptr;
+  auto thread = current ? env->CallStaticObjectMethod(cls, current) : nullptr;
+  if (!thread || env->ExceptionCheck()) return false;
+  auto client = framework::application_thread(env, thread, cls);
+  if (!client) return false;
+  auto transaction = result_transaction(env, client, token, payload);
+  if (!transaction) return false;
+  auto handler = get_obj_field(env, thread, cls, "mH", "Landroid/app/ActivityThread$H;");
+  if (!handler) return false;
   auto stub = env->GetObjectClass(host);
-  auto post = stub ? env->GetMethodID(stub, "postScheduledResult",
-      "(ILjava/lang/Object;Ljava/lang/Object;)Z") : nullptr;
-  return post && env->CallBooleanMethod(host, post, page, token, payload) && !env->ExceptionCheck();
+  auto submit = stub ? env->GetMethodID(stub, "scheduleResult",
+      "(Landroid/os/Handler;Ljava/lang/Object;ILjava/lang/Object;)Z") : nullptr;
+  return submit && env->CallBooleanMethod(host, submit, handler, transaction, page, token)
+      && !env->ExceptionCheck();
 }
 
-// Only the main thread enters here. Keep the system token and its record
-// registered throughout delivery. Calling back into the stub would reenter NC13.
-bool deliver_framework_results(JNIEnv* env, jobject host, jobject target,
-                               jobject token, jobject payload, bool resumed) {
+// 0x191290 supports both void and RemoteException-returning schedule.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_sanbuff_stub_StubActivity_submitTransaction(JNIEnv* env, jclass, jobject transaction) {
+  auto type = env->GetObjectClass(transaction);
+  if (!type) return false;
+  auto schedule = env->GetMethodID(type, "schedule", "()V");
+  if (schedule) {
+    env->CallVoidMethod(transaction, schedule);
+    return !env->ExceptionCheck();
+  }
+  if (!missing_method(env)) return false;
+  schedule = env->GetMethodID(type, "schedule", "()Landroid/os/RemoteException;");
+  return schedule && !env->CallObjectMethod(transaction, schedule) && !env->ExceptionCheck();
+}
+
+// An NC13 for a covered caller must not bring it to the foreground.
+// TransactionExecutor's last flag excludes the final lifecycle transition.
+// Its pre-state is PAUSED during this call, so it cannot restart a stopped page.
+static bool dispatch_background(JNIEnv* env, jobject thread, jclass cls, jobject live,
+                                jobject message) {
+  auto msg = env->GetObjectClass(message);
+  auto transaction = msg ? get_obj_field(env, message, msg, "obj", "Ljava/lang/Object;") : nullptr;
+  if (!transaction) return false;
+  auto type = env->GetObjectClass(transaction);
+  if (!type) return false;
+  auto getter = env->GetMethodID(type, "getTransactionItems", "()Ljava/util/List;");
+  const bool legacy = !getter;
+  if (legacy && missing_method(env))
+    getter = env->GetMethodID(type, "getCallbacks", "()Ljava/util/List;");
+  if (!getter) return false;
+  auto items = env->CallObjectMethod(transaction, getter);
+  if (!items || env->ExceptionCheck()) return false;
+  auto list = env->FindClass("java/util/List");
+  jvalue index[1]{};
+  auto item = list ? call_obj(env, items, list, "get", "(I)Ljava/lang/Object;", index) : nullptr;
+  if (!item) return false;
+  // Older ClientTransaction versions have a callback list and no
+  // executeNonLifecycleItem. Keep the same scheduled message and token.
+  if (legacy) {
+    auto result = env->GetObjectClass(item);
+    auto data = result ? get_obj_field(env, item, result, "mResultInfoList", "Ljava/util/List;") : nullptr;
+    if (!data) return false;
+    jvalue args[3]{};
+    args[0].l = live;
+    args[1].l = data;
+    args[2].l = env->NewStringUTF("ACTIVITY_RESULT");
+    return args[2].l && call_void(env, thread, cls, "handleSendResult",
+        "(Landroid/app/ActivityThread$ActivityClientRecord;Ljava/util/List;Ljava/lang/String;)V", args);
+  }
+  auto executor = call_obj(env, thread, cls, "getTransactionExecutor",
+      "()Landroid/app/servertransaction/TransactionExecutor;");
+  if (!executor) return false;
+  auto executor_type = env->GetObjectClass(executor);
+  auto execute = executor_type ? env->GetMethodID(executor_type, "executeNonLifecycleItem",
+      "(Landroid/app/servertransaction/ClientTransaction;"
+      "Landroid/app/servertransaction/ClientTransactionItem;Z)V") : nullptr;
+  if (!execute) return false;
+  env->CallVoidMethod(executor, execute, transaction, item, JNI_TRUE);
+  return !env->ExceptionCheck();
+}
+
+static bool dispatch_result(JNIEnv* env, jobject host, jobject token, jobject handler,
+                            jobject message, HostState* state) {
+  auto target = env->NewLocalRef(state->activity);
+  if (!target) return false;
   auto cls = env->FindClass("android/app/ActivityThread");
   auto current = cls ? env->GetStaticMethodID(cls, "currentActivityThread",
       "()Landroid/app/ActivityThread;") : nullptr;
@@ -117,48 +205,51 @@ bool deliver_framework_results(JNIEnv* env, jobject host, jobject target,
   auto registered = env->GetObjectField(live, activity);
   if (!registered || !env->IsSameObject(host, registered)) return false;
 
-  auto item = env->FindClass(item_class);
-  if (!item) return false;
-  const bool execute = env->IsInstanceOf(payload, item);
-  jvalue args[3]{};
-  if (execute) {
-    auto actions = env->FindClass("android/app/servertransaction/PendingTransactionActions");
-    auto init = actions ? env->GetMethodID(actions, "<init>", "()V") : nullptr;
-    args[0].l = thread;
-    args[1].l = live;
-    args[2].l = init ? env->NewObject(actions, init) : nullptr;
-  } else {
-    args[0].l = live;
-    args[1].l = payload;
-    args[2].l = env->NewStringUTF("ACTIVITY_RESULT");
-  }
-  if (!args[2].l || env->ExceptionCheck()) return false;
-  auto method = execute ? env->GetMethodID(item, "execute", execute_signature)
-                        : env->GetMethodID(cls, "deliverResults",
-      "(Landroid/app/ActivityThread$ActivityClientRecord;Ljava/util/List;Ljava/lang/String;)V");
-  if (!method) return false;
-
-  // NC14 may still be queued behind this result. handleSendResult must use
-  // the recipient's current pause state, not the stub's later resume.
-  auto paused = execute ? env->GetFieldID(record, "paused", "Z") : nullptr;
-  if (execute && !paused) return false;
-  const jboolean previous = paused ? env->GetBooleanField(live, paused) : JNI_FALSE;
-  const bool adjust = paused && previous != !resumed;
+  auto get_state = env->GetMethodID(record, "getLifecycleState", "()I");
+  if (!get_state) return false;
+  const jint previous = env->CallIntMethod(live, get_state);
   if (env->ExceptionCheck()) return false;
+  auto set_state = env->GetMethodID(record, "setState", "(I)V");
+  if (!set_state) return false;
+  auto base = env->FindClass("android/app/Activity");
+  auto resumed = base ? env->GetFieldID(base, "mResumed", "Z") : nullptr;
+  if (!resumed) return false;
+  auto h = env->GetObjectClass(handler);
+  auto dispatch = h ? env->GetMethodID(h, "handleMessage", "(Landroid/os/Message;)V") : nullptr;
+  if (!dispatch) return false;
 
+  constexpr int on_resume = 3, on_pause = 4;
+  const int page = state->page_index;
+  const auto generation = state->lifecycle_generation;
   env->SetObjectField(live, activity, target);
   if (env->ExceptionCheck()) return false;
-  if (adjust) env->SetBooleanField(live, paused, !resumed);
-  if (!env->ExceptionCheck())
-    env->CallVoidMethodA(execute ? payload : thread, method, args);
+  const bool foreground = previous == on_resume && state->started;
+  if (!foreground || !state->resumed) env->CallVoidMethod(live, set_state, on_pause);
+  bool delivered = !env->ExceptionCheck();
+  if (delivered && foreground) env->CallVoidMethod(handler, dispatch, message);
+  else if (delivered) delivered = dispatch_background(env, thread, cls, live, message);
 
-  // JNI field writes require a clear exception state, even during unwind.
   auto failure = env->ExceptionOccurred();
   if (failure) env->ExceptionClear();
   env->SetObjectField(live, activity, registered);
-  if (adjust) env->SetBooleanField(live, paused, previous);
+  env->CallVoidMethod(live, set_state, previous);
   if (failure) env->Throw(failure);
-  return !env->ExceptionCheck();
+  if (foreground && !env->ExceptionCheck() && page_owner(page, nullptr) == state &&
+      generation == state->lifecycle_generation && env->IsSameObject(state->activity, target))
+    state->resumed = env->GetBooleanField(target, resumed);
+  return delivered && !env->ExceptionCheck();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sanbuff_stub_StubActivity_dispatchResultTransaction(
+    JNIEnv* env, jobject host, jint page, jobject token, jobject handler, jobject message) {
+  auto* state = page_owner(page, nullptr);
+  if (!state || !env->IsSameObject(state->host, host) ||
+      !env->IsSameObject(state->token, token)) return;
+  if (!dispatch_result(env, host, token, handler, message, state)) {
+    clear_exception(env, "Framework Activity result");
+    host_log("Framework result delivery failed for page %d", page);
+  }
 }
 
 }  // namespace desk::host

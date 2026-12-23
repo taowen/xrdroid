@@ -5,6 +5,8 @@ import android.R;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Message;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.KeyEvent;
@@ -269,11 +271,75 @@ public class StubActivity extends Activity {
         return MAIN.post(() -> deliverLifecycle(page, event, generation, token));
     }
 
-    private native void deliverScheduledResult(int page, Object token, Object payload);
+    private native void dispatchResultTransaction(int page, Object token, Handler handler, Message message);
 
-    private boolean postScheduledResult(int page, Object token, Object payload) {
-        return MAIN.post(() -> deliverScheduledResult(page, token, payload));
+    // ActivityThread owns scheduling. Scope the recipient change to the exact
+    // local transaction while H handles it. No request codes or result data here.
+    private static final class ResultScope implements Handler.Callback {
+        private final Handler handler;
+        private final Handler.Callback prior;
+        private final java.lang.reflect.Field callback;
+        private final java.util.IdentityHashMap<Object, Recipient> recipients =
+                new java.util.IdentityHashMap<>();
+
+        ResultScope(Handler handler, Handler.Callback prior, java.lang.reflect.Field callback) {
+            this.handler = handler;
+            this.prior = prior;
+            this.callback = callback;
+        }
+
+        private Recipient take(Object transaction) {
+            Recipient recipient = recipients.remove(transaction);
+            if (recipient != null && recipients.isEmpty()) {
+                try {
+                    if (callback.get(handler) == this) callback.set(handler, prior);
+                } catch (IllegalAccessException error) {
+                    Log.w(TAG, "Could not detach result scope", error);
+                }
+            }
+            return recipient;
+        }
+
+        @Override public boolean handleMessage(Message message) {
+            Recipient owner = take(message.obj);
+            if (owner == null) return prior != null && prior.handleMessage(message);
+            owner.stub.dispatchResultTransaction(owner.page, owner.token, handler, message);
+            return true;
+        }
     }
+
+    private static final class Recipient {
+        final StubActivity stub;
+        final int page;
+        final Object token;
+
+        Recipient(StubActivity stub, int page, Object token) {
+            this.stub = stub;
+            this.page = page;
+            this.token = token;
+        }
+    }
+
+    private boolean scheduleResult(Handler handler, Object transaction, int page, Object token)
+            throws ReflectiveOperationException {
+        if (android.os.Looper.myLooper() != handler.getLooper()) return false;
+        java.lang.reflect.Field field = Handler.class.getDeclaredField("mCallback");
+        field.setAccessible(true);
+        Handler.Callback prior = (Handler.Callback) field.get(handler);
+        ResultScope scope = prior instanceof ResultScope ? (ResultScope) prior
+                : new ResultScope(handler, prior, field);
+        scope.recipients.put(transaction, new Recipient(this, page, token));
+        boolean sent = false;
+        try {
+            if (scope != prior) field.set(handler, scope);
+            sent = submitTransaction(transaction);
+            return sent;
+        } finally {
+            if (!sent) scope.take(transaction);
+        }
+    }
+
+    private static native boolean submitTransaction(Object transaction);
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);

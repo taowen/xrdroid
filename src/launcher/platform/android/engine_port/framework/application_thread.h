@@ -39,6 +39,8 @@ struct ReceiverArgs {
   jboolean assume_delivered;
 };
 
+jobject application_thread(JNIEnv* env, jobject at, jclass type);
+
 enum class ScheduleResult { unavailable, queued, threw };
 ScheduleResult schedule(JNIEnv* env, jobject at, jclass type, const char* name,
                         const ScheduleArgs& args, jobject compat = nullptr,
