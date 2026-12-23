@@ -48,6 +48,9 @@ LD_LIBRARY_PATH unchanged and the rejected profile directory absent.
 The same process uses an attached stub to exercise a missing provider
 service, a blocked profile directory, a retry and a duplicate bind.
 The NC1 package and library path must survive all rejected requests.
+The renderer-binding-recovered check injects onBindingDied on the real
+connection, waits for child Binder death and retries on the main thread.
+Late callbacks on the old connection must leave the replacement alive.
 The :wvr1 stub uses a separate profile through NC16.
 This starts an isolated child of the current system WebView provider.
 The fixture requires Chromium's IChildProcessService descriptor and a

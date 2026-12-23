@@ -1047,8 +1047,21 @@ live Binder. The Android child has its own process environment. This order
 keeps a provider miss or duplicate bind from replacing the NC1 package
 and library path. No renderer mutex spans the Binder wait. If publication
 fails, NC16 releases only the newly acquired connection. NC15 publishes
-directly using the same RendererImage. This does not guarantee recovery
-from child death after a successful bind.
+directly using the same RendererImage.
+
+NC16 returns the isolated child's Binder directly. A connection callback
+cannot replace a handle already held by a client. The stub retires a
+disconnected binding on the main looper, checking its identity before
+unbinding. A new bind can also retire a dead handle before queued cleanup.
+A live child still rejects duplicate binds. Clients must request a new
+binding after losing the original handle.
+
+On PICO B3110 the fixture injects onBindingDied on a real provider
+connection. Before the fix the child remained alive past the five second
+deadline. The main-thread retry now observes the original Binder death,
+obtains a distinct live Binder and tolerates late callbacks from the old
+connection. This covers the adapter contract. An unsolicited WebView
+crash and guest browser recovery have not been exercised.
 
 On PICO B3110 a missing numbered service previously changed renderer
 state even though onBind returned null. The renderer suite checks that

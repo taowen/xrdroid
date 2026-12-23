@@ -2301,6 +2301,12 @@ public final class Run extends Instrumentation {
         trace.append("renderer-released ");
     }
 
+    private IBinder bindRendererOnMain(android.app.Service owner, Intent intent) throws Exception {
+        FutureTask<IBinder> task = new FutureTask<>(() -> owner.onBind(intent));
+        runOnMainSync(task);
+        return task.get();
+    }
+
     private void checkRendererPaths() throws Exception {
         require(android.app.Application.getProcessName().endsWith(":wvr0"), "wrong renderer process");
         Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
@@ -2361,7 +2367,19 @@ public final class Run extends Instrumentation {
             java.lang.reflect.Method attach = android.content.ContextWrapper.class
                     .getDeclaredMethod("attachBaseContext", Context.class);
             attach.setAccessible(true);
-            attach.invoke(stub, host);
+            class RendererContext extends ContextWrapper {
+                volatile ServiceConnection last;
+                volatile ComponentName component;
+                RendererContext(Context base) { super(base); }
+                @Override public boolean bindIsolatedService(Intent intent, int flags,
+                        String instance, Executor executor, ServiceConnection connection) {
+                    last = connection;
+                    component = intent.getComponent();
+                    return super.bindIsolatedService(intent, flags, instance, executor, connection);
+                }
+            }
+            RendererContext context = new RendererContext(host);
+            attach.invoke(stub, context);
             for (String suffix : new String[]{"", "1x", "1".repeat(256)}) {
                 rejected.putExtra("TARGET_WV_SERVICE",
                         "org.chromium.content.app.SandboxedProcessService" + suffix);
@@ -2375,7 +2393,7 @@ public final class Run extends Instrumentation {
             android.app.Service owner = (android.app.Service) stub;
             rejected.putExtra("TARGET_WV_SERVICE",
                     "org.chromium.content.app.SandboxedProcessService999999");
-            require(owner.onBind(rejected) == null, "missing renderer returned a child");
+            require(bindRendererOnMain(owner, rejected) == null, "missing renderer returned a child");
             require(PKG.equals(call(app, "nativeExc", signature, 1, host, null, null)) &&
                     (prefix + ":" + lib).equals(android.system.Os.getenv(key)),
                     "failed NC16 replaced NC15 state");
@@ -2384,23 +2402,40 @@ public final class Run extends Instrumentation {
                     .putExtra("TARGET_PROFILE", "retry");
             Intent blockedBind = new Intent(retry).putExtra("TARGET_PROFILE", "blocked")
                     .putExtra("TARGET_PACKAGE", PKG + ".blocked");
-            require(owner.onBind(blockedBind) == null, "blocked NC16 returned child");
+            require(bindRendererOnMain(owner, blockedBind) == null, "blocked NC16 returned child");
             require(PKG.equals(call(app, "nativeExc", signature, 1, host, null, null)) &&
                     (prefix + ":" + lib).equals(android.system.Os.getenv(key)),
                     "blocked NC16 replaced active image");
             trace.append("renderer-bind-rollback ");
-            IBinder live = owner.onBind(retry);
+            IBinder live = bindRendererOnMain(owner, retry);
             try {
                 require(live != null && live.isBinderAlive(), "NC16 retry failed");
                 rejected.removeExtra("TARGET_WV_SERVICE");
-                require(owner.onBind(rejected) == null && live.isBinderAlive(),
+                require(bindRendererOnMain(owner, rejected) == null && live.isBinderAlive(),
                         "duplicate NC16 replaced child");
                 require(PKG.equals(call(app, "nativeExc", signature, 1, host, null, null)) &&
                         (prefix + ":" + lib).equals(android.system.Os.getenv(key)),
                         "duplicate NC16 replaced active image");
                 trace.append("renderer-owner-retained ");
+                ServiceConnection old = context.last;
+                ComponentName component = context.component;
+                CountDownLatch released = new CountDownLatch(1);
+                live.linkToDeath(released::countDown, 0);
+                // Inject only the callback. The connection, unbind, child death and retry are real.
+                old.onBindingDied(component);
+                require(released.await(5, TimeUnit.SECONDS), "NC16 retained dead binding");
+                IBinder replacement = bindRendererOnMain(owner, retry);
+                require(replacement != null && replacement != live && replacement.isBinderAlive() &&
+                        old != context.last, "NC16 child did not recover");
+                old.onServiceDisconnected(component);
+                old.onBindingDied(component);
+                waitForIdleSync();
+                require(replacement.isBinderAlive() && bindRendererOnMain(owner, rejected) == null &&
+                        PKG.equals(call(app, "nativeExc", signature, 1, host, null, null)),
+                        "late NC16 callback displaced replacement");
+                trace.append("renderer-binding-recovered ");
             } finally {
-                owner.onUnbind(retry);
+                runOnMainSync(() -> owner.onUnbind(retry));
             }
             checkNc1Reentry(app);
             call(app, "nativeExc", signature, 15, host, PKG, "default");

@@ -6,7 +6,9 @@ import android.content.ComponentName;
 import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.pm.PackageInfo;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.util.Log;
 import android.webkit.WebView;
 import com.sanbuff.virtual.VApp;
@@ -16,19 +18,30 @@ import java.util.concurrent.TimeUnit;
 /** NC16 owns renderer selection. Android owns the isolated child process. */
 public class WebViewRendererStub extends Service {
     private static final String TAG = "WVRendererStub";
+    private final Handler main = new Handler(Looper.getMainLooper());
     private Child child;
 
-    private static final class Child implements ServiceConnection {
+    private final class Child implements ServiceConnection {
         final CountDownLatch ready = new CountDownLatch(1);
         volatile IBinder binder;
 
-        @Override public void onServiceConnected(ComponentName name, IBinder service) {
+        private boolean closed;
+
+        @Override public synchronized void onServiceConnected(ComponentName name, IBinder service) {
+            if (closed) return;
             binder = service;
             ready.countDown();
         }
-        @Override public void onServiceDisconnected(ComponentName name) {
+        @Override public synchronized void onServiceDisconnected(ComponentName name) {
+            if (closed) return;
+            closed = true;
             binder = null;
             ready.countDown();
+            // NC16 returned the child Binder itself. A reconnect cannot
+            // replace that handle in the caller. Retire only this binding.
+            main.post(() -> {
+                if (child == this) release();
+            });
         }
         @Override public void onNullBinding(ComponentName name) { onServiceDisconnected(name); }
         @Override public void onBindingDied(ComponentName name) { onServiceDisconnected(name); }
@@ -46,7 +59,11 @@ public class WebViewRendererStub extends Service {
     // Called by NC16 on this stub's main thread. The direct executor allows
     // Binder callbacks to complete independently of the waiting main looper.
     private IBinder bindRenderer(String name, Intent original) {
-        if (child != null) return null;
+        if (child != null) {
+            IBinder active = child.binder;
+            if (active != null && active.isBinderAlive()) return null;
+            release();
+        }
         PackageInfo provider = WebView.getCurrentWebViewPackage();
         if (provider == null) return null;
         Intent target = new Intent(original).setComponent(new ComponentName(provider.packageName, name))
