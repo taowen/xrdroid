@@ -20,12 +20,13 @@ public final class Run extends Instrumentation {
         }
     };
     private final StringBuilder trace = new StringBuilder();
-    private boolean leaseSeed, lease;
+    private boolean leaseSeed, lease, panelReleased;
     private boolean diagnostics, dexHelper, renderer, paths, selection;
-    private boolean webProbe, routeProbe, questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, displaced, providerProbe;
+    private boolean panelProbe, webProbe, routeProbe, questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, displaced, providerProbe;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         leaseSeed = args != null && "leaseSeed".equals(args.getString("suite"));
+        panelReleased = args != null && "panelReleased".equals(args.getString("suite"));
         lease = args != null && "lease".equals(args.getString("suite"));
         selection = args != null && "selection".equals(args.getString("suite"));
         paths = args != null && "paths".equals(args.getString("suite"));
@@ -40,7 +41,8 @@ public final class Run extends Instrumentation {
         immersiveProbe = questProbe || (args != null && "immersive".equals(args.getString("suite")));
         routeProbe = args != null && "webroute".equals(args.getString("suite"));
         webProbe = routeProbe || (args != null && "webview".equals(args.getString("suite")));
-        activityProbe = webProbe || (args != null && "activity".equals(args.getString("suite")));
+        panelProbe = args != null && "panel".equals(args.getString("suite"));
+        activityProbe = panelProbe || webProbe || (args != null && "activity".equals(args.getString("suite")));
         orderedProbe = args != null && "ordered".equals(args.getString("suite"));
         start();
     }
@@ -1696,17 +1698,38 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private int panelOwner(String session, String profile, int slot, boolean registered) throws Exception {
+        Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
+        return (Integer) call(runtime, "panelOwnerPid",
+                new Class[]{String.class, String.class, String.class, String.class, int.class, boolean.class},
+                host.getNoBackupFilesDir().getPath(), session, PKG, profile, slot, registered);
+    }
+    private void checkReleasedPanel() throws Exception {
+        require("com.xrdroid.fixturehost".equals(host.getPackageName()), "unexpected panel host");
+        Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
+        Object selected = call(runtime, "selected", new Class[]{Context.class}, host);
+        require(selected != null, "missing panel selection after process death");
+        java.lang.reflect.Field id = selected.getClass().getDeclaredField("id");
+        id.setAccessible(true);
+        String session = (String) id.get(selected);
+        File lease = new File(host.getNoBackupFilesDir(), "xr-activity-1");
+        byte[] bytes = java.nio.file.Files.readAllBytes(lease.toPath());
+        require(session != null && !session.isEmpty() && new String(bytes,
+                java.nio.charset.StandardCharsets.UTF_8).startsWith(session + "\0"), "missing stale panel lease");
+        require(panelOwner(session, "default", 1, false) == 0, "dead panel still owns components");
+        trace.append("panel-released ");
+    }
     private void activityMail(File apk) throws Exception {
         Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
         int slot = (Integer) call(app, "nativeAllocateActIdx",
                 new Class[]{String.class, String.class}, PKG, "default");
         require(slot == 1, "unexpected Activity slot " + slot);
-        publishFixture();
+        String session = publishFixture();
         int id = host.getResources().getIdentifier("fixture_identity", "string", host.getPackageName());
         require(id != 0 && "host".equals(host.getString(id)), "missing host sentinel");
         call(routes, "ensureArchive", new Class[]{Context.class, String.class}, host, apk.getPath());
         String[][] rows = (String[][]) call(routes, "receiverRows", new Class[]{String.class}, PKG);
-        require(rows != null && rows.length == 1, "primary receiver filters");
+        require(rows != null && rows.length == (panelProbe ? 0 : 1), "primary receiver filters");
         require("host".equals(host.getString(id)), "archive overlaid host resources");
         trace.append("isolated-resources ");
         android.app.LocaleManager localeManager = host.getSystemService(android.app.LocaleManager.class);
@@ -1740,6 +1763,13 @@ public final class Run extends Instrumentation {
                     .putExtra("TARGET_PANEL", true).putExtra("TARGET_PROFILE", "default"));
             Integer pid = ready.poll(15, TimeUnit.SECONDS);
             require(pid != null && pid > 0 && pid != android.os.Process.myPid(), "Activity not ready " + pid);
+            require(panelOwner(session, "default", slot, false) == pid
+                    && panelOwner(session, "default", slot, true) == (panelProbe ? 0 : pid)
+                    && panelOwner(session + "-stale", "default", slot, false) == 0
+                    && panelOwner(session, "p1", slot, false) == 0
+                    && panelOwner(session, "default", slot + 1, false) == 0,
+                    "incorrect panel lease owner");
+            trace.append(panelProbe ? "panel-no-actions " : "panel-registered ");
             android.app.NotificationManager notifications =
                     host.getSystemService(android.app.NotificationManager.class);
             String channel = "fixture." + pid;
@@ -1756,8 +1786,10 @@ public final class Run extends Instrumentation {
             require(pid.equals(panelMail.poll(6, TimeUnit.SECONDS)), "explicit receiver lost Activity process");
             trace.append("panel-mail/").append(pid).append(' ');
             String series = panelSeries.poll(8, TimeUnit.SECONDS);
-            require("/42/54/42/42/54/42".equals(series), "panel broadcast path " + series);
+            String expected = panelProbe ? "/42/42/42/42/42/42" : "/42/54/42/42/54/42";
+            require(expected.equals(series), "panel broadcast path " + series);
             trace.append("panel-broadcast").append(series).append(' ');
+            if (panelProbe) return;
             for (int i = 0; i < 2; i++) {
                 host.sendOrderedBroadcast(new Intent(PKG + ".PRIMARY_MAIL").setPackage(host.getPackageName())
                         .putExtra("loadPage", webProbe && i == 0)
@@ -2774,9 +2806,10 @@ public final class Run extends Instrumentation {
             // Instrumentation starts before Application.onCreate on the same bind message.
             runOnMainSync(() -> {});
             host = getTargetContext().getApplicationContext();
-            if (diagnostics || dexHelper || renderer || paths || selection || leaseSeed || lease) {
+            if (diagnostics || dexHelper || renderer || paths || selection || leaseSeed || lease || panelReleased) {
                 if (selection || renderer) checkKernelScope();
-                if (leaseSeed || lease) checkServiceLease();
+                if (panelReleased) checkReleasedPanel();
+                else if (leaseSeed || lease) checkServiceLease();
                 else if (selection) checkConcurrentSelection();
                 else if (paths) checkImagePaths();
                 else if (renderer) {

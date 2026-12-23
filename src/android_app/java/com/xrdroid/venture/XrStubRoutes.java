@@ -378,17 +378,25 @@ final class XrStubRoutes {
         return null;
     }
 
-    // One live main Application must own all its declared components.
-    private static int livePanelSlot(Context host, String process) {
-        if (!config.pkg.equals(process) || XrRuntime.activityReceiverPid(host.getNoBackupFilesDir().getPath(),
-                config.session, config.pkg, config.profile) <= 0) return 0;
+    private static int selectedPanelSlot(XrRuntime.Session current) {
+        if (current == null || !current.id.equals(config.session) || !current.pkg.equals(config.pkg)
+                || !current.profile.equals(config.profile) || !current.root.startsWith(ACTIVITY)) return 0;
         try {
-            XrRuntime.Session current = XrRuntime.selected(host);
-            if (current == null || !current.id.equals(config.session) || !current.pkg.equals(config.pkg)
-                    || !current.profile.equals(config.profile) || !current.root.startsWith(ACTIVITY)) return 0;
             int slot = Integer.parseInt(current.root.substring(ACTIVITY.length()));
             return slot > 0 && slot <= SLOTS ? slot : 0;
-        } catch (java.io.IOException | NumberFormatException error) {
+        } catch (NumberFormatException error) {
+            return 0;
+        }
+    }
+
+    // One live main Application must own all its declared components.
+    private static int livePanelSlot(Context host, String process) {
+        if (!config.pkg.equals(process)) return 0;
+        try {
+            int slot = selectedPanelSlot(XrRuntime.selected(host));
+            return slot > 0 && XrRuntime.panelOwnerPid(host.getNoBackupFilesDir().getPath(),
+                    config.session, config.pkg, config.profile, slot, false) > 0 ? slot : 0;
+        } catch (java.io.IOException error) {
             return 0;
         }
     }
@@ -650,17 +658,19 @@ final class XrStubRoutes {
         for (IntentFilter filter : filters)
             if (matchFilter(host, source, filter) >= 0) { matches = true; break; }
         if (!matches) return null;
+        int panelSlot;
         try {
             XrRuntime.Session selected = XrRuntime.selected(host);
             if (selected == null || !selected.id.equals(config.session)
                     || !selected.pkg.equals(config.pkg) || !selected.profile.equals(config.profile))
                 return null;
+            panelSlot = selectedPanelSlot(selected);
         } catch (java.io.IOException unavailable) {
             return null;
         }
         String root = host.getNoBackupFilesDir().getPath();
-        int panel = receiver.process.equals(config.pkg)
-                ? XrRuntime.activityReceiverPid(root, config.session, config.pkg, config.profile) : 0;
+        int panel = panelSlot > 0 && receiver.process.equals(config.pkg)
+                ? XrRuntime.panelOwnerPid(root, config.session, config.pkg, config.profile, panelSlot, true) : 0;
         if (activity != (panel != 0) || (activity && panel != android.os.Process.myPid())) return null;
         long worker = activity ? 0 : XrRuntime.receiverWorker(root,
                 config.session, config.pkg, config.profile, receiver.process);

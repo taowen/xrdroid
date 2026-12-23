@@ -242,7 +242,7 @@ public final class XrStubRuntime {
                 int slot = stub instanceof XrImmersiveActivity ? 1
                         : Integer.parseInt(component.substring(prefix.length()));
                 if (!XrRuntime.confirmActivitySlot(stub.getNoBackupFilesDir().getPath(),
-                        slot, pkg, profileId, sessionId)) {
+                        slot, pkg, profileId, sessionId, component.startsWith(prefix))) {
                     throw new IllegalStateException("Activity reservation does not match selection");
                 }
             }

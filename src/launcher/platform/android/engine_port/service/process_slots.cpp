@@ -115,6 +115,13 @@ struct Session {
   char id[256];
 };
 
+// Explicit components belong to the panel even when NC1 registered no
+// actions. Only implicit broadcasts need a registered recipient.
+struct PanelLease {
+  Session session;
+  unsigned char registered;
+};
+
 bool read_session(int fd, Session& session) {
   return pread(fd, &session, sizeof(session), 0) == sizeof(session) &&
          session.id[0] && memchr(session.id, 0, sizeof(session.id));
@@ -768,24 +775,26 @@ Java_com_xrdroid_venture_XrRuntime_reserveImmersiveSlot(JNIEnv* env, jclass, jst
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrRuntime_confirmActivitySlot(JNIEnv* env, jclass, jstring root,
                                                       jint slot, jstring package, jstring profile,
-                                                      jstring session) {
+                                                      jstring session, jboolean panel) {
   auto dir = utf(env, root);
   auto pkg = utf(env, package);
   auto id = utf(env, session);
   if (pkg.empty() || id.empty() || id.size() >= sizeof(Session::id) ||
       desk::service::claim_activity(dir, slot, pkg, utf(env, profile)) != pkg) return false;
-  if (!desk::host::has_panel_receivers()) return true;
+  if (!panel) return true;  // Immersive sessions retain their separate worker route.
   File gate(dir + "/pool.ipc");
   if (gate.fd < 0 || flock(gate.fd, LOCK_EX)) return false;
   File lease(activity_lease(dir, slot));
-  Session owner{};
-  strcpy(owner.id, id.c_str());
+  PanelLease owner{};
+  strcpy(owner.session.id, id.c_str());
+  owner.registered = desk::host::has_panel_receivers();
   return lease.fd >= 0 && pwrite(lease.fd, &owner, sizeof(owner), 0) == sizeof(owner);
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_xrdroid_venture_XrRuntime_activityReceiverPid(JNIEnv* env, jclass, jstring root,
-    jstring session, jstring package, jstring profile) {
+Java_com_xrdroid_venture_XrRuntime_panelOwnerPid(JNIEnv* env, jclass, jstring root,
+    jstring session, jstring package, jstring profile, jint slot, jboolean require_registration) {
+  if (slot < 1 || slot > kSlots) return 0;
   auto dir = utf(env, root);
   auto pkg = utf(env, package);
   auto id = utf(env, session);
@@ -793,16 +802,15 @@ Java_com_xrdroid_venture_XrRuntime_activityReceiverPid(JNIEnv* env, jclass, jstr
   if (dir.empty() || pkg.empty() || id.empty()) return 0;
   File gate(dir + "/pool.ipc");
   if (gate.fd < 0 || flock(gate.fd, LOCK_SH)) return 0;
-  for (int slot = 1; slot <= kSlots; ++slot) {
-    Record row{};
-    if (pread(gate.fd, &row, sizeof(row), activity_offset(slot)) != sizeof(row)) return 0;
-    if (row.worker <= 0 || !activity_identity(row, pkg, profile_id)) continue;
-    File lease(activity_lease(dir, slot));
-    if (lease.fd >= 0 && same_session(lease.fd, id) &&
-        flock(lease.fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK)
-      return row.worker;
-  }
-  return 0;
+  Record row{};
+  if (pread(gate.fd, &row, sizeof(row), activity_offset(slot)) != sizeof(row) ||
+      row.worker <= 0 || !activity_identity(row, pkg, profile_id)) return 0;
+  File lease(activity_lease(dir, slot));
+  PanelLease owner{};
+  if (lease.fd < 0 || pread(lease.fd, &owner, sizeof(owner), 0) != sizeof(owner) ||
+      !memchr(owner.session.id, 0, sizeof(owner.session.id)) || id != owner.session.id ||
+      (require_registration && !owner.registered)) return 0;
+  return flock(lease.fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK ? row.worker : 0;
 }
 
 extern "C" JNIEXPORT jint JNICALL

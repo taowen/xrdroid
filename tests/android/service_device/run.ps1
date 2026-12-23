@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","displaced","provider","activity","webview","webroute","diagnostics","dex","renderer","paths","selection","lease","immersive","quest")][string]$Suite="service",
+param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","displaced","provider","activity","panel","webview","webroute","diagnostics","dex","renderer","paths","selection","lease","immersive","quest")][string]$Suite="service",
     [string]$HostApk)
 $ErrorActionPreference = 'Stop'
 $tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
@@ -43,6 +43,13 @@ function Build-ProbeApk([string]$Name) {
                 $source.GetEntry('assets/quest_layer/venture_quest_layer.json'), "$layers/venture_quest_layer.json")
         } finally { $source.Dispose() }
         $assets = @('-A', "$stage/assets")
+    }
+    if ($Name -eq 'guest' -and $Suite -eq 'panel') {
+        # Keep explicit main-process components but no primary NC1 action.
+        $xml = (Get-Content -Raw $manifest).Replace(
+            '<intent-filter><action android:name="com.xrdroid.fixture.PRIMARY_MAIL"/></intent-filter>', '')
+        $manifest = "$stage/AndroidManifest.xml"
+        [IO.File]::WriteAllText($manifest, $xml)
     }
     if ($Name -eq 'guest' -and $Suite -eq 'ordered') {
         # Exercise the receiver-only hardware acceleration bit with a clear input.
@@ -150,8 +157,16 @@ try {
     adb -s $Device install --no-incremental "$work/runner.apk"
     Assert-ProbeCommand 'install probe'
     $runner = $true
-    $phases = if ($Suite -eq 'lease') { 'leaseSeed','lease' } else { $Suite }
+    $phases = switch ($Suite) {
+        'lease' { 'leaseSeed','lease' }
+        'panel' { 'panel','panelReleased' }
+        default { $Suite }
+    }
     foreach ($phase in $phases) {
+        if ($phase -eq 'panelReleased') {
+            adb -s $Device shell am force-stop $fixture
+            Assert-ProbeCommand 'stop isolated panel owner'
+        }
         if ($Suite -in 'webview','webroute') {
             $since = (adb -s $Device shell date +%s.000).Trim()
         }

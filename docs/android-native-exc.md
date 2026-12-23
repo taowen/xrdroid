@@ -1308,6 +1308,44 @@ individual conditions, so its exact cause remains unconfirmed.
 
 ### Panel process ownership and the Douyin reproduction
 
+The NC1 branch at ARM64 0x1a6728 calls 0x1af380 for a nonempty
+process name, with 0x183e68 as its registration fallback. The reference
+does not establish a dependency between registration success and service
+ownership. XRDroid previously published the panel session only after at
+least one successful registration. On B3110 r238pre a guest with zero
+primary actions started in PID 17140, then created PanelWorker in 21148
+and delivered PanelMail in 21161. Both reported a different Application.
+
+PanelLease now records session identity separately from NC1 registration
+availability. The lookup checks the selected slot, profile, package,
+session and live kernel lock. Explicit components use the panel even
+without a registered action. The NC1 broadcast selection still requires
+registration. Immersive sessions do not publish a panel owner. The
+registration indicator is per process and does not track individual
+failed filters.
+
+On r238 the installed APK SHA-256 was
+`a362caf6943f3e0d4a0cdbbdbe531f717bdfe915b24451fc56e27cb3ec16a168`.
+The no-action panel, Service and explicit receiver shared PID 18225.
+The registered case shared PID 18690 and completed two NC1 deliveries
+with result 54. Both rejected the wrong slot, profile and session.
+The service lease probe reclaimed a dead worker. The immersive fixture
+retained the host Application and submitted three OpenXR frames.
+The repeat no-action run used PID 21781. After stopping the isolated
+fixture, the next instrumentation process confirmed that the old session
+header remained but the owner lookup returned zero. The Quest layer run
+bound the Android window and submitted three frames in PID 22081.
+
+On the same build Bilibili HD PID 22859 registered 18/18 receivers.
+PID 23702 decoded video with c2.qti.hevc.decoder.low_latency. Back
+returned to recommendations. Douyin PID 23266 registered 53/53,
+opened and closed comments, and entered search. Android destroyed
+the stopped feed record 179159750 for low memory at 01:34:08. After
+two Back keys, search record 51865940 finished and 179159750 resumed
+in the same PID at 01:34:26. No XRDroid ANR or crash was recorded in
+either interval. This run did not observe DownloadService or widget
+delivery in Douyin. The zero-action case is covered by the fixture.
+
 On PICO, a pre-fix fixture (PID 16029) read the guest process name in
 Application.onCreate and the host :actstub1 name in Activity.onResume
 39 ms later. The old code always restored AppBindData.processName after

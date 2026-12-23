@@ -28,8 +28,10 @@ final class XrRuntime {
     static native long receiverWorker(String root, String session, String pkg,
                                       String profile, String process);
     static native int reserveImmersiveSlot(String root, String pkg, String profile);
-    static native boolean confirmActivitySlot(String root, int slot, String pkg, String profile, String session);
-    static native int activityReceiverPid(String root, String session, String pkg, String profile);
+    static native boolean confirmActivitySlot(String root, int slot, String pkg, String profile,
+            String session, boolean panel);
+    static native int panelOwnerPid(String root, String session, String pkg, String profile,
+            int slot, boolean requireRegistration);
     static native int serviceSlot(String root, String session, String pkg,
             String profile, String process, String service, int count,
                                   boolean reserve, String[][] filters);

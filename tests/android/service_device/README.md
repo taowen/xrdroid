@@ -124,6 +124,14 @@ ActivityThread record. The recipient checks the actual remote Binder,
 authority, process and owning ApplicationInfo against the original
 provider's reply. The target Service must not receive the routing extra.
 
+Use `-Suite panel -HostApk <apk>` for a main process with zero NC1 actions.
+Only the primary filter is removed from the test APK. Its explicit receiver
+and started Service must both report the Activity PID. Dynamic listeners
+still return 42 for all six sends. The runner checks that a stale session,
+another profile and another slot cannot claim this owner. The second phase
+stops only the isolated fixture host, verifies the session header remains
+on disk and rejects that stale owner after its kernel lock disappears.
+
 Use `-Suite activity -HostApk <apk>` for the numbered panel probe. It
 publishes a fixture in a separate UID, reserves slot 1, launches
 StubActivityAct1 and waits for the guest Activity to report its PID.
