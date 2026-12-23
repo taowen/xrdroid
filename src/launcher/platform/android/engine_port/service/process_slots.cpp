@@ -47,7 +47,7 @@ struct Record {
   int32_t mode;
   char classes[8][256];
   int32_t class_count;
-  int32_t last_start_id;  // libnative 0x16c988 -> 0x1a2890
+  int32_t last_start_id;  // 0x16c988 calls 0x1a2848, store at 0x1a2890
   uint32_t stop_sequence;
   char stopped[256];
   // XR-only tail padding. Kept independent of the class-stop mailbox.
@@ -60,7 +60,8 @@ struct Pool {
   char header[0x50 - 8];
   Record activities[kSlots], services[kSlots], receivers[kSlots];
 };
-static_assert(offsetof(Record, last_start_id) == 0xcb4);
+static_assert(offsetof(Record, sequence) == 4 && offsetof(Record, last_start_id) == 0xcb4);
+static_assert(offsetof(Record, stop_sequence) == 0xcb8 && offsetof(Record, stopped) == 0xcbc);
 static_assert(offsetof(Record, exit_state) == 0xdbc && offsetof(Record, monitor_ready) == 0xdbe);
 static_assert(sizeof(Record) == 0xdc0 && sizeof(Pool) == 0x19cd0);
 static_assert(offsetof(Pool, services) == 0x50 + 0x8980);
@@ -171,19 +172,24 @@ void remove_member(Record& row, int index) {
   row.has_services = row.class_count > 0;
 }
 
-// Commit the membership and notification together, without rewriting the
-// identity of a live worker. Readers ignore an interrupted (odd) version.
-bool write_members(int fd, int slot, const Record& row) {
+// All callers hold the pool lock. The reference brackets both START
+// receipts and membership updates with 0x1a1978 / 0x1a19b8. A failed
+// payload write leaves the row odd so readers cannot accept torn data.
+bool write_versioned(int fd, int slot, const Record& row, size_t offset, size_t bytes) {
   const off_t pos = service_offset(slot);
   const off_t seq = pos + offsetof(Record, sequence);
   auto version = row.sequence | 1u;
   if (pwrite(fd, &version, sizeof(version), seq) != sizeof(version)) return false;
-  constexpr size_t start = offsetof(Record, has_services);
-  constexpr size_t bytes = offsetof(Record, stopped) + sizeof(row.stopped) - start;
-  if (pwrite(fd, reinterpret_cast<const char*>(&row) + start, bytes,
-             pos + start) != bytes) return false;
+  if (pwrite(fd, reinterpret_cast<const char*>(&row) + offset, bytes,
+             pos + offset) != static_cast<ssize_t>(bytes)) return false;
   ++version;
   return pwrite(fd, &version, sizeof(version), seq) == sizeof(version);
+}
+
+bool write_members(int fd, int slot, const Record& row) {
+  constexpr size_t start = offsetof(Record, has_services);
+  constexpr size_t bytes = offsetof(Record, stopped) + sizeof(row.stopped) - start;
+  return write_versioned(fd, slot, row, start, bytes);
 }
 
 // 0x1c0910..0x1c0934: only a shared slot gets a stop notification.
@@ -557,8 +563,8 @@ bool desk::service::record_start_receipt(int32_t start_id) {
   if (gate.fd < 0 || flock(gate.fd, LOCK_EX)) return false;
   Record row{};
   if (!read_owned(gate.fd, slot, row)) return false;
-  return pwrite(gate.fd, &start_id, sizeof(start_id), service_offset(slot) +
-                offsetof(Record, last_start_id)) == sizeof(start_id);
+  row.last_start_id = start_id;
+  return write_versioned(gate.fd, slot, row, offsetof(Record, last_start_id), sizeof(start_id));
 }
 
 namespace {

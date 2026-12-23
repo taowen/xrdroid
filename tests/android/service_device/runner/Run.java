@@ -971,6 +971,14 @@ public final class Run extends Instrumentation {
                 host,i)), "burst stop rejected");
         expect("destroy",id);
     }
+    private int serviceVersion() throws IOException {
+        try (RandomAccessFile pool = new RandomAccessFile(
+                new File(host.getNoBackupFilesDir(), "pool.ipc"), "r")) {
+            pool.seek(0x50L + (9 + serviceSlot) * 0xdc0L + 4);
+            return Integer.reverseBytes(pool.readInt());
+        }
+    }
+
     private void siblings() throws Exception {
         trace.append("siblings ");
         Intent a = new Intent("com.xrdroid.fixture.A").setClassName(PKG, PKG+".Probe")
@@ -980,6 +988,12 @@ public final class Run extends Instrumentation {
         launch(a);
         String first = expect("start", null);
         int slot = serviceSlot;
+        int before = serviceVersion(), prior = lastStart;
+        launch(a);
+        expect("start", first);
+        int after = serviceVersion();
+        require(lastStart > prior && serviceSlot == slot, "repeat did not advance same service");
+        trace.append("receipt-version/").append(before).append('/').append(after).append(' ');
         launch(b);
         String second = expect("start", null);
         require(slot == serviceSlot && !first.equals(second), "missing sibling");
@@ -1002,6 +1016,7 @@ public final class Run extends Instrumentation {
         String two = expect("destroy",null);
         require((one.equals(second) && two.equals(replacement)) ||
                 (two.equals(second) && one.equals(replacement)), "wrong retired pair");
+        require((before & 1) == 0 && after == before + 2, "receipt did not publish a new version");
     }
     public static final class UnexpectedNumber {
         boolean invoked;

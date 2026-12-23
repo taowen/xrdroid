@@ -192,6 +192,24 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         if data[offset:offset + len(expected)] != expected:
             raise ValueError(f"review reference service creation mode at {pc:#x}")
     print("  NC22 first CREATE selects mode zero (scheduleCreateService)")
+    # START completion and shared STOP use the same record version.
+    verify(0x1C3510, sizes[0x1C3510], [0x198548])
+    verify(0x198548, sizes[0x198548], [0x16C61C])
+    verify(0x16C61C, sizes[0x16C61C], [0x16C44C, 0x16C568, 0x1A2848])
+    verify(0x1C0594, sizes[0x1C0594], [0x1A2094, 0x1A28AC])
+    verify(0x198EA0, sizes[0x198EA0], [0x1A2960, 0x198070])
+    for writer in (0x1A2848, 0x1A28AC):
+        verify(writer, sizes[writer], [0x1A1EF0, 0x1A1978, 0x1A19B8])
+    for pc, words in ((0x1A1998, "09110091"), (0x1A19A0, "08010032"),
+                      (0x1A19D8, "09110091"), (0x1A19E0, "08010032 08050011"),
+                      (0x1A2890, "28b50cb9"), (0x1A291C, "00f13291"),
+                      (0x1A2944, "28b90cb9"), (0x1A2A38, "08b94cb9"),
+                      (0x1A2A4C, "03f13291")):
+        expected = bytes.fromhex(words)
+        offset = next(elf.address_offsets(pc))
+        if data[offset:offset + len(expected)] != expected:
+            raise ValueError(f"review service receipt and stop fields at {pc:#x}")
+    print("  Verified service version +4, START +0xcb4, STOP +0xcb8/+0xcbc")
     verify(cases[1], cases[13] - cases[1], [0x1A6728])
     # NC1 uses getProcName to select receiver rows. Each row supplies the
     # actual filter actions. The getter reads process at slot offset 0x128.

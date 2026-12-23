@@ -949,6 +949,23 @@ The latter looks up CREATE_SERVICE, SERVICE_ARGS, STOP_SERVICE and RECEIVER
 and uses 114, 115, 116 and 113 as fallbacks. The direct calls checked here
 do not establish how the original would handle malformed XR envelopes.
 
+The reference serviceDoneExecuting handler at ELF 0x1c3510 reaches
+0x198548 and 0x16c61c. After matching the pending start it calls
+0x1a2848 from 0x16c988. The store at 0x1a2890 writes startId at +0xcb4.
+Both this writer and the shared STOP writer at 0x1a28ac call 0x1a1978
+and 0x1a19b8 around their payload. The version at +4 becomes odd during
+a write and advances to the next even value on completion. STOP has its
+own command sequence at +0xcb8 and class at +0xcbc. The monitor at
+0x198ea0 calls 0x1a2960 to read those two fields.
+
+XRDroid now versions the four-byte START receipt under the pool lock.
+It leaves concurrent class-stop data intact and does not advance the
+command sequence. The service fixture checks for a version delta of two
+on a second START for the same live instance. It also checks that the
+sibling survives a targeted stop. The pool still uses file locks and a
+separate main-looper notification. The reference checks a stable version
+while copying STOP data. Identical scheduling is unverified.
+
 In XRDroid a worker lease alone cannot authorize START. A live Android
 registration must be resolved before the target is admitted. Local BIND
 can supply an existing registration but cannot start a service through
