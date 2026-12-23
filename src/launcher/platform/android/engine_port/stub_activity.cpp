@@ -79,22 +79,31 @@ Java_com_xrdroid_venture_XrRuntime_confirmActivitySlot(JNIEnv* env, jclass, jstr
   return !env->ExceptionCheck();
 }
 
+void service::register_worker(JNIEnv* env, jobject app, int slot, Worker role, WorkerStartup startup) {
+  if (!app) app = zygote_current_application(env);
+  if (!app) return;
+  startup_receivers(env, app, startup.package, 0);
+  const bool receiver = role == Worker::receiver;
+  auto registered = host::register_process_receivers(env, app, slot, receiver ? "rcv" : "svc",
+                                                      std::move(startup.rows));
+  if (!receiver) stage_registrations(std::move(registered));
+}
+
 static jstring startup_package(JNIEnv* env, jobject app, const char* role) {
   const int slot = parse_stub_pid_from_cmdline();
   if (slot <= 0) return nullptr;
   auto dir = pool_directory(env, app);
   const bool activity = strcmp(role, "act") == 0;
   const bool receiver = strcmp(role, "rcv") == 0;
-  service::ReceiverRows rows;
-  auto package = activity ? service::claim_activity(dir, slot)
-      : service::claim_startup(dir, slot, receiver ? service::Worker::receiver
-                                                  : service::Worker::service, rows);
-  if (activity && !package.empty()) {
-    register_panel(env, app, package, slot);
-  } else if (!package.empty()) {
-    service::startup_receivers(env, app, package, 0);
-    auto registered = host::register_process_receivers(env, app, slot, role, std::move(rows));
-    if (!receiver) service::stage_registrations(std::move(registered));
+  std::string package;
+  if (activity) {
+    package = service::claim_activity(dir, slot);
+    if (!package.empty()) register_panel(env, app, package, slot);
+  } else {
+    const auto worker = receiver ? service::Worker::receiver : service::Worker::service;
+    auto startup = service::claim_startup(dir, slot, worker);
+    package = startup.package;
+    if (!package.empty()) service::register_worker(env, app, slot, worker, std::move(startup));
   }
   __android_log_print(ANDROID_LOG_INFO, "XrGame", "nativeExc(1) %s slot=%d claimed=%d",
                       activity ? "activity" : receiver ? "receiver" : "service",

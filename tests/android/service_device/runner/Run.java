@@ -46,7 +46,8 @@ public final class Run extends Instrumentation {
         emptyWorker = args != null && "lateempty".equals(args.getString("suite"));
         lateProvider = emptyWorker || (args != null && "lateprovider".equals(args.getString("suite")));
         activityProbe = lateProvider || panelProbe || webProbe || (args != null && "activity".equals(args.getString("suite")));
-        orderedProbe = args != null && "ordered".equals(args.getString("suite"));
+        lateOrdered = args != null && "lateordered".equals(args.getString("suite"));
+        orderedProbe = lateOrdered || (args != null && "ordered".equals(args.getString("suite")));
         start();
     }
 
@@ -282,19 +283,67 @@ public final class Run extends Instrumentation {
         require("partial/61".equals(result), "registered action lost " + action + " " + result);
         trace.append("partial/61 ");
     }
+    private boolean lateOrdered;
+    private int receiverPid() {
+        String name = host.getPackageName() + ":rcvstub1";
+        for (android.app.ActivityManager.RunningAppProcessInfo process :
+                host.getSystemService(android.app.ActivityManager.class).getRunningAppProcesses())
+            if (name.equals(process.processName)) return process.pid;
+        return 0;
+    }
+
+    private int startUnassignedReceiver() throws Exception {
+        Intent empty = new Intent(PKG + ".UNASSIGNED").setClassName(host.getPackageName(),
+                "com.sanbuff.stub.StubReceiverRcv1").addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+        host.sendOrderedBroadcast(empty, null, new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                events.offer("unassigned/" + getResultCode());
+            }
+        }, new Handler(Looper.getMainLooper()), 47, null, null);
+        require("unassigned/47".equals(events.poll(7, TimeUnit.SECONDS)), "unassigned receiver result");
+        int pid = receiverPid();
+        require(pid > 0, "missing unassigned receiver");
+        trace.append("early-receiver/").append(pid).append(' ');
+        return pid;
+    }
+
     private void orderedWorker() throws Exception {
         checkReceiverClaim();
+        int earlyPid = lateOrdered ? startUnassignedReceiver() : 0;
         trace.append("dedicated-receiver ");
         orderedMail(true, false, true);
+        if (lateOrdered) require(earlyPid == receiverPid(), "early receiver replaced");
         registeredMail(false);
         orderedMail(false, false, false);
         orderedMail(true, false, false);
         failedMail(false);
         relayMail(false);
         trace.append("ordered-worker ");
-        String dedicatedAction = reservePartialRegistration();
-        registeredOnlyLookup(dedicatedAction);
-        int coldWorker = rejectedPublication(true);
+        // In a fresh fixture the first reservation will use slot 1. Start
+        // that process before any service reservation is visible to NC1.
+        Client early = new Client();
+        Intent empty = new Intent().setClassName(host.getPackageName(),
+                "com.sanbuff.stub.StubServiceSvc1").setIdentifier("unassigned");
+        if (lateOrdered) require(host.bindService(empty, early, Context.BIND_AUTO_CREATE), "early bind");
+        String dedicatedAction;
+        int coldWorker;
+        try {
+            if (lateOrdered) require(early.ready.await(6, TimeUnit.SECONDS) && early.binder == null,
+                    "unassigned worker published a binder");
+            dedicatedAction = reservePartialRegistration();
+            registeredOnlyLookup(dedicatedAction);
+            coldWorker = rejectedPublication(true);
+            if (lateOrdered) {
+                boolean same = false;
+                for (android.app.ActivityManager.RunningServiceInfo r :
+                        host.getSystemService(android.app.ActivityManager.class).getRunningServices(256))
+                    if (empty.getComponent().equals(r.service) && r.pid == coldWorker) same = true;
+                require(same, "early worker replaced");
+                trace.append("late-claim ");
+            }
+        } finally {
+            if (lateOrdered) host.unbindService(early);
+        }
         Client client = new Client();
         client.bind(new Intent("com.xrdroid.fixture.BROADCAST").setClassName(PKG,PKG+".Probe")
                 .putExtra("receiver", endpoint()));

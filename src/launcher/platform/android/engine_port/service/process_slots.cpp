@@ -7,6 +7,7 @@
 #include <unistd.h>
 
 #include <string>
+#include <utility>
 #include <atomic>
 #include <pthread.h>
 #include "process_slots.h"
@@ -94,6 +95,7 @@ bool prepare_pool(int fd) {
 }
 
 using desk::service::Worker;
+using desk::service::WorkerStartup;
 using desk::service::ReceiverRows;
 using desk::service::ReceiverRow;
 
@@ -292,7 +294,7 @@ jlong receiver_worker(const std::string& dir, const std::string& id, const std::
 // One Android process can own only one worker lease. Keep the service
 // monitor's published slot separate from a dedicated receiver's lease.
 int claim_worker(int fd, const std::string& dir, Worker role, int slot, Record& row,
-                 File& lease, bool unlocked, bool pending) {
+                 File& lease, bool unlocked, bool pending, WorkerStartup& startup) {
   static int process_lease = -1;
   static std::string owned;
   const auto path = worker_lease(dir, role, slot);
@@ -304,6 +306,18 @@ int claim_worker(int fd, const std::string& dir, Worker role, int slot, Record& 
   owned = path;
   process_lease = lease.fd;
   lease.fd = -1;
+  // Only a new owner consumes the reservation. A later validation sees
+  // the committed registration header instead of these raw filter rows.
+  startup.package = row.package;
+  struct stat st{};
+  if (!fstat(process_lease, &st) && st.st_size > off_t(sizeof(Session))) {
+    size_t bytes = st.st_size - sizeof(Session);
+    if (bytes % sizeof(ReceiverRow) == 0 && bytes / sizeof(ReceiverRow) <= kMaxReceivers) {
+      startup.rows.resize(bytes / sizeof(ReceiverRow));
+      if (pread(process_lease, startup.rows.data(), bytes, sizeof(Session)) != ssize_t(bytes))
+        startup.rows.clear();
+    }
+  }
   if (role == Worker::service) {
     pending_registrations.claim(dir, process_lease);
     claimed_path = dir + "/pool.ipc";
@@ -346,7 +360,8 @@ int allocate(const std::string& dir, const std::string& id,
              const std::string& pkg, const std::string& profile,
              const std::string& name, int count, bool reserve, bool claim,
              const std::string& cls, bool stop = false, Worker role = Worker::service,
-             const ReceiverRows& rows = {}) {
+             const ReceiverRows& rows = {}, WorkerStartup* startup = nullptr) {
+  if (claim && !startup) return 0;
   if (role == Worker::receiver && (stop || reserve == claim)) return 0;
   if (dir.empty() || id.empty() || pkg.empty() || name.empty() ||
       count <= 0 || count > kSlots || profile.size() >= sizeof(Record::profile) || id.size() >= sizeof(Session::id) ||
@@ -378,7 +393,7 @@ int allocate(const std::string& dir, const std::string& id,
                 same_session(lease.fd, id);
     if (claim) {
       if (!same) return 0;
-      return claim_worker(gate.fd, dir, role, i, row, lease, unlocked, pending);
+      return claim_worker(gate.fd, dir, role, i, row, lease, unlocked, pending, *startup);
     }
     if (!unlocked || pending) {
       if (!same) continue;
@@ -573,8 +588,7 @@ std::string desk::service::claim_activity(const std::string& dir, int slot,
 // nativeExc(1) precedes the Service or Receiver Intent. Claim only an unexpired,
 // complete reservation for this process slot. The later Intent must still
 // match package, profile, process and session before loading any guest code.
-std::string desk::service::claim_startup(const std::string& dir, int slot, Worker role,
-                                         ReceiverRows& rows) {
+WorkerStartup desk::service::claim_startup(const std::string& dir, int slot, Worker role) {
   if (dir.empty() || slot < 1 || slot > kSlots) return {};
   File gate(dir + "/pool.ipc");
   if (gate.fd < 0 || flock(gate.fd, LOCK_EX | LOCK_NB)) return {};
@@ -596,16 +610,9 @@ std::string desk::service::claim_startup(const std::string& dir, int slot, Worke
   Session session{};
   if (lease.fd < 0 || flock(lease.fd, LOCK_EX | LOCK_NB) ||
       !read_session(lease.fd, session)) return {};
-  const int held = lease.fd;  // claim_worker retains this fd for the life of the process
-  if (!claim_worker(gate.fd, dir, role, slot, row, lease, true, true)) return {};
-  if (!fstat(held, &st) && st.st_size > off_t(sizeof(Session))) {
-    size_t bytes = st.st_size - sizeof(Session);
-    if (bytes % sizeof(ReceiverRow) == 0 && bytes / sizeof(ReceiverRow) <= kMaxReceivers) {
-      rows.resize(bytes / sizeof(ReceiverRow));
-      if (pread(held, rows.data(), bytes, sizeof(Session)) != ssize_t(bytes)) rows.clear();
-    }
-  }
-  return row.package;
+  WorkerStartup startup;
+  claim_worker(gate.fd, dir, role, slot, row, lease, true, true, startup);
+  return startup;
 }
 
 // Called under the local registry mutex. The pool never calls into JNI or
@@ -834,8 +841,13 @@ Java_com_xrdroid_venture_XrRuntime_serviceSlot(JNIEnv* env, jclass, jstring root
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrRuntime_claimServiceSlot(JNIEnv* env, jclass, jstring root,
     jstring session, jstring package, jstring profile, jstring process, jstring cls, jint slot) {
-  return allocate(utf(env, root), utf(env, session), utf(env, package),
-                  utf(env, profile), utf(env, process), slot, false, true, utf(env, cls)) != 0;
+  WorkerStartup startup;
+  int result = allocate(utf(env, root), utf(env, session), utf(env, package),
+                        utf(env, profile), utf(env, process), slot, false, true, utf(env, cls),
+                        false, Worker::service, {}, &startup);
+  if (!startup.package.empty())
+    register_worker(env, nullptr, slot, Worker::service, std::move(startup));
+  return result != 0;
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -935,8 +947,12 @@ Java_com_xrdroid_venture_XrRuntime_receiverSlot(JNIEnv* env, jclass, jstring roo
     jobjectArray filters) {
   // Only a sender passes zero. A recipient must identify its concrete RcvN.
   if (slot < 0 || slot > kSlots) return 0;
-  return allocate(utf(env, root), utf(env, session), utf(env, package),
-                  utf(env, profile), utf(env, process), slot ? slot : kSlots,
-                  !slot, slot != 0, utf(env, cls), false, Worker::receiver,
-                  receiver_rows(env, filters));
+  WorkerStartup startup;
+  int result = allocate(utf(env, root), utf(env, session), utf(env, package),
+                        utf(env, profile), utf(env, process), slot ? slot : kSlots,
+                        !slot, slot != 0, utf(env, cls), false, Worker::receiver,
+                        receiver_rows(env, filters), &startup);
+  if (!startup.package.empty())
+    register_worker(env, nullptr, slot, Worker::receiver, std::move(startup));
+  return result;
 }

@@ -329,8 +329,9 @@ resource ID to different host and guest strings.
 For services and receivers XRDroid snapshots enabled manifest rows for
 the assigned logical process at reservation. The lease stores these rows
 after the session ID. Replacing a reservation truncates the previous
-rows. NC1 claims the slot, releases
-the pool lock and constructs one filter and StubReceiverBase per row in
+rows. The first successful claim copies the rows while the pool lock
+protects the reservation. After releasing the lock the worker constructs
+one filter and StubReceiverBase per row in
 C++. Registration uses Context with the declared permission and
 RECEIVER_NOT_EXPORTED. Android owns the registered endpoint. The process
 can accept these broadcasts only after guest configuration. A matching
@@ -338,6 +339,25 @@ session, full guest filter and live lease are required before handing the
 result to scheduleReceiver. Among live workers the panel, service and
 dedicated receiver have priority in that order for a given receiver class
 and action. The process lease alone does not establish registration.
+
+The ARM64 NC1 path (0x7d134 to 0x1a6728 to 0x1af380) establishes
+registration during process startup. XRDroid can also start an unassigned
+stub before a reservation exists. In that case the first valid Service
+or Receiver claim performs the same registration. A session mismatch or
+an already owned lease cannot trigger it. This recovery handles XRDroid's
+reservation timing. The original trace does not prove an equivalent
+late-claim path in 1.6.
+
+On B3110, the lateordered device suite starts empty stubs before reserving
+their slots. On 43f214f service PID 11987 accepted the later bind but
+system-mail/false/true showed delivery in the dedicated receiver instead
+of the service. The ordered result code still reached 53, so checking it
+alone would miss the error. In r254 both receiver PID 13780 and service
+PID 13907 started with claimed=0, then registered 2/2 rows each. The
+first action-only delivery, missing-session rejection, service delivery,
+partial-filter fallback and duplicate checks passed. The ordinary ordered
+and service suites passed separately. These are fixture observations,
+not a reproduction of the historical Douyin ANR.
 
 The registration loop at 0x1af380 visits a class and its actions for
 the selected process. The 16-action limit checked at 0x181b50 means
