@@ -16,6 +16,40 @@ public class StubReceiverBase extends BroadcastReceiver {
 
     public StubReceiverBase() {}
 
+    // Local message only. ActivityThread casts the host Application base to
+    // ContextImpl, so keep the system ActivityInfo's ApplicationInfo intact.
+    private static final class DeliveryIntent extends Intent {
+        private Context target;
+        private final android.content.ComponentName guest;
+
+        private DeliveryIntent(Context target, Intent payload, android.content.pm.ActivityInfo info) {
+            super(payload);
+            this.target = target;
+            guest = payload.getComponent();
+            setClassName(info.packageName, Delivery.class.getName());
+            info.name = Delivery.class.getName();
+        }
+    }
+
+    private static native void deliverGuest(BroadcastReceiver holder, Context target,
+            ClassLoader loader, String name, Intent intent);
+
+    // Only ActivityThread instantiates this class. A parcelled Intent cannot
+    // carry the in-process context or replay an already consumed delivery.
+    public static final class Delivery extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (!(intent instanceof DeliveryIntent)) return;
+            DeliveryIntent message = (DeliveryIntent) intent;
+            Context target = message.target;
+            message.target = null;
+            if (target == null || message.guest == null) return;
+            message.setComponent(message.guest);
+            ClassLoader loader = target.getClassLoader();
+            message.setExtrasClassLoader(loader);
+            deliverGuest(this, target, loader, message.guest.getClassName(), message);
+        }
+    }
+
     // A private holder keeps the original stub empty while ActivityThread
     // checks it on the sending thread. The guest may still take goAsync().
     private static native boolean attachResult(StubReceiverBase holder, PendingResult result);

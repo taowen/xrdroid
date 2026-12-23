@@ -345,14 +345,15 @@ int h_message_what(JNIEnv* env, jobject mh, const char* name, int fallback) {
 // 0x1979c4 resolves these values once per process. 0x1969bc passes the
 // three service codes together; RECEIVER has its own slot.
 struct ServiceMessages {
-  int create, args, stop;
+  int create, args, stop, receiver;
 };
 
 const ServiceMessages& service_messages(JNIEnv* env, jobject handler) {
   static const ServiceMessages messages{
       h_message_what(env, handler, "CREATE_SERVICE", 0x72),
       h_message_what(env, handler, "SERVICE_ARGS", 0x73),
-      h_message_what(env, handler, "STOP_SERVICE", 0x74)};
+      h_message_what(env, handler, "STOP_SERVICE", 0x74),
+      h_message_what(env, handler, "RECEIVER", 0x71)};
   return messages;
 }
 
@@ -397,6 +398,15 @@ bool send_activity_thread_message(JNIEnv* env, jobject at, jclass at_cls,
     env->DeleteLocalRef(h_cls);
   env->DeleteLocalRef(mh);
   return sent;
+}
+
+bool enqueue_receiver(JNIEnv* env, jobject data) {
+  auto type = env->FindClass("android/app/ActivityThread");
+  auto current = type ? env->GetStaticMethodID(type, "currentActivityThread",
+      "()Landroid/app/ActivityThread;") : nullptr;
+  auto thread = current ? env->CallStaticObjectMethod(type, current) : nullptr;
+  return thread && !env->ExceptionCheck() &&
+         send_activity_thread_message(env, thread, type, &ServiceMessages::receiver, data);
 }
 
 bool set_object_field_compat(JNIEnv* env, jclass cls, jobject obj,

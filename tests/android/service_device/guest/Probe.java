@@ -30,7 +30,18 @@ public class Probe extends Service {
             Bundle state = new Bundle();
             boolean ordered = isOrderedBroadcast();
             boolean async = intent.getBooleanExtra("async", false);
-            boolean valid = new ComponentName(context, Mail.class).equals(intent.getComponent())
+            boolean handler = false, framework = false, nested = false;
+            for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+                if (frame.getClassName().equals("android.app.ActivityThread$H")
+                        && frame.getMethodName().equals("handleMessage")) handler = true;
+                if (frame.getClassName().equals("android.app.ActivityThread")
+                        && frame.getMethodName().equals("handleReceiver")) framework = true;
+                if (frame.getClassName().equals("com.sanbuff.stub.StubReceiverBase")
+                        && frame.getMethodName().equals("onReceive")) nested = true;
+            }
+            Log.i("XrServiceProbe", "mail handler=" + handler + " framework=" + framework + " nested=" + nested);
+            boolean valid = handler && framework && !nested
+                    && new ComponentName(context, Mail.class).equals(intent.getComponent())
                     && !intent.hasExtra("TARGET_SESSION") && !intent.hasExtra("TARGET_APK")
                     && !intent.hasExtra("XR_RECEIVER_WORKER")
                     && !intent.hasExtra("com.xrdroid.venture.PROVIDERS")

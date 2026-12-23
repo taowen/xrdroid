@@ -35,7 +35,10 @@ ComponentName construction and Intent.setComponent. The copied Intent
 reaches 0x17c034. That routine obtains ActivityThread's handler and
 uses the cached sendMessage method via 0x156558. A successful return
 reaches 0x17c84c. The audit checks selected direct calls in the APK.
-Those calls alone cannot prove the exact Android handler state.
+If 0x17c560 cannot find a ReceiverData constructor, 0x1948e0 requests
+scheduleReceiver via 0x193f80. The four reference constructor signatures
+do not include the one found in the PICO API 36 framework. The exact
+branch taken by Sanbuff on that device has not been observed.
 
 XRDroid resolves a missing class in the already assigned process. It
 searches enabled receiver filters in manifest order and never reserves a
@@ -44,7 +47,21 @@ when reserving a dedicated worker. Native code sets the component on a
 private copy before the factory and callback. The ordered result retains
 the caller's original filter. XR normally nests the payload. Flat input
 preserves application extras while removing XR routing and provider keys.
-PendingResult transfer and direct callback delivery remain XR adaptations.
+XRDroid requeues the system ReceiverData through ActivityThread.mH
+using the RECEIVER constant (fallback 113). This preserves the original
+ordered result, options and sender token across the main-loop boundary.
+A rejected post restores the original info and intent so the original
+stub can finish. On acceptance the stub relinquishes its PendingResult.
+A synchronous delivery returns ownership to Framework. With goAsync the
+guest owns completion. No second synthetic finish transaction is sent.
+
+PICO handleReceiver casts the Application base to ContextImpl. The guest
+uses XrStubContext. A local Delivery receiver therefore keeps the host
+ApplicationInfo for that cast and restores the guest component and loader
+before instantiating the target through its own LoadedApk factory.
+The guest callback runs inside the second Framework dispatch. This
+adapter differs from pure guest ReceiverData construction. It requires
+a system ReceiverData with accessible info and intent fields.
 
 ## Result request ownership
 

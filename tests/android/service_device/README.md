@@ -97,6 +97,10 @@ untouched seed without calling the guest. The other two exercise an explicit syn
 delivery. Check that the sender's filter is unchanged and each result is
 returned once. Both workers verify the Application, process and class loader.
 The service worker must use the same Application as the live service.
+Each target callback requires ActivityThread$H.handleMessage and
+ActivityThread.handleReceiver on the stack with no original
+StubReceiverBase.onReceive frame. A nested callback inside the first
+delivery would also have the two Framework frames and must fail.
 
 The service suite checks simultaneous direct and remote binding to one started
 service. The direct client must receive the same Binder object as the service.

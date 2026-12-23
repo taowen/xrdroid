@@ -1,4 +1,5 @@
 #include "context.h"
+#include "service/framework.h"
 #include <android/log.h>
 #include <string>
 #include "engine_internal.h"
@@ -49,6 +50,45 @@ bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject cont
     }
   }
   return !failed;
+}
+
+// Reuse the real ReceiverData, including its original finish token, ordered
+// state and sender identity. Only the main looper may transfer ownership.
+// No new PendingResult constructor or synthetic AMS completion is needed.
+bool queue_receiver(JNIEnv* env, jobject stub, jobject context, jobject intent) {
+  auto base = env->FindClass("android/content/BroadcastReceiver");
+  auto pending = base ? env->GetFieldID(base, "mPendingResult",
+      "Landroid/content/BroadcastReceiver$PendingResult;") : nullptr;
+  auto data = pending ? env->GetObjectField(stub, pending) : nullptr;
+  if (!data || env->ExceptionCheck()) return false;
+  auto type = env->FindClass("android/app/ActivityThread$ReceiverData");
+  if (!type || !env->IsInstanceOf(data, type)) return false;
+  auto info = env->GetFieldID(type, "info", "Landroid/content/pm/ActivityInfo;");
+  auto payload = info ? env->GetFieldID(type, "intent", "Landroid/content/Intent;") : nullptr;
+  if (!payload) return false;
+  auto original = env->GetObjectField(data, info);
+  if (!original || env->ExceptionCheck()) return false;
+  auto envelope = env->GetObjectField(data, payload);
+  if (!envelope || env->ExceptionCheck()) return false;
+  auto activity = env->FindClass("android/content/pm/ActivityInfo");
+  auto copy = activity ? env->GetMethodID(activity, "<init>", "(Landroid/content/pm/ActivityInfo;)V") : nullptr;
+  auto local = copy ? env->NewObject(activity, copy, original) : nullptr;
+  if (!local || env->ExceptionCheck()) return false;
+  auto message = env->FindClass("com/sanbuff/stub/StubReceiverBase$DeliveryIntent");
+  auto ctor = message ? env->GetMethodID(message, "<init>",
+      "(Landroid/content/Context;Landroid/content/Intent;Landroid/content/pm/ActivityInfo;)V") : nullptr;
+  auto delivery = ctor ? env->NewObject(message, ctor, context, intent, local) : nullptr;
+  if (!delivery || env->ExceptionCheck()) return false;
+  env->SetObjectField(data, info, local);
+  env->SetObjectField(data, payload, delivery);
+  if (service::enqueue_receiver(env, data)) {
+    env->SetObjectField(stub, pending, nullptr);
+    return true;
+  }
+  if (env->ExceptionCheck()) clear_exception(env, "queue RECEIVER");
+  env->SetObjectField(data, info, original);
+  env->SetObjectField(data, payload, envelope);
+  return false;
 }
 
 bool load_receiver_package(JNIEnv* env, jobject host_context, const char* pkg, const char* apk,
@@ -267,30 +307,30 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
   }
   if (!prepare_target_application(env, loaded_apk, target_ctx, loader, app_class, archive, envelope))
     return false;
-  if (original_intent) {
-    jclass intent_cls = env->FindClass("android/content/Intent");
-    if (intent_cls) {
-      jmethodID set_loader = env->GetMethodID(
-          intent_cls, "setExtrasClassLoader", "(Ljava/lang/ClassLoader;)V");
-      if (set_loader) {
-        env->CallVoidMethod(original_intent, set_loader, loader);
-        if (env->ExceptionCheck())
-          clear_exception(env, "Intent.setExtrasClassLoader");
-      }
-      env->DeleteLocalRef(intent_cls);
-    }
-  }
+  bool queued = queue_receiver(env, stub, target_ctx, original_intent);
+  if (env->ExceptionCheck()) clear_exception(env, "receiver enqueue");
+  __android_log_print(queued ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "XrGame",
+                      "Framework RECEIVER queued=%d class=%s", int(queued), cls);
+  return queued;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sanbuff_stub_StubReceiverBase_deliverGuest(JNIEnv* env, jclass, jobject stub,
+    jobject target_ctx, jobject loader, jstring name, jobject original_intent) {
+  char cls[512] = {};
+  if (!jni_copy_string(env, name, cls, sizeof(cls))) return;
+  auto loaded_apk = ready_worker_package(env);
+  if (!loaded_apk || env->ExceptionCheck()) return;
   jobject receiver = instantiate_component(env, loaded_apk, loader, cls, original_intent, true);
   if (!receiver) {
     host_log("receiver: instantiate failed %s", cls);
-    return false;
+    return;
   }
   const char* completion = "none";
   bool ok = deliver_broadcast(env, stub, receiver, target_ctx, original_intent, completion);
   if (env->ExceptionCheck()) clear_exception(env, "receiver result transfer");
   __android_log_print(ANDROID_LOG_INFO, "XrGame", "Receiver callback delivered=%d completion=%s class=%s",
                       int(ok), completion, cls);
-  return ok;
 }
 
 }  // namespace desk
