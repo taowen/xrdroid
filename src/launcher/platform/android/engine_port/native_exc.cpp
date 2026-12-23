@@ -2,6 +2,9 @@
 // Sanbuff 1.6 ARM64 nativeExc: libnative 0x7d0c0, libvhost 0x2e858.
 // Each process loads one engine. See tools/android/audit_native_exc.py.
 #include "engine_internal.h"
+#ifndef XRDROID_VHOST
+#include "service/dispatch_internal.h"
+#endif
 
 #include <cstdio>
 #include <cstdlib>
@@ -176,8 +179,9 @@ jobject dispatch_prop(JNIEnv* env, jobject a, jobject b, jobject) {
 jobject dispatch_stub_svc_args(JNIEnv* env, jobject, jobject b, jobject c) {
   // 0x7d410 passes only the Intent and startId. Android owns the stub.
   jint start_id;
-  if (!integer_arg(env, c, start_id)) return nullptr;
-  engine_stub_svc_args(env, b, start_id);
+  if (!integer_arg(env, c, start_id) || !nullable_arg(env, b, "android/content/Intent"))
+    return nullptr;
+  submit_service(env, b, start_id, nullptr);
   if (env->ExceptionCheck() || !g_svc_args_method) return nullptr;
   return env->CallStaticObjectMethod(g_svc_args_class, g_svc_args_method, jint(2));
 }

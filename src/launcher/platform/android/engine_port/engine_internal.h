@@ -256,8 +256,6 @@ int engine_profile_user_agent(const char* name, char* out, size_t size);
 int engine_profile_webjs(const char* name, char* out, size_t size);
 int engine_profile_websummary(const char* name, char* out, size_t size);
 
-// --- service/dispatcher.cpp -------------------------------------------------
-void engine_stub_svc_args(JNIEnv* env, jobject args, int code);
 // --- symbol_locator.cpp -----------------------------------------------------
 int engine_locate_symbols(const char* library, uint64_t out[6], char* error,
                           size_t error_size);

@@ -66,7 +66,7 @@ public class StubService extends Service {
 
     // ActivityThread supplies its live Service instances to the native start
     // dispatcher. Only the explicitly addressed stub may own this envelope.
-    private static Object[] findOwner(Map<?, ?> services, Intent intent) {
+    private static IBinder findRegistration(Map<?, ?> services, Intent intent) {
         if (services == null || intent.getComponent() == null
                 || Looper.myLooper() != Looper.getMainLooper()) return null;
         String name = intent.getComponent().getClassName();
@@ -82,7 +82,7 @@ public class StubService extends Service {
             // instance with a replacement registered against the same key.
             if (owner.destroyed || services.get(token) != owner) return null;
             owner.registeredToken = (IBinder) token;
-            return new Object[] {owner, token};
+            return owner.registeredToken;
         }
         return null;
     }
@@ -149,24 +149,9 @@ public class StubService extends Service {
     }
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (destroyed || intent == null) return START_NOT_STICKY;
-        boolean main = Looper.myLooper() == Looper.getMainLooper();
-        Log.i("XrGame", "Stub start received id=" + startId + " main=" + main
-                + " class=" + intent.getStringExtra("TARGET_SERVICE_CLASS"));
-        if (!main) {
-            // ActivityThread.mServices is owned by the main looper. Never block
-            // the calling worker waiting for the guest's main thread.
-            Intent copy = new Intent(intent);
-            if (!new Handler(Looper.getMainLooper()).post(() -> {
-                if (destroyed) return;
-                if (Looper.myLooper() != Looper.getMainLooper()) {
-                    Log.e("XrGame", "Stub start rerouted off main id=" + startId);
-                    return;
-                }
-                onStartCommand(copy, flags, startId);
-            })) Log.e("XrGame", "Stub start rejected by looper id=" + startId);
-            return START_NOT_STICKY;
-        }
+        // ActivityThread invokes this callback on main. Reposting a synthetic
+        // worker call would let a stale start overtake the system's receipt.
+        if (destroyed || Looper.myLooper() != Looper.getMainLooper()) return START_NOT_STICKY;
         lastHostStartId = startId;
         // Register START before ActivityThread reports the host startId.
         // A pending client Binder request must not delay this transaction.

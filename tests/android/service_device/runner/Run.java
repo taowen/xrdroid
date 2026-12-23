@@ -689,6 +689,8 @@ public final class Run extends Instrumentation {
         // Null Intent cannot create a service. Only the libnative branch boxes 2.
         Object result = call(app, "nativeExc", signature, 22, null, null, 7);
         require(Integer.valueOf(2).equals(result), "base stub selected host dispatcher");
+        require(call(app, "nativeExc", signature, 22, null, new Object(), 7) == null,
+                "non-Intent service payload accepted");
         UnexpectedNumber number = new UnexpectedNumber();
         for (int code : new int[]{13, 14, 20, 22}) {
             Object value = call(app, "nativeExc", signature, code, number, null, number);

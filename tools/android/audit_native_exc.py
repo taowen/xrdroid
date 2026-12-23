@@ -39,7 +39,7 @@ def export_delta(root, name, data, entry):
     raise ValueError(f"missing {SYMBOL} in {index}")
 
 
-def inspect_result_calls(root, elf, data, delta, cases):
+def inspect_framework_calls(root, elf, data, delta, cases):
     """Cross-check Ghidra function extents against direct BL sites in the APK."""
     index = root / "native/decompiled/libnative/INDEX.tsv"
     sizes = {}
@@ -60,18 +60,24 @@ def inspect_result_calls(root, elf, data, delta, cases):
             if target in expected:
                 found.append(target)
         if found != expected:
-            raise ValueError(f"reference result calls at {start:#x} differ: {found}")
+            raise ValueError(f"reference Framework calls at {start:#x} differ: {found}")
         print(f"  ELF {start:#x} calls " + ", ".join(hex(addr) for addr in found))
 
     print("libnative Framework dispatch (direct calls in the reference only)")
     verify(cases[13], cases[20] - cases[13], [0x15892C])
     verify(cases[14], 0xF0, [0x18AD70, 0x158C30, 0x191C54, 0x19151C])
     verify(cases[20], cases[22] - cases[20], [0x18ADB0, 0x158C30])
+    verify(cases[22], cases[16] - cases[22], [0x7E0C4, 0x1981C8])
     # Ghidra reports 228 body bytes in disjoint blocks. The fallback
     # BL at 0x158bf4 lies beyond start + 228. Bound it by the next entry.
     verify(0x158B08, min(addr for addr in sizes if addr > 0x158B08) - 0x158B08,
            [0x157314, 0x156BE4, 0x1566BC])
     for start, expected in (
+            (0x1981C8, [0x19523C, 0x1A66F8, 0x19831C, 0x1969BC, 0x16C00C]),
+            # CREATE and existing-token ARGS occupy separate branches.
+            (0x16C00C, [0x16C32C, 0x16C44C, 0x17BCB4, 0x16C4FC, 0x17BDB8, 0x16C57C]),
+            (0x17BCB4, [0x17AFE4, 0x17B564]),
+            (0x17BDB8, [0x17B564]),
             (0x13D118, [0x141400]),
             (0x141400, [0x14C30C, 0x14C30C, 0x13CAF8, 0x13CAF8]),
             (0x1414AC, [0x14BF50, 0x141970]),
@@ -105,7 +111,7 @@ def inspect_library(archive, name, exports):
         location = f"  Ghidra {pc + delta:#x}" if delta is not None else ""
         print(f"  {op:2}  ELF {pc:#x}{location}")
     if name == "libnative" and exports:
-        inspect_result_calls(exports, elf, data, delta, cases)
+        inspect_framework_calls(exports, elf, data, delta, cases)
     return set(cases)
 
 
@@ -167,6 +173,36 @@ def check_engine_exports(path):
             print(f"lib{lib}.so: verified role exports and engine dependencies")
 
 
+def check_service_start(method):
+    instructions = list(method.get_instructions())
+    calls = [ins.get_output() for ins in instructions if ins.get_name().startswith("invoke")]
+    forbidden = ("Landroid/os/Handler;->post", "Landroid/content/Intent;->get",
+                 "Lcom/sanbuff/stub/StubService;->onStartCommand(")
+    if any(marker in call for marker in forbidden for call in calls):
+        raise ValueError("StubService start requeues or reads the envelope before dispatch")
+    if sum("Lcom/sanbuff/virtual/VApp;->nativeExc(" in call for call in calls) != 1:
+        raise ValueError("expected one nativeExc call site in StubService.onStartCommand")
+
+    # Both audited DEX files use this straight-line suffix. Match registers
+    # relative to p0 because D8 can allocate different numbers of locals.
+    code = method.get_code()
+    p0 = code.get_registers_size() - code.get_ins_size()
+    pos = next(i for i, ins in enumerate(instructions)
+               if "Lcom/sanbuff/virtual/VApp;->nativeExc(" in ins.get_output())
+    if pos < 3 or code.get_ins_size() != 4:
+        raise ValueError("unexpected service callback signature or argument setup")
+    box, result, literal, invoke = instructions[pos - 3:pos + 1]
+    if not (box.get_output().startswith(f"v{p0 + 3}, Ljava/lang/Integer;->valueOf(I)")
+            and result.get_name() == "move-result-object"
+            and literal.get_name().startswith("const/")):
+        raise ValueError("review service startId boxing in DEX")
+    op, value = literal.get_output().split(", ")
+    args = f"{op}, v{p0}, v{p0 + 1}, {result.get_output()}, "
+    if value != "22" or not invoke.get_output().startswith(args):
+        raise ValueError("expected nativeExc(22, this, intent, boxedStartId)")
+    print("  verified StubService DEX argument sequence", args.rstrip(", "))
+
+
 def show_calls(path):
     from loguru import logger
     logger.disable("androguard")
@@ -174,12 +210,17 @@ def show_calls(path):
 
     # Show the actual invoke and preceding instructions. Nearby constants
     # alone do not establish the argument value across control-flow joins.
+    checked_start = False
     with ZipFile(path) as archive:
         for name in archive.namelist():
             if not (name.startswith("classes") and name.endswith(".dex")):
                 continue
             for cls in DEX(archive.read(name)).get_classes():
                 for method in cls.get_methods():
+                    if (cls.get_name() == "Lcom/sanbuff/stub/StubService;"
+                            and method.get_name() == "onStartCommand"):
+                        check_service_start(method)
+                        checked_start = True
                     previous = deque(maxlen=5)
                     for ins in method.get_instructions():
                         text = ins.get_name() + " " + ins.get_output()
@@ -187,6 +228,8 @@ def show_calls(path):
                             print(path.name, name, cls.get_name(), method.get_name())
                             print(*previous, text, sep="\n    ")
                         previous.append(text)
+    if not checked_start:
+        raise ValueError(f"{path} has no StubService.onStartCommand")
 
 
 def main():

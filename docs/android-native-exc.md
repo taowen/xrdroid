@@ -210,7 +210,23 @@ The base :stub1 component does not own a numbered Activity lease.
 
 In the reference, StubService.onStartCommand passes the stub, intent and
 start ID to operation 22. The libnative ELF branch at 0x7d3e4 calls 0x1981c8
-and reaches 0x16c00c. Binding has independent dispatch paths at 0x15c4c4 and
+and reaches 0x16c00c. The class lookup at 0x16c44c separates creation
+(0x17bcb4) from reuse (0x17bdb8). The former calls 0x17afe4 before
+0x17b564. The latter calls the same 0x17b564 with the stored token.
+The successful paths reach 0x16c57c with a class and start ID. The JNI
+case ignores the submission result and boxes START_NOT_STICKY (2).
+A boxed 2 cannot establish registration or callback completion.
+
+The DEX audit checks the local boxing and argument sequence for both
+artifacts. If a compiler changes register moves, inspect the new sequence
+before updating the check. XRDroid keeps a main-thread and teardown guard
+and the Android start ID for stopSelfResult. It no longer reads the target
+extra or posts a second onStartCommand. The Java preparation step returns
+only a registration token. Native START and BIND look up the registered
+stub in ActivityThread.mServices by that token. The target has its own
+token and is verified separately when Framework returns CREATE.
+
+Binding has independent dispatch paths at 0x15c4c4 and
 0x166ae4. XRDroid selects the operation and process scope in native_exc.cpp.
 The 1.6 helper at 0x7e0c4 looks up Integer.intValue on java.lang.Integer.
 The port keeps the null default and rejects other types before dispatch.

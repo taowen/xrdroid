@@ -104,9 +104,7 @@ FrameworkPublication inspect_service_publication(JNIEnv* env, jobject at, jclass
   return env->IsSameObject(attached, token) ? State::published : State::inconsistent;
 }
 
-jobject find_service_owner(JNIEnv* env, jobject at, jclass at_cls, jobject envelope,
-                           jobject& owner_token) {
-  owner_token = nullptr;
+jobject find_service_registration(JNIEnv* env, jobject at, jclass at_cls, jobject envelope) {
   const auto field = activity_thread_services_field(env, at_cls);
   if (!field) return nullptr;
   jobject services = env->GetObjectField(at, field);
@@ -114,14 +112,9 @@ jobject find_service_owner(JNIEnv* env, jobject at, jclass at_cls, jobject envel
   jclass stub = env->FindClass("com/sanbuff/stub/StubService");
   if (!stub) return nullptr;
   jmethodID find = env->GetStaticMethodID(
-      stub, "findOwner", "(Ljava/util/Map;Landroid/content/Intent;)[Ljava/lang/Object;");
+      stub, "findRegistration", "(Ljava/util/Map;Landroid/content/Intent;)Landroid/os/IBinder;");
   if (!find) return nullptr;
-  auto pair = static_cast<jobjectArray>(env->CallStaticObjectMethod(stub, find, services, envelope));
-  if (env->ExceptionCheck() || !pair || env->GetArrayLength(pair) != 2) return nullptr;
-  jobject owner = env->GetObjectArrayElement(pair, 0);
-  if (!owner || env->ExceptionCheck()) return nullptr;
-  owner_token = env->GetObjectArrayElement(pair, 1);
-  return owner_token ? owner : nullptr;
+  return env->CallStaticObjectMethod(stub, find, services, envelope);
 }
 
 void set_object_field_fw(JNIEnv* env, jclass cls, jobject obj,

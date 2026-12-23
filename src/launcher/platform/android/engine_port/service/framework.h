@@ -12,8 +12,7 @@ enum class FrameworkPublication : unsigned char;
 FrameworkPublication inspect_service_publication(JNIEnv* env, jobject at, jclass at_cls,
                                                  jobject token, const char* name);
 jfieldID activity_thread_services_field(JNIEnv* env, jclass at_cls);
-jobject find_service_owner(JNIEnv* env, jobject at, jclass at_cls, jobject envelope,
-                           jobject& owner_token);
+jobject find_service_registration(JNIEnv* env, jobject at, jclass at_cls, jobject envelope);
 jfieldID find_field(JNIEnv* env, jclass cls, const char* name, const char* sig);
 void set_string_field(JNIEnv* env, jclass cls, jobject obj, const char* name,
                       const char* value);

@@ -322,13 +322,13 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
   jobject at = nullptr;
   jclass at_cls = nullptr;
   if (!get_current_activity_thread(env, &at, &at_cls)) return;
-  jobject owner_token = registration_token;
-  // Both local and system binds already prepared the worker. Check the
-  // exact registration after preparation, even if the slot was recycled.
-  jobject owner = registration_token
-      ? registered_target(env, at, at_cls, registration_token)
-      : find_service_owner(env, at, at_cls, args, owner_token);
+  // START and BIND both resolve the current Framework instance by token.
+  // Preparation may reenter application code before the lookup.
+  jobject owner_token = registration_token ? registration_token
+      : find_service_registration(env, at, at_cls, args);
   if (env->ExceptionCheck()) return;
+  jobject owner = owner_token ? registered_target(env, at, at_cls, owner_token) : nullptr;
+  if (env->ExceptionCheck() || (owner_token && !owner)) return;
   if (binding_host && (!owner || stopping || !env->IsSameObject(binding_host, owner))) return;
   if (stopping) {
     if (!owner || !owner_token) return;
@@ -632,10 +632,6 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     env->DeleteLocalRef(at_cls);
   if (env->ExceptionCheck())
     env->ExceptionClear();
-}
-
-void engine_stub_svc_args(JNIEnv* env, jobject args, int code) {
-  submit_service(env, args, code, nullptr);
 }
 
 // ActivityThread has inserted the instance in both maps before reporting
