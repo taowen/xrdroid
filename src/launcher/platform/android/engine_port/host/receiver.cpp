@@ -54,7 +54,7 @@ bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject cont
 
 // 0x1948e0 -> 0x193f80. Framework owns the new ReceiverData, creates the
 // declared receiver and performs the ordered or asynchronous finish.
-bool schedule_receiver(JNIEnv* env, jobject stub, jobject loaded, jobject app,
+bool schedule_receiver(JNIEnv* env, jobject stub, jobject app,
                        jobject app_info, jstring name, jobject intent) {
   auto at = env->FindClass("android/app/ActivityThread");
   auto current = at ? env->GetStaticMethodID(at, "currentActivityThread",
@@ -103,10 +103,10 @@ bool schedule_receiver(JNIEnv* env, jobject stub, jobject loaded, jobject app,
   if (!compat || env->ExceptionCheck()) return false;
   auto runtime = env->FindClass("com/xrdroid/venture/XrStubRuntime");
   auto prepare = runtime ? env->GetStaticMethodID(runtime, "prepareReceiverInfo",
-      "(Ljava/lang/Object;Ljava/lang/Object;Landroid/app/Application;"
+      "(Ljava/lang/Object;Landroid/app/Application;"
       "Landroid/content/pm/ApplicationInfo;Ljava/lang/String;)Landroid/content/pm/ActivityInfo;") : nullptr;
   if (!prepare) return false;
-  args.activity_info = env->CallStaticObjectMethod(runtime, prepare, thread, loaded, app, app_info, name);
+  args.activity_info = env->CallStaticObjectMethod(runtime, prepare, thread, app, app_info, name);
   if (!args.activity_info || env->ExceptionCheck()) return false;
   auto status = framework::schedule(env, thread, at, "scheduleReceiver", args, compat, &result);
   if (status != framework::ScheduleResult::queued) return false;
@@ -337,7 +337,7 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
   }
   auto app = prepare_target_application(env, loaded_apk, target_ctx, loader, app_class, archive, envelope);
   if (!app) return false;
-  bool queued = schedule_receiver(env, stub, loaded_apk, app, app_info, receiver_name, original_intent);
+  bool queued = schedule_receiver(env, stub, app, app_info, receiver_name, original_intent);
   if (env->ExceptionCheck()) clear_exception(env, "scheduleReceiver");
   __android_log_print(queued ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "XrGame",
                       "Framework scheduleReceiver accepted=%d class=%s", int(queued), cls);

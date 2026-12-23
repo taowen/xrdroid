@@ -137,7 +137,7 @@ public final class XrStubRuntime {
 
         if (reportStatus) XrLaunchStatus.enter("进程限制");
         XrRuntime.prepareArt(nonNull(libDir));
-        frameworkPublication = XrExitHistory.install(pkg, host.getPackageName());
+        frameworkPublication = XrExitHistory.install(pkg, host, role);
         if (!sRestricted) {
             XrRuntime.restrict(role + " " + pkg);
             sRestricted = true;
@@ -343,40 +343,28 @@ public final class XrStubRuntime {
         synchronized (data) { return finished.getBoolean(data); }
     }
 
-    // handleReceiver casts Application.getBaseContext() to ContextImpl.
-    // Scope that base to this exact Framework message. No proxy receiver
-    // participates in factory lookup, PendingResult ownership or onReceive.
+    // Observe completed guest exceptions only. Never change the application's
+    // context or replace the ReceiverData passed to ActivityThread.
     private static android.content.pm.ActivityInfo prepareReceiverInfo(Object thread,
-            Object loaded, android.app.Application app, android.content.pm.ApplicationInfo ai,
+            android.app.Application app, android.content.pm.ApplicationInfo ai,
             String name) throws ReflectiveOperationException {
         android.content.pm.ActivityInfo info = XrStubRoutes.receiverInfo(app, name, ai);
         if (info == null) return null;
-        if (receiverOwner != null) return receiverOwner == ai ? info : null;
-        Class<?> impl = Class.forName("android.app.ContextImpl");
-        if (impl.isInstance(app.getBaseContext())) return info;
-        java.lang.reflect.Method create = impl.getDeclaredMethod("createAppContext",
-                thread.getClass(), loaded.getClass());
-        create.setAccessible(true);
-        Context base = (Context) create.invoke(null, thread, loaded);
-        if (base.getApplicationContext() != app || base.getClassLoader() != app.getClassLoader())
+        Context base = app.getBaseContext();
+        if (!Class.forName("android.app.ContextImpl").isInstance(base)
+                || base.getApplicationContext() != app || base.getClassLoader() != app.getClassLoader())
             return null;
-        // Match LoadedApk.makeApplicationInner before any per-context
-        // services (notably LayoutInflater) cache their owning Context.
-        java.lang.reflect.Method setOuter = impl.getDeclaredMethod("setOuterContext", Context.class);
-        setOuter.setAccessible(true);
-        setOuter.invoke(base, app);
+        if (receiverOwner != null) return receiverOwner == ai ? info : null;
         java.lang.reflect.Field h = thread.getClass().getDeclaredField("mH");
         h.setAccessible(true);
         Handler handler = (Handler) h.get(thread);
         java.lang.reflect.Field callback = Handler.class.getDeclaredField("mCallback");
         callback.setAccessible(true);
         Handler.Callback prior = (Handler.Callback) callback.get(handler);
-        java.lang.reflect.Field appBase = android.content.ContextWrapper.class.getDeclaredField("mBase");
-        appBase.setAccessible(true);
         java.lang.reflect.Field metadata =
                 Class.forName("android.app.ActivityThread$ReceiverData").getDeclaredField("info");
         metadata.setAccessible(true);
-        Handler.Callback scoped = new Handler.Callback() {
+        Handler.Callback observer = new Handler.Callback() {
             public boolean handleMessage(android.os.Message message) {
                 try {
                     if (prior != null && prior.handleMessage(message)) return true;
@@ -384,15 +372,11 @@ public final class XrStubRuntime {
                     android.content.pm.ActivityInfo current =
                             (android.content.pm.ActivityInfo) metadata.get(message.obj);
                     if (current == null || current.applicationInfo != ai) return false;
-                    Object previous = appBase.get(app);
-                    appBase.set(app, base);
                     try {
                         handler.handleMessage(message);
                     } catch (RuntimeException failure) {
                         if (!finishedReceiverFailure(message.obj, failure)) throw failure;
                         Log.e(TAG, "Guest receiver failed after result " + current.name, failure);
-                    } finally {
-                        if (appBase.get(app) == base) appBase.set(app, previous);
                     }
                     return true;
                 } catch (ReflectiveOperationException failure) {
@@ -400,7 +384,7 @@ public final class XrStubRuntime {
                 }
             }
         };
-        callback.set(handler, scoped);
+        callback.set(handler, observer);
         receiverOwner = ai;
         return info;
     }

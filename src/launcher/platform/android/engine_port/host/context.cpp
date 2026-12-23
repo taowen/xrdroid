@@ -324,9 +324,8 @@ jobject prepare_application_impl(JNIEnv* env, jobject loaded, jobject context,
   if (env->ExceptionCheck()) return nullptr;
   auto previous_app = env->GetObjectField(context, app_field);
   if (env->ExceptionCheck()) return nullptr;
-  // Application.attach unwraps ContextWrapper to the host ContextImpl.
-  // Our wrapper instead belongs to the guest LoadedApk. Reproduce the
-  // back-reference explicitly, without modifying the host ContextImpl.
+  // Activity wrappers still unwrap to the host. Service and receiver workers
+  // attach with their own ContextImpl and let Application set mLoadedApk.
   jclass app_type = env->FindClass("android/app/Application");
   if (!app_type) return nullptr;
   auto package_field = env->GetFieldID(app_type, "mLoadedApk", "Landroid/app/LoadedApk;");
@@ -375,18 +374,37 @@ jobject prepare_application_impl(JNIEnv* env, jobject loaded, jobject context,
     return nullptr;
   }
   if (!set_obj_field(env, context, ctx, "mApp", app_sig, app)) return nullptr;
+  // Only the two background entry points carry a worker envelope.
+  // ActivityThread.handleReceiver casts Application.getBaseContext() to
+  // ContextImpl. Establish it once, before providers and Application.onCreate.
   jvalue base[1]{};
-  base[0].l = context;
-  bool ok = call_void(env, app, app_type, "attachBaseContext", "(Landroid/content/Context;)V", base);
-  if (ok) {
-    ok = ApplicationRegistration::owns(env, app, package_field, previous_package) &&
-         ApplicationRegistration::owns(env, loaded, fid, nullptr) &&
-         ApplicationRegistration::owns(env, context, app_field, app);
+  bool ok = false;
+  if (envelope) {
+    auto thread_field = env->GetFieldID(type, "mActivityThread", "Landroid/app/ActivityThread;");
+    auto thread = thread_field ? env->GetObjectField(loaded, thread_field) : nullptr;
+    auto impl = thread ? env->FindClass("android/app/ContextImpl") : nullptr;
+    auto create = impl ? env->GetStaticMethodID(impl, "createAppContext",
+        "(Landroid/app/ActivityThread;Landroid/app/LoadedApk;)Landroid/app/ContextImpl;") : nullptr;
+    base[0].l = create ? env->CallStaticObjectMethod(impl, create, thread, loaded) : nullptr;
+    ok = base[0].l && !env->ExceptionCheck() &&
+         call_void(env, app, app_type, "attach", "(Landroid/content/Context;)V", base) &&
+         ApplicationRegistration::owns(env, app, package_field, loaded);
+    if (ok) {
+      jvalue outer[1]{};
+      outer[0].l = app;
+      ok = call_void(env, base[0].l, impl, "setOuterContext", "(Landroid/content/Context;)V", outer);
+    }
+  } else {
+    base[0].l = context;
+    ok = call_void(env, app, app_type, "attachBaseContext", "(Landroid/content/Context;)V", base) &&
+         ApplicationRegistration::owns(env, app, package_field, previous_package);
+    if (ok) {
+      env->SetObjectField(app, package_field, loaded);
+      ok = !env->ExceptionCheck();
+    }
   }
-  if (ok) {
-    env->SetObjectField(app, package_field, loaded);
-    ok = !env->ExceptionCheck();
-  }
+  if (ok) ok = ApplicationRegistration::owns(env, loaded, fid, nullptr) &&
+               ApplicationRegistration::owns(env, context, app_field, app);
   if (ok) ok = set_obj_field(env, loaded, type, "mApplication", app_sig, app);
   if (ok) {
     jobject owner = env->GetObjectField(app, package_field);

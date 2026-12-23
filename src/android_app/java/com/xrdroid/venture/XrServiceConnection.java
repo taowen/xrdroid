@@ -12,6 +12,46 @@ import android.os.IBinder;
 /** Android dispatches system connections. In-process binds retain the guest
  * token and post through the same native registration and callback checks. */
 public final class XrServiceConnection implements ServiceConnection {
+    // ContextImpl has already associated the client with a ServiceDispatcher.
+    // Return through its IServiceConnection so Framework retains the original
+    // executor, callback ordering and forgotten-connection checks.
+    private static final class FrameworkClient implements ServiceConnection {
+        final Object endpoint;
+        final java.lang.reflect.Method connected;
+        FrameworkClient(Object endpoint) throws ReflectiveOperationException {
+            Class<?> type = Class.forName("android.app.IServiceConnection");
+            this.endpoint = type.cast(endpoint);
+            connected = type.getMethod("connected", ComponentName.class, IBinder.class, boolean.class);
+        }
+        private void notifyClient(ComponentName name, IBinder value, boolean dead) {
+            try {
+                connected.invoke(endpoint, name, value, dead);
+            } catch (ReflectiveOperationException error) {
+                throw new IllegalStateException("Framework service connection failed", error);
+            }
+        }
+        public void onServiceConnected(ComponentName name, IBinder binder) { notifyClient(name, binder, false); }
+        public void onServiceDisconnected(ComponentName name) { notifyClient(name, null, false); }
+        public void onBindingDied(ComponentName name) { notifyClient(name, null, true); }
+        public void onNullBinding(ComponentName name) { notifyClient(name, null, false); }
+    }
+
+    static boolean bindFramework(Context host, Intent source, Object endpoint, long flags)
+            throws ReflectiveOperationException {
+        if (endpoint == null) return false;
+        FrameworkClient client = new FrameworkClient(endpoint);
+        if ((flags & ~0xffffffffL) != 0 && android.os.Build.VERSION.SDK_INT >= 34)
+            return XrStubRoutes.bindService(host, source, client, Context.BindServiceFlags.of(flags));
+        return XrStubRoutes.bindService(host, source, client, (int) flags, null);
+    }
+
+    static boolean releaseFramework(Context host, Object endpoint) {
+        return endpoint != null && releaseRegistrations(host, endpoint) >= 0;
+    }
+
+    // Repeated binds can create different adapters for one Framework
+    // dispatcher. Match its endpoint in the existing native registry.
+    final Object clientKey;
     final Context host;
     final ServiceConnection client;
     final ComponentName guest;
@@ -49,11 +89,12 @@ public final class XrServiceConnection implements ServiceConnection {
                 () -> dispatchLocal(localRequest, localToken, false, null));
     }
     private native void publish(int event, IBinder binder, ComponentName actual);
-    private static native XrServiceConnection[] detach(Context host, ServiceConnection client);
+    private static native XrServiceConnection[] detach(Context host, Object client);
 
     XrServiceConnection(Context host, ServiceConnection client, String pkg, String service) {
         this.host = host;
         this.client = java.util.Objects.requireNonNull(client);
+        clientKey = client instanceof FrameworkClient ? ((FrameworkClient) client).endpoint : client;
         this.guest = register(pkg, service);
     }
 
@@ -97,7 +138,7 @@ public final class XrServiceConnection implements ServiceConnection {
         return Math.max(0, releaseRegistrations(null, null));
     }
 
-    private static int releaseRegistrations(Context host, ServiceConnection client) {
+    private static int releaseRegistrations(Context host, Object client) {
         XrServiceConnection[] registrations = detach(host, client);
         if (registrations == null) return -1;
         RuntimeException failure = null;

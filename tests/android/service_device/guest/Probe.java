@@ -61,10 +61,23 @@ public class Probe extends Service {
             }
             Context app = context.getApplicationContext();
             String process = context.getApplicationInfo().processName;
+            Context[] seen = new Context[1];
+            Thread reader = new Thread(() -> seen[0] = ((ContextWrapper) app).getBaseContext());
+            reader.start();
+            try {
+                reader.join(1000);
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException(interrupted);
+            }
+            boolean stable = !reader.isAlive() && seen[0] == Bootstrap.base
+                    && ((ContextWrapper) app).getBaseContext() == Bootstrap.base;
+            Log.i("XrServiceProbe", "receiver stable base=" + stable);
             Context inflaterOwner = android.view.LayoutInflater.from(context).getContext();
             Log.i("XrServiceProbe", "receiver inflater owner=" + inflaterOwner.getClass().getName()
                     + " application=" + (inflaterOwner == app));
-            boolean owner = inflaterOwner == app && Bootstrap.owns(app) && context.getApplicationInfo() == app.getApplicationInfo()
+            boolean owner = inflaterOwner == app && Bootstrap.owns(app)
+                    && stable && "android.app.ContextImpl".equals(Bootstrap.base.getClass().getName()) && context.getApplicationInfo() == app.getApplicationInfo()
                     && (!intent.getBooleanExtra("requireService",false) || app == boundApplication)
                     && context.getClassLoader() == app.getClassLoader()
                     && context.getClassLoader() == Mail.class.getClassLoader()
@@ -209,7 +222,18 @@ public class Probe extends Service {
     // looper's delivery. A copied envelope has the same class and token.
     private void checkReservation(Intent source) {
         try {
-            ClassLoader loader = getApplication().getBaseContext().getClass().getClassLoader();
+            // The worker base now belongs to Framework. Locate the test
+            // bridge through the installed application, independent of mBase.
+            Class<?> thread = Class.forName("android.app.ActivityThread");
+            Object current = thread.getMethod("currentActivityThread").invoke(null);
+            java.lang.reflect.Field all = thread.getDeclaredField("mAllApplications");
+            all.setAccessible(true);
+            ClassLoader loader = null;
+            for (Object candidate : (java.util.List<?>) all.get(current)) {
+                Context context = (Context) candidate;
+                if ("com.xrdroid.venture".equals(context.getPackageName()))
+                    loader = context.getClassLoader();
+            }
             Class<?> bridge = Class.forName("com.xrdroid.venture.XrServiceConnection", false, loader);
             java.lang.reflect.Method reserve = bridge.getDeclaredMethod("reserveLocal", Intent.class, boolean.class);
             java.lang.reflect.Method dispatch = bridge.getDeclaredMethod("dispatchLocal", Intent.class,

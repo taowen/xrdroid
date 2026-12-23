@@ -75,7 +75,7 @@ Java_com_xrdroid_venture_XrServiceConnection_detach(
     JNIEnv* env, jclass type, jobject host, jobject client) {
   auto context = env->GetFieldID(type, "host", "Landroid/content/Context;");
   if (!context) return nullptr;
-  auto receiver = env->GetFieldID(type, "client", "Landroid/content/ServiceConnection;");
+  auto receiver = env->GetFieldID(type, "clientKey", "Ljava/lang/Object;");
   if (!receiver) return nullptr;
 
   std::lock_guard<std::mutex> lock(connections_mutex);

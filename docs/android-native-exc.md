@@ -56,26 +56,34 @@ the incoming stub release its PendingResult. Framework creates its own
 ReceiverData and calls the target factory, onReceive and finish directly.
 The separate final ordered callback still returns the original caller Intent.
 
-A cold receiver bootstrap takes the host application context as the base
-of XrStubContext. Keeping the incoming stub's ReceiverRestrictedContext
-there prevented the guest Application from registering a receiver during
-onCreate. The target onReceive still gets Framework's restricted context.
-On PICO the two-argument registerReceiver overload exercises this boundary.
-The flags overload did not reproduce the exception.
+The stub's ReceiverRestrictedContext is valid only in onReceive. The
+bootstrap wrapper takes the host application context so it cannot carry
+the stub restrictions into application initialization. On PICO the
+two-argument registerReceiver overload exercises this boundary. The flags
+overload did not reproduce the exception.
 
 PICO handleReceiver casts Application.getBaseContext() to ContextImpl.
-When the guest uses a context wrapper, a worker Handler.Callback scopes a
-ContextImpl built from its own LoadedApk to the matching application during
-handleReceiver. As in PICO LoadedApk.makeApplicationInner, setOuterContext
-links the new ContextImpl to that Application before a service such as
-LayoutInflater caches its owner. This matches observed Framework behavior.
-The original APK's use of this setter has not been established.
-The previous base is restored in finally. Other threads
-can observe that base while the callback runs. The observer chains the
-previous callback and leaves other messages alone. It records guest runtime
-failures only after Framework marks that result finished. No extra finish
-is submitted. This context handling depends on private Framework fields.
-PICO uses the 12-argument form. The older 9-argument signature is unverified.
+Service and receiver workers create a ContextImpl from their LoadedApk
+once in C++, then follow Application.attach and setOuterContext before
+provider installation. Application.attach sets its own mLoadedApk. The
+worker does not write ContextWrapper.mBase during delivery. The callback
+on ActivityThread's handler only observes exceptions from matching guest
+ReceiverData after Framework has finished the result. It preserves prior
+callbacks and rethrows unrelated errors. A guest overriding attachBaseContext
+to substitute its own wrapper cannot pass the ContextImpl check.
+The ordered fixture checks the original base on the main thread and a
+second thread during onReceive, then again on asynchronous completion.
+
+Worker ContextImpl calls for explicit private services now reach the existing
+ActivityManager observer. A bind retains Framework's IServiceConnection
+endpoint as its native registration key and returns via connected, so the
+system dispatcher retains its executor. Activity and immersive launch
+policies remain separate. Worker calls that previously relied on the
+Application wrapper for preferences, package lookup and outgoing private
+broadcasts still need parity checks. PICO uses the 12-argument form of
+scheduleReceiver. The older 9-argument signature remains unverified.
+These ownership rules are based on Framework code and device observations.
+The reference APK's exact implementation has not been established.
 
 ## Result request ownership
 

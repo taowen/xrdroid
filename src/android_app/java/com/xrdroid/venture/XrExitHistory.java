@@ -60,8 +60,15 @@ final class XrExitHistory implements InvocationHandler {
         return observe(null, app.getPackageName());
     }
 
-    static boolean install(String guest, String host) {
-        return guest != null && !guest.isEmpty() && !guest.equals(host) && observe(guest, host);
+    private static volatile android.content.Context workerHost;
+
+    static boolean install(String guest, android.content.Context context, String role) {
+        String host = context.getPackageName();
+        if (guest == null || guest.isEmpty() || guest.equals(host) || !observe(guest, host))
+            return false;
+        if ("svcstub".equals(role) || "rcvstub".equals(role))
+            workerHost = context.getApplicationContext();
+        return true;
     }
 
     private static synchronized boolean observe(String guest, String host) {
@@ -127,6 +134,26 @@ final class XrExitHistory implements InvocationHandler {
             }
         }
         try {
+            android.content.Context worker = workerHost;
+            if (worker != null && args != null) {
+                String operation = method.getName();
+                if ("unbindService".equals(operation) && args.length == 1
+                        && XrServiceConnection.releaseFramework(worker, args[0])) return true;
+                if (("bindServiceInstance".equals(operation) || "bindService".equals(operation))
+                        && args.length >= 8 && args[2] instanceof Intent && args[5] instanceof Number
+                        && XrStubRoutes.isGuestTarget((Intent) args[2])) {
+                    if (args.length == 9 && args[6] != null) return 0;
+                    return XrServiceConnection.bindFramework(worker, (Intent) args[2], args[4],
+                            ((Number) args[5]).longValue()) ? 1 : 0;
+                }
+                if (args.length >= 4 && args[1] instanceof Intent
+                        && XrStubRoutes.isGuestTarget((Intent) args[1])) {
+                    if ("startService".equals(operation) && args[3] instanceof Boolean)
+                        return XrStubRoutes.startService(worker, (Intent) args[1], (Boolean) args[3]);
+                    if ("stopService".equals(operation))
+                        return XrStubRoutes.stopService(worker, (Intent) args[1]) ? 1 : 0;
+                }
+            }
             // ActivityThread has already tried its live local/imported providers.
             // Returning no holder preserves a private miss without contacting AMS.
             if (guest != null && "getContentProvider".equals(method.getName()) && args != null && args.length == 5

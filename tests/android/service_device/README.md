@@ -106,8 +106,10 @@ Look for dynamic scheduleReceiver calls and the ActivityThread handler
 stack without any StubReceiverBase callback. The sync failure, finish before
 throw and goAsync without finish all return code 36 exactly once. Errors
 logged after the result are expected for those six cases. The follow-up
-checks that the original Application base has been restored on the main
-looper. The original caller must still see its own Intent filter.
+checks the base again on the main looper. During each delivery the main
+thread and a second thread must see the very same ContextImpl captured
+at Application attachment. Restoring a temporary base afterwards fails
+this check. The original caller must still see its own Intent filter.
 
 The service suite checks simultaneous direct and remote binding to one started
 service. The direct client must receive the same Binder object as the service.
