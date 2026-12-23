@@ -1868,12 +1868,15 @@ public final class Run extends Instrumentation {
         BlockingQueue<Integer> visual = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> panelService = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> previous = new LinkedBlockingQueue<>();
+        BlockingQueue<String> provider = new LinkedBlockingQueue<>();
         BlockingQueue<String> returned = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> panelMail = new LinkedBlockingQueue<>();
         BlockingQueue<String> panelSeries = new LinkedBlockingQueue<>();
         BroadcastReceiver listener = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent message) {
-                if (message.hasExtra("returned"))
+                if (message.hasExtra("provider"))
+                    provider.offer(message.getStringExtra("provider"));
+                else if (message.hasExtra("returned"))
                     returned.offer(message.getStringExtra("returned"));
                 else if (message.hasExtra("series"))
                     panelSeries.offer(message.getStringExtra("series"));
@@ -1928,9 +1931,11 @@ public final class Run extends Instrumentation {
             trace.append("panel-broadcast").append(series).append(' ');
             if (panelProbe) return;
             ActivityMonitor monitor = webProbe ? null : addMonitor("android.app.Activity", null, false);
+            String worker = null;
             for (int i = 0; i < 2; i++) {
                 host.sendOrderedBroadcast(new Intent(PKG + ".PRIMARY_MAIL").setPackage(host.getPackageName())
                         .putExtra("releaseProcess", !webProbe && i == 1)
+                        .putExtra("probeProvider", !webProbe && i == 0)
                         .putExtra("loadPage", webProbe && i == 0)
                         .putExtra("pid", pid).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY
                                 | Intent.FLAG_RECEIVER_FOREGROUND), null, new BroadcastReceiver() {
@@ -1940,6 +1945,12 @@ public final class Run extends Instrumentation {
                 }, new Handler(Looper.getMainLooper()), 42, null, null);
                 String result = events.poll(6, TimeUnit.SECONDS);
                 require("activity-mail/54".equals(result), "NC1 Activity receiver " + result);
+                if (!webProbe && i == 0) {
+                    String first = provider.poll(8, TimeUnit.SECONDS);
+                    require(first != null && first.startsWith(pid + "/"), "initial panel provider " + first);
+                    worker = first.substring(first.indexOf('/'));
+                    trace.append("panel-provider/").append(first).append(' ');
+                }
                 if (webProbe && i == 0) {
                     require(pid.equals(visual.poll(12, TimeUnit.SECONDS)), "no guest WebView visual callback");
                     trace.append("guest-webview-visual/").append(pid).append(' ');
@@ -1976,6 +1987,9 @@ public final class Run extends Instrumentation {
                 require(("98/-1/panel-result/" + pid + "/" + restored).equals(reply) && returned.isEmpty(),
                         "lost restored result " + reply);
                 trace.append("restored-result ");
+                String second = provider.poll(8, TimeUnit.SECONDS);
+                require((restored + worker).equals(second), "restored panel provider " + second);
+                trace.append("restored-provider/").append(second).append(' ');
             }
         } finally {
             host.unregisterReceiver(listener);

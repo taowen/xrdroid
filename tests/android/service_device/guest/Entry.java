@@ -42,6 +42,12 @@ public final class Entry extends android.app.Activity {
         private boolean releaseProcess;
         private int previousPid;
 
+        private void checkRemoteProvider() {
+            startService(new Intent(this, Probe.class)
+                    .putExtra("providerOwner", android.os.Process.myPid())
+                    .putExtra("panelProvider", true));
+        }
+
         @Override protected void onActivityResult(int request, int code, Intent data) {
             super.onActivityResult(request, code, data);
             sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
@@ -160,6 +166,7 @@ public final class Entry extends android.app.Activity {
             startService(new Intent(this, PanelWorker.class));
             sendBroadcast(new Intent(this, PanelMail.class));
             checkPanelBroadcasts();
+            if (previousPid != 0) checkRemoteProvider();
             sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
                     .setPackage("com.xrdroid.fixturehost")
                     .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
@@ -244,6 +251,7 @@ public final class Entry extends android.app.Activity {
                 PendingResult pending = goAsync();
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
                     if (valid && intent.getBooleanExtra("loadPage", false)) current.loadLocalPage();
+                    if (valid && intent.getBooleanExtra("probeProvider", false)) current.checkRemoteProvider();
                     if (valid && intent.getBooleanExtra("releaseProcess", false)) {
                         current.releaseProcess = true;
                         current.startActivityForResult(new Intent()

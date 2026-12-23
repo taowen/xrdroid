@@ -154,6 +154,11 @@ PID shared by its Activity, Service and explicit receiver, publish the
 primary filter and reproduce the six ordered results. The cover returns
 RESULT_OK and action panel-result. Inbox must report both PIDs and the
 original result payload. Look for restored-panel and restored-result.
+The first registered send also starts Probe in the separate worker and
+queries the panel's primary provider. After task restoration the same
+Probe must read the new panel PID and Application identity through the
+same authority. Compare panel-provider and restored-provider. The panel
+PID must change while the worker PID and service UUID must stay fixed.
 The WebView probe shares the initial sends but keeps its renderer alive.
 Two direct registered-only sends must both return 54 from asynchronous
 completion. The receiver checks the Activity PID, Application identity,

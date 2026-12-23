@@ -26,6 +26,10 @@ import java.util.Set;
 final class XrProcessProviders {
     static final String EXTRA = "com.xrdroid.venture.PROVIDERS";
     private static List<Entry> published = Collections.emptyList();
+    // Keep BinderProxy liveness current without retaining a guest Context
+    // or issuing synchronous pings on the main thread.
+    private static final IBinder.DeathRecipient PROVIDER_DEATH =
+            () -> Log.i("XrGame", "Imported provider transport died");
 
     private static final class Entry {
         final Parcelable holder;
@@ -110,6 +114,54 @@ final class XrProcessProviders {
         published = Collections.emptyList();
         session = null;
         owner = null;
+    }
+
+    // A reused worker keeps its Application and local providers. Only the
+    // sender's previously imported transport can have died in the meantime.
+    static boolean refresh(Intent envelope, String id) {
+        if (!envelope.hasExtra(EXTRA)) return true;
+        List<Entry> before;
+        XrStubContext context;
+        synchronized (XrProcessProviders.class) {
+            if (!id.equals(session) || published.isEmpty()) return true;
+            before = published;
+            context = owner;
+        }
+        Framework framework = null;
+        boolean committed = false;
+        try {
+            Map<String, Entry> incoming = null;
+            List<Entry> next = null;
+            for (int i = 0; i < before.size(); ++i) {
+                Entry old = before.get(i);
+                if (old.binder.isBinderAlive() || old.info.multiprocess) continue;
+                if (incoming == null) incoming = Framework.read(envelope.getParcelableExtra(EXTRA));
+                Entry candidate = incoming.get(old.info.name);
+                if (candidate == null || !candidate.binder.isBinderAlive()) continue;
+                if (!candidate.matches(old.info, context))
+                    throw new IllegalStateException("Provider replacement mismatch " + old.info.name);
+                if (framework == null) {
+                    framework = new Framework(true);
+                    next = new ArrayList<>(before);
+                }
+                framework.removeDead(old.binder);
+                next.set(i, framework.install(context.mApp, candidate.info, candidate));
+                Log.i("XrGame", "Replaced dead provider " + old.info.name);
+            }
+            if (next != null) {
+                synchronized (XrProcessProviders.class) {
+                    if (published != before) return false;
+                    published = next;
+                    committed = true;
+                }
+            }
+            return true;
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            Log.w("XrGame", "Cannot refresh worker providers", error);
+            return false;
+        } finally {
+            if (!committed && framework != null) framework.rollback();
+        }
     }
 
     static void install(XrStubContext context, ProviderInfo[] providers, Intent envelope)
@@ -215,6 +267,7 @@ final class XrProcessProviders {
         private final Map<?, ?> references;
         private final Field client;
         private final Set<Object> added = Collections.newSetFromMap(new IdentityHashMap<>());
+        private final List<IBinder> watched = new ArrayList<>();
 
         private Map<?, ?> index(String name) throws ReflectiveOperationException {
             Field field = type.getDeclaredField(name);
@@ -232,6 +285,8 @@ final class XrProcessProviders {
                     while (values.hasNext()) if (added.contains(values.next())) values.remove();
                 }
             }
+            for (IBinder binder : watched) binder.unlinkToDeath(PROVIDER_DEATH, 0);
+            watched.clear();
         }
 
         Framework(boolean importsProviders) throws ReflectiveOperationException {
@@ -240,6 +295,16 @@ final class XrProcessProviders {
                     .getDeclaredField("client") : null;
             if (client != null) client.setAccessible(true);
             install.setAccessible(true);
+        }
+
+        void removeDead(IBinder binder) throws ReflectiveOperationException {
+            Method died = type.getDeclaredMethod("handleUnstableProviderDiedLocked",
+                    IBinder.class, boolean.class);
+            died.setAccessible(true);
+            synchronized (authorities) {
+                // The guest transport has no system_server provider connection.
+                if (references.containsKey(binder)) died.invoke(thread, binder, false);
+            }
         }
 
         Entry install(Context context, ProviderInfo info, Entry imported)
@@ -254,6 +319,14 @@ final class XrProcessProviders {
                             : references.containsKey(binder);
                 }
                 // Never hold ActivityThread's provider lock across guest code.
+                if (!existing && binder != null) {
+                    try {
+                        binder.linkToDeath(PROVIDER_DEATH, 0);
+                        watched.add(binder);
+                    } catch (android.os.RemoteException dead) {
+                        throw new IllegalStateException("Provider died during import " + info.name, dead);
+                    }
+                }
                 Object result = install.invoke(thread, context, source, info, false, true, true);
                 if (result == null || provider.get(result) == null)
                     throw new IllegalStateException("Missing provider transport " + info.name);

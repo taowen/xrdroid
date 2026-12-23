@@ -163,7 +163,7 @@ public final class XrStubRuntime {
             Log.e(TAG, "Refusing to reuse a stub with a different guest process");
             return false;
         }
-        if (key.equals(sPreparedKey)) return true;
+        if (key.equals(sPreparedKey)) return XrProcessProviders.refresh(intent, sessionId);
         try {
             if ("svcstub".equals(role)) {
                 String name = host.getClass().getSimpleName();

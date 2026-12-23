@@ -674,12 +674,24 @@ public class Probe extends Service {
     @Override public int onStartCommand(Intent i, int flags, int id) {
         if (i.hasExtra("providerOwner")) {
             int owner = i.getIntExtra("providerOwner", 0);
-            Bundle reply = getContentResolver().call(android.net.Uri.parse(
-                    "content://com.xrdroid.fixture.primary"), "owner", null, null);
+            boolean panel = i.getBooleanExtra("panelProvider", false);
+            Bundle reply = null;
+            try {
+                reply = getContentResolver().call(android.net.Uri.parse(
+                        "content://com.xrdroid.fixture.primary"), "owner", null, null);
+            } catch (RuntimeException error) {
+                if (!panel) throw error;
+                android.util.Log.w("XrServiceProbe", "panel provider unavailable", error);
+            }
             boolean valid = !i.hasExtra("com.xrdroid.venture.PROVIDERS")
                     && reply != null && owner > 0 && owner != android.os.Process.myPid()
                     && reply.getInt("pid") == owner && reply.getBoolean("application");
-            signal(valid ? "provider-owner" : "wrong-provider", i, id);
+            if (panel) {
+                sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
+                        .setPackage("com.xrdroid.fixturehost")
+                        .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
+                        .putExtra("provider", (valid ? owner : -1) + "/" + android.os.Process.myPid() + "/" + this.id));
+            } else signal(valid ? "provider-owner" : "wrong-provider", i, id);
             return START_NOT_STICKY;
         }
         if (i.hasExtra("foreground")) {

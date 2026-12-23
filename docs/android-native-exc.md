@@ -1852,9 +1852,44 @@ belong to that process. A Binder pool thread need not inherit the main
 thread's context loader. The provider suite captures the imported client
 record and Binder before deliberately failing worker startup. It checks
 both indexes from the main queue before process retirement, and the
-original provider remains registered in the Activity process. Concurrent
-installation of the same authority, provider death and previously
-distributed Binder handles are outside these assertions.
+original provider remains registered in the Activity process.
+
+Provider replacement on B3110 (r245). The numbered panel exercise keeps
+a real Service in another process while Android restores its caller.
+On 2d31525 the same Service in PID 30190 initially read provider owner
+29481 but failed to read 29482 after restart. A first attempt checking
+only isBinderAlive also failed in worker 30842. The API 36 framework
+DEX shows acquireExistingProvider checking transport liveness under
+mProviderMap and handleUnstableProviderDiedLocked removing the dead
+reference and the authority entries for that Binder.
+
+Imported transports now register a death notification. It retains no
+Application and performs no Framework calls on the Binder thread.
+On the next matching worker envelope, the existing session and process
+key must match. Only a dead transport with matching replacement metadata
+is eligible. Framework removes the old reference with no report to
+system_server for this private connection. Installation occurs outside
+the provider lock. The worker commits the replacement list only after
+successful installation. Failed imports unlink their death notifications.
+The original APK audit confirms ContentProviderHolder acquisition and
+publication but does not show this envelope-based recovery protocol.
+
+Installed SHA-256 `a305a5a144e03a548b8dd40df0a697a5e2119aefb741e798120acb3c9dd6ec3b`.
+At 02:38:32.578 worker PID 31259 received the death notification. The
+new panel initialized its provider at 02:38:32.707. At 02:38:32.754
+the worker replaced Primary and the same service UUID reported the
+new owner 30960 instead of 30313. A caller holding the old Binder must
+still reacquire the provider. This does not recover before an envelope
+supplies a new holder or test concurrent installation of one authority.
+
+The repeat passed from 30961 to 31383 with worker 32440 and an unchanged
+service UUID. Provider rollback, ordered broadcast and service suites also
+passed. Douyin initialized 52 local providers and returned from search.
+Bilibili HD initialized 44 in the panel and imported all 44 in each of
+ijkservice, pushservice, download and web. PID 4864 played using
+c2.qti.hevc.decoder.low_latency and returned to recommendations. Neither
+run logged an XRDroid am_anr or am_crash. Only the fixture exercised
+transport replacement.
 
 ### NC1 and the Framework interface registry
 
