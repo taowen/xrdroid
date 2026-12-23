@@ -255,7 +255,10 @@ The detail page also stays in the foreground while the probe registers
 actual StubActivity callback. The guest checks ActivityResultItem.execute,
 ActivityThread.handleSendResult, ActivityThread.deliverResults,
 its own Activity.dispatchActivityResult, the extras loader and absence of
-any enclosing StubActivity.onActivityResult frame. Results 91 and 92 must arrive after the
+any enclosing StubActivity.onActivityResult frame. During each callback it
+also resolves the ActivityThread record by its own token and requires the
+registered activity to be the recipient. Each return to the caller must
+restore the exact stub observed before launch. Results 91 and 92 must arrive after the
 JNI call returns. Permission 93 consumes its request before a replay of 13.
 Two identical queued results for 91 must leave a third registration for
 20 intact. A leftover registration for 87 on Detail must disappear when

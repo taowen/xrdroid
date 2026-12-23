@@ -96,10 +96,8 @@ bool schedule_activity_result_transaction(JNIEnv* env, HostState* state,
   return post && env->CallBooleanMethod(host, post, page, token, payload) && !env->ExceptionCheck();
 }
 
-// The registered token identifies the stub. A second transaction addressed
-// to it would re-enter NC13, possibly consuming a newly registered request.
-// Use ActivityThread's normal delivery with an unregistered guest record.
-// Never replace the live record or change the foreground lifecycle state.
+// Only the main thread enters here. Keep the system token and its record
+// registered throughout delivery. Calling back into the stub would reenter NC13.
 bool deliver_framework_results(JNIEnv* env, jobject host, jobject target,
                                jobject token, jobject payload, bool resumed) {
   auto cls = env->FindClass("android/app/ActivityThread");
@@ -114,43 +112,53 @@ bool deliver_framework_results(JNIEnv* env, jobject host, jobject target,
   if (!live) return false;
   auto record = env->GetObjectClass(live);
   if (!record) return false;
-  constexpr auto activity_sig = "Landroid/app/Activity;";
-  auto registered = get_obj_field(env, live, record, "activity", activity_sig);
+  auto activity = env->GetFieldID(record, "activity", "Landroid/app/Activity;");
+  if (!activity) return false;
+  auto registered = env->GetObjectField(live, activity);
   if (!registered || !env->IsSameObject(host, registered)) return false;
 
-  auto ctor = env->GetMethodID(record, "<init>", "()V");
-  auto guest = ctor ? env->NewObject(record, ctor) : nullptr;
-  if (!guest || env->ExceptionCheck()) return false;
-  auto activity = env->FindClass("android/app/Activity");
-  if (!activity) return false;
-  constexpr auto info_sig = "Landroid/content/pm/ActivityInfo;";
-  constexpr auto intent_sig = "Landroid/content/Intent;";
-  auto info = get_obj_field(env, target, activity, "mActivityInfo", info_sig);
-  auto intent = get_obj_field(env, target, activity, "mIntent", intent_sig);
-  if (!info || !set_obj_field(env, guest, record, "activity", activity_sig, target) ||
-      !set_obj_field(env, guest, record, "token", "Landroid/os/IBinder;", token) ||
-      !set_obj_field(env, guest, record, "activityInfo", info_sig, info) ||
-      !set_obj_field(env, guest, record, "intent", intent_sig, intent)) return false;
   auto item = env->FindClass(item_class);
   if (!item) return false;
+  const bool execute = env->IsInstanceOf(payload, item);
   jvalue args[3]{};
-  if (env->IsInstanceOf(payload, item)) {
-    // Read the page state at delivery, not at enqueue. handleSendResult
-    // pauses and resumes only a currently resumed recipient.
-    if (!set_boolean_field(env, guest, record, "paused", !resumed)) return false;
+  if (execute) {
     auto actions = env->FindClass("android/app/servertransaction/PendingTransactionActions");
     auto init = actions ? env->GetMethodID(actions, "<init>", "()V") : nullptr;
     args[0].l = thread;
-    args[1].l = guest;
+    args[1].l = live;
     args[2].l = init ? env->NewObject(actions, init) : nullptr;
-    if (!args[2].l || env->ExceptionCheck()) return false;
-    return call_void(env, payload, item, "execute", execute_signature, args);
+  } else {
+    args[0].l = live;
+    args[1].l = payload;
+    args[2].l = env->NewStringUTF("ACTIVITY_RESULT");
   }
-  args[0].l = guest;
-  args[1].l = payload;
-  args[2].l = env->NewStringUTF("ACTIVITY_RESULT");
-  return args[2].l && call_void(env, thread, cls, "deliverResults",
-      "(Landroid/app/ActivityThread$ActivityClientRecord;Ljava/util/List;Ljava/lang/String;)V", args);
+  if (!args[2].l || env->ExceptionCheck()) return false;
+  auto method = execute ? env->GetMethodID(item, "execute", execute_signature)
+                        : env->GetMethodID(cls, "deliverResults",
+      "(Landroid/app/ActivityThread$ActivityClientRecord;Ljava/util/List;Ljava/lang/String;)V");
+  if (!method) return false;
+
+  // NC14 may still be queued behind this result. handleSendResult must use
+  // the recipient's current pause state, not the stub's later resume.
+  auto paused = execute ? env->GetFieldID(record, "paused", "Z") : nullptr;
+  if (execute && !paused) return false;
+  const jboolean previous = paused ? env->GetBooleanField(live, paused) : JNI_FALSE;
+  const bool adjust = paused && previous != !resumed;
+  if (env->ExceptionCheck()) return false;
+
+  env->SetObjectField(live, activity, target);
+  if (env->ExceptionCheck()) return false;
+  if (adjust) env->SetBooleanField(live, paused, !resumed);
+  if (!env->ExceptionCheck())
+    env->CallVoidMethodA(execute ? payload : thread, method, args);
+
+  // JNI field writes require a clear exception state, even during unwind.
+  auto failure = env->ExceptionOccurred();
+  if (failure) env->ExceptionClear();
+  env->SetObjectField(live, activity, registered);
+  if (adjust) env->SetBooleanField(live, paused, previous);
+  if (failure) env->Throw(failure);
+  return !env->ExceptionCheck();
 }
 
 }  // namespace desk::host

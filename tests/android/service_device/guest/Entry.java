@@ -88,6 +88,11 @@ public final class Entry extends android.app.Activity {
             callbacks.setLength(0);
             getWindow().getDecorView().post(() -> {
                 if (!checkLifecycle()) return;
+                initialStub = registeredActivity();
+                if (initialStub == null || initialStub == this) {
+                    System.setProperty(KEY, "missing-initial-stub");
+                    return;
+                }
                 android.widget.Toast toast = new android.widget.Toast(this);
                 android.widget.TextView view = new android.widget.TextView(this) {
                     @Override protected void onAttachedToWindow() {
@@ -120,6 +125,10 @@ public final class Entry extends android.app.Activity {
 
     private void checkReturn() {
         if (System.getProperty(KEY) != null || !checkLifecycle()) return;
+        if (registeredActivity() != initialStub) {
+            System.setProperty(KEY, "stub-not-restored");
+            return;
+        }
         if (resumes != starts) {
             System.setProperty(KEY, "unexpected-result-resume-" + resumes + "-" + starts);
             return;
@@ -167,6 +176,27 @@ public final class Entry extends android.app.Activity {
         super.onRequestPermissionsResult(request, names, grants);
     }
 
+    private android.app.Activity initialStub;
+
+    private android.app.Activity registeredActivity() {
+        try {
+            Class<?> thread = Class.forName("android.app.ActivityThread");
+            Object current = thread.getMethod("currentActivityThread").invoke(null);
+            java.lang.reflect.Field token = android.app.Activity.class.getDeclaredField("mToken");
+            token.setAccessible(true);
+            java.lang.reflect.Method lookup = thread.getDeclaredMethod("getActivityClient", android.os.IBinder.class);
+            lookup.setAccessible(true);
+            Object record = lookup.invoke(current, token.get(this));
+            if (record == null) return null;
+            java.lang.reflect.Field activity = record.getClass().getDeclaredField("activity");
+            activity.setAccessible(true);
+            return (android.app.Activity) activity.get(record);
+        } catch (ReflectiveOperationException | RuntimeException failure) {
+            android.util.Log.e("XrServiceProbe", "Cannot check registered recipient", failure);
+            return null;
+        }
+    }
+
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
         if (request >= 91 && request <= 93) {
@@ -181,9 +211,10 @@ public final class Entry extends android.app.Activity {
                 send |= "android.app.ActivityThread".equals(type) && "handleSendResult".equals(method);
                 item |= "android.app.servertransaction.ActivityResultItem".equals(type) && "execute".equals(method);
             }
-            dispatched &= framework && send && item && !stub;
+            boolean registered = registeredActivity() == this;
+            dispatched &= framework && send && item && !stub && registered;
             android.util.Log.i("XrServiceProbe", "result item=" + item + " send=" + send
-                    + " deliver=" + framework + " stub=" + stub);
+                    + " deliver=" + framework + " stub=" + stub + " registered=" + registered);
             if (data != null && data.hasExtra("request")) {
                 dispatched &= data.getIntExtra("request", -1) == request
                         && data.getExtras().getClassLoader() == getClassLoader();

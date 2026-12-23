@@ -159,22 +159,21 @@ ApplicationThread schedule arguments used for services and receivers.
 Operation 13 consumes the request once. The port builds a ResultInfo and
 resolves ActivityResultItem in the same order. Only missing signatures
 permit trying another method. On PICO API 36 the constructor takes the
-token and list. Its execute overload accepts the guest ActivityClientRecord
-directly and calls ActivityThread.handleSendResult. The paused flag comes
-from the guest at delivery. Framework performs the temporary pause/resume
-for a resumed recipient, assigns the extras loader and dispatches to the
-Activity. No result receipts, Intent comparisons or nested stub callbacks
-are involved. When the item or record-aware execute overload is unavailable,
-only the older direct deliverResults path remains. The two obtain variants
-and that fallback still require device verification on older systems.
+token and list. Both item execution and legacy deliverResults resolve
+ActivityThread.getActivityClient(token) at delivery. The registered
+record must still belong to this stub. No second record is allocated.
+The main thread temporarily directs the record's activity field to the
+recipient and aligns paused with the guest if NC14 is pending. The original
+values are restored before leaving JNI even if the callback throws.
+The token, intent, activityInfo and mActivities mapping stay unchanged.
 
-The original 0x193500 builds and submits a full ClientTransaction. XRDroid
-still has a registered Android stub at that token. Targeting it again would
-re-enter NC13 and can force RESUMED on PICO API 36. Instead the queued
-item is executed against a local guest record after validating the page,
-stub, token and live system record. The guest record is never inserted into
-mActivities. TransactionExecutor and post-execution transitions are not
-identical to the reference.
+The reference at 0x193500 submits a full ClientTransaction. XRDroid
+queues an item on the main handler and runs it synchronously within that
+callback. This limits how long the guest is visible through getActivityClient.
+Reentrant code can observe that change during dispatch. Executing an entire
+transaction against the stub could reenter NC13 and force RESUMED on PICO.
+TransactionExecutor and post-execution transitions remain different.
+The two obtain variants and legacy path still need older-device coverage.
 
 ## Activity lifecycle
 
