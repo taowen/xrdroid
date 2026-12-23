@@ -1256,6 +1256,8 @@ public final class Run extends Instrumentation {
         require(rows != null && rows.length == 1, "primary receiver filters");
         require("host".equals(host.getString(id)), "archive overlaid host resources");
         trace.append("isolated-resources ");
+        android.app.LocaleManager localeManager = host.getSystemService(android.app.LocaleManager.class);
+        android.os.LocaleList before = localeManager.getApplicationLocales();
         File libs = new File(apk.getParentFile(), "lib");
         require(libs.isDirectory() || libs.mkdirs(), "fixture native directory");
         BlockingQueue<Integer> ready = new LinkedBlockingQueue<>();
@@ -1273,7 +1275,8 @@ public final class Run extends Instrumentation {
                     .putExtra("TARGET_PANEL", true).putExtra("TARGET_PROFILE", "default"));
             Integer pid = ready.poll(15, TimeUnit.SECONDS);
             require(pid != null && pid > 0 && pid != android.os.Process.myPid(), "Activity not ready " + pid);
-            trace.append("actstub1/").append(pid).append(' ');
+            require(before.equals(localeManager.getApplicationLocales()), "host locale changed");
+            trace.append("local-locale actstub1/").append(pid).append(' ');
             for (int i = 0; i < 2; i++) {
                 host.sendOrderedBroadcast(new Intent(PKG + ".PRIMARY_MAIL").setPackage(host.getPackageName())
                         .putExtra("pid", pid).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY

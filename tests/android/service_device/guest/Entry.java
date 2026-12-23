@@ -11,6 +11,16 @@ public final class Entry extends android.app.Activity {
         @Override protected void onResume() {
             super.onResume();
             owner = getApplication();
+            android.app.LocaleManager locales = owner.getSystemService(android.app.LocaleManager.class);
+            android.os.LocaleList saved = locales.getApplicationLocales();
+            android.os.LocaleList choice = android.os.LocaleList.forLanguageTags("fr-CA");
+            locales.setApplicationLocales(choice);
+            if (!choice.equals(getSystemService(android.app.LocaleManager.class).getApplicationLocales())
+                    || !choice.equals(owner.getResources().getConfiguration().getLocales()))
+                throw new IllegalStateException("guest locale not applied");
+            locales.setApplicationLocales(saved);
+            if (!saved.equals(locales.getApplicationLocales()))
+                throw new IllegalStateException("guest locale not restored");
             int id = getResources().getIdentifier("fixture_identity", "string", getPackageName());
             if (id == 0 || !"guest".equals(getString(id)))
                 throw new IllegalStateException("missing guest sentinel");

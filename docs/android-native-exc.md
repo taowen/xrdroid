@@ -432,6 +432,20 @@ The panel Activity delegates preferences to the guest Application base.
 Earlier package-prefixed preference files under the host are not migrated.
 The fixture checks a fresh write and read in the same process.
 
+### Private application locales
+
+On PICO API 36 LocaleManager.setApplicationLocales uses the Context's
+getPackageName method. Bilibili HD calls it during static initialization.
+The system rejected the uninstalled package with CHANGE_CONFIGURATION.
+XRDroid gives the fresh guest ContextImpl its own LocaleManager on API 33+
+and the Activity retrieves the same manager. Reads and writes for that
+package and user stay in guest preferences and update its Resources.
+Other requests pass through. The host and device language remain unchanged.
+
+This is an XRDroid compatibility adapter. There is no verified matching
+implementation in the reference. It does not synthesize Activity recreation
+or live propagation to another process.
+
 ## Application and thread class loaders
 
 On PICO API 36, LoadedApk.makeApplicationInner calls

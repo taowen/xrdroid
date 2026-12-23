@@ -44,6 +44,9 @@ public final class XrStubContext extends ContextWrapper {
     private android.appwidget.AppWidgetManager guestWidgets;
 
     @Override public Object getSystemService(String name) {
+        if (android.os.Build.VERSION.SDK_INT >= 33 && LOCALE_SERVICE.equals(name) && mApp != null
+                && mApp.getBaseContext() != null && !(mApp.getBaseContext() instanceof XrStubContext))
+            return mApp.getSystemService(name);
         if (!APPWIDGET_SERVICE.equals(name) || mPkg == null) return super.getSystemService(name);
         synchronized (this) {
             if (guestWidgets == null) {
@@ -66,17 +69,26 @@ public final class XrStubContext extends ContextWrapper {
         packages.setAccessible(true);
         PackageManager manager = XrArchivePackages.create(base, mAppInfo);
         packages.set(base, manager);
-        android.appwidget.AppWidgetManager widgets =
-                base.getSystemService(android.appwidget.AppWidgetManager.class);
-        if (widgets == null) return;
         java.lang.reflect.Field services = impl.getDeclaredField("mServiceCache");
         services.setAccessible(true);
         Object[] cache = (Object[]) services.get(base);
-        android.appwidget.AppWidgetManager scoped = XrGuestWidgets.create(base, mPkg, widgets);
+        android.appwidget.AppWidgetManager widgets =
+                base.getSystemService(android.appwidget.AppWidgetManager.class);
+        if (widgets != null)
+            replaceGuestService(cache, widgets, XrGuestWidgets.create(base, mPkg, widgets));
+        if (android.os.Build.VERSION.SDK_INT >= 33 && base.getResources() != getBaseContext().getResources()) {
+            try { XrGuestLocales.install(base, cache); }
+            catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+                android.util.Log.w("XrGame", "Guest locale manager unavailable", e);
+            }
+        }
+    }
+
+    static void replaceGuestService(Object[] cache, Object expected, Object replacement) {
         synchronized (cache) {
             for (int i = 0; i < cache.length; ++i) {
-                if (cache[i] == widgets) {
-                    cache[i] = scoped;
+                if (cache[i] == expected) {
+                    cache[i] = replacement;
                     return;
                 }
             }
