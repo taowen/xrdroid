@@ -30,6 +30,7 @@ HostState* activity_owner(int index, jobject* recipient);
 HostState* host_state_for(JNIEnv* env, jobject host);
 void clear_host_state(JNIEnv* env, HostState* st);
 void stop_guest(JNIEnv* env, HostState* state);
+bool dispatch_instance_state(JNIEnv* env, HostState* state, const char* method, jobject bundle);
 void destroy_session(JNIEnv* env, HostState* st);
 HostState* alloc_host_state(JNIEnv* env);
 bool host_is_changing_configurations(JNIEnv* env, jobject host);

@@ -492,31 +492,15 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   snprintf(state->cls, sizeof(state->cls), "%s", launch_cls);
   if (!engine_bind_activity(env, host, token, token_slot)) goto done;
 
-  created_ok = false;
   {
-    jmethodID call_create = framework_get_method(
-        env, "android/app/Instrumentation", "callActivityOnCreate",
-        "(Landroid/app/Activity;Landroid/os/Bundle;)V", false);
-    if (call_create) {
-      jvalue a[2];
-      a[0].l = state->activity;
-      a[1].l = nullptr;
-      env->CallVoidMethodA(state->instr, call_create, a);
-      if (env->ExceptionCheck())
-        clear_exception(env, "callActivityOnCreate");
-      else
-        created_ok = true;
-    } else {
-      jclass icls = env->FindClass("android/app/Instrumentation");
-      if (icls) {
-        jvalue a[2];
-        a[0].l = state->activity;
-        a[1].l = nullptr;
-        created_ok = call_void(env, state->instr, icls, "callActivityOnCreate",
-                               "(Landroid/app/Activity;Landroid/os/Bundle;)V", a);
-        env->DeleteLocalRef(icls);
-      }
-    }
+    auto stub = env->FindClass("com/sanbuff/stub/StubActivity");
+    if (!stub) goto done;
+    jvalue arg{};
+    arg.l = loader;
+    auto saved = call_obj(env, host, stub, "guestState", "(Ljava/lang/ClassLoader;)Landroid/os/Bundle;", &arg);
+    env->DeleteLocalRef(stub);
+    created_ok = dispatch_instance_state(env, state, "callActivityOnCreate", saved);
+    if (saved) env->DeleteLocalRef(saved);
   }
   if (!created_ok) {
     host_log("launch: target onCreate failed %s", launch_cls);

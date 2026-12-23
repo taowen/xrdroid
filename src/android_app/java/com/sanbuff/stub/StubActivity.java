@@ -30,12 +30,16 @@ public class StubActivity extends Activity {
     public static volatile Intent sLaunchIntent;
     private SplashView mSplash;
     private Activity inputTarget;
+    private static final String GUEST_STATE = "com.xrdroid.venture.guestState";
+    private Bundle restoredState;
     private Runnable releaseBack;
 
     // Each system stub owns one guest. Rebinding after a configuration
     // change must not leave a callback pointing at the previous window.
     private void bindInputTarget(Activity target) {
         inputTarget = target;
+        // The guest Window saves its own hierarchy, including guest Parcelables.
+        target.getWindow().getDecorView().setSaveFromParentEnabled(false);
         if (android.os.Build.VERSION.SDK_INT >= 33 && releaseBack == null)
             releaseBack = BackApi33.register(this);
     }
@@ -85,7 +89,8 @@ public class StubActivity extends Activity {
 
     // Select only a live owner. Keep the original nativeExc(14) arguments.
     private native boolean selectRegisteredHost();
-    private native void setRegisteredStarted(boolean started);
+    private native void setRegisteredStarted(boolean started, Bundle saved);
+    private native boolean saveRegisteredState(Bundle out);
     private native void releaseRegisteredHost(boolean changing, boolean finishing);
 
     public static void nativeStubLifecycle(int event) {
@@ -95,6 +100,7 @@ public class StubActivity extends Activity {
     @Override protected void onCreate(Bundle state) {
         XrStubRuntime.prepareWebView(this);
         super.onCreate(state);
+        restoredState = state == null ? null : state.getBundle(GUEST_STATE);
         sLaunchIntent = getIntent();
         sInstance = this;
         sHideState = 0;
@@ -385,13 +391,26 @@ public class StubActivity extends Activity {
             Log.w(TAG, "Permission result post rejected");
     }
 
+    private Bundle guestState(ClassLoader loader) {
+        if (restoredState != null) restoredState.setClassLoader(loader);
+        return restoredState;
+    }
+
+    @Override protected void onSaveInstanceState(Bundle state) {
+        super.onSaveInstanceState(state);
+        Bundle guest = new Bundle();
+        if (saveRegisteredState(guest)) state.putBundle(GUEST_STATE, guest);
+    }
+
     @Override protected void onStart() {
         super.onStart();
-        setRegisteredStarted(true);
+        Bundle saved = restoredState;
+        restoredState = null;
+        setRegisteredStarted(true, saved);
     }
 
     @Override protected void onStop() {
-        setRegisteredStarted(false);
+        setRegisteredStarted(false, null);
         super.onStop();
     }
 

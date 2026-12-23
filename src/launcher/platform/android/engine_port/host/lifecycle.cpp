@@ -160,8 +160,35 @@ void host::stop_guest(JNIEnv* env, HostState* state) {
   transition(env, state, "performStop", "(ZLjava/lang/String;)V", "callActivityOnStop", JNI_TRUE);
 }
 
+bool host::dispatch_instance_state(JNIEnv* env, HostState* st, const char* name, jobject bundle) {
+  constexpr auto signature = "(Landroid/app/Activity;Landroid/os/Bundle;)V";
+  auto method = framework_get_method(env, "android/app/Instrumentation", name, signature, false);
+  jvalue args[2]{};
+  args[0].l = st->activity;
+  args[1].l = bundle;
+  if (!method) {
+    auto cls = env->FindClass("android/app/Instrumentation");
+    if (!cls) return false;
+    bool ok = call_void(env, st->instr, cls, name, signature, args);
+    env->DeleteLocalRef(cls);
+    return ok;
+  }
+  env->CallVoidMethodA(st->instr, method, args);
+  if (!env->ExceptionCheck()) return true;
+  clear_exception(env, name);
+  return false;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_sanbuff_stub_StubActivity_saveRegisteredState(JNIEnv* env, jobject host, jobject out) {
+  auto* st = host_state_for(env, host);
+  return st && st->created && st->activity && st->instr && !guest_finishing(env, st->activity) &&
+         dispatch_instance_state(env, st, "callActivityOnSaveInstanceState", out);
+}
+
 extern "C" JNIEXPORT void JNICALL
-Java_com_sanbuff_stub_StubActivity_setRegisteredStarted(JNIEnv* env, jobject host, jboolean start) {
+Java_com_sanbuff_stub_StubActivity_setRegisteredStarted(JNIEnv* env, jobject host, jboolean start,
+                                                       jobject saved) {
   auto* st = host_state_for(env, host);
   if (!st || !st->created || !st->activity || !st->instr || st->started == bool(start)) return;
   if (!start) {
@@ -180,13 +207,9 @@ Java_com_sanbuff_stub_StubActivity_setRegisteredStarted(JNIEnv* env, jobject hos
   bool first = !st->started_once;
   st->started_once = true;
   if (first && !guest_finishing(env, st->activity)) {
-    auto cls = env->FindClass("android/app/Instrumentation");
-    if (!cls) return;
-    jvalue args[2]{};
-    args[0].l = st->activity;
-    call_void(env, st->instr, cls, "callActivityOnPostCreate",
-              "(Landroid/app/Activity;Landroid/os/Bundle;)V", args);
-    env->DeleteLocalRef(cls);
+    if (saved && (!dispatch_instance_state(env, st, "callActivityOnRestoreInstanceState", saved) ||
+                  activity_owner(slot, nullptr) != st || guest_finishing(env, st->activity))) return;
+    dispatch_instance_state(env, st, "callActivityOnPostCreate", saved);
   }
 }
 

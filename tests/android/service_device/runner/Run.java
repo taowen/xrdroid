@@ -1512,7 +1512,9 @@ public final class Run extends Instrumentation {
         waitForIdleSync();
         require("P87 ".equals(System.getProperty(claims)), "released permission " + System.getProperty(claims));
         require("waiting/-1/restored".equals(System.getProperty(key)), "released result " + System.getProperty(key));
-        trace.append("released-result ");
+        String saved = System.getProperty("com.xrdroid.fixture.resumed.saved");
+        require("saved/create/restore/post".equals(saved), "released state " + saved);
+        trace.append("released-result released-state ");
     }
 
     private void checkRecreatedToken(Method dispatch) throws Exception {

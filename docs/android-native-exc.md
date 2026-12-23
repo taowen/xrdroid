@@ -540,6 +540,32 @@ c2.qti.hevc.decoder.low_latency in PID 13675 and returned from detail
 13751020 to the recommendation window. No XRDroid am_anr or am_crash
 events appeared during these two runs.
 
+Guest saved state (B3110 r242). The r241 APK passed the result check
+but failed the extended release test with `released state null`. Guest
+creation always received null. The system only saved the stub hierarchy.
+The API 36 framework.jar ActivityThread methods callActivityOnSaveInstanceState,
+performLaunchActivity and handleStartActivity show the Instrumentation
+calls, loader assignment and ordering around performStart. Sanbuff 1.6
+libnative export 00182460 lines 228 and 633–639 caches creation and
+launch methods. Neither that cache nor the ten matching direct DEX sites
+proves an identical saved-state implementation.
+
+XRDroid now puts guest state in a separate Bundle under the system
+Activity state. The guest decor opts out of parent hierarchy saving.
+Native dispatch sets the guest loader before creation, then uses the
+same Bundle for restore and post-create on first start. Configuration
+adoption still keeps a live guest and skips the new-instance callbacks.
+The fallback probe passed with guest marker, Fragment, TextView and
+callback ordering checks. It does not cover process death, persistent
+Activity state or recovery from a malformed guest Parcelable.
+
+Installed SHA-256 `8d14fc1aa22c6ba6cfcf33a1d3106afa162135e70edc59b4b63b9ccabb0582bb`.
+The activity and provider suites also passed. Douyin PID 13171 resumed
+205750615 after closing search 81677016, retaining its original window.
+Bilibili HD played with c2.qti.hevc.decoder.low_latency in PID 19191
+and returned from 83892768 to recommendations. Neither run logged
+an XRDroid am_anr or am_crash. Only the fixture forced instance release.
+
 The reference resolves the transaction token via 0x158b08 and 0x1566bc.
 Ghidra's INDEX.tsv counts body bytes, including non-contiguous blocks.
 Check the fallback BL at 0x158bf4 directly against the APK.

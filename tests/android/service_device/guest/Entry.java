@@ -212,7 +212,36 @@ public final class Entry extends android.app.Activity {
     }
 
     private boolean launched;
-    private final LifecycleFragment fragment = new LifecycleFragment();
+    private LifecycleFragment fragment;
+    private static final String SAVED = KEY + ".saved";
+    private static final class Marker implements java.io.Serializable {
+        final int value;
+        Marker(int value) { this.value = value; }
+    }
+    private android.os.Bundle createdWith;
+
+    @Override protected void onSaveInstanceState(android.os.Bundle out) {
+        super.onSaveInstanceState(out);
+        if (System.getProperty(KEY + ".release") != null) {
+            out.putSerializable(SAVED, new Marker(242));
+            System.setProperty(SAVED, "saved");
+        }
+    }
+
+    @Override protected void onRestoreInstanceState(android.os.Bundle state) {
+        super.onRestoreInstanceState(state);
+        android.widget.TextView label = findViewById(android.R.id.text1);
+        if (createdWith != null && createdWith == state && starts == 1 && resumes == 0
+                && "XRDroid activity fixture".contentEquals(label.getText()))
+            System.setProperty(SAVED, System.getProperty(SAVED) + "/restore");
+    }
+
+    @Override protected void onPostCreate(android.os.Bundle state) {
+        super.onPostCreate(state);
+        if (createdWith != null && createdWith == state)
+            System.setProperty(SAVED, System.getProperty(SAVED) + "/post");
+        createdWith = null;
+    }
     private int starts, restarts, resumes, postResumes, pauses, stops;
 
     public static final class LifecycleFragment extends android.app.Fragment {
@@ -307,9 +336,20 @@ public final class Entry extends android.app.Activity {
     @Override protected void onCreate(android.os.Bundle state) {
         super.onCreate(state);
         android.widget.TextView label = new android.widget.TextView(this);
-        label.setText("XRDroid activity fixture");
+        label.setId(android.R.id.text1);
+        label.setFreezesText(true);
+        label.setText(state == null ? "XRDroid activity fixture" : "not restored");
         setContentView(label);
-        getFragmentManager().beginTransaction().add(fragment, "probe").commitNow();
+        fragment = (LifecycleFragment) getFragmentManager().findFragmentByTag("probe");
+        if (fragment == null) {
+            fragment = new LifecycleFragment();
+            getFragmentManager().beginTransaction().add(fragment, "probe").commitNow();
+        } else if (state != null && state.getClassLoader() == getClassLoader()
+                && state.getSerializable(SAVED) instanceof Marker
+                && ((Marker) state.getSerializable(SAVED)).value == 242) {
+            createdWith = state;
+            System.setProperty(SAVED, System.getProperty(SAVED) + "/create");
+        }
     }
 
     @Override protected void onResume() {

@@ -572,6 +572,13 @@ must receive RESULT_OK with action restored exactly once, even after an
 NC13 replay. Two NC20 submissions for 87 must produce just one P87.
 This API 36 probe does not force memory pressure or kill the app process.
 
+The same round trip checks released-state. Entry saves a guest-defined
+serializable marker. The replacement must find its restored framework
+Fragment, read the marker with the guest loader, and restore a TextView
+whose initial text deliberately differs on recreation. The guest records
+saved/create/restore/post. Restore must run after the first start and
+before resume, with the same Bundle used by create and post-create.
+
 The nc14-rejected-stub check publishes a second StubActivity with an
 empty Intent on the main looper, arms reentry and requires the launch
 to fail. After restoring the Java fields it sends NC14 pause and resume
