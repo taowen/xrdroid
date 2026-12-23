@@ -6,7 +6,6 @@
 #include "vapp_native.h"
 #include "pending_stub.h"
 
-#include "xr_art.h"
 #include "xr_guest_dirs.h"
 
 #include "common/log.h"
@@ -23,7 +22,6 @@ int alloc_stub_slot();
 void set_stub_registry_enabled(bool enabled);
 void select_stub_slot(int slot);
 void enter_host_attach(JNIEnv* env);
-int init_seccomp_arm_with_diag(char* out, size_t size);
 void configure_quota(int statfs_data_mb, int statfs_system_mb, int memory_mb);
 bool configure_guest_paths(const char* package, const char* data,
                            const char* device_data, const char* external_files,
@@ -187,56 +185,11 @@ Java_com_xrdroid_venture_XrRuntime_setProcessCmdline(JNIEnv* env, jclass,
   return desk::engine_set_process_cmdline(value.c_str()) ? JNI_TRUE : JNI_FALSE;
 }
 
-extern "C" JNIEXPORT jboolean JNICALL Java_com_xrdroid_venture_XrRuntime_restrictProcess(
-    JNIEnv* env, jclass) {
-  try {
-    char diag[256] = {};
-    const int rc = desk::init_seccomp_arm_with_diag(diag, sizeof(diag));
-    if (rc >= 0) {
-      if (diag[0])
-        venture::log::info("xrdroid", "seccomp port {}", diag);
-      // init_seccomp_arm() returns 0 when the filter was already installed
-      // and the number of installed layers on first success.
-      return rc > 0 ? JNI_TRUE : JNI_FALSE;
-    }
-    std::string message = "Private process: seccomp arm FAIL";
-    if (diag[0]) message += std::string(": ") + diag;
-    if (auto type = env->FindClass("java/lang/IllegalStateException"))
-      env->ThrowNew(type, message.c_str());
-    return JNI_FALSE;
-  } catch (const std::exception& e) {
-    if (auto type = env->FindClass("java/lang/IllegalStateException"))
-      env->ThrowNew(type, (std::string("Private process: ") + e.what()).c_str());
-    return JNI_FALSE;
-  }
-}
-
 extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrRuntime_configureQuota(
     JNIEnv*, jclass, jint statfs_data_mb, jint statfs_system_mb, jint memory_mb) {
   desk::configure_quota(static_cast<int>(statfs_data_mb),
                         static_cast<int>(statfs_system_mb),
                         static_cast<int>(memory_mb));
-}
-
-extern "C" JNIEXPORT jstring JNICALL
-Java_com_xrdroid_venture_XrRuntime_prepareArtNative(JNIEnv* env, jclass, jstring libraries) {
-  std::string status;
-  try {
-    const auto directory = venture::android::utf8(env, libraries);
-    if (env->ExceptionCheck()) {
-      env->ExceptionClear();
-      status = "failed: invalid library directory";
-    } else {
-      status = venture::xr_art::prepare_runtime(directory);
-    }
-  } catch (const std::exception& e) {
-    status = std::string("failed: ") + e.what();
-  }
-  if (status.rfind("ok", 0) == 0)
-    venture::log::info("xrdroid", "ART rebind {}", status);
-  else
-    venture::log::warn("xrdroid", "ART rebind {}", status);
-  return venture::android::java_string(env, status);
 }
 
 extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_configureGuest(
@@ -264,8 +217,7 @@ extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_co
     layout.external_cache_root = external_cache_dir;
     layout.obb_root = obb_dir;
     venture::xr_guest_dirs::prepare(layout);
-    // 0x17e238: the guest path mapping must be complete before seccomp-BPF
-    // filters are armed and before any guest code runs.
+    // Publish the complete mapping to the active filter before guest code runs.
     desk::configure_guest_paths(layout.package.c_str(), layout.data_root.c_str(),
                                 layout.device_root.c_str(),
                                 layout.external_files_root.c_str(),

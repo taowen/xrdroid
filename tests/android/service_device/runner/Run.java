@@ -2002,6 +2002,18 @@ public final class Run extends Instrumentation {
             return;
         }
         require(installed && monitors == 1 && output.isDirectory(), "missing startup diagnostics");
+        Client inspector = new Client();
+        Intent request = new Intent().setClassName(host, "com.xrdroid.venture.XrInspector");
+        require(host.bindIsolatedService(request, Context.BIND_AUTO_CREATE, "probe",
+                host.getMainExecutor(), inspector), "isolated inspector rejected");
+        try {
+            inspector.awaitBinder();
+            require("android.os.IMessenger".equals(inspector.binder.getInterfaceDescriptor()),
+                    "isolated inspector endpoint");
+            trace.append("inspector-bound ");
+        } finally {
+            host.unbindService(inspector);
+        }
         java.lang.reflect.Constructor<?> ctor =
                 crash.getDeclaredConstructor(File.class, Thread.UncaughtExceptionHandler.class);
         ctor.setAccessible(true);

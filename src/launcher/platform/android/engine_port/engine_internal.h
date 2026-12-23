@@ -136,6 +136,7 @@ bool data_path_filter(const char* path, char* out, size_t out_size);
 extern thread_local int tls_virtual_uid;
 extern thread_local int tls_virtual_gid;
 int init_seccomp_arm();
+int init_seccomp_arm_with_diag(char* out, size_t size);
 int arm_plt_shield(int bits, int mode);
 
 // --- engine_hooks.cpp -------------------------------------------------------

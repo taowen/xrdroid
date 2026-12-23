@@ -1,37 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//
-// Readable port of the ART runtime interactions from Sanbuff 1.6's rebind
-// stage.  The original locates libart.so by walking loaded ELF images and
-// reading the dynamic symbol table directly (its symbols are not reachable
-// through the app linker namespace), then:
-//
-//   FUN_00180d50  resolves art::Runtime::instance_ and
-//                 art::Runtime::SetJavaDebuggable(bool) and invokes the setter;
-//   FUN_0017efec  for noverify resolves art::Runtime::IsVerificationEnabled,
-//                 discovers the byte offset of the verification flag from the
-//                 first three instructions of that function, clears the flag
-//                 and keeps it cleared only if the function now returns false;
-//   FUN_0017eab4  the rebind stage: SetJavaDebuggable(false) first, the
-//                 noverify pass next, then the target lib directory appended
-//                 to LD_LIBRARY_PATH, and finally an optional
-//                 debug.vdesk.preload library dlopen'd from inside it.
 #include "xr_art.h"
-#include "library_path.h"
-
-#include "common/log.h"
-#include "common/platform/android/jni.h"
-
-#include <dlfcn.h>
+#include <android/log.h>
 #include <elf.h>
 #include <link.h>
-#include <sys/system_properties.h>
-
 #include <cstdint>
-#include <cstdlib>
-#include <cstdio>
 #include <cstring>
-#include <mutex>
-#include <string>
 
 namespace venture::xr_art {
 namespace {
@@ -177,145 +150,14 @@ Symbols resolve_symbols() {
   return symbols;
 }
 
-bool read_property_enabled(const char* name) {
-  char value[PROP_VALUE_MAX] = {};
-  return __system_property_get(name, value) > 0 && value[0] == '1';
-}
-
-bool noverify_requested() {
-  // Project-specific property first, then the original engine's property.
-  return read_property_enabled("debug.venture.noverify") ||
-         read_property_enabled("debug.vdesk.noverify");
-}
-
-// FUN_00180d50: SetJavaDebuggable(false) on the current ART runtime.
-bool apply_java_debuggable(const Symbols& symbols) {
-  if (!symbols.instance_slot || !symbols.set_debuggable) {
-    log::info("xrdroid", "ART rebind: java-debuggable symbols unavailable");
-    return false;
-  }
-  void* runtime = *reinterpret_cast<void* const volatile*>(symbols.instance_slot);
-  if (!runtime) {
-    log::info("xrdroid", "ART rebind: Runtime::instance_ is null");
-    return false;
-  }
-  using SetJavaDebuggable = void (*)(void*, bool);
-  auto setter = reinterpret_cast<SetJavaDebuggable>(symbols.set_debuggable);
-  setter(runtime, false);
-  log::info("xrdroid", "ART rebind: SetJavaDebuggable(false) applied");
-  return true;
-}
-
-// Decode the byte offset of the verification flag from the prologue of
-// Runtime::IsVerificationEnabled().  The function loads the flag into w0:
-//   LDRB  W0, [X0, #imm12]      0x39400000 mask 0xffc00000
-//   LDURB W0, [X0, #simm9]      0x38400000 mask 0xffe00c00
-// The original scans only the first 32 instructions and accepts offsets in
-// (0xff, 0x2000], which keeps the patch inside the Runtime object.
-int discover_verification_offset(const void* function) {
-  if (!function) return -1;
-  const auto* instructions = reinterpret_cast<const uint32_t*>(function);
-  for (int i = 0; i < 0x20; ++i) {
-    uint32_t word = 0;
-    std::memcpy(&word, instructions + i, sizeof(word));
-    const uint32_t base = (word >> 5) & 0x1f; // Rn field
-    if (base != 0) continue;                   // only loads from x0 (this) matter
-    if ((word & 0xffc00000u) == 0x39400000u) {
-      const int offset = static_cast<int>((word >> 10) & 0xfffu);
-      return offset > 0xff && offset < 0x2001 ? offset : -1;
-    }
-    if ((word & 0xffe00c00u) == 0x38400000u) {
-      uint32_t offset = (word >> 12) & 0x1ffu;
-      if (offset & 0x100u) offset |= 0xfffffe00u; // sign-extend simm9
-      const int signed_offset = static_cast<int>(offset);
-      return signed_offset > 0xff && signed_offset < 0x2001 ? signed_offset : -1;
-    }
-  }
-  return -1;
-}
-
-// FUN_0017efec: clear the verification flag if verification is currently on.
-// Returns 2 when already disabled, 1 when this call cleared it, 3 when the
-// symbols are unavailable, 4 when the flag could not be located or cleared.
-int disable_verification(const Symbols& symbols) {
-  if (!symbols.instance_slot || !symbols.verification_enabled) return 3;
-  void* runtime = *reinterpret_cast<void* const volatile*>(symbols.instance_slot);
-  if (!runtime) return 3;
-  using IsVerificationEnabled = bool (*)(const void*);
-  auto enabled = reinterpret_cast<IsVerificationEnabled>(symbols.verification_enabled);
-  if (!enabled(runtime)) return 2;
-  const int offset = discover_verification_offset(symbols.verification_enabled);
-  if (offset < 0) return 4;
-  auto* flag = static_cast<volatile uint8_t*>(runtime) + offset;
-  const uint8_t saved = *flag;
-  *flag = 0;
-  if (!enabled(runtime)) return 1;
-  *flag = saved;
-  return 4;
-}
-
-// FUN_0017eab4 tail: debug.vdesk.preload names a library inside the target
-// lib directory loaded with RTLD_NOW right after the rebind stage.
-// Returns 0 when not requested, 1 when loaded, 2 when dlopen failed.
-int load_preload_library(const std::string& directory) {
-  if (directory.empty()) return 0;
-  char name[PROP_VALUE_MAX] = {};
-  if (__system_property_get("debug.vdesk.preload", name) <= 0 || name[0] == '\0') return 0;
-  const std::string path = directory + "/" + name;
-  if (dlopen(path.c_str(), RTLD_NOW) == nullptr) return 2;
-  log::info("xrdroid", "ART rebind: preloaded {}", path);
-  return 1;
-}
-
 }  // namespace
 
-std::string prepare_runtime(const std::string& library_directory) {
-  static std::mutex mutex;
-  static bool terminal = false;
-  static std::string status;
-  std::lock_guard lock(mutex);
-  if (terminal) return status;
-
-  const Symbols symbols = resolve_symbols();
-  const bool debug_symbols = symbols.instance_slot && symbols.set_debuggable;
-  const bool request_noverify = noverify_requested();
-  const bool verify_symbols = symbols.instance_slot && symbols.verification_enabled;
-
-  // FUN_0017eab4 order: debuggable flag, verification flag, library search
-  // path, optional preload.
-  const bool debuggable = debug_symbols && apply_java_debuggable(symbols);
-  int verification = 0;  // 0 not requested, 1 patched, 2 already off, 3 unavailable, 4 failed
-  if (request_noverify) verification = disable_verification(symbols);
-  const auto path = desk::append_library_path(library_directory);
-  const int preload = load_preload_library(library_directory);
-
-  const bool noverify_ok = !request_noverify || verification == 1 || verification == 2;
-  const bool path_ok = path != desk::PathUpdate::failed;
-  const bool symbols_missing = !debug_symbols || (request_noverify && !verify_symbols);
-  const char* state;
-  if (symbols_missing) {
-    // Symbols cannot appear later: libart is already loaded in this process.
-    // Still report partial when another requested step failed.
-    state = (!path_ok || preload == 2) ? "partial" : "unavailable";
-  } else if (!debuggable || !noverify_ok || !path_ok || preload == 2) {
-    state = "partial";
-  } else {
-    state = "ok";
-  }
-  static const char* const kVerifyStates[] = {"not_requested", "patched", "already_disabled",
-                                              "unavailable", "failed"};
-  static const char* const kPreloadStates[] = {"not_requested", "loaded", "failed"};
-  static const char* const kPathStates[] = {"not_requested", "appended", "already_present", "failed"};
-  char buffer[320];
-  std::snprintf(buffer, sizeof(buffer),
-                "%s debuggable=%d noverify=%s preload=%s library_path=%s", state,
-                debuggable ? 1 : 0, kVerifyStates[verification], kPreloadStates[preload],
-                kPathStates[static_cast<int>(path)]);
-  status = buffer;
-  // ok and unavailable are terminal for this process; partial keeps the
-  // resolved steps in place and retries the failed ones on the next call.
-  terminal = std::strcmp(state, "ok") == 0 || std::strcmp(state, "unavailable") == 0;
-  return status;
+void report_capabilities(const char* stage) noexcept {
+  static const Symbols symbols = resolve_symbols();
+  __android_log_print(ANDROID_LOG_INFO, "XrGame",
+                      "%s ART probe instance=%d debug=%d verification=%d",
+                      stage, int(symbols.instance_slot != nullptr),
+                      int(symbols.set_debuggable != nullptr),
+                      int(symbols.verification_enabled != nullptr));
 }
-
 }  // namespace venture::xr_art

@@ -770,12 +770,19 @@ entries during native target configuration. Java no longer calls separate
 engine and Framework preparation methods. The :dex helper still skips
 application initialization after the library loads.
 
-Remaining differences include guest-specific ART preparation from
-XrStubRuntime after target configuration, the separate renderer setup,
-and seccomp installation from the Java process restriction step. The
-isolated inspector has a separate restriction call. Early VM publication
-does not prove either runtime operation occurred. The XR launcher retains
-its own library and process ownership.
+JNI_OnLoad installs the existing TSYNC filter for stub, act, svc and rcv
+before application initialization. The isolated inspector also requires
+the filter, independently of its host dispatcher role. An unreadable
+process name or failed installation aborts loading. The launcher, :dex
+and WebView renderer skip this filter. The target mapping is published
+later, before guest code runs. This role policy does not reproduce every
+engine-selection condition of the reference.
+
+NC1 for non-renderer workers and the shared NC15/NC16 renderer initializer
+report ART symbol availability from a process-local read-only probe.
+This is partial parity. XRDroid does not change ART debugging or verifier
+state or preload a library from a debug property. Library path selection
+still requires a target directory, which may be unknown at NC1.
 
 ### Library directory selection
 
@@ -788,7 +795,7 @@ The native target setter and Activity Intent parser now select one image
 and library directory together. An explicit directory wins. Otherwise a
 private image keeps its sibling lib when process paths are refreshed.
 Implicit renderer images retain files/target_apk/<package>/lib.
-Renderer, target selection and ART setup share a single LD_LIBRARY_PATH
+Renderer and target selection share a single LD_LIBRARY_PATH
 writer. It compares whole components and preserves a long existing value.
 These are deliberate robustness improvements over the reference's bounded
 append. A successful update only establishes the environment value. It

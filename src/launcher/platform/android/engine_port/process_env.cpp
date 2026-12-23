@@ -259,7 +259,10 @@ const char* rewrite_data_path(const char* path, char* out, size_t out_size) {
   // XRDroid guest package mappings take priority over the original generic
   // sandbox-root mapping below.
   const int guest_slot = g_xr_guest_index.load(std::memory_order_acquire);
-  if (guest_slot >= 0) {
+  // TSYNC is active during Framework bootstrap, before there is a
+  // guest namespace. Do not cache a fallback root or redirect host I/O.
+  if (guest_slot < 0) return nullptr;
+  {
     const XrGuestTable& table = g_xr_guest_tables[guest_slot];
     const size_t length = strlen(path);
     for (int i = 0; i < table.count; ++i) {

@@ -5,6 +5,7 @@
 #include "engine_internal.h"
 #include "vapp_native.h"
 #include <android/log.h>
+#include <string_view>
 
 namespace desk {
 JavaVM* g_vm = nullptr;
@@ -18,9 +19,26 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   if (!vm || vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK || !env)
     return JNI_ERR;
   desk::g_vm = vm;
-  desk::init_property_bridge(env);
+  char name[256] = {};
+  if (desk::read_cmdline_raw(name, sizeof(name)) != 0 || !name[0]) return JNI_ERR;
+  const std::string_view role = desk::stub_role_from_cmdline();
+  // bindIsolatedService may append :<service class>:<instance>.
+  const std::string_view process(name);
+  const auto colon = process.find(':');
+  const auto suffix = colon == process.npos ? std::string_view{} : process.substr(colon);
+  const bool inspector = suffix == ":xr_inspector" || suffix.starts_with(":xr_inspector:");
+  const bool worker = role == "stub" || role == "act" || role == "svc" || role == "rcv";
+  const char* label = inspector ? "inspector" : role.data();
   __android_log_print(ANDROID_LOG_INFO, "XrGame", "JNI_OnLoad engine role=%s slot=%d",
-                      desk::stub_role_from_cmdline(), desk::parse_stub_pid_from_cmdline());
+                      label, desk::parse_stub_pid_from_cmdline());
+  if (worker || inspector) {
+    char diag[256] = {};
+    const int rc = desk::init_seccomp_arm_with_diag(diag, sizeof(diag));
+    __android_log_print(rc < 0 ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO, "XrGame",
+                        "JNI_OnLoad seccomp TSYNC role=%s rc=%d %s", label, rc, diag);
+    if (rc < 0) return JNI_ERR;
+  }
+  desk::init_property_bridge(env);
   return JNI_VERSION_1_6;
 }
 

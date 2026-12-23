@@ -3,6 +3,7 @@
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
 #include "engine_internal.h"
+#include "xr_art.h"
 #include "library_path.h"
 #include <cstdio>
 
@@ -31,6 +32,7 @@ int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
 
   ensure_dir(g_data_dir);
   ensure_dir(g_engine_root);
+  venture::xr_art::report_capabilities("renderer");
   if (append_library_path(g_target_lib) == PathUpdate::failed) return -1;
 
   // 0x2bd2a4 timestamp + 0x2bd2ec `.cmdline` marker in the private dir.

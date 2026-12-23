@@ -148,9 +148,7 @@ final class XrLaunchStatus {
         if (pending == null) return;
         Throwable cause = error.getCause() == null ? error : error.getCause();
         Log.e(TAG, "Failed during " + pending.current.stage, error);
-        String detail = cause.getClass().getSimpleName();
-        if ("进程限制".equals(pending.current.stage)) detail += " " + cause.getMessage();
-        pending.current.error = detail;
+        pending.current.error = cause.getClass().getSimpleName();
         pending.write();
     }
 

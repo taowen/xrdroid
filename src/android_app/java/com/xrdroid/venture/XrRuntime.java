@@ -39,12 +39,7 @@ final class XrRuntime {
             String profile, String process, String service, int slot);
 
     static native boolean setProcessCmdline(String processName);
-    private static native boolean restrictProcess();
 
-    // ART rebind stage (libart Runtime::SetJavaDebuggable and optional noverify).
-    // The native call returns "ok ...", "partial ...", "unavailable ..." or
-    // "failed: ..."; no failure is reported as plain success.
-    private static native String prepareArtNative(String libraries);
     // Virtual storage/memory quotas (Sanbuff 0x3380ac); MiB, 0 disables.
     static native void configureQuota(int statfsDataMb, int statfsSystemMb, int memoryMb);
     static native boolean dispatchActivity(android.app.Activity stub);
@@ -61,35 +56,6 @@ final class XrRuntime {
     static native boolean dispatchStubReceiver(Context context, String receiverClass,
             Intent original, Intent envelope, android.content.BroadcastReceiver stub);
     static native void exemptHiddenApi();
-
-    static void prepareArt(String libraries) {
-        String art;
-        try {
-            art = prepareArtNative(libraries);
-        } catch (RuntimeException error) {
-            art = "failed: " + error;
-        }
-        logStatus("ART rebind", art);
-    }
-
-    private static void logStatus(String stage, String status) {
-        if (status != null && status.startsWith("ok")) {
-            android.util.Log.i("XrGame", stage + " " + status);
-        } else {
-            android.util.Log.w("XrGame", stage + " " + status);
-        }
-    }
-
-    static void restrict(String role) {
-        try {
-            boolean installed = restrictProcess();
-            android.util.Log.i("XrGame", "seccomp TSYNC " + (installed ? "installed" : "already active")
-                    + " before guest loading: " + role);
-        } catch (IllegalStateException error) {
-            android.util.Log.e("XrGame", "Cannot restrict " + role, error);
-            throw error;
-        }
-    }
 
     static final class Session {
         final String pkg, entry, implementation, application, category, imageId, id, root;

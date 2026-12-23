@@ -28,7 +28,6 @@ public final class XrStubRuntime {
     private static final java.util.concurrent.atomic.AtomicLong sMainTick =
             new java.util.concurrent.atomic.AtomicLong();
     private static boolean sWatchdogStarted;
-    private static boolean sRestricted;
     private static String sPreparedKey;
     private static volatile int panelSlot;
 
@@ -138,14 +137,9 @@ public final class XrStubRuntime {
             Log.w(TAG, "Cannot set process cmdline: " + error);
         }
 
-        if (reportStatus) XrLaunchStatus.enter("进程限制");
-        XrRuntime.prepareArt(nonNull(libDir));
+        if (reportStatus) XrLaunchStatus.enter("配置组件路由");
         if (!XrActivityManager.install(pkg, host, role) && XrActivityManager.published())
             throw new IllegalStateException("Conflicting ActivityManager routing owner");
-        if (!sRestricted) {
-            XrRuntime.restrict(role + " " + pkg);
-            sRestricted = true;
-        }
         if (reportStatus) XrLaunchStatus.enter("启动目标组件");
     }
 

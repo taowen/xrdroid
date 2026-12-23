@@ -3,6 +3,7 @@
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
 #include "engine_internal.h"
+#include "xr_art.h"
 #include "binder_identity.h"
 #include "service/process_slots.h"
 #include "host/activity_owners.h"
@@ -111,6 +112,7 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
   const char* role = stub_role_from_cmdline();
   if (strcmp(role, "host") == 0) return nullptr;
   if (strcmp(role, "wvr") != 0) {
+    venture::xr_art::report_capabilities("nativeExc(1)");
     const bool published = host::publish_package_manager(env, app);
     if (env->ExceptionCheck()) env->ExceptionClear();
     __android_log_print(published ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, "XrGame",
