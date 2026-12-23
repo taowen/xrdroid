@@ -50,6 +50,7 @@ final class XrStubRoutes {
         String hostPkg = "";
         String process;
         String session;
+        String imageId;
         boolean valid() { return !pkg.isEmpty() && !apk.isEmpty(); }
     }
 
@@ -105,7 +106,7 @@ final class XrStubRoutes {
     private XrStubRoutes() {}
 
     static void setConfig(String pkg, String apk, String appClass, String libDir,
-                          String profile, String hostPkg, String process, String session) {
+                          String profile, String hostPkg, String process, String session, String imageId) {
         routeWebView = false;
         config.pkg = nonNull(pkg);
         config.apk = nonNull(apk);
@@ -115,6 +116,7 @@ final class XrStubRoutes {
         config.hostPkg = nonNull(hostPkg);
         config.process = process;
         config.session = session;
+        config.imageId = imageId;
     }
 
     private static String nonNull(String value) { return value == null ? "" : value; }
@@ -355,6 +357,7 @@ final class XrStubRoutes {
         File root = new File(host.getFilesDir(), "xrdroid/" + pkg);
         File apk = new File(root, ".runtime/game.apk");
         if (!apk.isFile()) return null;
+        if (panel > 0) XrComponentFactory.pinGame(root.getPath(), session.imageId);
         if (!selectArchive(host, pkg, apk.getPath())) return null;
         PackageInfo resolved = host.getPackageManager().getPackageInfo(pkg, PackageManager.GET_RECEIVERS);
         if (!pkg.equals(resolved.packageName)) throw new IllegalStateException("NC1 package mismatch");
@@ -505,6 +508,7 @@ final class XrStubRoutes {
         routed.putExtra("TARGET_NATIVE_DIR", config.libDir);
         routed.putExtra("TARGET_PROFILE", config.profile);
         routed.putExtra("TARGET_SESSION", config.session);
+        if (config.imageId != null) routed.putExtra("TARGET_IMAGE_ID", config.imageId);
         routed.putExtra(action, targetClass);
         boolean toPanel = stubClass.startsWith(PANEL_SERVICE) || stubClass.startsWith(PANEL_RECEIVER);
         if ((toPanel && !XrStubRuntime.inPanelProcess())

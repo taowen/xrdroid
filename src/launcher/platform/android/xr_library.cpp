@@ -372,13 +372,11 @@ static std::string prepare(JNIEnv* env, jclass owner, const ComponentTypes& desc
   const auto root = library();
   DirectoryLock lock(root);
   const auto folder = root / name, source = folder / "base.apk";
-  DirectoryLock pin(folder);
   const auto manifest = android::read_apk(source);
   if (manifest.package != name || manifest.version_code != version)
     throw std::runtime_error("Package changed. Refresh the library first.");
   const auto runtime = folder / ".runtime";
   const auto stage = root / ".incoming";
-  fs::remove_all(stage);
   const auto plan = panel ? nh::Plan{} : nh::plan(nh::profile(source), launcher::headset::host());
   if (!plan.blockers.empty()) throw std::runtime_error(plan.blockers.front());
   if (!panel && (plan.execution != nh::Execution::native || (!plan.abi.empty() && plan.abi != "arm64-v8a")))
@@ -395,6 +393,8 @@ static std::string prepare(JNIEnv* env, jclass owner, const ComponentTypes& desc
     return id;
   };
   if (cached) return ready();
+  DirectoryLock pin(folder);
+  fs::remove_all(stage);
   try {
     fs::create_directories(stage / "lib");
     const auto apk = stage / "game.apk";
@@ -480,13 +480,23 @@ extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_pi
     if (env->ExceptionCheck()) return;
     const auto id = android::utf8(env, expected);
     if (env->ExceptionCheck()) return;
-    // Take locks in the same order as import/prepare. A publisher must not
-    // swap the folder between opening its lock file and acquiring the lock.
-    DirectoryLock library_guard(folder.parent_path(), LOCK_SH);
-    static const fs::path pinned_folder = folder;
-    if (folder != pinned_folder) throw std::runtime_error("Private process already assigned");
-    static const DirectoryLock pin(pinned_folder, LOCK_SH);
-    if (id.empty() || image_id(folder / ".runtime") != id)
+    // Publish the process pin only after validation. A throwing initializer
+    // releases both locks and allows another launch to retry.
+    struct ImagePin {
+      fs::path folder;
+      std::string id;
+      DirectoryLock lock;
+      ImagePin(const fs::path& path, const std::string& expected)
+          : folder(path), id(expected), lock(folder, LOCK_SH) {
+        if (id.empty() || image_id(folder / ".runtime") != id)
+          throw std::runtime_error("Private application changed. Relaunch from the library.");
+      }
+    };
+    static const ImagePin pin = [&] {
+      DirectoryLock library_guard(folder.parent_path(), LOCK_SH);
+      return ImagePin(folder, id);
+    }();
+    if (folder != pin.folder || id != pin.id)
       throw std::runtime_error("Private application changed. Relaunch from the library.");
   } catch (const std::exception& e) {
     if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/IllegalStateException"), e.what());

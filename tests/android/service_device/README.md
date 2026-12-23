@@ -1,5 +1,11 @@
 # Android component lifecycle on a headset
 
+The activity fixture publishes a private image stamp. A stale ID must
+fail without leaving a lock. An independent toybox flock process checks
+exclusive access before launch and shared-only access after launch
+(`image-pinned`). In `lateprovider`, `worker-pinned` checks this again
+after the cold Service starts but before the panel starts.
+
 The `common-dispatch` event verifies reserved and out-of-range nativeExc
 commands, invalid name arguments and the missing-property response. Look
 for it before `host-dispatch` in service and `fallback-dispatch` in fallback

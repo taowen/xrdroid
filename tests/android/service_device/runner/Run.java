@@ -162,6 +162,16 @@ public final class Run extends Instrumentation {
             return ResultReceiver.CREATOR.createFromParcel(p);
         } finally { p.recycle(); }
     }
+    private static final String IMAGE_ID =
+            "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"; // SHA256({})
+
+    private static boolean canLock(File file, String mode) throws Exception {
+        java.lang.Process probe = new ProcessBuilder("/system/bin/toybox", "flock", "-n", mode, "0")
+                .redirectInput(file).start();
+        require(probe.waitFor(3, TimeUnit.SECONDS), "lock probe timeout");
+        return probe.exitValue() == 0;
+    }
+
     private String publishFixture() throws Exception {
         require("com.xrdroid.fixturehost".equals(host.getPackageName()),
                 "refusing to change a real library selection");
@@ -175,7 +185,7 @@ public final class Run extends Instrumentation {
                 int.class,s,list,list,list,s,s,s}, host.getFilesDir().getPath(), PKG,
                 activityProbe ? PKG+".Entry$Inbox" : PKG+".Entry",
                 activityProbe ? PKG+".Entry$Inbox" : PKG+".Entry", PKG+".Bootstrap", Intent.CATEGORY_LAUNCHER,
-                "fixture", true, 0, PKG, new String[0], new String[]{PKG+":worker"},
+                IMAGE_ID, true, 0, PKG, new String[0], new String[]{PKG+":worker"},
                 new String[0], "", "default", activityProbe ? "com.sanbuff.stub.StubActivityAct1" : "");
         java.lang.reflect.Field field = selected.getClass().getDeclaredField("id");
         field.setAccessible(true);
@@ -2009,7 +2019,7 @@ public final class Run extends Instrumentation {
         String category = "org.khronos.openxr.intent.category.IMMERSIVE_HMD";
         Object session = call(runtime, "select", new Class[]{s,s,s,s,s,s,s,boolean.class,
                 int.class,s,list,list,list,s,s,s}, host.getFilesDir().getPath(), PKG, entry, entry,
-                "android.app.Application", category, "fixture", false, 0, PKG, new String[0],
+                "android.app.Application", category, IMAGE_ID, false, 0, PKG, new String[0],
                 new String[0], new String[0], "", "default", stub);
         require(session != null, "no immersive session");
         File libs = new File(apk.getParentFile(), "lib");
@@ -2140,11 +2150,22 @@ public final class Run extends Instrumentation {
         };
         host.registerReceiver(listener, new IntentFilter(PKG + ".PRIMARY_READY"), Context.RECEIVER_NOT_EXPORTED);
         try {
+            File lock = new File(apk.getParentFile().getParentFile(), ".lock");
+            Class<?> factory = host.getClassLoader().loadClass("com.xrdroid.venture.XrComponentFactory");
+            try {
+                call(factory, "pinGame", new Class[]{String.class, String.class},
+                        lock.getParent(), "stale");
+                throw new AssertionError("accepted stale image");
+            } catch (java.lang.reflect.InvocationTargetException expected) {
+                require(expected.getCause() instanceof IllegalStateException
+                        && expected.getCause().getMessage().contains("changed"), "unexpected pin failure " + expected);
+            }
+            require(canLock(lock, "-x"), "fixture unexpectedly pinned before launch");
             String worker = null;
             if (lateProvider || panelProbe || connectivity) {
                 Class<?> s = String.class;
-                call(routes, "setConfig", new Class[]{s,s,s,s,s,s,s,s}, PKG, apk.getPath(),
-                        PKG + ".Bootstrap", libs.getPath(), "default", host.getPackageName(), PKG, session);
+                call(routes, "setConfig", new Class[]{s,s,s,s,s,s,s,s,s}, PKG, apk.getPath(),
+                        PKG + ".Bootstrap", libs.getPath(), "default", host.getPackageName(), PKG, session, IMAGE_ID);
             }
             if (lateProvider) {
                 android.app.Activity foreground = startActivitySync(new Intent()
@@ -2165,6 +2186,10 @@ public final class Run extends Instrumentation {
                 require("com.xrdroid.fixturehost".equals(host.getPackageName()), "isolated host required");
                 require(retryMarker().createNewFile(), "retry marker");
             }
+            if (lateProvider) {
+                require(canLock(lock, "-s") && !canLock(lock, "-x"), "worker image not pinned");
+                trace.append("worker-pinned ");
+            }
             host.startActivity(new Intent().setClassName(host, "com.sanbuff.stub.StubActivityAct1")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("TARGET_NATIVE_DIR", libs.getPath())
                     .putExtra("TARGET_PACKAGE", PKG).putExtra("TARGET_CLASS", PKG+".Entry$Inbox")
@@ -2172,6 +2197,8 @@ public final class Run extends Instrumentation {
                     .putExtra("TARGET_PANEL", true).putExtra("TARGET_PROFILE", "default"));
             Integer pid = ready.poll(15, TimeUnit.SECONDS);
             require(pid != null && pid > 0 && pid != android.os.Process.myPid(), "Activity not ready " + pid);
+            require(canLock(lock, "-s") && !canLock(lock, "-x"), "live image not pinned");
+            trace.append("image-pinned ");
             if (retryRegistration) {
                 require(pid.equals(child.poll(2, TimeUnit.SECONDS)), "missing recovery child");
                 trace.append("retry-child/").append(pid).append(' ');
@@ -3471,6 +3498,9 @@ public final class Run extends Instrumentation {
             if (activityProbe || immersiveProbe) {
                 File runtime = new File(folder, ".runtime");
                 require(runtime.mkdirs(), "fresh activity fixture runtime");
+                try (FileOutputStream stamp = new FileOutputStream(new File(runtime, "image.json"))) {
+                    stamp.write(new byte[]{'{','}'});
+                }
                 apk = new File(runtime, "game.apk");
                 require(apk.createNewFile(), "activity fixture APK");
             } else apk = File.createTempFile("xr-service-fixture-", ".apk", host.getCacheDir());
@@ -3502,9 +3532,9 @@ public final class Run extends Instrumentation {
                 return;
             }
             Class<?> s = String.class;
-            call(routes,"setConfig",new Class[]{s,s,s,s,s,s,s,s},PKG,apk.getPath(),
+            call(routes,"setConfig",new Class[]{s,s,s,s,s,s,s,s,s},PKG,apk.getPath(),
                     PKG+".Bootstrap","","default",host.getPackageName(),PKG,
-                    orderedProbe ? publishFixture() : java.util.UUID.randomUUID().toString());
+                    orderedProbe ? publishFixture() : java.util.UUID.randomUUID().toString(), null);
             if (orderedProbe) {
                 orderedWorker();
             } else {

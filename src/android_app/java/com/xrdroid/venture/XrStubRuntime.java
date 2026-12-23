@@ -111,9 +111,14 @@ public final class XrStubRuntime {
     /** Shared stub-process configuration from TARGET_* extras. */
     private static void configureTarget(Context host, String pkg, String apk, String libDir,
             String appClass, String profileId, String processName, String role,
-            boolean reportStatus, String sessionId) {
+            boolean reportStatus, String sessionId, String imageId) {
         if (reportStatus) XrLaunchStatus.enter("准备应用目录");
         File folder = new File(new File(host.getFilesDir(), "xrdroid"), pkg);
+        if (new File(folder, ".runtime/game.apk").getPath().equals(apk)) {
+            if (imageId == null || imageId.isEmpty())
+                throw new IllegalStateException("Missing private image identity");
+            XrComponentFactory.pinGame(folder.getPath(), imageId);
+        }
         XrGuestLayout layout = XrGuestLayout.resolve(host, pkg, folder);
         if (reportStatus) XrLaunchStatus.enter("配置原生目标");
         String application = appClass == null || appClass.isEmpty()
@@ -127,7 +132,7 @@ public final class XrStubRuntime {
                 layout.obbRoot.getPath()))
             throw new IllegalStateException("Cannot configure native engine target");
         XrStubRoutes.setConfig(pkg, apk, application, nonNull(libDir),
-                profileId, host.getPackageName(), processName, sessionId);
+                profileId, host.getPackageName(), processName, sessionId, imageId);
         if (!(host instanceof XrImmersiveActivity) && !XrStubRoutes.selectArchive(host, pkg, apk))
             throw new IllegalStateException("Missing selected package metadata");
         XrComponentFactory.applyGuestConfig(folder);
@@ -159,7 +164,8 @@ public final class XrStubRuntime {
         String guestProcess = processName == null || processName.isEmpty() ? pkg : processName;
         String sessionId = extra(intent, "TARGET_SESSION");
         if (sessionId == null || sessionId.isEmpty()) return false;
-        String key = sessionId + "|" + role + "|" + pkg + "|" + profileId + "|" + apk + "|" + guestProcess;
+        String imageId = extra(intent, "TARGET_IMAGE_ID");
+        String key = sessionId + "|" + imageId + "|" + role + "|" + pkg + "|" + profileId + "|" + apk + "|" + guestProcess;
         if (sPreparedKey != null && !key.equals(sPreparedKey)) {
             Log.e(TAG, "Refusing to reuse a stub with a different guest process");
             return false;
@@ -176,7 +182,7 @@ public final class XrStubRuntime {
                 }
             }
             configureTarget(host, pkg, apk, libDir, appClass, profileId, guestProcess,
-                    role, false, sessionId);
+                    role, false, sessionId, imageId);
             sPreparedKey = key;
             Log.i(TAG, "Stub process ready role=" + role + " pkg=" + pkg
                     + " profile=" + profileId + " process=" + guestProcess);
@@ -264,7 +270,7 @@ public final class XrStubRuntime {
                 }
             }
             configureTarget(stub, pkg, apk, libDir, appClass, profileId, pkg,
-                    "actstub", true, sessionId);
+                    "actstub", true, sessionId, session.imageId);
             if (component.startsWith(prefix)) {
                 intent.putExtra("TARGET_SESSION", sessionId).putExtra("TARGET_PROFILE", profileId);
                 panelSlot = Integer.parseInt(component.substring(prefix.length()));
@@ -503,7 +509,7 @@ public final class XrStubRuntime {
         if (nested != null) return nested instanceof Intent ? new Intent((Intent) nested) : null;
         Intent payload = new Intent(envelope);
         for (String key : new String[]{"TARGET_PACKAGE", "TARGET_APK", "TARGET_APP_CLASS",
-                "TARGET_NATIVE_DIR", "TARGET_PROFILE", "TARGET_SESSION", "TARGET_RECEIVER_CLASS",
+                "TARGET_NATIVE_DIR", "TARGET_PROFILE", "TARGET_SESSION", "TARGET_IMAGE_ID", "TARGET_RECEIVER_CLASS",
                 "TARGET_GUEST_PROCESS", "XR_RECEIVER_WORKER", "XR_ORDERED_RECEIVERS", XrStubRoutes.ABORT_KEY, "VDSK_ORIG_INTENT", XrProcessProviders.EXTRA})
             payload.removeExtra(key);
         return payload;

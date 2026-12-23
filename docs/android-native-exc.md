@@ -1909,7 +1909,8 @@ under TTTokenManager.addRequestHeader. The same stack appeared in the
 watchdog for PID 15685. It does not identify the coroutine's wait owner.
 After the process-name change PID 17939 reached DownloadService, which
 started a second Application with the main process name in :svcstub1.
-PID 17939 then exited with SIGBUS at libalog.so +0x5014 calling memmove.
+PID 17939 then exited with SIGBUS at libalog.so +0x5014 calling memcpy
+(the tombstone resolves the libc implementation as memmove).
 After routing main services to the panel, a widget broadcast initialized
 another main Application in :rcvstub1 and PID 19109 exited at the same
 native site. These observations establish duplicate initialization and
@@ -1919,8 +1920,15 @@ The B3110 libc.so Build ID aa4df89a8ce0ae379dd2400bed672c82 matches
 the PID 17939 crash. At 0x9ed1c the instruction is
 `stp x10, x11, [x3, #0x30]`. With x3 equal to 0x70b660afd0, the
 destination starts at 0x70b660b000, exactly on a 4096-byte page
-boundary. This narrows the SIGBUS to a destination write. The saved
-log lacks the memory map and reports no fault address. It cannot
+boundary. This narrows the SIGBUS to a destination write.
+
+The matching libalog.so (Build ID 0507ec160bf3f0dc3154f915ccb187cfb005b3e9)
+maps a shared writable file at 0x4aa0. The write path checks capacity
+at 0x4fe8, reloads the length at offset 0x1a at 0x4ffc and copies
+x19 + x23 bytes at 0x5014. In PID 17939 the destination range was
+[0x7f9b, 0x80a3) relative to x27, with the fault at +0x8000. Neither
+a concurrent resize nor a specific backing file is established.
+The saved log lacks the memory map and reports no fault address. It cannot
 identify a truncated file or link that write to session reselection.
 
 When the selected panel has a live Activity lease, main-process services
@@ -2505,3 +2513,37 @@ consistency. The device check covers explicit dataSync promotion and
 demotion. Other types, notification icon translation, competing foreground
 owners of one slot and an initial startForegroundService deadline remain
 unverified. Android retains its foreground-service restrictions.
+
+### Private image lifetime during NC1 and worker startup
+
+The 1.6 audit follows 0x7d134 to 0x1a6728 and 0x7f4ac. The image
+stamp and library lock below are specific to XRDroid. Matching the
+ten direct DEX calls does not establish matching initialization internals.
+
+On B3110 at 4bfc4b3 an independent process could take the package's
+exclusive lock after the fixture Activity signaled readiness. The
+existing JNI pin had no Java callers. A failed first validation also
+left process-static state behind. Now a numbered panel pins the selected
+image before NC1 archive inspection. Component configuration validates
+the same identity before loading a managed image. Worker requests carry
+the originating image ID so a later library selection cannot silently
+change the worker's image. A read-only cache hit is allowed while pinned.
+Publication still needs the exclusive package lock. Pins end on process
+exit, which can be later than the last Activity finish.
+
+On r265 the activity and lateprovider suites verified rollback after a
+stale ID, shared access and exclusion of writers. In lateprovider the
+Service held the lock before the panel even started. This guards the
+published runtime image only. It does not lock guest log files or
+establish a cause for the historical TTTokenManager wait or SIGBUS.
+
+Installed SHA-256
+`f5594fb0cf579bd5f58867df47ed79feb1e6b9b8d774b2baf250e9d963e9e81e`.
+Fallback and immersive also passed. From 05:31:35 to 05:35:24 Douyin
+41.1.0 kept PID 29151 through comments, refresh, search, ranking tab
+changes, Back, a feed swipe and comments on the next video. Both
+comment panels reported a network error. No ANR or crash appeared in
+the captured logs. The test force-stopped the host before switching
+apps. Bilibili HD reached recommendations, opened a video and returned
+to recommendations. Four workers started, including ijkservice PID 1410
+with a c2.qti.hevc.decoder.low_latency output pool.
