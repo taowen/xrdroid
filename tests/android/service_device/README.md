@@ -402,6 +402,12 @@ FLAG_RECEIVER_REGISTERED_ONLY must each return the initial 41/initial/7
 without invoking manifest receivers. No dynamic receiver is installed for
 these two checks.
 
+The one-route-per-process check wraps the sender Context so only its
+first ActivityManager lookup succeeds. For each delivery mode the first
+CHAIN must route both receivers to the same bound service and the next
+CHAIN must perform a fresh lookup. It inspects the outgoing intents before
+the ordinary fixture sends exercise real Framework callbacks.
+
 The NC1 check uses the host Context directly with REGISTERED_ONLY,
 without a stub component or routing extras. MAIL must finish asynchronously
 with 53. DATA_ONLY lacks its required scheme and must preserve 42. CHAIN

@@ -425,6 +425,35 @@ The r230 Douyin ANR showed eight threads in the same runBlocking path
 through X.1aeM.LJJJJLL, including the main thread. The available trace
 does not link those waits to a worker at importance 300.
 
+Resolve a manifest broadcast destination once per logical process and
+per send. A second lookup between two receivers can split their state
+across Applications. In r257pre on B3110, a fixture Context returned
+the real ActivityManager once and then reported it unavailable. At
+04:11:47.602 PID 20900 selected service slot 1 and dedicated slot 1 for
+the same ordered CHAIN. The fixture saw two lookups and two targets.
+With r257 a single lookup kept both receivers on the live service.
+The next send did a fresh lookup and used the dedicated receiver.
+Ordered delivery retains one head and a same-process tail. Unordered
+delivery retains separate intents. Delivery still validates the lease.
+This tests a simulated query failure, not the frequency of process
+changes in real apps or the original APK's internal grouping strategy.
+
+B3110 r257 used APK SHA-256
+`2eb1f715045f842995e3f85bf6cd1dff3baa1c355105a95e95bf42b725d88383`.
+The ordered, lateordered, retryservice and activity suites passed.
+During the 04:15:12–04:19:33 device run, Bilibili HD registered 18/18
+rows and four service processes each imported 44 providers. PID 23236
+reported c2.qti.avc.decoder work. Back returned to recommendations.
+The test stopped Bilibili HD before switching apps. Douyin registered
+53/53 rows in PID 22744. DownloadService CREATE and start publication
+both reached state 1 in that PID. While SearchResultActivity was open,
+Android destroyed the underlying feed for low memory at 04:18:15.
+After selecting the music ranking and pressing Back, SplashActivity
+resumed on record 195597196 at 04:18:47 in PID 22744. Two different
+videos showed a network error in the comment panel, including after
+one refresh. The panel could be dismissed. No am_anr or am_crash was
+recorded in this interval. The cause of the comment failure is unknown.
+
 On B3110 r240pre, binding with a missing session started service PID 29570
 but returned a null publication. A registered-only MAIL send kept its
 initial result 41 even though the dedicated receiver was live. With r240

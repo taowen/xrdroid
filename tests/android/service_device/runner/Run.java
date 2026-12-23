@@ -364,6 +364,7 @@ public final class Run extends Instrumentation {
                 trace.append("retry-service/").append(coldWorker).append(' ');
             }
             trace.append("service-receiver ");
+            checkReceiverDestinations(coldWorker);
             registeredMail(true);
             registeredOnlyLookup(dedicatedAction);
             orderedMail(true, true, true);
@@ -383,6 +384,45 @@ public final class Run extends Instrumentation {
                 host, keepRunning)), "stop rejected");
         expect("destroy", id);
         expectStub(false);
+    }
+
+    private void checkReceiverDestinations(int worker) throws Exception {
+        // Lose the process query after the first lookup. A single broadcast
+        // must not split its two :worker receivers across Applications.
+        class ChangingContext extends ContextWrapper {
+            int queries;
+            ChangingContext() { super(host); }
+            @Override public Object getSystemService(String name) {
+                if (ACTIVITY_SERVICE.equals(name) && ++queries > 1) return null;
+                return super.getSystemService(name);
+            }
+        }
+        for (boolean ordered : new boolean[]{true, false}) {
+            ChangingContext context = new ChangingContext();
+            for (int send = 1; send <= 2; send++) {
+                java.util.List<?> targets = (java.util.List<?>) call(routes, "broadcastTargets",
+                        new Class[]{Context.class, Intent.class, boolean.class}, context,
+                        new Intent(PKG + ".CHAIN").setPackage(PKG), ordered);
+                require(context.queries == send && targets.size() == (ordered ? 1 : 2),
+                        "split receiver route queries=" + context.queries + " targets=" + targets.size());
+                Intent first = (Intent) targets.get(0);
+                long key = first.getLongExtra("XR_RECEIVER_WORKER", 0);
+                require(send == 1 ? (key >>> 32) == worker : key == 0, "stale broadcast destination");
+                require((PKG + ".Probe$FirstMail").equals(first.getStringExtra("TARGET_RECEIVER_CLASS")),
+                        "receiver priority lost");
+                if (ordered) {
+                    require(java.util.Arrays.equals(first.getStringArrayExtra("XR_ORDERED_RECEIVERS"),
+                            new String[]{PKG + ".Probe$Mail"}), "wrong ordered tail");
+                } else {
+                    Intent last = (Intent) targets.get(1);
+                    require(first.getComponent().equals(last.getComponent())
+                            && key == last.getLongExtra("XR_RECEIVER_WORKER", 0)
+                            && (PKG + ".Probe$Mail").equals(last.getStringExtra("TARGET_RECEIVER_CLASS")),
+                            "unordered receiver mismatch");
+                }
+            }
+        }
+        trace.append("one-route-per-process ");
     }
 
     private void checkStartedMail(int worker) throws Exception {

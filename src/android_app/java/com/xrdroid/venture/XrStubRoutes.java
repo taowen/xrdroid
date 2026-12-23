@@ -386,6 +386,18 @@ final class XrStubRoutes {
         return snapshot;
     }
 
+    private static final class ReceiverDestination {
+        final String stub;
+        final long worker;
+
+        ReceiverDestination(Context host, Component receiver) {
+            int panel = livePanelSlot(host, receiver.process);
+            worker = panel == 0 ? activeReceiverWorker(host, receiver.process) : 0;
+            stub = panel != 0 ? PANEL_RECEIVER + panel : worker != 0 ? SERVICE_RECEIVER + (int) worker
+                    : reserveReceiver(host, receiver);
+        }
+    }
+
     private static String reserveReceiver(Context host, Component receiver) {
         int slot = XrRuntime.receiverSlot(host.getNoBackupFilesDir().getPath(),
                 config.session, config.pkg, config.profile, receiver.process, receiver.name, 0,
@@ -767,15 +779,15 @@ final class XrStubRoutes {
         List<Intent> targets = new ArrayList<>();
         List<String> tail = new ArrayList<>();
         Intent head = null;
+        // A process can change importance between two matching components.
+        // Resolve once per process for this send, including failed reservations.
+        Map<String, ReceiverDestination> destinations = new LinkedHashMap<>();
+        ReceiverDestination previous = null;
         for (Component receiver : matched) {
-            int panel = livePanelSlot(host, receiver.process);
-            long worker = panel == 0 ? activeReceiverWorker(host, receiver.process) : 0;
-            String stub = panel != 0 ? PANEL_RECEIVER + panel : worker != 0 ? SERVICE_RECEIVER + (int) worker
-                    : reserveReceiver(host, receiver);
-            if (stub == null) continue;
-            if (ordered && head != null && stub.equals(head.getComponent().getClassName())
-                    && receiver.process.equals(head.getStringExtra("TARGET_GUEST_PROCESS"))
-                    && worker == head.getLongExtra("XR_RECEIVER_WORKER", 0)) {
+            ReceiverDestination destination = destinations.computeIfAbsent(receiver.process,
+                    ignored -> new ReceiverDestination(host, receiver));
+            if (destination.stub == null) continue;
+            if (ordered && destination == previous) {
                 tail.add(receiver.name);
                 continue;
             }
@@ -783,14 +795,15 @@ final class XrStubRoutes {
                 head.putExtra("XR_ORDERED_RECEIVERS", tail.toArray(new String[0]));
                 tail.clear();
             }
-            Intent routed = buildStubIntent(stub, payload, "TARGET_RECEIVER_CLASS",
+            Intent routed = buildStubIntent(destination.stub, payload, "TARGET_RECEIVER_CLASS",
                     receiver.name, receiver.process);
-            if (worker != 0) {
-                routed.putExtra("XR_RECEIVER_WORKER", worker);
-                Log.i(TAG, "Receiver selected service worker slot=" + (int) worker);
+            if (destination.worker != 0) {
+                routed.putExtra("XR_RECEIVER_WORKER", destination.worker);
+                Log.i(TAG, "Receiver selected service worker slot=" + (int) destination.worker);
             }
             targets.add(routed);
             head = routed;
+            previous = destination;
         }
         if (!tail.isEmpty()) head.putExtra("XR_ORDERED_RECEIVERS", tail.toArray(new String[0]));
         if (ordered && (source.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) == 0) {
