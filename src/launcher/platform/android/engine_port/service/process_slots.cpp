@@ -870,9 +870,14 @@ bool desk::service::confirm_activity(JNIEnv* env, jstring root, int slot, jstrin
   File gate(dir + "/pool.ipc");
   if (gate.fd < 0 || flock(gate.fd, LOCK_EX)) return false;
   File lease(activity_lease(dir, slot));
+  // claim_activity truncates a newly acquired lease. Subsequent pages
+  // may confirm that same owner, never replace it or its receiver table.
+  struct stat st{};
+  if (lease.fd < 0 || fstat(lease.fd, &st)) return false;
+  if (st.st_size != 0) return same_session(lease.fd, id);
   Session owner{};
   strcpy(owner.id, id.c_str());
-  if (lease.fd < 0 || pwrite(lease.fd, &owner, sizeof(owner), 0) != sizeof(owner)) return false;
+  if (pwrite(lease.fd, &owner, sizeof(owner), 0) != sizeof(owner)) return false;
   if (acquired) late_package = pkg;
   return true;
 }

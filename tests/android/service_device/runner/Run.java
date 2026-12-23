@@ -1905,6 +1905,7 @@ public final class Run extends Instrumentation {
         BlockingQueue<Integer> ready = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> visual = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> panelService = new LinkedBlockingQueue<>();
+        BlockingQueue<Integer> child = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> previous = new LinkedBlockingQueue<>();
         BlockingQueue<String> provider = new LinkedBlockingQueue<>();
         BlockingQueue<String> reverse = new LinkedBlockingQueue<>();
@@ -1913,7 +1914,9 @@ public final class Run extends Instrumentation {
         BlockingQueue<String> panelSeries = new LinkedBlockingQueue<>();
         BroadcastReceiver listener = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent message) {
-                if (message.hasExtra("reverse"))
+                if (message.hasExtra("child"))
+                    child.offer(message.getIntExtra("child", -1));
+                else if (message.hasExtra("reverse"))
                     reverse.offer(message.getStringExtra("reverse"));
                 else if (message.hasExtra("provider"))
                     provider.offer(message.getStringExtra("provider"));
@@ -2016,6 +2019,11 @@ public final class Run extends Instrumentation {
                 require(pid.equals(panelService.poll(6, TimeUnit.SECONDS))
                         && pid.equals(panelMail.poll(6, TimeUnit.SECONDS)), "panel changed after selection");
                 trace.append("retained-panel/").append(pid).append(' ');
+                launch(new Intent().setClassName(PKG, PKG + ".Entry$PanelWorker").putExtra("openChild", true));
+                require(pid.equals(child.poll(8, TimeUnit.SECONDS)), "child did not resume in original panel");
+                require(panelSlot(session, "default") == slot && panelSlot(next, "default") == 0,
+                        "child launch transferred live panel to new selection");
+                trace.append("retained-child/").append(pid).append(' ');
                 return;
             }
             ActivityMonitor monitor = webProbe ? null : addMonitor("android.app.Activity", null, false);
@@ -2573,6 +2581,20 @@ public final class Run extends Instrumentation {
             require(Short.reverseBytes(pool.readShort()) == 1, "live mailbox missing request");
             trace.append("lease-reclaimed/").append(pid).append(" reused-pid session-checked ");
         }
+        // Use the single-slot allocator to seed the same Activity pool in this
+        // temporary directory. Confirm it as a panel, including the JNI guard
+        // which is independent of Java's warm Activity validation.
+        int slot = (int) call(runtime, "reserveImmersiveSlot", new Class[]{s,s,s}, root, PKG, "default");
+        Class<?>[] confirm = {s,int.class,s,s,s,boolean.class};
+        require(slot == 1 && (boolean) call(runtime, "confirmActivitySlot", confirm,
+                root, slot, PKG, "default", session, true), "initial panel confirmation");
+        require(!(boolean) call(runtime, "confirmActivitySlot", confirm,
+                root, slot, PKG, "default", session + "-other", true), "live panel was reassigned");
+        require((boolean) call(runtime, "confirmActivitySlot", confirm,
+                root, slot, PKG, "default", session, true), "panel reconfirmation");
+        require((int) call(runtime, "panelOwnerSlot", new Class[]{s,s,s,s},
+                root, session, PKG, "default") == slot, "original panel owner lost");
+        trace.append("panel-session-guard ");
     }
 
     private void checkConcurrentSelection() throws Exception {

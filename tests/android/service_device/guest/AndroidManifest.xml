@@ -2,6 +2,7 @@
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
   <application android:name=".Bootstrap" android:hasCode="true">
     <activity android:name=".Entry$Inbox" android:exported="false"/>
+    <activity android:name=".Entry$PanelChild" android:exported="false"/>
     <receiver android:name=".Entry$Inbox$Mail" android:exported="false">
       <intent-filter><action android:name="com.xrdroid.fixture.PRIMARY_MAIL"/></intent-filter>
     </receiver>

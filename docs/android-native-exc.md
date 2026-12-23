@@ -1531,6 +1531,41 @@ The new session and wrong profile did not match. After process death
 the original session could no longer resolve a slot or PID. Activity
 recreation and late worker provider publication also passed.
 
+Activity reentry after reselection (B3110 r250). On 716ed7c the panel
+fixture kept the Service and receiver in PID 24521. Starting a child
+from the original Activity then reassigned its live lease to the latest
+launcher selection. The child still resumed, so a PID or screen check
+alone missed the ownership change.
+
+The launcher includes the session in the host Intent. A cold start
+validates it against the selection when present. An older untagged
+root receives its validated session and profile before routing children.
+Warm numbered panels check the inherited configuration and native
+owner PID without repeating target configuration. The native lease
+accepts its first header and identical confirmations only. Process death
+still permits a fresh claim. This session tag is an XRDroid extension.
+The 1.6 NC1 record lookups prove process selection but do not establish
+how a concurrent launcher selection is handled.
+
+Installed SHA-256 `8a46638cd19436899bb773d2e36d95c97000741e02665d0ef7f014539d1d7ef3`.
+Panel PID 24811 retained the original slot through the child launch and
+the guest Intent had no host session tag. The separate lease test in
+PID 27100 invoked JNI directly, rejected a different session and
+reconfirmed the original. Activity restoration, WebView visual completion
+through NC16 and fallback result delivery passed in the same build.
+
+On the same APK, Bilibili HD PID 26438 opened a video. Four workers
+imported 44 providers each. PID 27664 created the Qualcomm HEVC decoder
+output pool at 03:22:21. Back restored the recommendation window before
+the test stopped the host at 03:22:44. Douyin PID 27232 opened search
+bcbe33 from 9076f5c. The accessibility trees showed the selected tab
+moving from trending to live and back. They do not verify network content.
+At 03:24:16 Framework accepted both search widget deliveries in PID
+27232. Search finished by app request at 03:24:45 and 9076f5c was
+foreground again. Both runs logged one panel bootstrap each and no
+am_anr or am_crash. Only the fixture forced reselection. These runs
+do not explain the historical coroutine wait or SIGBUS.
+
 On r238 the installed APK SHA-256 was
 `a362caf6943f3e0d4a0cdbbdbe531f717bdfe915b24451fc56e27cb3ec16a168`.
 The no-action panel, Service and explicit receiver shared PID 18225.

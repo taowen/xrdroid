@@ -397,6 +397,7 @@ public final class XrComponentFactory extends AppComponentFactory {
         Intent intent = new Intent().setComponent(new ComponentName(host, stub))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra("TARGET_PANEL", panel)
+                .putExtra("TARGET_SESSION", next.id)
                 .putExtra(TARGET_CLASS, entry)
                 .putExtra(TARGET_LABEL, labelOf(host, game))
                 .putExtra(TARGET_APK, new File(new File(packageFolder, ".runtime"), "game.apk").getPath())

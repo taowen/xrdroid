@@ -221,22 +221,38 @@ public final class XrStubRuntime {
         String libDir = nonNull(extra(intent, "TARGET_NATIVE_DIR"));
         String appClass = extra(intent, "TARGET_APP_CLASS");
         String profile = extra(intent, "TARGET_PROFILE");
-        XrRuntime.Session session = null;
-        String sessionId = null;
+        String requested = extra(intent, "TARGET_SESSION");
+        String component = stub.getClass().getName();
+        String prefix = XrStubRoutes.ACTIVITY;
+        // The launcher selection can change while this Android task is alive.
+        // A child inherits the verified parent envelope. Reconfiguring the
+        // process here would also reset the established WebView route.
+        if (panelSlot > 0 && XrActivityManager.published()) {
+            String application = appClass == null || appClass.isEmpty() ? "android.app.Application" : appClass;
+            if (!component.equals(prefix + panelSlot) || !XrStubRoutes.ownsPanelLaunch(stub,
+                    panelSlot, pkg, apk, libDir, application, profile, requested)) {
+                Log.e(TAG, "Activity does not belong to the live panel");
+                return false;
+            }
+            return true;
+        }
+        XrRuntime.Session session;
         try {
             session = XrRuntime.selected(stub);
-            sessionId = session.id;
         } catch (IOException | RuntimeException error) {
             Log.w(TAG, "Cannot read selected session for " + pkg + ": " + error);
+            return false;
         }
-        if (sessionId == null || sessionId.isEmpty()) sessionId = pkg;
+        if (session == null || session.id == null || session.id.isEmpty()
+                || (requested != null && !requested.equals(session.id))) {
+            Log.e(TAG, "Missing or stale Activity session");
+            return false;
+        }
+        String sessionId = session.id;
         XrLaunchStatus.begin(stub.getFilesDir(), sessionId);
         try {
-            String profileId = profile == null || profile.isEmpty()
-                    ? (session == null ? "default" : session.profile) : profile;
-            String component = stub.getClass().getName();
-            String prefix = XrStubRoutes.ACTIVITY;
-            if (session == null || !pkg.equals(session.pkg) || !profileId.equals(session.profile)
+            String profileId = profile == null || profile.isEmpty() ? session.profile : profile;
+            if (!pkg.equals(session.pkg) || !profileId.equals(session.profile)
                     || !component.equals(session.root))
                 throw new IllegalStateException("Activity does not match selection");
             if (component.startsWith(prefix) || stub instanceof XrImmersiveActivity) {
@@ -249,8 +265,10 @@ public final class XrStubRuntime {
             }
             configureTarget(stub, pkg, apk, libDir, appClass, profileId, pkg,
                     "actstub", true, sessionId);
-            if (component.startsWith(prefix))
+            if (component.startsWith(prefix)) {
+                intent.putExtra("TARGET_SESSION", sessionId).putExtra("TARGET_PROFILE", profileId);
                 panelSlot = Integer.parseInt(component.substring(prefix.length()));
+            }
             Log.i(TAG, "Stub bootstrap pkg=" + pkg + " profile=" + profileId
                     + " apk=" + apk + " slot=" + stub.getClass().getSimpleName());
             startWatchdog();

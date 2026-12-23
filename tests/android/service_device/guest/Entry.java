@@ -40,12 +40,27 @@ public final class Entry extends android.app.Activity {
         }
     }
 
+    public static final class PanelChild extends android.app.Activity {
+        @Override protected void onResume() {
+            super.onResume();
+            if (getApplication() != Inbox.owner || getIntent().hasExtra("TARGET_SESSION"))
+                throw new AssertionError("wrong child owner or leaked session");
+            sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
+                    .setPackage("com.xrdroid.fixturehost")
+                    .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
+                    .putExtra("child", android.os.Process.myPid()));
+            finish();
+        }
+    }
+
     public static final class PanelWorker extends android.app.Service {
         @Override public android.os.IBinder onBind(Intent intent) { return null; }
         @Override public int onStartCommand(Intent intent, int flags, int id) {
             if (getApplication() != Inbox.owner || Inbox.current == null ||
                     getClassLoader() != Inbox.current.getClassLoader())
                 throw new AssertionError("second main Application or loader");
+            if (intent.getBooleanExtra("openChild", false))
+                Inbox.current.startActivity(new Intent(Inbox.current, PanelChild.class));
             if (intent.getBooleanExtra("queryWorker", false)) {
                 reportWorker(this);
                 stopSelf(id);

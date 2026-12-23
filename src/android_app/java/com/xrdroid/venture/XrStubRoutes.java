@@ -81,6 +81,14 @@ final class XrStubRoutes {
     private static String archivePath;
 
     static String sessionId() { return config.session; }
+    static boolean ownsPanelLaunch(Context host, int slot, String pkg, String apk, String libDir,
+                                   String application, String profile, String session) {
+        if (!config.valid() || !config.pkg.equals(pkg) || !config.apk.equals(apk)
+                || !config.libDir.equals(libDir) || !config.appClass.equals(application)
+                || !config.profile.equals(profile) || !config.session.equals(session)) return false;
+        return XrRuntime.panelOwnerPid(host.getNoBackupFilesDir().getPath(), session, pkg,
+                profile, slot, null, null) == android.os.Process.myPid();
+    }
     static String processName() { return config.process; }
     static String hostPackage() { return config.hostPkg; }
     private static Map<String, ServiceInfo> services = new LinkedHashMap<>();
