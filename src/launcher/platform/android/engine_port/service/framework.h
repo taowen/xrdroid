@@ -14,10 +14,10 @@ FrameworkPublication inspect_service_publication(JNIEnv* env, jobject at, jclass
 jfieldID activity_thread_services_field(JNIEnv* env, jclass at_cls);
 jobject find_service_registration(JNIEnv* env, jobject at, jclass at_cls, jobject envelope);
 jfieldID find_field(JNIEnv* env, jclass cls, const char* name, const char* sig);
-void set_string_field(JNIEnv* env, jclass cls, jobject obj, const char* name,
-                      const char* value);
 enum class Admission;
-jobject make_target_service_info(JNIEnv* env, jobject host_app, const char* name, Admission& route);
+jobject read_service_archive(JNIEnv* env, jobject host_app);
+jobject make_target_service_info(JNIEnv* env, jobject host_app, jobject archive,
+                                 const char* name, Admission& route);
 bool enqueue_service_args(JNIEnv* env, jobject at, jclass at_cls,
                           jobject token, jobject intent, int start_id);
 bool enqueue_stop_service(JNIEnv* env, jobject at, jclass at_cls,

@@ -500,6 +500,14 @@ public class Probe extends Service {
     @Override public void onCreate() {
         super.onCreate();
         creates++;
+        android.content.pm.ApplicationInfo info = getApplicationInfo();
+        String suffix = "/app_xrdroid/com.xrdroid.fixture";
+        if (info != getApplication().getApplicationInfo()
+                || info.dataDir == null || !info.dataDir.endsWith(suffix)
+                || info.deviceProtectedDataDir == null || !info.deviceProtectedDataDir.endsWith(suffix)
+                || info.dataDir.equals(info.deviceProtectedDataDir))
+            throw new AssertionError("Service ApplicationInfo owner or storage mismatch "
+                    + info.dataDir + " / " + info.deviceProtectedDataDir);
         creationToken = attachedToken();
         if (creationToken == null) throw new AssertionError("CREATE missing token");
         for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {

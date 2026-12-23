@@ -7,6 +7,10 @@ VENTURE_APK_KEY_ALIAS, SDK platform 36, build tools 36.0.0 and adb.
 
     ./tests/android/service_device/run.ps1 -Device <adb-serial>
 
+The guest Probe checks in Service.onCreate that the Application and
+Service expose the same ApplicationInfo. On the headset it requires distinct
+dataDir and deviceProtectedDataDir paths for the guest package.
+
 Use `-Suite renderer` to invoke NC15 in an isolated :wvr0 fixture process.
 It checks profile roots, repeated setup, a similarly named directory and a
 long search path. A blocked profile exercises rollback for absent, empty,

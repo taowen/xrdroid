@@ -1053,6 +1053,27 @@ only a registration token. Native START and BIND look up the registered
 stub in ActivityThread.mServices by that token. The target has its own
 token and is verified separately when Framework returns CREATE.
 
+Service CREATE now resolves ServiceInfo and the worker's providers and
+receivers from one PackageInfo read per CREATE attempt. The native builder
+shared with Activity and Receiver prepares ApplicationInfo on cold start.
+A ready worker reuses LoadedApk.getApplicationInfo(). Java selects the
+worker process name during initial setup, initializes the loader and
+checks object identity before scheduleCreateService. It no longer parses
+the APK again or replaces ServiceInfo.applicationInfo. Previously the
+native temporary copy assigned the credential root to both storage fields.
+Java replaced that copy, so the previous code alone cannot establish that
+Framework observed the wrong root. The reference helper at ELF 0x17ea08
+writes separate dataDir, deviceProtectedDataDir and credentialProtectedDataDir
+fields. Matching the complete worker creation sequence is still unverified.
+
+PICO B3110 passed service, fallback, provider, ordered, paths, renderer
+and rollback with APK SHA256 471a92f8d603dfa34baec0dc9bd9f660c25c6561fdbaac00ce1500f77b90173f.
+The fixture checks ApplicationInfo identity and distinct package-specific
+storage roots inside Service.onCreate. One worker returned from twelve
+Framework CREATE operations including repeated Direct1 and sibling services.
+The DEX and ELF audit checked 10 direct calls in each APK and both dispatch
+inventories. It does not establish internal runtime equivalence.
+
 Binding has independent dispatch paths at 0x15c4c4 and
 0x166ae4. XRDroid selects the operation and process scope in native_exc.cpp.
 The 1.6 helper at 0x7e0c4 looks up Integer.intValue on java.lang.Integer.

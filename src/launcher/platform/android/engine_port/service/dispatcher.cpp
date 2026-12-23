@@ -251,13 +251,13 @@ static jobject registered_target(JNIEnv* env, jobject at, jclass type, jobject t
 
 static bool create_for_stub(JNIEnv* env, jobject at, jclass type, jobject host,
                            jobject envelope, jobject token, jobject info, jobject compat,
-                           jobject original) {
+                           jobject original, jobject archive) {
   auto worker = env->FindClass("com/xrdroid/venture/XrStubServiceHost");
   auto prepare = worker ? env->GetStaticMethodID(worker, "prepareFramework",
       "(Landroid/content/Context;Landroid/content/Intent;Landroid/content/Intent;"
-      "Landroid/content/pm/ServiceInfo;)Z") : nullptr;
+      "Landroid/content/pm/ServiceInfo;Landroid/content/pm/PackageInfo;)Z") : nullptr;
   if (!prepare) return false;
-  bool ready = env->CallStaticBooleanMethod(worker, prepare, host, envelope, original, info);
+  bool ready = env->CallStaticBooleanMethod(worker, prepare, host, envelope, original, info, archive);
   if (env->ExceptionCheck() || !ready) return false;
   return schedule_create_service(env, at, type, token, info, compat);
 }
@@ -426,9 +426,12 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     queue.unlock();
     jobject host_app = zygote_current_application(env);
     Admission route = Admission::remote;
-    jobject service_info = make_target_service_info(env, host_app, cls, route);
+    jobject archive = read_service_archive(env, host_app);
+    jobject service_info = archive ? make_target_service_info(env, host_app, archive, cls, route)
+                                   : nullptr;
     if (host_app) env->DeleteLocalRef(host_app);
     if (!service_info) {
+      if (archive) env->DeleteLocalRef(archive);
       delete request;
       venture::log::error("xrdroid", "Framework service metadata unavailable class={}", cls);
       return;
@@ -498,7 +501,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
         // ActivityThread registration can make the instance usable.
         queue.unlock();
         bool accepted = create_for_stub(env, at, at_cls, owner, args, binder, service_info,
-                                        compat, service_intent);
+                                        compat, service_intent, archive);
         if (env->ExceptionCheck()) {
           env->ExceptionDescribe();
           env->ExceptionClear();
@@ -538,6 +541,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
       }
     }
     if (binder) env->DeleteLocalRef(binder);
+    env->DeleteLocalRef(archive);
     if (service_info) env->DeleteLocalRef(service_info);
     if (compat) env->DeleteLocalRef(compat);
   }

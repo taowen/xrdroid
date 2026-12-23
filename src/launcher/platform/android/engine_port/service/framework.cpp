@@ -1,3 +1,4 @@
+#include "../host/context.h"
 #include "binder_identity.h"
 #include "framework.h"
 #include "../framework/application_thread.h"
@@ -154,34 +155,10 @@ jfieldID find_field(JNIEnv* env, jclass cls, const char* name, const char* sig) 
   return nullptr;
 }
 
-void set_string_field(JNIEnv* env, jclass cls, jobject obj, const char* name,
-                      const char* value) {
-  if (!env || !obj || !value || !*value)
-    return;
-  jfieldID fid = find_field(env, cls, name, "Ljava/lang/String;");
-  if (!fid)
-    return;
-  jstring jvalue = env->NewStringUTF(value);
-  if (jvalue) {
-    env->SetObjectField(obj, fid, jvalue);
-    env->DeleteLocalRef(jvalue);
-  }
-}
-
-void set_int_field(JNIEnv* env, jclass cls, jobject obj, const char* name,
-                   jint value) {
-  if (!env || !obj)
-    return;
-  jfieldID fid = find_field(env, cls, name, "I");
-  if (fid)
-    env->SetIntField(obj, fid, value);
-}
-
 namespace {
-// Resolve both objects from the same APK. A system-installed package with
-// the same name may declare a different Application or different services.
-jobject archive_service(JNIEnv* env, jobject host_app, const char* name, Admission& route) {
-  if (!host_app || !name || !*name || !g_target_apk[0] || !g_target_package[0]) return nullptr;
+// Service selection and worker initialization must see the same APK snapshot.
+jobject read_archive(JNIEnv* env, jobject host_app) {
+  if (!host_app || !g_target_apk[0] || !g_target_package[0]) return nullptr;
   auto pm = jni_call_object(env, host_app, "getPackageManager",
                             "()Landroid/content/pm/PackageManager;");
   if (!pm || env->ExceptionCheck()) return nullptr;
@@ -192,9 +169,13 @@ jobject archive_service(JNIEnv* env, jobject host_app, const char* name, Admissi
   if (!archive) return nullptr;
   auto path = env->NewStringUTF(g_target_apk);
   if (!path) return nullptr;
-  constexpr jint get_services = 4, get_meta_data = 128;
-  auto pkg = env->CallObjectMethod(pm, archive, path, get_services | get_meta_data);
-  if (env->ExceptionCheck() || !pkg) return nullptr;
+  constexpr jint get_receivers = 2, get_services = 4, get_providers = 8, get_meta_data = 128;
+  return env->CallObjectMethod(pm, archive, path,
+                               get_services | get_meta_data | get_providers | get_receivers);
+}
+
+jobject archive_service(JNIEnv* env, jobject host_app, jobject pkg, const char* name, Admission& route) {
+  if (!name || !*name || !pkg) return nullptr;
   auto pkg_cls = env->GetObjectClass(pkg);
   if (!pkg_cls) return nullptr;
   auto package = find_field(env, pkg_cls, "packageName", "Ljava/lang/String;");
@@ -244,29 +225,19 @@ jobject archive_service(JNIEnv* env, jobject host_app, const char* name, Admissi
     const jint flags = env->GetIntField(item, flags_field);
     if (env->ExceptionCheck()) return nullptr;
     route = other_process || (flags & 2) ? Admission::remote : Admission::direct;
-    auto copy_app = env->GetMethodID(ai_cls, "<init>", "(Landroid/content/pm/ApplicationInfo;)V");
-    if (!copy_app) return nullptr;
     auto copy_service = env->GetMethodID(si_cls, "<init>", "(Landroid/content/pm/ServiceInfo;)V");
     if (!copy_service) return nullptr;
-    auto app_info = env->NewObject(ai_cls, copy_app, app);
-    if (env->ExceptionCheck() || !app_info) return nullptr;
     auto result = env->NewObject(si_cls, copy_service, item);
     if (env->ExceptionCheck() || !result) return nullptr;
-    set_string_field(env, ai_cls, app_info, "sourceDir", g_target_apk);
-    set_string_field(env, ai_cls, app_info, "publicSourceDir", g_target_apk);
-    if (g_data_dir[0]) {
-      set_string_field(env, ai_cls, app_info, "dataDir", g_data_dir);
-      set_string_field(env, ai_cls, app_info, "deviceProtectedDataDir",
-                       g_data_dir);
-      set_string_field(env, ai_cls, app_info, "credentialProtectedDataDir",
-                       g_data_dir);
-    }
-    if (g_target_lib[0])
-      set_string_field(env, ai_cls, app_info, "nativeLibraryDir", g_target_lib);
-    if (g_app_class[0])
-      set_string_field(env, ai_cls, app_info, "className", g_app_class);
-    set_int_field(env, ai_cls, app_info, "uid", static_cast<jint>(getuid()));
+    // Use the Activity/Provider builder on first creation. A ready worker
+    // already owns its ApplicationInfo, including any post-attach changes.
+    auto loaded = host::ready_worker_package(env);
     if (env->ExceptionCheck()) return nullptr;
+    auto app_info = loaded
+        ? jni_call_object(env, loaded, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;")
+        : host::make_application_info(env, host_app, app, g_target_package, g_target_apk,
+                                      g_target_lib, g_app_class);
+    if (env->ExceptionCheck() || !app_info) return nullptr;
     env->SetObjectField(result, info, app_info);
     return result;
   }
@@ -274,9 +245,16 @@ jobject archive_service(JNIEnv* env, jobject host_app, const char* name, Admissi
 }
 }  // namespace
 
-jobject make_target_service_info(JNIEnv* env, jobject host_app, const char* name, Admission& route) {
+jobject read_service_archive(JNIEnv* env, jobject host_app) {
+  if (env->PushLocalFrame(8) < 0) return nullptr;
+  auto archive = read_archive(env, host_app);
+  return env->PopLocalFrame(env->ExceptionCheck() ? nullptr : archive);
+}
+
+jobject make_target_service_info(JNIEnv* env, jobject host_app, jobject archive,
+                                 const char* name, Admission& route) {
   if (env->PushLocalFrame(32) < 0) return nullptr;
-  auto result = archive_service(env, host_app, name, route);
+  auto result = archive_service(env, host_app, archive, name, route);
   if (env->ExceptionCheck()) result = nullptr;
   return env->PopLocalFrame(result);
 }
