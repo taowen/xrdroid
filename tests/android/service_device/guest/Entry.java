@@ -42,6 +42,15 @@ public final class Entry extends android.app.Activity {
         private boolean releaseProcess;
         private int previousPid;
 
+        @Override protected void onActivityResult(int request, int code, Intent data) {
+            super.onActivityResult(request, code, data);
+            sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
+                    .setPackage("com.xrdroid.fixturehost")
+                    .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
+                    .putExtra("returned", request + "/" + code + "/" + (data == null ? null : data.getAction())
+                            + "/" + previousPid + "/" + android.os.Process.myPid()));
+        }
+
         @Override protected void onCreate(android.os.Bundle state) {
             super.onCreate(state);
             if (state != null) previousPid = state.getInt("previousPid");
@@ -235,7 +244,11 @@ public final class Entry extends android.app.Activity {
                 PendingResult pending = goAsync();
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
                     if (valid && intent.getBooleanExtra("loadPage", false)) current.loadLocalPage();
-                    if (valid && intent.getBooleanExtra("releaseProcess", false)) current.releaseProcess = true;
+                    if (valid && intent.getBooleanExtra("releaseProcess", false)) {
+                        current.releaseProcess = true;
+                        current.startActivityForResult(new Intent()
+                                .setClassName("com.xrdroid.fixturehost", "android.app.Activity"), 98);
+                    }
                     pending.setResultCode(valid && owner.getBaseContext() == Bootstrap.base ? 54 : 99);
                     pending.finish();
                 });

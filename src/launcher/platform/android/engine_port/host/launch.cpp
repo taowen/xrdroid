@@ -1,4 +1,5 @@
 #include "attach.h"
+#include "activity_owners.h"
 #include "context.h"
 #include "engine_internal.h"
 #include "jni_support.h"
@@ -495,6 +496,17 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   {
     auto stub = env->FindClass("com/sanbuff/stub/StubActivity");
     if (!stub) goto done;
+    auto requests = static_cast<jintArray>(get_obj_field(env, host, stub, "restoredRequests", "[I"));
+    if (requests) {
+      ActivityOwners::RequestCodes codes{};
+      const auto count = env->GetArrayLength(requests);
+      if (count > 0 && count <= static_cast<jsize>(codes.size())) {
+        env->GetIntArrayRegion(requests, 0, count, codes.data());
+        if (env->ExceptionCheck()) goto done;
+        activity_owners.restore(token_slot, codes, count);
+      }
+      env->DeleteLocalRef(requests);
+    }
     jvalue arg{};
     arg.l = loader;
     auto saved = call_obj(env, host, stub, "guestState", "(Ljava/lang/ClassLoader;)Landroid/os/Bundle;", &arg);

@@ -179,6 +179,18 @@ bool host::dispatch_instance_state(JNIEnv* env, HostState* st, const char* name,
   return false;
 }
 
+extern "C" JNIEXPORT jintArray JNICALL
+Java_com_sanbuff_stub_StubActivity_saveRegisteredRequests(JNIEnv* env, jobject host) {
+  auto* st = host_state_for(env, host);
+  if (!st || !st->created || st->token_slot <= 0) return nullptr;
+  ActivityOwners::RequestCodes codes{};
+  int count = activity_owners.snapshot(st->token_slot, codes);
+  if (!count) return nullptr;
+  auto saved = env->NewIntArray(count);
+  if (saved) env->SetIntArrayRegion(saved, 0, count, codes.data());
+  return saved;
+}
+
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_sanbuff_stub_StubActivity_saveRegisteredState(JNIEnv* env, jobject host, jobject out) {
   auto* st = host_state_for(env, host);

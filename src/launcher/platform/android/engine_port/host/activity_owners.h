@@ -2,6 +2,7 @@
 #pragma once
 
 #include <mutex>
+#include <array>
 #include <cstdint>
 #include "../binder_identity.h"
 
@@ -20,6 +21,28 @@ class ActivityOwners {
   };
 
  public:
+  using RequestCodes = std::array<jint, kCapacity>;
+
+  int snapshot(int slot, RequestCodes& codes) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    int n = 0;
+    for (int i = 0; i < count_; ++i)
+      if (entries_[i].owner == slot) codes[n++] = entries_[i].code;
+    return n;
+  }
+
+  // A restored caller predates all live launches in this process. Never
+  // replace a newer code or evict a live owner to make room for it.
+  void restore(int slot, const RequestCodes& codes, int count) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (int i = count - 1; i >= 0 && count_ < kCapacity; --i) {
+      if (codes[i] < 0 || find(codes[i]) >= 0) continue;
+      for (int j = count_; j > 0; --j) entries_[j] = entries_[j - 1];
+      entries_[0] = Entry{slot, codes[i], ++sequence_, {}};
+      ++count_;
+    }
+  }
+
   // ELF 0x158078 reads the selected owner adjacent to the request pairs.
   // A host registration without a guest slot cannot become the NC14 owner.
   void select(int slot) {

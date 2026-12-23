@@ -518,8 +518,8 @@ When Android releases a non-finishing instance outside a configuration
 change, XRDroid now frees the session and slot but keeps the Binder in
 the affected entries of the same eight-pair table. A detached entry has
 no selectable owner. Only binding that token again can reconnect it.
-An abandoned token can stay until replacement or eviction. There is no
-process-death persistence. This is an XRDroid lifecycle adaptation.
+An abandoned token can stay until replacement or eviction. The Binder
+never survives process death. The r244 path below restores codes only.
 The 1.6 DEX traces for NC13/14/20 and the native pair lookup do not
 establish how 1.6 handles a released caller.
 
@@ -604,6 +604,37 @@ to its original feed window. Bilibili HD PID 24303 registered 18/18,
 played via c2.qti.hevc.decoder.low_latency in PID 26815 and returned
 to recommendations. Neither application logged an XRDroid am_anr or
 am_crash during these interactions. Only the fixture exited mid-task.
+
+Activity result after process restart (B3110 r244). The panel now starts
+the host cover for result 98. On db373ac Android restored record 129815023
+in PID 26369 after PID 24774 died. Both the saved state and broadcast
+checks passed but the result timed out. The request pair belonged to
+the dead process. The reference traces through 0x1580c0 and 0x157bf8
+establish the bounded request table. They do not establish persistence.
+
+The stub keeps the process start time and up to eight outstanding codes
+in its own saved state, separate from the guest Bundle. On a different
+process start, native launch binds the system token first, then imports
+those codes into the same NC13/NC20 table before guest creation. No old
+slot or Binder is deserialized. Restored entries precede live launches
+in eviction order, skip collisions and never evict a live request.
+Same-process releases keep using the live table so an already consumed
+code cannot return from an earlier snapshot.
+
+Installed SHA-256 `f3e7c5a0010d4d6402438b82631a0df8ea4e8bfcfeef3a86a8103582e617a853`.
+PID 26921 exited at 02:31:11.746. The host cover returned RESULT_OK with
+action panel-result. Android restarted record 21843434 in task 754 at
+02:31:11.829. PID 28328 verified the previous PID, current PID, request,
+code and payload. This requires Android to retain the task and supply
+saved state. The snapshot cannot account for changes after saving if
+the process dies before Android saves again. No real permission dialog
+or simultaneous restoration of multiple tasks was tested.
+
+The second run passed from 28329 to 28882. In the same-process fallback
+suite NC20 consumed 88 while stopped, then rejected its replay after
+release and delivered 87 once. The WebView visual callback passed.
+These were fixture runs. The Douyin and Bilibili traces above are for
+the previous APK and do not exercise this cross-process result case.
 
 The reference resolves the transaction token via 0x158b08 and 0x1566bc.
 Ghidra's INDEX.tsv counts body bytes, including non-contiguous blocks.

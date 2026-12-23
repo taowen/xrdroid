@@ -1467,6 +1467,7 @@ public final class Run extends Instrumentation {
         FutureTask<android.app.Activity> open = new FutureTask<>(() -> {
             android.app.Activity root = (android.app.Activity) call(adapter, "resolveHost", new Class[]{int.class}, 1);
             launch(adapter, 1, 87, null);
+            launch(adapter, 1, 88, null);
             ((android.app.Activity) target.get(root)).startActivityForResult(
                     new Intent("cover").setClassName(PKG, PKG + ".Entry$Instant"), 97);
             return root;
@@ -1480,7 +1481,17 @@ public final class Run extends Instrumentation {
         long deadline = SystemClock.elapsedRealtime() + 10000;
         while (SystemClock.elapsedRealtime() < deadline) {
             FutureTask<Boolean> release = new FutureTask<>(() -> {
-                return root.isDestroyed() || (stopped.getBoolean(root) && (Boolean) method.invoke(root));
+                if (root.isDestroyed()) return true;
+                if (!stopped.getBoolean(root)) return false;
+                // Consume after Android saved the host. A same-process
+                // replacement must not re-import the stale saved code.
+                if (System.getProperty(claims) == null) {
+                    require("saved".equals(System.getProperty("com.xrdroid.fixture.resumed.saved")),
+                            "caller state not yet saved");
+                    dispatch.invoke(null, 20, 88, new String[]{"fixture"}, new int[]{-1});
+                    require("P88 ".equals(System.getProperty(claims)), "stopped request lost");
+                }
+                return (Boolean) method.invoke(root);
             });
             runOnMainSync(release);
             if (release.get()) break;
@@ -1503,6 +1514,7 @@ public final class Run extends Instrumentation {
         waitForIdleSync();
         FutureTask<Void> replay = new FutureTask<>(() -> {
             dispatch.invoke(null, 13, 97, -1, new Intent("duplicate"));
+            dispatch.invoke(null, 20, 88, new String[]{"fixture"}, new int[]{-1});
             for (int i = 0; i < 2; i++)
                 dispatch.invoke(null, 20, 87, new String[]{"fixture"}, new int[]{-1});
             return null;
@@ -1510,7 +1522,7 @@ public final class Run extends Instrumentation {
         runOnMainSync(replay);
         replay.get();
         waitForIdleSync();
-        require("P87 ".equals(System.getProperty(claims)), "released permission " + System.getProperty(claims));
+        require("P88 P87 ".equals(System.getProperty(claims)), "released permission " + System.getProperty(claims));
         require("waiting/-1/restored".equals(System.getProperty(key)), "released result " + System.getProperty(key));
         String saved = System.getProperty("com.xrdroid.fixture.resumed.saved");
         require("saved/create/restore/post".equals(saved), "released state " + saved);
@@ -1856,11 +1868,14 @@ public final class Run extends Instrumentation {
         BlockingQueue<Integer> visual = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> panelService = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> previous = new LinkedBlockingQueue<>();
+        BlockingQueue<String> returned = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> panelMail = new LinkedBlockingQueue<>();
         BlockingQueue<String> panelSeries = new LinkedBlockingQueue<>();
         BroadcastReceiver listener = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent message) {
-                if (message.hasExtra("series"))
+                if (message.hasExtra("returned"))
+                    returned.offer(message.getStringExtra("returned"));
+                else if (message.hasExtra("series"))
                     panelSeries.offer(message.getStringExtra("series"));
                 else if (message.getBooleanExtra("panelMail", false))
                     panelMail.offer(message.getIntExtra("pid", -1));
@@ -1912,6 +1927,7 @@ public final class Run extends Instrumentation {
             require(expected.equals(series), "panel broadcast path " + series);
             trace.append("panel-broadcast").append(series).append(' ');
             if (panelProbe) return;
+            ActivityMonitor monitor = webProbe ? null : addMonitor("android.app.Activity", null, false);
             for (int i = 0; i < 2; i++) {
                 host.sendOrderedBroadcast(new Intent(PKG + ".PRIMARY_MAIL").setPackage(host.getPackageName())
                         .putExtra("releaseProcess", !webProbe && i == 1)
@@ -1932,15 +1948,18 @@ public final class Run extends Instrumentation {
             }
             if (!webProbe) {
                 require(Integer.valueOf(0).equals(previous.poll()), "unexpected restored panel");
-                android.app.Activity cover = startActivitySync(new Intent()
-                        .setClassName(host, "android.app.Activity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                android.app.Activity cover = waitForMonitorWithTimeout(monitor, 8000);
+                require(cover != null, "missing result cover");
                 try {
                     long until = SystemClock.elapsedRealtime() + 8000;
                     while (panelOwner(session, "default", slot, false) == pid
                             && SystemClock.elapsedRealtime() < until) SystemClock.sleep(50);
                     require(panelOwner(session, "default", slot, false) == 0, "panel did not exit");
                 } finally {
-                    runOnMainSync(cover::finish);
+                    runOnMainSync(() -> {
+                        cover.setResult(android.app.Activity.RESULT_OK, new Intent("panel-result"));
+                        cover.finish();
+                    });
                 }
                 Integer restored = ready.poll(15, TimeUnit.SECONDS);
                 require(restored != null && restored > 0 && !restored.equals(pid)
@@ -1953,6 +1972,10 @@ public final class Run extends Instrumentation {
                         "restored panel filters " + restored + " " + again);
                 notifications.deleteNotificationChannel("fixture." + restored);
                 trace.append("restored-panel/").append(restored).append(' ');
+                String reply = returned.poll(4, TimeUnit.SECONDS);
+                require(("98/-1/panel-result/" + pid + "/" + restored).equals(reply) && returned.isEmpty(),
+                        "lost restored result " + reply);
+                trace.append("restored-result ");
             }
         } finally {
             host.unregisterReceiver(listener);

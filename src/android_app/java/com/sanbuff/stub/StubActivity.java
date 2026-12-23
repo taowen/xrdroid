@@ -31,6 +31,9 @@ public class StubActivity extends Activity {
     private SplashView mSplash;
     private Activity inputTarget;
     private static final String GUEST_STATE = "com.xrdroid.venture.guestState";
+    private static final String REQUESTS = "com.xrdroid.venture.pendingRequests";
+    private static final String PROCESS_START = "com.xrdroid.venture.processStart";
+    private int[] restoredRequests;
     private Bundle restoredState;
     private Runnable releaseBack;
 
@@ -91,6 +94,7 @@ public class StubActivity extends Activity {
     private native boolean selectRegisteredHost();
     private native void setRegisteredStarted(boolean started, Bundle saved);
     private native boolean saveRegisteredState(Bundle out);
+    private native int[] saveRegisteredRequests();
     private native void releaseRegisteredHost(boolean changing, boolean finishing);
 
     public static void nativeStubLifecycle(int event) {
@@ -101,6 +105,10 @@ public class StubActivity extends Activity {
         XrStubRuntime.prepareWebView(this);
         super.onCreate(state);
         restoredState = state == null ? null : state.getBundle(GUEST_STATE);
+        // Same-process recreation already retains the live Binder and table.
+        if (state != null && state.containsKey(PROCESS_START)
+                && state.getLong(PROCESS_START) != android.os.Process.getStartElapsedRealtime())
+            restoredRequests = state.getIntArray(REQUESTS);
         sLaunchIntent = getIntent();
         sInstance = this;
         sHideState = 0;
@@ -146,6 +154,7 @@ public class StubActivity extends Activity {
                 Log.w(TAG, "nativeStubReentry failed: " + error);
             }
         }
+        restoredRequests = null;
         try {
             XrStubRuntime.afterReentry(this, launched);
         } catch (Throwable error) {
@@ -400,6 +409,11 @@ public class StubActivity extends Activity {
         super.onSaveInstanceState(state);
         Bundle guest = new Bundle();
         if (saveRegisteredState(guest)) state.putBundle(GUEST_STATE, guest);
+        int[] codes = saveRegisteredRequests();
+        if (codes != null) {
+            state.putLong(PROCESS_START, android.os.Process.getStartElapsedRealtime());
+            state.putIntArray(REQUESTS, codes);
+        }
     }
 
     @Override protected void onStart() {
