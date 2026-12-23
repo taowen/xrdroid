@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","provider","activity","webview","diagnostics","dex","renderer","paths","selection","lease","immersive","quest")][string]$Suite="service",
+param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","displaced","provider","activity","webview","diagnostics","dex","renderer","paths","selection","lease","immersive","quest")][string]$Suite="service",
     [string]$HostApk)
 $ErrorActionPreference = 'Stop'
 $tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
@@ -53,7 +53,7 @@ function Build-ProbeApk([string]$Name) {
     $process = switch ($Suite) {
         'dex' { ':dex' }
         'renderer' { ':wvr0' }
-        { $_ -in 'fallback','rollback','provider','paths','selection' } { ':stub1' }
+        { $_ -in 'fallback','rollback','displaced','provider','paths','selection' } { ':stub1' }
         default { ':venture' }
     }
     if ($Name -eq 'runner' -and $Suite -ne 'service') {

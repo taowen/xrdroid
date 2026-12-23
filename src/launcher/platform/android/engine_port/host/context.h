@@ -19,10 +19,29 @@ jobject ready_worker_package(JNIEnv* env);
 jobject worker_application_info(JNIEnv* env, jobject loaded, const char* package,
                                 const char* apk, const char* process = nullptr);
 jobject ready_worker_application(JNIEnv* env, jobject info);
+// Own only the cache entry created by a cold Framework load. A successful
+// Application keeps its entry even when a later component fails.
+class ColdPackage {
+ public:
+  explicit ColdPackage(JNIEnv* env) : env_(env) {}
+  ~ColdPackage();
+  ColdPackage(const ColdPackage&) = delete;
+  ColdPackage& operator=(const ColdPackage&) = delete;
+  jobject load(jobject info);
+  jobject entry() const { return entry_; }
+  void commit() { committed_ = true; }
+
+ private:
+  JNIEnv* env_;
+  jclass type_ = nullptr;
+  jobject entry_ = nullptr;
+  bool committed_ = false;
+};
+
 // Main-looper only. On success loader is the post-attach class loader.
 jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
                                    jobject& loader, const char* name, jobject archive,
-                                   jobject envelope = nullptr, bool immersive = false);
+                                   jobject entry, jobject envelope, bool immersive = false);
 jobject instantiate_activity(JNIEnv* env, jobject loaded, jobject loader, const char* name,
                               jobject intent);
 

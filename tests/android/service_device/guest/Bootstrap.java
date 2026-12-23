@@ -93,6 +93,28 @@ public final class Bootstrap extends Application {
         }
     }
 
+    // Simulate a Framework cache replacement while startup callbacks run.
+    @SuppressWarnings("unchecked")
+    private void replacePackageEntry() {
+        try {
+            Class<?> type = Class.forName("android.app.ActivityThread");
+            Object thread = type.getMethod("currentActivityThread").invoke(null);
+            java.lang.reflect.Field lock = type.getDeclaredField("mResourcesManager");
+            java.lang.reflect.Field field = type.getDeclaredField("mPackages");
+            lock.setAccessible(true);
+            field.setAccessible(true);
+            synchronized (lock.get(thread)) {
+                java.util.Map<String, Object> packages = (java.util.Map<String, Object>) field.get(thread);
+                Object host = packages.get("com.xrdroid.fixturehost");
+                if (host == null || packages.get(getPackageName()) == null)
+                    throw new AssertionError("missing package entry");
+                packages.put(getPackageName(), host);
+            }
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+        }
+    }
+
     @Override public void onCreate() {
         super.onCreate();
         verifyLoader(this, "create");
@@ -121,6 +143,11 @@ public final class Bootstrap extends Application {
                 getPackageManager().getPackageInfo(getPackageName(), 0);
             } catch (android.content.pm.PackageManager.NameNotFoundException missing) {
                 throw new IllegalStateException("missing package before rollback", missing);
+            }
+            if (Boolean.getBoolean("com.xrdroid.fixture.displaced")) {
+                replacePackageEntry();
+                System.setProperty("com.xrdroid.fixture.resumed", "displaced");
+                return;
             }
             System.setProperty("com.xrdroid.fixture.resumed",
                     owns(this) ? "throwing-onCreate" : "bad-owner");

@@ -80,7 +80,7 @@ public final class XrStubServiceHost {
             appContext.mAppInfo = appInfo;
 
             application = prepareApplication(loadedApk, appContext, initialLoader,
-                    appInfo.className, archive, envelope);
+                    appInfo.className, archive, envelope, entry);
             if (application == null) throw new IllegalStateException("Service Application initialization failed");
             loader = appContext.mLoader;
         } catch (Throwable failure) {
@@ -90,7 +90,7 @@ public final class XrStubServiceHost {
     }
 
     private static native Application prepareApplication(Object loadedApk, XrStubContext context,
-            ClassLoader loader, String name, PackageInfo archive, Intent envelope);
+            ClassLoader loader, String name, PackageInfo archive, Intent envelope, XrLoadedPackage entry);
 
     // ActivityThread creates the Service. Supply the exact application that
     // already owns this worker's LoadedApk and provider registrations.

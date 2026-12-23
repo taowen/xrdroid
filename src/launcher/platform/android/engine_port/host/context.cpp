@@ -9,6 +9,32 @@
 
 namespace desk::host {
 
+jobject ColdPackage::load(jobject info) {
+  type_ = env_->FindClass("com/xrdroid/venture/XrLoadedPackage");
+  auto ctor = type_ ? env_->GetMethodID(type_, "<init>", "(Landroid/content/pm/ApplicationInfo;)V") : nullptr;
+  entry_ = ctor ? env_->NewObject(type_, ctor, info) : nullptr;
+  if (env_->ExceptionCheck()) {
+    clear_exception(env_, "getPackageInfoNoCheck");
+    return nullptr;
+  }
+  return entry_ ? get_obj_field(env_, entry_, type_, "loaded", "Ljava/lang/Object;") : nullptr;
+}
+
+ColdPackage::~ColdPackage() {
+  if (entry_ && !committed_) {
+    auto pending = env_->ExceptionOccurred();
+    if (pending) env_->ExceptionClear();
+    call_void(env_, entry_, type_, "rollback", "()V");
+    if (env_->ExceptionCheck()) clear_exception(env_, "restore package cache");
+    if (pending) {
+      env_->Throw(pending);
+      env_->DeleteLocalRef(pending);
+    }
+  }
+  if (entry_) env_->DeleteLocalRef(entry_);
+  if (type_) env_->DeleteLocalRef(type_);
+}
+
 jobject create_target_context(JNIEnv* env, jobject host, jobject resources,
                               jobject target_loader, jobject app_info,
                               const char* pkg) {
@@ -294,7 +320,7 @@ bool owns_worker_application(JNIEnv* env, jobject loaded, jfieldID app_field,
 // holds the Application itself in worker_application on both success paths.
 jobject prepare_application_loader(JNIEnv* env, jobject loaded, jobject context,
                                    jobject loader, const char* name, jobjectArray providers,
-                                   jobject envelope, bool immersive, bool reuse) {
+                                   jobject entry, jobject envelope, bool immersive, bool reuse) {
   auto begin = std::chrono::steady_clock::now();
   jclass type = env->GetObjectClass(loaded);
   if (!type) return nullptr;
@@ -406,12 +432,16 @@ jobject prepare_application_loader(JNIEnv* env, jobject loaded, jobject context,
   __android_log_print(ANDROID_LOG_INFO, "XrGame", "Guest bootstrap attach=%lldms ok=%d",
                       elapsed_ms(begin), int(ok));
   ApplicationRegistration registration;
-  if (ok) ok = registration.publish(env, app, immersive);
+  auto entry_type = ok && entry ? env->GetObjectClass(entry) : nullptr;
+  auto owns_cache = [&] {
+    return entry_type && call_void(env, entry, entry_type, "verifyOwner", "()V");
+  };
+  if (ok) ok = owns_cache() && registration.publish(env, app, immersive);
   // Both provider callbacks and Application.onCreate may replace framework
   // objects. Never commit a displaced instance or reuse an obsolete loader.
   auto validate_owner = [&]() {
     jobject actual = call_obj(env, loaded, type, "getClassLoader", "()Ljava/lang/ClassLoader;");
-    if (!actual || !registration.current(env, app) ||
+    if (!actual || !owns_cache() || !registration.current(env, app) ||
         !ApplicationRegistration::owns(env, loaded, fid, app) ||
         !ApplicationRegistration::owns(env, app, package_field, loaded) ||
         !ApplicationRegistration::owns(env, context, app_field, app))
@@ -521,7 +551,7 @@ jobject ready_worker_application(JNIEnv* env, jobject info) {
 
 jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
                                    jobject& loader, const char* name, jobject archive,
-                                   jobject envelope, bool immersive) {
+                                   jobject entry, jobject envelope, bool immersive) {
   if (!loaded || !context || !loader) return nullptr;
   InitPhase observed = InitPhase::idle;
   bool reuse = !phase.compare_exchange_strong(observed, InitPhase::initializing);
@@ -554,7 +584,7 @@ jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
     }
   }
   auto attached = ok ? prepare_application_loader(
-      env, loaded, context, loader, name, providers, envelope, immersive, reuse) : nullptr;
+      env, loaded, context, loader, name, providers, entry, envelope, immersive, reuse) : nullptr;
   if (env->ExceptionCheck()) {
     clear_exception(env, "application initialization");
     attached = nullptr;
@@ -612,14 +642,14 @@ jobject instantiate_activity(JNIEnv* env, jobject loaded, jobject loader, const 
 extern "C" JNIEXPORT jobject JNICALL
 Java_com_xrdroid_venture_XrStubServiceHost_prepareApplication(
     JNIEnv* env, jclass, jobject loaded, jobject context, jobject loader,
-    jstring name, jobject archive, jobject envelope) {
+    jstring name, jobject archive, jobject envelope, jobject entry) {
   if (!loaded || !context || !loader || !name) return nullptr;
   auto local = env->NewLocalRef(loader);
   if (!local) return nullptr;
   auto chars = env->GetStringUTFChars(name, nullptr);
   if (!chars) return nullptr;
   auto app = desk::host::prepare_target_application(env, loaded, context, local,
-                                                     chars, archive, envelope);
+                                                     chars, archive, entry, envelope);
   env->ReleaseStringUTFChars(name, chars);
   env->DeleteLocalRef(local);
   return app;

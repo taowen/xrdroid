@@ -41,6 +41,17 @@ final class XrLoadedPackage {
         }
     }
 
+    // A refreshed WeakReference to the same package is still valid.
+    // Some Framework loads intentionally do not populate the cache.
+    void verifyOwner() {
+        synchronized (lock) {
+            WeakReference<?> current = packages.get(key);
+            if (current == null && installed == null) return;
+            if (current == null || current.get() != loaded)
+                throw new IllegalStateException("LoadedApk displaced during startup for " + key);
+        }
+    }
+
     void rollback() {
         if (installed == null || installed == previous || loaded == null) return;
         synchronized (lock) {

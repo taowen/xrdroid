@@ -720,15 +720,27 @@ the mResourcesManager monitor before accessing mPackages. On the previous
 build a throwing Application.onCreate restored currentApplication, provider
 indices and package queries but left the failed LoadedApk reachable by key.
 
-Activity and service cold loads now capture the prior and installed weak
-references under that monitor. No monitor spans guest attach, providers or
+Activity, Receiver and Service cold loads capture the prior and installed
+weak references under that monitor. Native Activity and Receiver launch
+share ColdPackage, which calls the same XrLoadedPackage adapter as Service.
+The native initializer verifies the cached referent after attach and at
+the provider and onCreate validation points. A weak reference refreshed
+to the same LoadedApk remains valid. A missing entry is accepted only
+when Framework did not cache the initial load. No monitor spans guest attach, providers or
 onCreate. Rollback compares both the installed reference and its referent
 before restoring the previous entry or removing a fresh one. A live
 Application retains its package even if the next Activity fails. A failed
 worker still cannot change targets or retry arbitrary guest code in place.
 The device fixtures check the failure against the prior package and
-successful reuse against Application.mLoadedApk. A concurrent replacement
-and other Android releases remain untested.
+successful reuse against Application.mLoadedApk. The displaced suite
+installs another live reference under the fixture key during onCreate
+and returns normally. The previous build retained the guest loader.
+On B3110 the native initializer now rejects this displaced owner, removes
+the failed provider and receiver registrations and preserves the newer
+cache entry. This controlled callback does not cover arbitrary concurrent
+writes after validation or other Android releases. The libvhost cache
+initializer at ELF 0x30cb0 also names mPackages. That field lookup alone
+does not establish that libvhost implements the same rollback policy.
 
 Native startup finalizes the thread loader while Application, receiver
 and provider registration can still roll back. Only then does it discard

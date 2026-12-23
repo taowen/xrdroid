@@ -607,3 +607,9 @@ before starting the fixture. After the controlled onCreate exception,
 rollback-loaded-apk requires the same referent as before launch. The
 fallback and provider suites require ready-loaded-apk after navigation,
 matching the live guest Application to the cached LoadedApk by identity.
+
+The displaced suite runs in an isolated fixture host. Its Application
+replaces the guest cache entry with the fixture host's live reference
+during onCreate and returns normally. The runner requires rollback of the
+guest loader, Application, providers and receivers plus replacement-retained
+for the newer entry. This suite does not touch the installed Venture cache.

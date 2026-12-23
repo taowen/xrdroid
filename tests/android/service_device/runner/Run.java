@@ -22,7 +22,7 @@ public final class Run extends Instrumentation {
     private final StringBuilder trace = new StringBuilder();
     private boolean leaseSeed, lease;
     private boolean diagnostics, dexHelper, renderer, paths, selection;
-    private boolean webProbe, questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, providerProbe;
+    private boolean webProbe, questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, displaced, providerProbe;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         leaseSeed = args != null && "leaseSeed".equals(args.getString("suite"));
@@ -32,7 +32,8 @@ public final class Run extends Instrumentation {
         renderer = args != null && "renderer".equals(args.getString("suite"));
         diagnostics = args != null && "diagnostics".equals(args.getString("suite"));
         dexHelper = args != null && "dex".equals(args.getString("suite"));
-        rollbackProbe = args != null && "rollback".equals(args.getString("suite"));
+        displaced = args != null && "displaced".equals(args.getString("suite"));
+        rollbackProbe = displaced || (args != null && "rollback".equals(args.getString("suite")));
         providerProbe = args != null && "provider".equals(args.getString("suite"));
         fallbackProbe = providerProbe || rollbackProbe || (args != null && "fallback".equals(args.getString("suite")));
         questProbe = args != null && "quest".equals(args.getString("suite"));
@@ -1902,6 +1903,7 @@ public final class Run extends Instrumentation {
         require(!guestPublished(), "guest active before launch");
         require(primaryProvider() == null, "dirty provider baseline");
         System.setProperty(PKG + ".replaceLoader", "true");
+        if (displaced) System.setProperty(PKG + ".displaced", "true");
         if (rollbackProbe) System.setProperty("com.xrdroid.fixture.failCreate", "true");
         File libs = new File(host.getCacheDir(), "fixture-libs");
         require(libs.isDirectory() || libs.mkdirs(), "fixture native directory");
@@ -1917,13 +1919,14 @@ public final class Run extends Instrumentation {
             String state = System.getProperty(key);
             if (state != null) {
                 if (rollbackProbe) {
-                    require("throwing-onCreate".equals(state), "rollback setup failed " + state);
+                    String expectedState = displaced ? "displaced" : "throwing-onCreate";
+                    require(expectedState.equals(state), "rollback setup failed " + state);
                     runOnMainSync(() -> {});
                     require(main.getContextClassLoader() == before, "guest loader retained on failure");
                     Class<?> thread = Class.forName("android.app.ActivityThread");
                     require(call(thread, "currentApplication", new Class<?>[0]) == host,
                             "failed guest still owns ActivityThread");
-                    require("throwing-onCreate".equals(System.getProperty(key)), "failed guest resumed");
+                    require(expectedState.equals(System.getProperty(key)), "failed guest resumed");
                     require(call(at, "getPackageManager", new Class<?>[0]) == initialManager,
                             "archive manager retained after failure");
                     try {
@@ -1931,7 +1934,12 @@ public final class Run extends Instrumentation {
                         throw new AssertionError("failed guest retained in package cache");
                     } catch (android.content.pm.PackageManager.NameNotFoundException expected) {}
                     require(primaryProvider() == null, "failed guest retained in mLocalProvidersByName");
-                    require(packageOwner() == initialPackage, "failed LoadedApk retained in mPackages");
+                    if (displaced) {
+                        java.lang.reflect.Field loaded = android.app.Application.class.getDeclaredField("mLoadedApk");
+                        loaded.setAccessible(true);
+                        require(packageOwner() == loaded.get(host), "newer package cache entry was lost");
+                        trace.append("replacement-retained ");
+                    } else require(packageOwner() == initialPackage, "failed LoadedApk retained in mPackages");
                     trace.append("rollback-loaded-apk ");
                     require(!guestPublished(), "failed guest still published to ActivityManager");
                     checkBoundTarget(apk);
@@ -2733,6 +2741,7 @@ public final class Run extends Instrumentation {
             report.putString("failure",android.util.Log.getStackTraceString(t));
         } finally {
             if (fallbackProbe) System.clearProperty(PKG + ".replaceLoader");
+            if (displaced) System.clearProperty(PKG + ".displaced");
             if (rollbackProbe) System.clearProperty("com.xrdroid.fixture.failCreate");
             if (apk != null) apk.delete();
             report.putString("events",trace.toString());
