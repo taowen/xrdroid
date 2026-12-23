@@ -17,7 +17,8 @@ struct ReceiverRow {
   char name[256], permission[256], actions[16][128];
 };
 using ReceiverRows = std::vector<ReceiverRow>;
-bool publish_registrations(const std::string& dir, int slot, bool panel, ReceiverRows rows);
+void stage_registrations(ReceiverRows rows);
+bool publish_registrations();
 ReceiverRows startup_receivers(JNIEnv* env, jobject app, const std::string& package, int slot);
 std::string claim_startup(const std::string& dir, int slot, Worker role, ReceiverRows& rows);
 void start_stop_monitor(JNIEnv* env);

@@ -70,8 +70,7 @@ static jstring startup_package(JNIEnv* env, jobject app, const char* role) {
     auto primary = service::startup_receivers(env, app, package, activity ? slot : 0);
     if (activity) rows = std::move(primary);
     auto registered = host::register_process_receivers(env, app, slot, role, std::move(rows));
-    if (!receiver && !service::publish_registrations(dir, slot, activity, std::move(registered)))
-      __android_log_print(ANDROID_LOG_WARN, "XrGame", "NC1 registration publication failed %s/%d", role, slot);
+    if (!receiver) service::stage_registrations(std::move(registered));
   }
   __android_log_print(ANDROID_LOG_INFO, "XrGame", "nativeExc(1) %s slot=%d claimed=%d",
                       activity ? "activity" : receiver ? "receiver" : "service",

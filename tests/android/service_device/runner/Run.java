@@ -291,12 +291,14 @@ public final class Run extends Instrumentation {
         trace.append("ordered-worker ");
         String dedicatedAction = reservePartialRegistration();
         registeredOnlyLookup(dedicatedAction);
+        int coldWorker = rejectedPublication(true);
         Client client = new Client();
         client.bind(new Intent("com.xrdroid.fixture.BROADCAST").setClassName(PKG,PKG+".Probe")
                 .putExtra("receiver", endpoint()));
         String id;
         try {
             id = expect("bind", null);
+            require(lastBindWorker == coldWorker, "rejected worker replaced before valid bind");
             trace.append("service-receiver ");
             registeredMail(true);
             registeredOnlyLookup(dedicatedAction);
@@ -532,7 +534,7 @@ public final class Run extends Instrumentation {
 
     // Reject a cold publication before preparing any target application.
     // The next valid request must still be able to bootstrap this worker.
-    private String coldPublication() throws Exception {
+    private int rejectedPublication(boolean checkReceivers) throws Exception {
         String target = PKG + ".Probe";
         Intent source = new Intent(PKG + ".MISSING_SESSION").setClassName(PKG, target)
                 .putExtra("receiver", endpoint());
@@ -558,9 +560,18 @@ public final class Run extends Instrumentation {
                 if (bad.getComponent().equals(r.service)) worker = r.pid;
             require(worker > 0, "missing cold worker");
             trace.append("cold-null/").append(worker).append(' ');
+            if (checkReceivers) {
+                registeredMail(false);
+                orderedMail(true, false, false);
+                trace.append("cold-receiver-fallback ");
+            }
         } finally {
             host.unbindService(cold);
         }
+        return worker;
+    }
+    private String coldPublication() throws Exception {
+        int worker = rejectedPublication(false);
         String id = scenario(true);
         require(lastBindWorker == worker, "valid publication did not reuse rejected worker");
         return id;

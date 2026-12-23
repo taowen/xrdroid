@@ -373,6 +373,13 @@ must reach Mail and FirstMail once each, including when both receiver and
 service workers are live. This checks registrations created by NC1 before
 any guest call to registerReceiver.
 
+Between the two worker phases, a bind without TARGET_SESSION starts the
+service process and returns a null binding. While that connection is held,
+both the system registered-only send and a private ordered send must still
+reach the dedicated receiver. Look for cold-null, nc1-dedicated and
+cold-receiver-fallback. The first valid bind must use that same service PID
+before the nc1-service checks run.
+
 The ordered suite reserves the service with the fifth and eighteenth
 actions swapped in its private copy. The dedicated receiver retains the
 original order. A registered-only send to the fifth action must return

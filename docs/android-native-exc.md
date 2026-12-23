@@ -308,8 +308,8 @@ resource ID to different host and guest strings.
 
 For services and receivers XRDroid snapshots enabled manifest rows for
 the assigned logical process at reservation. The lease stores these rows
-after the session ID. Replacing
-a reservation truncates the previous rows. NC1 claims the slot, releases
+after the session ID. Replacing a reservation truncates the previous
+rows. NC1 claims the slot, releases
 the pool lock and constructs one filter and StubReceiverBase per row in
 C++. Registration uses Context with the declared permission and
 RECEIVER_NOT_EXPORTED. Android owns the registered endpoint. The process
@@ -323,13 +323,40 @@ The registration loop at 0x1af380 visits a class and its actions for
 the selected process. The 16-action limit checked at 0x181b50 means
 two workers need not have the same filters even for the same class.
 XRDroid keeps the original rows for action lookup. Separately, only
-successful Android registrations enter a sorted snapshot in the panel
-or service lease. The session prefix remains at offset zero. Under the
-pool lock the writer replaces the reservation tail and commits the header
-after the rows. Readers require a matching session and live kernel lease,
-then match the class and action before suppressing another recipient.
-Explicit delivery remains independent of this snapshot. The snapshot
-format is an XRDroid adaptation, not an inferred Sanbuff file format.
+successful Android registrations enter a sorted process-local snapshot.
+The panel or service keeps this snapshot private until its guest Application
+finishes initialization. Under the pool lock the owner then replaces the
+reservation tail and commits the header after the rows. The session prefix
+remains at offset zero. Readers check the file length, session and live
+kernel lease, then match the class and action before suppressing another
+recipient. A service worker needs a committed header even for explicit
+broadcasts, which cannot bootstrap its Application. Explicit panel requests
+remain eligible during Application.onCreate, including with zero filters.
+This publication protocol is specific to XRDroid. The 1.6 NC1 calls alone
+do not establish a corresponding cross-process readiness protocol.
+
+On B3110 r240pre, binding with a missing session started service PID 29570
+but returned a null publication. A registered-only MAIL send kept its
+initial result 41 even though the dedicated receiver was live. With r240
+the same invalid request started PID 30237. NC1 registered both rows at
+01:46:52.191. Dedicated PID 30144 accepted MAIL at 01:46:52.348 and both
+CHAIN targets at 01:46:52.605 and .606. A valid bind reused PID 30237.
+Its Application was ready at 01:46:53.203 and it accepted MAIL at
+01:46:53.212. Both phases returned 53 exactly once for MAIL. The
+dedicated-only action continued to return 61. Installed APK SHA-256
+`c1bb3c1fa7096232820ea52e77cbb2c18bfce68bc0c28970681dcd54b7f29803`.
+
+The ordered, panel, activity, rollback and service device suites passed
+on this build. Bilibili HD played a video with c2.qti.avc.decoder and
+returned to recommendations. Douyin 41.1.0 registered 53/53 rows in PID
+31334. Framework created and started DownloadService in that process.
+After opening and closing comments and swiping to another video, search
+resumed record 232273648. Android destroyed the background feed record
+104162538 for low memory at 01:50:46.259. Back finished search at
+01:52:16.643 and the feed resumed at 01:52:16.949 in the same PID.
+Neither run logged an XRDroid am_anr or am_crash. These runs do not
+establish that the earlier ANR was caused by the lost broadcast. Delivery
+already in flight during an ownership change remains untested.
 
 On B3110 r239pre a registered-only SLOT10 broadcast returned 61 before
 a service bound, then 41 (unchanged) while that service was live without

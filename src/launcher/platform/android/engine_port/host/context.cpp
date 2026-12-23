@@ -4,7 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include "engine_internal.h"
-#include "../xr_guest_dirs.h"
+#include "service/process_slots.h"
 #include "jni_support.h"
 
 namespace desk::host {
@@ -608,6 +608,8 @@ jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
       immersive_host = worker_application = worker_package = nullptr;
     }
     phase.store(attached ? InitPhase::ready : InitPhase::failed, std::memory_order_release);
+    if (attached && !immersive && !service::publish_registrations())
+      host_log("Application ready but receiver registration publication failed");
   }
   if (!attached) {
     host_log("Application initialization failed for %s", name);

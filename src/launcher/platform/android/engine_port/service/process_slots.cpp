@@ -11,6 +11,7 @@
 #include <pthread.h>
 #include "process_slots.h"
 #include <algorithm>
+#include <mutex>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -124,12 +125,31 @@ struct RegistrationHeader {
 };
 constexpr uint32_t kRegistered = 0x52454731;
 
+// The process holds one kernel lease until death. A successful NC1
+// registration by itself does not mean a guest can handle a broadcast.
+struct PendingRegistrations {
+  std::mutex mutex;
+  std::string pool;
+  int fd = -1;  // borrowed from the process lease
+  ReceiverRows rows;
+
+  void claim(const std::string& dir, int lease) {
+    std::lock_guard<std::mutex> guard(mutex);
+    pool = dir + "/pool.ipc";
+    fd = lease;
+  }
+};
+PendingRegistrations pending_registrations;
+
 bool registered_for(int fd, const std::string& name, const std::string& action) {
-  if (name.empty() && action.empty()) return true;  // explicit component
-  if (name.empty() || action.empty()) return false;
   RegistrationHeader header{};
+  struct stat st{};
   if (pread(fd, &header, sizeof(header), sizeof(Session)) != sizeof(header) ||
-      header.tag != kRegistered || header.count > kMaxReceivers) return false;
+      header.tag != kRegistered || header.count > kMaxReceivers || fstat(fd, &st) ||
+      st.st_size != off_t(sizeof(Session) + sizeof(header) + header.count * sizeof(ReceiverRow)))
+    return false;
+  if (name.empty() && action.empty()) return true;  // explicit service-worker delivery
+  if (name.empty() || action.empty()) return false;
   uint32_t lo = 0, hi = header.count;
   while (lo < hi) {
     const auto mid = lo + (hi - lo) / 2;
@@ -285,6 +305,7 @@ int claim_worker(int fd, const std::string& dir, Worker role, int slot, Record& 
   process_lease = lease.fd;
   lease.fd = -1;
   if (role == Worker::service) {
+    pending_registrations.claim(dir, process_lease);
     claimed_path = dir + "/pool.ipc";
     claimed_slot.store(slot, std::memory_order_release);
   }
@@ -426,25 +447,37 @@ bool pending_activity(const Record& row, int64_t now) {
 
 }  // namespace
 
-bool desk::service::publish_registrations(const std::string& dir, int slot, bool panel, ReceiverRows rows) {
-  if (slot < 1 || slot > kSlots || rows.size() > kMaxReceivers) return false;
+void desk::service::stage_registrations(ReceiverRows rows) {
   std::sort(rows.begin(), rows.end(), [](const ReceiverRow& a, const ReceiverRow& b) {
     return strcmp(a.name, b.name) < 0;
   });
-  File gate(dir + "/pool.ipc");
+  std::lock_guard<std::mutex> guard(pending_registrations.mutex);
+  pending_registrations.rows = std::move(rows);
+}
+
+bool desk::service::publish_registrations() {
+  // Take the snapshot before acquiring the pool lock. Claim takes these
+  // locks in the other order and no JNI call belongs inside either lock.
+  ReceiverRows rows;
+  std::string pool;
+  int fd;
+  {
+    std::lock_guard<std::mutex> guard(pending_registrations.mutex);
+    fd = pending_registrations.fd;
+    if (fd < 0) return true;  // dedicated receiver or non-slot host
+    pool = pending_registrations.pool;
+    rows = std::move(pending_registrations.rows);
+  }
+  if (rows.size() > kMaxReceivers) return false;
+  File gate(pool);
   if (gate.fd < 0 || flock(gate.fd, LOCK_EX)) return false;
-  Record row{};
-  const auto pos = panel ? activity_offset(slot) : service_offset(slot);
-  if (pread(gate.fd, &row, sizeof(row), pos) != sizeof(row) || row.worker != getpid()) return false;
-  File lease(panel ? activity_lease(dir, slot) : worker_lease(dir, Worker::service, slot));
-  // Preserve the session prefix. For panels it is filled at Activity
-  // confirmation. Never mistake the sender's reservation for a live filter.
-  if (lease.fd < 0 || ftruncate(lease.fd, sizeof(Session))) return false;
+  Session session{};
+  if (!read_session(fd, session) || ftruncate(fd, sizeof(Session))) return false;
   RegistrationHeader header{kRegistered, static_cast<uint32_t>(rows.size())};
   const auto bytes = rows.size() * sizeof(ReceiverRow);
-  if (bytes && pwrite(lease.fd, rows.data(), bytes, sizeof(Session) + sizeof(header)) != ssize_t(bytes))
+  if (bytes && pwrite(fd, rows.data(), bytes, sizeof(Session) + sizeof(header)) != ssize_t(bytes))
     return false;
-  return pwrite(lease.fd, &header, sizeof(header), sizeof(Session)) == sizeof(header);
+  return pwrite(fd, &header, sizeof(header), sizeof(Session)) == sizeof(header);
 }
 
 desk::service::ReceiverRows desk::service::startup_receivers(
@@ -529,6 +562,7 @@ std::string desk::service::claim_activity(const std::string& dir, int slot,
   row.timestamp = now;
   if (ftruncate(lease.fd, 0) || !publish_at(gate.fd, pos, row)) return {};
   owned = slot;
+  pending_registrations.claim(dir, lease.fd);
   lease.fd = -1;  // keep the kernel lease until process death
   return row.package;
 }
@@ -855,7 +889,10 @@ Java_com_xrdroid_venture_XrRuntime_panelOwnerPid(JNIEnv* env, jclass, jstring ro
   if (pread(gate.fd, &row, sizeof(row), activity_offset(slot)) != sizeof(row) ||
       row.worker <= 0 || !activity_identity(row, pkg, profile_id)) return 0;
   File lease(activity_lease(dir, slot));
-  if (lease.fd < 0 || !same_session(lease.fd, id) || !registered_for(lease.fd, name, filter)) return 0;
+  // Panel components started from Application.onCreate already belong to
+  // this slot. Only registered callbacks need the ready snapshot here.
+  if (lease.fd < 0 || !same_session(lease.fd, id) ||
+      ((receiver || action) && !registered_for(lease.fd, name, filter))) return 0;
   return flock(lease.fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK ? row.worker : 0;
 }
 
