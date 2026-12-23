@@ -813,7 +813,10 @@ engine-selection condition of the reference.
 
 The BPF installer reports completion separately from the layer count. A
 positive kernel TSYNC result identifies a conflicting thread, even if its
-ID equals the expected layer count. Exhausted conflicts fail loading.
+ID equals the expected layer count. Each layer makes one TSYNC request
+as in the reference installer at 0x23502c. A conflict, EINTR or EAGAIN
+now fails loading immediately. The former 64-attempt loop was local to
+XRDroid. This can expose transient failures previously masked by retries.
 An EINVAL compatibility install remains permitted. Any layer installed
 via prctl keeps the scope at thread-fallback across subsequent layers.
 This reports installation history without claiming all threads are covered.
@@ -826,11 +829,30 @@ zero fallback layers and no conflict. The seven Android native cases in
 tests/android/service_device/seccomp_status_test.cpp simulate status inputs.
 The device did not exhibit a real TSYNC conflict or EINVAL fallback.
 
-NC1 for non-renderer workers and the shared NC15/NC16 renderer initializer
-report ART symbol availability from a process-local read-only probe.
-This is partial parity. XRDroid does not change ART debugging or verifier
-state or preload a library from a debug property. Library path selection
-still requires a target directory, which may be unknown at NC1.
+Target selection now converges on prepare_runtime_image for the worker
+and renderer. A bare NC1 without an image no longer probes ART. When NC1
+only claims a process lease, preparation waits for the validated image.
+NC15 and NC16 use the same stage on publication. It observes one loaded
+libart.so image before updating LD_LIBRARY_PATH and preparing directories.
+The log describes symbol availability, never ART state. XRDroid preserves
+Android debugging and verification settings. It does not perform the
+reference runtime mutations or load libraries from debug properties.
+
+On PICO B3110 API 36 the system libart.so SHA256 was
+a6b950ddd76f3c70dccfe74c683a6e99b10977d000a757bfe0d108e215fb2a9c.
+The dynamic symbol table defines Runtime::instance_. Neither target
+method was exported and no .symtab was present. The in-process read-only
+probe agreed. This cannot establish the outcome of the reference runtime
+calls or equivalence on other Android builds.
+
+The worker and renderer fixtures used host APK SHA256
+f80eb8573f036922b391ef0a277ec6c9135166a363375d725eb8111ef067344f.
+The kernel reported 20/20/20 filters in :stub1 and 1/1/1 in :wvr0
+for main, instrumentation and newly created threads. The difference of
+19 agrees with the installer report. Counts alone cannot establish
+identical BPF instructions, syscall behavior or every thread's coverage.
+The reference installer returns a layer count on success. XRDroid
+retains a separate completion flag and aborts JNI loading on failure.
 
 ### APK library entry ownership
 

@@ -261,7 +261,9 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     print("  ELF renderer config +0x108 store/read verified")
     verify(0x1BBFF4, sizes[0x1BBFF4], [0x1BCCF4, 0x1BCA38])
     verify(0x1BCCF4, sizes[0x1BCCF4], [0x7EAB4])
-    verify(0x7EAB4, sizes[0x7EAB4], [0x80D50, 0x7EFEC, 0x7E238])
+    verify(0x7EAB4, sizes[0x7EAB4], [0x80D50, 0x194A9C, 0x1887E8, 0x7EFEC, 0x7E238])
+    # Base, path loop and descriptor layer all use the same installer.
+    verify(0x233C80, sizes[0x233C80], [0x23502C] * 3)
     # Image ownership check and install-directory lookups in the original
     # path translator. These are static call sites, not a runtime trace.
     verify(0x1EC4E8, sizes[0x1EC4E8], [0x1ED2B8, 0x1ED47C, 0x1ED47C, 0x1ED47C])
@@ -293,6 +295,10 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     first = elf.get_section_by_name(".plt")["sh_addr"] + 32
     imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    # One syscall site with two alternative prctl installation branches.
+    # This checks the reference sites only. Runtime scope needs device logs.
+    verify(0x23502C, sizes[0x23502C],
+           [imports["prctl"], imports["syscall"], imports["prctl"], imports["prctl"]])
     # The shared rebind helper derives a library directory from the APK
     # when needed and extends the process environment.
     verify(0x7EAB4, sizes[0x7EAB4], [imports["strrchr"], imports["getenv"], imports["setenv"]])

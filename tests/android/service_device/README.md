@@ -580,3 +580,11 @@ and explicit extraction directories respectively. A one-byte fixture checks
 the inode and bytes via the selected ARM64 entry. The bare APK stays intact.
 Unrelated images, malformed names, other ABIs, traversal, deletion and
 append must never resolve to the extracted file through this alias.
+
+### Kernel thread scope
+
+The selection and renderer suites report kernel-filters/main/runner/child
+using the kernel's Seccomp_filters field in each thread's status. The
+worker also requires NoNewPrivs and at least 19 filters. Compare against
+the renderer on the same build to account for inherited Android filters.
+These assertions require a kernel exposing Seccomp_filters as on B3110.

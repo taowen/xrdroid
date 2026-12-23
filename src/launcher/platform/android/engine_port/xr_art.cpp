@@ -26,7 +26,7 @@ int find_art_image(dl_phdr_info* info, size_t, void* data) {
   if (!info || !info->dlpi_name) return 0;
   const char* leaf = std::strrchr(info->dlpi_name, '/');
   leaf = leaf ? leaf + 1 : info->dlpi_name;
-  if (std::strncmp(leaf, "libart.so", 9) != 0) return 0;
+  if (std::strcmp(leaf, "libart.so") != 0) return 0;
   auto* image = static_cast<ArtImage*>(data);
   image->base = static_cast<uintptr_t>(info->dlpi_addr);
   image->phdr = info->dlpi_phdr;
@@ -48,16 +48,9 @@ uint32_t gnu_hash_name(const char* name) {
   return hash;
 }
 
-// Look up an exported symbol in the loaded libart.so image.  The original
-// engine bypasses dlsym because the app's linker namespace does not expose
-// libart's symbols; parsing the in-memory dynamic table is equivalent and
-// works on Android's stripped system libraries.
-void* find_art_symbol(const char* name) {
-  if (!kHasElfImages || !name) return nullptr;
-  ArtImage image;
-  dl_iterate_phdr(find_art_image, &image);
-  if (!image.found || !image.phdr) return nullptr;
-
+// Only observe symbols in the loaded image. Availability is not the
+// current runtime debug or verifier state.
+void* find_art_symbol(const ArtImage& image, const char* name) {
   const ElfW(Dyn)* dynamic = nullptr;
   for (size_t i = 0; i < image.phnum; ++i) {
     if (image.phdr[i].p_type == PT_DYNAMIC) {
@@ -144,9 +137,12 @@ struct Symbols {
 
 Symbols resolve_symbols() {
   Symbols symbols;
-  symbols.instance_slot = find_art_symbol(kRuntimeInstance);
-  symbols.set_debuggable = find_art_symbol(kSetJavaDebuggable);
-  symbols.verification_enabled = find_art_symbol(kIsVerificationEnabled);
+  ArtImage image;
+  if (kHasElfImages) dl_iterate_phdr(find_art_image, &image);
+  if (!image.found || !image.phdr) return symbols;
+  symbols.instance_slot = find_art_symbol(image, kRuntimeInstance);
+  symbols.set_debuggable = find_art_symbol(image, kSetJavaDebuggable);
+  symbols.verification_enabled = find_art_symbol(image, kIsVerificationEnabled);
   return symbols;
 }
 
@@ -155,7 +151,7 @@ Symbols resolve_symbols() {
 void report_capabilities(const char* stage) noexcept {
   static const Symbols symbols = resolve_symbols();
   __android_log_print(ANDROID_LOG_INFO, "XrGame",
-                      "%s ART probe instance=%d debug=%d verification=%d",
+                      "%s ART probe instance=%d debug=%d verification=%d mode=read-only",
                       stage, int(symbols.instance_slot != nullptr),
                       int(symbols.set_debuggable != nullptr),
                       int(symbols.verification_enabled != nullptr));

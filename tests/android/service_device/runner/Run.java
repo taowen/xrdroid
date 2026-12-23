@@ -2199,6 +2199,32 @@ public final class Run extends Instrumentation {
         trace.append("nc1-retained-root ");
     }
 
+    private int kernelFilters(int tid) throws IOException {
+        int filters = -1, mode = -1, privileges = -1;
+        try (BufferedReader in = new BufferedReader(new FileReader("/proc/self/task/" + tid + "/status"))) {
+            for (String line; (line = in.readLine()) != null;) {
+                if (line.startsWith("Seccomp_filters:")) filters = Integer.parseInt(line.substring(16).trim());
+                if (line.startsWith("Seccomp:")) mode = Integer.parseInt(line.substring(8).trim());
+                if (line.startsWith("NoNewPrivs:")) privileges = Integer.parseInt(line.substring(11).trim());
+            }
+        }
+        if (filters < 0 || mode != 2 || (!renderer && privileges != 1))
+            throw new IOException("kernel filter status " + tid + "/" + mode + "/" + filters + "/" + privileges);
+        return filters;
+    }
+
+    private void checkKernelScope() throws Exception {
+        int main = kernelFilters(android.os.Process.myPid());
+        int runner = kernelFilters(android.os.Process.myTid());
+        FutureTask<Integer> child = new FutureTask<>(() -> kernelFilters(android.os.Process.myTid()));
+        new Thread(child, "fixture-filter-inheritance").start();
+        int inherited = child.get(3, TimeUnit.SECONDS);
+        trace.append("kernel-filters/").append(main).append('/').append(runner)
+                .append('/').append(inherited).append(' ');
+        require(main == runner && main == inherited, "inconsistent kernel filter counts");
+        if (!renderer) require(main >= 19, "missing worker filter stack");
+    }
+
     private void checkImagePaths() throws Exception {
         require(android.app.Application.getProcessName().endsWith(":stub1"), "wrong image worker");
         Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
@@ -2555,6 +2581,7 @@ public final class Run extends Instrumentation {
             runOnMainSync(() -> {});
             host = getTargetContext().getApplicationContext();
             if (diagnostics || dexHelper || renderer || paths || selection || leaseSeed || lease) {
+                if (selection || renderer) checkKernelScope();
                 if (leaseSeed || lease) checkServiceLease();
                 else if (selection) checkConcurrentSelection();
                 else if (paths) checkImagePaths();

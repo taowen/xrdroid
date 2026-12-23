@@ -233,7 +233,7 @@ static bool select_image(const char* package, const char* apk, const char* direc
     directory = sibling;
   }
   if (strlen(directory) >= sizeof(g_target_lib) || strchr(directory, ':')) return false;
-  if (!prepare_image_paths(directory, [layout] {
+  if (!prepare_runtime_image(ImageRole::worker, directory, [layout] {
         if (layout) venture::xr_guest_dirs::prepare(*layout);
         return true;
       })) return false;

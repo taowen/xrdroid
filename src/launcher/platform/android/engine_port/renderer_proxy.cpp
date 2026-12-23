@@ -3,7 +3,6 @@
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
 #include "engine_internal.h"
-#include "xr_art.h"
 #include "library_path.h"
 #include <cstdio>
 #include <cerrno>
@@ -63,10 +62,9 @@ struct RendererImage {
   }
 
   bool publish(const char* package, const char* profile, const char* process_name) const {
-    venture::xr_art::report_capabilities("renderer");
     std::lock_guard lock(renderer_mutex);
     try {
-      if (!prepare_image_paths(lib, [&] {
+      if (!prepare_runtime_image(ImageRole::renderer, lib, [&] {
             return renderer_directory(base.c_str()) && (!*profile || renderer_directory(root.c_str()));
           })) return false;
       // Only publish after directory creation and path installation both succeed.

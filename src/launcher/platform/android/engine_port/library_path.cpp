@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "library_path.h"
+#include "xr_art.h"
 
 #include <android/log.h>
 #include <cerrno>
@@ -11,8 +12,12 @@ namespace desk {
 
 // 0x7eab4 updates the path before preparing directories. Keep engine
 // writers serialized through rollback, including exceptions from prepare.
-bool prepare_image_paths(std::string_view directory, const std::function<bool()>& prepare) {
+bool prepare_runtime_image(ImageRole role, std::string_view directory,
+                           const std::function<bool()>& prepare) {
   if (directory.empty() || directory.find(':') != directory.npos) return false;
+  // The shared 0x7eab4 path requires a selected image. Observe ART here,
+  // before LD_LIBRARY_PATH and directory setup, never on a bare NC1 query.
+  venture::xr_art::report_capabilities(role == ImageRole::renderer ? "renderer" : "worker");
   static std::mutex mutex;
   std::lock_guard lock(mutex);
   constexpr auto key = "LD_LIBRARY_PATH";

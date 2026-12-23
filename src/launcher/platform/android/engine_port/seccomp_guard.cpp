@@ -671,48 +671,23 @@ int sc_install_program(const sock_filter* prog, int count) {
   int nn = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
   g_sc_diag.no_new_privs_result = nn;
   g_sc_diag.no_new_privs_errno = nn < 0 ? errno : 0;
-  // TSYNC can transiently report a thread id that is inside seccomp/signal
-  // exit or return EINTR/EAGAIN; retry a bounded number of times.  Never
-  // fall back to a single-thread filter except for real EINVAL (old kernel).
-  long rc = 0;
-  for (int attempt = 0; attempt < 64; ++attempt) {
-    rc = raw_syscall6(kNrSeccomp, 1 /* SECCOMP_SET_MODE_FILTER */,
-                      1 /* SECCOMP_FILTER_FLAG_TSYNC */,
-                      static_cast<long>(reinterpret_cast<uintptr_t>(&fp)),
-                      0, 0, 0);
-    if (rc == 0) {
-      g_sc_diag.error = 0;
-      return 0;
-    }
-    if (rc > 0) {
-      if (attempt + 1 < 64) {
-        syscall(SYS_sched_yield);
-        continue;
-      }
-      return static_cast<int>(rc);
-    }
-    const int e = static_cast<int>(-rc);
-    if ((e == EINTR || e == EAGAIN) && attempt + 1 < 64) {
-      syscall(SYS_sched_yield);
-      continue;
-    }
-    g_sc_diag.error = e;
-    if (e == EINVAL) {
-      // Compatibility fallback for kernels/libc without TSYNC.
-      int frc = prctl(PR_SET_SECCOMP, 2 /* SECCOMP_MODE_FILTER */, &fp, 0, 0);
-      if (frc == 0) {
-        ++g_sc_local_layers;
-        g_sc_diag.error = 0;
-      } else {
-        g_sc_diag.error = errno;
-      }
-      return frc;
-    }
-    errno = e;
+  // libnative 0x23502c issues one TSYNC request per layer. A positive
+  // result is the conflicting TID, never success or a reason to downgrade.
+  const long rc = raw_syscall6(kNrSeccomp, 1 /* SECCOMP_SET_MODE_FILTER */,
+                               1 /* SECCOMP_FILTER_FLAG_TSYNC */,
+                               reinterpret_cast<long>(&fp), 0, 0, 0);
+  g_sc_diag.error = rc < 0 ? static_cast<int>(-rc) : 0;
+  if (rc >= 0) return static_cast<int>(rc);
+  if (rc != -EINVAL) {
+    errno = g_sc_diag.error;
     return -1;
   }
-  errno = EBUSY;
-  return -1;
+
+  // Same BPF program on kernels without TSYNC. Record thread-only scope.
+  const int local = prctl(PR_SET_SECCOMP, 2 /* SECCOMP_MODE_FILTER */, &fp, 0, 0);
+  g_sc_diag.error = local < 0 ? errno : 0;
+  if (local == 0) ++g_sc_local_layers;
+  return local;
 }
 
 }  // namespace
