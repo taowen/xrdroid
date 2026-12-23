@@ -45,6 +45,9 @@ data directory and a legitimate data directory ending in /files.
 The :wvr0 check renderer-invalid-bind-clean passes an incorrect owner
 and invalid Chromium class names to NC16. Each rejection must leave
 LD_LIBRARY_PATH unchanged and the rejected profile directory absent.
+The same process uses an attached stub to exercise a missing provider
+service, a blocked profile directory, a retry and a duplicate bind.
+The NC1 package and library path must survive all rejected requests.
 The :wvr1 stub uses a separate profile through NC16.
 This starts an isolated child of the current system WebView provider.
 The fixture requires Chromium's IChildProcessService descriptor and a

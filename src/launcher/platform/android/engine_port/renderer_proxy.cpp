@@ -39,48 +39,64 @@ jstring renderer_package(JNIEnv* env) {
   return env->NewStringUTF(package);
 }
 
+namespace {
+struct RendererImage {
+  char data[sizeof(g_data_dir)] = {};
+  std::string base, root, apk, lib;
+
+  bool prepare(JNIEnv* env, jobject view, const char* package, const char* profile) {
+    if (!env || !view || !package || !*package || !host_probe() ||
+        !valid_component(package, sizeof(g_target_package)) ||
+        !valid_component(profile, sizeof(g_target_profile)) ||
+        !renderer_data_dir(env, view, data, sizeof(data)) || !data[0]) return false;
+    try {
+      base = std::string(data) + "/virtual";
+      root = *profile ? base + "/" + profile : base;
+      const std::string image = std::string(data) + "/files/target_apk/" + package;
+      apk = image + "/base.apk";
+      lib = image + "/lib";
+      return root.size() < sizeof(g_engine_root) && apk.size() < sizeof(g_target_apk) &&
+             lib.size() < sizeof(g_target_lib) && lib.find(':') == lib.npos;
+    } catch (const std::exception&) {
+      return false;
+    }
+  }
+
+  bool publish(const char* package, const char* profile, const char* process_name) const {
+    venture::xr_art::report_capabilities("renderer");
+    std::lock_guard lock(renderer_mutex);
+    try {
+      if (!prepare_image_paths(lib, [&] {
+            return renderer_directory(base.c_str()) && (!*profile || renderer_directory(root.c_str()));
+          })) return false;
+      // Only publish after directory creation and path installation both succeed.
+      snprintf(g_data_dir, sizeof(g_data_dir), "%s", data);
+      snprintf(g_engine_root, sizeof(g_engine_root), "%s", root.c_str());
+      snprintf(g_target_package, sizeof(g_target_package), "%s", package);
+      snprintf(g_target_profile, sizeof(g_target_profile), "%s", profile);
+      snprintf(g_target_apk, sizeof(g_target_apk), "%s", apk.c_str());
+      snprintf(g_target_lib, sizeof(g_target_lib), "%s", lib.c_str());
+    } catch (const std::exception&) {
+      return false;
+    }
+
+    // 0x1bd2ec writes the process marker in the private directory.
+    if (process_name && *process_name)
+      write_cmdline_marker(process_name);
+    write_selinux_context("u:r:isolated_app:s0:c512,c768");
+    init_host_features();
+    return true;
+  }
+};
+}  // namespace
+
 // 0x1bccf4 uses a profile-specific data root but a package-wide image.
 int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
                          const char* profile, const char* process_name) {
-  // NC15 and NC16 share process globals with NC1. Only a renderer
-  // process owns those globals for WebView initialization.
-  if (!env || !view || !package || !*package || !host_probe())
-    return -1;
   if (!profile) profile = "";
-  if (!valid_component(package, sizeof(g_target_package)) ||
-      !valid_component(profile, sizeof(g_target_profile))) return -1;
-  char data[sizeof(g_data_dir)] = {};
-  if (!renderer_data_dir(env, view, data, sizeof(data)) || !data[0]) return -1;
-  venture::xr_art::report_capabilities("renderer");
-  std::lock_guard lock(renderer_mutex);
-  try {
-    const std::string base = std::string(data) + "/virtual";
-    const std::string root = *profile ? base + "/" + profile : base;
-    const std::string image = std::string(data) + "/files/target_apk/" + package;
-    const std::string apk = image + "/base.apk";
-    const std::string lib = image + "/lib";
-    if (root.size() >= sizeof(g_engine_root) || apk.size() >= sizeof(g_target_apk) ||
-        lib.size() >= sizeof(g_target_lib)) return -1;
-    if (!prepare_image_paths(lib, [&] {
-          return renderer_directory(base.c_str()) && (!*profile || renderer_directory(root.c_str()));
-        })) return -1;
-    // Only publish after directory creation and path installation both succeed.
-    snprintf(g_data_dir, sizeof(g_data_dir), "%s", data);
-    snprintf(g_engine_root, sizeof(g_engine_root), "%s", root.c_str());
-    snprintf(g_target_package, sizeof(g_target_package), "%s", package);
-    snprintf(g_target_profile, sizeof(g_target_profile), "%s", profile);
-    snprintf(g_target_apk, sizeof(g_target_apk), "%s", apk.c_str());
-    snprintf(g_target_lib, sizeof(g_target_lib), "%s", lib.c_str());
-  } catch (const std::exception&) {
-    return -1;
-  }
-
-  // 0x2bd2a4 timestamp + 0x2bd2ec `.cmdline` marker in the private dir.
-  if (process_name && *process_name)
-    write_cmdline_marker(process_name);
-  write_selinux_context("u:r:isolated_app:s0:c512,c768");
-  init_host_features();
-  return 0;
+  RendererImage image;
+  return image.prepare(env, view, package, profile) &&
+         image.publish(package, profile, process_name) ? 0 : -1;
 }
 
 // 0x1bbff4 - bind the renderer: read TARGET_PACKAGE / TARGET_PROFILE /
@@ -93,7 +109,8 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
   if (!type || !env->IsInstanceOf(service, type)) return nullptr;
   auto bind = env->GetMethodID(type, "bindRenderer",
       "(Ljava/lang/String;Landroid/content/Intent;)Landroid/os/IBinder;");
-  if (!bind) return nullptr;
+  auto release = bind ? env->GetMethodID(type, "release", "()V") : nullptr;
+  if (!release) return nullptr;
   auto intent_type = env->FindClass("android/content/Intent");
   if (!intent_type || !env->IsInstanceOf(intent, intent_type)) return nullptr;
   // Preserve an overflow byte so NC16 cannot silently select a truncated name.
@@ -122,11 +139,15 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
   char process_name[512];
   snprintf(process_name, sizeof(process_name),
            "com.google.android.webview:sandboxed_process0:%s:0", wv_service);
-  if (engine_renderer_init(env, service, package, profile, process_name) != 0)
-    return nullptr;
-  // Return the provider's published Binder. Android owns creation and
-  // teardown of the isolated service, including its external-service UID.
-  return env->CallObjectMethod(service, bind, name, intent);
+  RendererImage image;
+  if (!image.prepare(env, service, package, profile)) return nullptr;
+  // Android starts the external child in its own process. Never hold the
+  // renderer lock across the bind or publish a failed request to NC1.
+  auto binder = env->CallObjectMethod(service, bind, name, intent);
+  if (env->ExceptionCheck() || !binder) return nullptr;
+  if (image.publish(package, profile, process_name)) return binder;
+  env->CallVoidMethod(service, release);
+  return nullptr;
 }
 
 }  // namespace desk

@@ -1039,8 +1039,22 @@ initialization. Previously a rejected call could still create the profile
 directory and append a library directory. The PICO renderer fixture
 reproduced this with an Application passed in the Service slot. It now
 checks rejection before publication and a separate successful child bind.
-This guard is specific to the Android child-service adapter. Provider
-failure after initialization is outside the scope of that rollback check.
+This guard is specific to the Android child-service adapter.
+
+The reference calls 0x1bccf4 before 0x1bca38. XRDroid stages the paths
+before binding and delays publication until the isolated child returns a
+live Binder. The Android child has its own process environment. This order
+keeps a provider miss or duplicate bind from replacing the NC1 package
+and library path. No renderer mutex spans the Binder wait. If publication
+fails, NC16 releases only the newly acquired connection. NC15 publishes
+directly using the same RendererImage. This does not guarantee recovery
+from child death after a successful bind.
+
+On PICO B3110 a missing numbered service previously changed renderer
+state even though onBind returned null. The renderer suite checks that
+failure, a profile blocked by a regular file, a successful retry on the
+same stub and rejection of a second bind with a live child. It also binds
+a separate system-created stub and observes Binder death on unbind.
 
 XRDroid keeps NC16 and its target initialization in C++. The stub binds
 the numbered Chromium service on the current WebView provider through

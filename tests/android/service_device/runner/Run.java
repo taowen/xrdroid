@@ -2372,6 +2372,36 @@ public final class Run extends Instrumentation {
                         "NC16 invalid child published renderer state");
             }
             trace.append("renderer-invalid-bind-clean ");
+            android.app.Service owner = (android.app.Service) stub;
+            rejected.putExtra("TARGET_WV_SERVICE",
+                    "org.chromium.content.app.SandboxedProcessService999999");
+            require(owner.onBind(rejected) == null, "missing renderer returned a child");
+            require(PKG.equals(call(app, "nativeExc", signature, 1, host, null, null)) &&
+                    (prefix + ":" + lib).equals(android.system.Os.getenv(key)),
+                    "failed NC16 replaced NC15 state");
+            trace.append("renderer-provider-miss-clean ");
+            Intent retry = new Intent().putExtra("TARGET_PACKAGE", PKG)
+                    .putExtra("TARGET_PROFILE", "retry");
+            Intent blockedBind = new Intent(retry).putExtra("TARGET_PROFILE", "blocked")
+                    .putExtra("TARGET_PACKAGE", PKG + ".blocked");
+            require(owner.onBind(blockedBind) == null, "blocked NC16 returned child");
+            require(PKG.equals(call(app, "nativeExc", signature, 1, host, null, null)) &&
+                    (prefix + ":" + lib).equals(android.system.Os.getenv(key)),
+                    "blocked NC16 replaced active image");
+            trace.append("renderer-bind-rollback ");
+            IBinder live = owner.onBind(retry);
+            try {
+                require(live != null && live.isBinderAlive(), "NC16 retry failed");
+                rejected.removeExtra("TARGET_WV_SERVICE");
+                require(owner.onBind(rejected) == null && live.isBinderAlive(),
+                        "duplicate NC16 replaced child");
+                require(PKG.equals(call(app, "nativeExc", signature, 1, host, null, null)) &&
+                        (prefix + ":" + lib).equals(android.system.Os.getenv(key)),
+                        "duplicate NC16 replaced active image");
+                trace.append("renderer-owner-retained ");
+            } finally {
+                owner.onUnbind(retry);
+            }
             checkNc1Reentry(app);
             call(app, "nativeExc", signature, 15, host, PKG, "default");
             require((prefix + ":" + lib).equals(android.system.Os.getenv(key)), "duplicate NC15 path");
