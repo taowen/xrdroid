@@ -16,15 +16,11 @@ public class StubService extends Service {
     private volatile boolean destroyed;
     // ActivityThread removes the mServices entry before onDestroy.
     private volatile IBinder registeredToken;
-    private int lastHostStartId;  // main looper, shared by all classes in this stub
+    private volatile int lastHostStartId;  // written on main, sampled by the stop monitor
 
-    // The monitor owns the command. Java only transfers its sequence to Android's main looper.
-    private static boolean postPoolStop(long sequence) {
-        return new Handler(Looper.getMainLooper()).post(() -> {
-            if (sequence != -1) {
-                consumePoolStop(sequence);
-                return;
-            }
+    // Releasing Android connections for a whole-worker exit requires the main looper.
+    private static void postWorkerExit() {
+        new Handler(Looper.getMainLooper()).post(() -> {
             if (!advanceExit(1, 2)) return;
             int state = 4;
             try {
@@ -45,7 +41,6 @@ public class StubService extends Service {
             new Handler(Looper.getMainLooper()).postDelayed(
                     () -> acknowledgeExit(state, retries - 1), 25);
     }
-    private static native void consumePoolStop(long sequence);
 
     private native boolean hasTargets(IBinder registration);
 

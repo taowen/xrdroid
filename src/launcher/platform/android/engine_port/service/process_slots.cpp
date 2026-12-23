@@ -638,7 +638,7 @@ uint32_t poll_stop(int fd, int slot, bool* exiting = nullptr) {
 struct Monitor {
   JavaVM* vm;
   jclass stub;
-  jmethodID post;
+  jmethodID post_exit;
 };
 std::atomic<bool> monitoring{false};
 
@@ -658,20 +658,23 @@ void* monitor_stops(void* data) {
     monitoring.store(false);
     return nullptr;
   }
-  uint32_t posted = 0;
   for (;;) {
     bool exiting = false;
     const auto seq = poll_stop(gate.fd, slot, &exiting);
     if (exiting) {
       // Retry on a busy file lock. Only the 1 -> 2 transition can consume it.
-      env->CallStaticBooleanMethod(monitor->stub, monitor->post, jlong(-1));
+      env->CallStaticVoidMethod(monitor->stub, monitor->post_exit);
       if (env->ExceptionCheck()) env->ExceptionClear();
     }
-    if (seq && seq != posted) {
-      auto accepted = env->CallStaticBooleanMethod(monitor->stub, monitor->post,
-                                                   static_cast<jlong>(seq));
+    if (seq) {
+      // 0x198ea0 -> 0x198070 -> 0x16d850. Consume on the attached
+      // monitor. Only the Framework STOP message belongs on the looper.
+      // A restart can invalidate the sequence before the queue lock.
+      if (env->PushLocalFrame(32) == JNI_OK) {
+        desk::service::consume_pool_stop(env, seq);
+        env->PopLocalFrame(nullptr);
+      }
       if (env->ExceptionCheck()) env->ExceptionClear();
-      else if (accepted) posted = seq;
     }
     const timespec interval{0, 120000000};
     nanosleep(&interval, nullptr);
@@ -686,8 +689,8 @@ void desk::service::start_stop_monitor(JNIEnv* env) {
   if (!monitor.stub) {
     auto type = env->FindClass("com/sanbuff/stub/StubService");
     if (type) {
-      monitor.post = env->GetStaticMethodID(type, "postPoolStop", "(J)Z");
-      if (monitor.post && env->GetJavaVM(&monitor.vm) == JNI_OK)
+      monitor.post_exit = env->GetStaticMethodID(type, "postWorkerExit", "()V");
+      if (monitor.post_exit && env->GetJavaVM(&monitor.vm) == JNI_OK)
         monitor.stub = static_cast<jclass>(env->NewGlobalRef(type));
       env->DeleteLocalRef(type);
     }

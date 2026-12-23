@@ -676,6 +676,11 @@ public class Probe extends Service {
             });
             return START_NOT_STICKY;
         }
+        if (i.getBooleanExtra("holdSibling", false)) {
+            signal("start", i, id);
+            if (!awaitRunner()) signal("sibling-timeout", null, id);
+            return START_NOT_STICKY;
+        }
         if (i.getBooleanExtra("stopDuringRestart", false)) {
             signal("start", i, id);
             if (!awaitRunner()) signal("gate-timeout", null, id);

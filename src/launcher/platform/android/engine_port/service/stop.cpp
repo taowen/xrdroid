@@ -90,7 +90,7 @@ bool stop_service_by_name(JNIEnv* env, const char* cls, int start_id) {
   return ok;
 }
 
-void consume_pool_stop(JNIEnv* env, uint32_t sequence) {
+void service::consume_pool_stop(JNIEnv* env, uint32_t sequence) {
   std::unique_lock<std::mutex> queue(framework_queue_mutex);
   const auto name = take_pool_stop(sequence);
   if (name.empty()) return;
@@ -303,11 +303,6 @@ Java_com_xrdroid_venture_XrActivityManager_requestStop(JNIEnv* env, jclass bridg
 extern "C" JNIEXPORT void JNICALL
 Java_com_xrdroid_venture_XrActivityManager_stopCurrent(JNIEnv* env, jclass, jobject token, jlong ticket) {
   desk::stop_current(env, token, ticket);
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_sanbuff_stub_StubService_consumePoolStop(JNIEnv* env, jclass, jlong sequence) {
-  desk::consume_pool_stop(env, static_cast<uint32_t>(sequence));
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -962,9 +962,21 @@ XRDroid now versions the four-byte START receipt under the pool lock.
 It leaves concurrent class-stop data intact and does not advance the
 command sequence. The service fixture checks for a version delta of two
 on a second START for the same live instance. It also checks that the
-sibling survives a targeted stop. The pool still uses file locks and a
-separate main-looper notification. The reference checks a stable version
-while copying STOP data. Identical scheduling is unverified.
+sibling survives a targeted stop. The pool still uses file locks. The reference checks a
+stable version while copying STOP data.
+
+The reference monitor at 0x198ea0 directly calls 0x198070. That helper
+resolves message codes and calls 0x16d850, which looks up the registration,
+clears running state and checks bindings before 0x17bee4. The STOP path
+continues through 0x17b9e8 and 0x17afac to 0x17ace4. The audit checks
+those direct branches. XRDroid now consumes the stop sequence on its
+attached native monitor under the Framework queue lock. Only the Android
+STOP message invokes the actual component destruction. A restart can
+invalidate an outstanding sequence before the monitor claims it. Whole
+worker connection release and the idle stub check still use the main
+looper. The service fixture holds one sibling inside onStartCommand,
+checks that the other stop is consumed before release and observes
+handleStopService after release.
 
 In XRDroid a worker lease alone cannot authorize START. A live Android
 registration must be resolved before the target is admitted. Local BIND

@@ -994,12 +994,34 @@ public final class Run extends Instrumentation {
         int after = serviceVersion();
         require(lastStart > prior && serviceSlot == slot, "repeat did not advance same service");
         trace.append("receipt-version/").append(before).append('/').append(after).append(' ');
-        launch(b);
+        launch(new Intent(b).putExtra("holdSibling", true));
         String second = expect("start", null);
         require(slot == serviceSlot && !first.equals(second), "missing sibling");
-        // A target STOP must not retire its live sibling.
-        require(Boolean.TRUE.equals(call(routes, "stopService", new Class[]{Context.class,Intent.class},
-                host,a)), "target stop rejected");
+        ResultReceiver gate = gates.poll(2, TimeUnit.SECONDS);
+        require(gate != null, "missing sibling gate");
+        boolean consumed = false;
+        try (RandomAccessFile pool = new RandomAccessFile(
+                new File(host.getNoBackupFilesDir(), "pool.ipc"), "r")) {
+            long row = 0x50L + (9 + slot) * 0xdc0L;
+            pool.seek(row + 0xcb8);
+            int previous = pool.readInt();
+            require(Boolean.TRUE.equals(call(routes, "stopService", new Class[]{Context.class,Intent.class},
+                    host,a)), "target stop rejected");
+            long until = SystemClock.elapsedRealtime() + 1000;
+            do {
+                pool.seek(row + 4);
+                int version = Integer.reverseBytes(pool.readInt());
+                pool.seek(row + 0xcb8);
+                boolean cleared = pool.readInt() != previous && pool.readByte() == 0;
+                pool.seek(row + 4);
+                consumed = cleared && (version & 1) == 0 && version == Integer.reverseBytes(pool.readInt());
+                if (!consumed) SystemClock.sleep(15);
+            } while (!consumed && SystemClock.elapsedRealtime() < until);
+            trace.append("stop-before-release/").append(consumed).append(' ');
+            require(events.isEmpty(), "lifecycle callback bypassed blocked main looper");
+        } finally {
+            gate.send(0, null);
+        }
         expect("destroy",first);
         expectStub(true);
         launch(b);
@@ -1016,6 +1038,7 @@ public final class Run extends Instrumentation {
         String two = expect("destroy",null);
         require((one.equals(second) && two.equals(replacement)) ||
                 (two.equals(second) && one.equals(replacement)), "wrong retired pair");
+        require(consumed, "shared STOP waited on the blocked main looper");
         require((before & 1) == 0 && after == before + 2, "receipt did not publish a new version");
     }
     public static final class UnexpectedNumber {

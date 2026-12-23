@@ -20,6 +20,7 @@ using ReceiverRows = std::vector<ReceiverRow>;
 ReceiverRows startup_receivers(JNIEnv* env, jobject app, const std::string& package, int slot);
 std::string claim_startup(const std::string& dir, int slot, Worker role, ReceiverRows& rows);
 void start_stop_monitor(JNIEnv* env);
+void consume_pool_stop(JNIEnv* env, uint32_t sequence);
 std::string take_pool_stop(uint32_t sequence);
 bool record_start_receipt(int32_t start_id);
 void pool_membership(const char* cls, bool added);

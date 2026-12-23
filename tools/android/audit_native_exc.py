@@ -198,6 +198,11 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x16C61C, sizes[0x16C61C], [0x16C44C, 0x16C568, 0x1A2848])
     verify(0x1C0594, sizes[0x1C0594], [0x1A2094, 0x1A28AC])
     verify(0x198EA0, sizes[0x198EA0], [0x1A2960, 0x198070])
+    verify(0x198070, sizes[0x198070], [0x1969BC, 0x16D850])
+    verify(0x16D850, sizes[0x16D850], [0x16C44C, 0x16DAD0, 0x17BEE4])
+    verify(0x17BEE4, sizes[0x17BEE4], [0x17BC20, 0x17B9E8])
+    verify(0x17B9E8, sizes[0x17B9E8], [0x17BAE0, 0x17AFAC])
+    verify(0x17AFAC, sizes[0x17AFAC], [0x17ACE4])
     for writer in (0x1A2848, 0x1A28AC):
         verify(writer, sizes[writer], [0x1A1EF0, 0x1A1978, 0x1A19B8])
     for pc, words in ((0x1A1998, "09110091"), (0x1A19A0, "08010032"),
@@ -672,7 +677,7 @@ def check_engine_exports(path):
     with ZipFile(path) as archive:
         # Earlier APKs also carried a DEX array inside the native engines.
         # Checking only classes.dex misses dormant Instrumentation overrides.
-        retired = (b"debug.vdesk.preload", b"prepareArtNative", b"restrictProcess", b"configureGuest\x00",
+        retired = (b"consumePoolStop", b"postPoolStop", b"debug.vdesk.preload", b"prepareArtNative", b"restrictProcess", b"configureGuest\x00",
                    b"com.sanbuff.renderer.IWebViewRenderer",
                    b"Lcom/sanbuff/stub/StubReceiverBase$Delivery;",
                    b"Lcom/sanbuff/stub/StubReceiverBase$DeliveryIntent;",
