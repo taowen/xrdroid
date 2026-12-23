@@ -86,7 +86,7 @@ def inspect_activity_manager(elf, data, sizes):
         "finishReceiver", "publishContentProviders",
     )
     verified = {"unregisterReceiver": 0x1BDDE4, "finishReceiver": 0x1C4124,
-                "setServiceForeground": 0x1C468C}
+                "setServiceForeground": 0x1C468C, "publishContentProviders": 0x1C3C80}
     for i, name in enumerate(expected):
         row = 0x24CC38 + 0x38 * i
         handler = reloc[row + 32]
@@ -209,6 +209,14 @@ def inspect_framework_calls(root, elf, data, delta, cases):
                         "AParcel_readInt32", "AParcel_writeInt32", "AParcel_getDataPosition"))):
         verify(handler, sizes[handler], [imports[name] for name in calls])
         print(f"  receiver {handler:#x} imports", *calls)
+    # publishContentProviders forwards the caller Binder, then reads
+    # and writes each typed list entry. This is distinct from acquisition.
+    verify(0x1C3C80, sizes[0x1C3C80], [
+        imports["AParcel_readStrongBinder"], imports["AParcel_writeStrongBinder"],
+        imports["AParcel_readInt32"], imports["AParcel_writeInt32"], 0x14D598, 0x14C538])
+    if not data.startswith(bytes.fromhex("08010871"), next(elf.address_offsets(0x1C3F74))):
+        raise ValueError("review reference provider list count comparison")
+    print("  publishContentProviders compares count with 512 and processes typed entries")
     # Foreground promotion resolves the registered Binder, obtains the
     # slot, constructs the host component and writes the typed objects.
     verify(0x1C468C, sizes[0x1C468C], [0x1A66B4, 0x1A66B4, 0x17E684,
@@ -223,6 +231,8 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     for pc, reg, value in (
             (0x1C4F74, 2, b"com.sanbuff.stub.StubServiceSvc%d"),
             (0x1C4FBC, 1, b"com.vdesk"),
+            (0x1C3FF0, 2, b"android/app/ContentProviderHolder"),
+            (0x1C3FF8, 3, b"CREATOR"),
             (0x1C5450, 1, b"TRANSACTION_getContentProvider"),
             (0x1C547C, 1, b"TRANSACTION_getContentProvider"),
             (0x1C54A8, 0, b"android.app.IActivityManager"),

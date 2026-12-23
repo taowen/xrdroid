@@ -628,6 +628,13 @@ the ContentProviderHolder class and info field against the APK.
 This is evidence for acquiring providers. It does not establish how
 the reference unwinds a failed Application.
 
+The separate publishContentProviders entry at ELF 0x1c3c80 copies the
+caller Binder and reads the list count. The reference compares that count
+with 512 at 0x1c3f74 and uses ContentProviderHolder.CREATOR in a loop.
+The ARM64 audit verifies the Binder and count imports, both string
+loads and the calls to 0x14d598 and 0x14c538. These checks describe the
+reference parcel format, not a limit on private archive metadata.
+
 XRDroid still forwards private transports through service envelopes.
 During startup the C++ bootstrap retains a pending batch through
 provider callbacks, Application.onCreate and owner validation. Java
@@ -635,8 +642,15 @@ records the identities of newly installed Framework records. Failure
 removes only matching entries under the provider lock. The callback
 itself runs outside that lock. Success drops the pending batch.
 The device fixture checks all three local indexes in both outcomes.
-Imported-provider failure, concurrent installation of the same authority
-and previously distributed Binder handles are outside these assertions.
+The fallback fixture also verifies a service worker can call the original
+Activity process's provider and that its Application and defining loader
+belong to that process. A Binder pool thread need not inherit the main
+thread's context loader. The provider suite captures the imported client
+record and Binder before deliberately failing worker startup. It checks
+both indexes from the main queue before process retirement, and the
+original provider remains registered in the Activity process. Concurrent
+installation of the same authority, provider death and previously
+distributed Binder handles are outside these assertions.
 
 ### NC1 and the Framework interface registry
 

@@ -497,6 +497,15 @@ public class Probe extends Service {
         }
     };
     @Override public int onStartCommand(Intent i, int flags, int id) {
+        if (i.hasExtra("providerOwner")) {
+            int owner = i.getIntExtra("providerOwner", 0);
+            Bundle reply = getContentResolver().call(android.net.Uri.parse(
+                    "content://com.xrdroid.fixture.primary"), "owner", null, null);
+            boolean valid = reply != null && owner > 0 && owner != android.os.Process.myPid()
+                    && reply.getInt("pid") == owner && reply.getBoolean("application");
+            signal(valid ? "provider-owner" : "wrong-provider", i, id);
+            return START_NOT_STICKY;
+        }
         if (i.hasExtra("foreground")) {
             if (i.getBooleanExtra("foreground", false)) {
                 String channel = i.getStringExtra("probeChannel");

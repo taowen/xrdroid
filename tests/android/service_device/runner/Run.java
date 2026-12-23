@@ -20,11 +20,12 @@ public final class Run extends Instrumentation {
         }
     };
     private final StringBuilder trace = new StringBuilder();
-    private boolean activityProbe, orderedProbe, fallbackProbe, rollbackProbe;
+    private boolean activityProbe, orderedProbe, fallbackProbe, rollbackProbe, providerProbe;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         rollbackProbe = args != null && "rollback".equals(args.getString("suite"));
-        fallbackProbe = rollbackProbe || (args != null && "fallback".equals(args.getString("suite")));
+        providerProbe = args != null && "provider".equals(args.getString("suite"));
+        fallbackProbe = providerProbe || rollbackProbe || (args != null && "fallback".equals(args.getString("suite")));
         activityProbe = args != null && "activity".equals(args.getString("suite"));
         orderedProbe = args != null && "ordered".equals(args.getString("suite"));
         start();
@@ -1479,6 +1480,32 @@ public final class Run extends Instrumentation {
                 checkResultRecovery(dispatch, false);
                 require(guestPublished(), "successful guest lost ActivityManager routing");
                 require(primaryProvider() != null, "successful guest lost its provider");
+                Intent worker = new Intent(PKG + ".PROVIDER").setClassName(PKG, PKG + ".Probe")
+                        .putExtra("providerOwner", android.os.Process.myPid()).putExtra("receiver", endpoint());
+                if (providerProbe) {
+                    String keyName = PKG + ".providerRollback";
+                    System.setProperty(keyName, "pending");
+                    try {
+                        launch(worker);
+                        long until = SystemClock.elapsedRealtime() + 8000;
+                        while ("pending".equals(System.getProperty(keyName))
+                                && SystemClock.elapsedRealtime() < until) SystemClock.sleep(40);
+                        String stateAfter = System.getProperty(keyName);
+                        require("removed".equals(stateAfter), "remote rollback " + stateAfter);
+                        require(primaryProvider() != null, "remote failure removed primary");
+                        require(events.poll(150, TimeUnit.MILLISECONDS) == null, "failed worker ran service");
+                        trace.append("remote-rollback ");
+                        return;
+                    } finally {
+                        System.clearProperty(keyName);
+                    }
+                }
+                launch(worker);
+                String instance = expect("provider-owner", null);
+                require(Boolean.TRUE.equals(call(routes, "stopService", new Class[]{Context.class, Intent.class},
+                        host, worker)), "provider worker stop rejected");
+                expect("destroy", instance);
+                require(primaryProvider() != null, "remote stop removed local provider");
                 trace.append("launch-reentry launch-rollback fallback-resumed detail-result instant-result replay-rejected shared-claims ");
                 return;
             }

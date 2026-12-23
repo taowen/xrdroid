@@ -12,6 +12,16 @@ executes all lifecycle assertions on Android, using XrStubRoutes and the real wo
 The default service suite installs only the runner and removes it after the run.
 It never selects an application from the private library.
 
+Use `-Suite provider -HostApk <apk>` to force worker Application failure
+after importing the Activity process's primary provider. The worker
+acquires the actual transport and records the Framework authority entry
+and Binder reference. A main-thread callback queued before process
+retirement reports whether both entries were removed. The runner requires
+`remote-rollback`, a surviving local provider and no guest service start.
+The successful counterpart runs under `-Suite fallback`. Look for
+`provider-owner` and the matching worker destruction. Both suites use the
+isolated fixture host. The provider test deliberately logs a startup error.
+
 Use `-Suite activity -HostApk <apk>` for the numbered panel probe. It
 publishes a fixture in a separate UID, reserves slot 1, launches
 StubActivityAct1 and waits for the guest Activity to report its PID.

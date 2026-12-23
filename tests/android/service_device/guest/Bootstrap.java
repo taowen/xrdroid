@@ -78,6 +78,8 @@ public final class Bootstrap extends Application {
                     owns(this) ? "throwing-onCreate" : "bad-owner");
             throw new IllegalStateException("fixture onCreate failure");
         }
+        if ("com.xrdroid.fixture:worker".equals(getApplicationInfo().processName))
+            ProviderFailure.check(this);
         Log.i("XrServiceProbe", "bootstrap " + getApplicationInfo().processName + " " + sequence);
     }
 
@@ -92,7 +94,19 @@ public final class Bootstrap extends Application {
 
     public static final class First extends Marker {}
     public static final class Last extends Marker {}
-    public static final class Primary extends Marker {}
+    public static final class Primary extends Marker {
+        @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+            if (!"owner".equals(method)) return null;
+            android.os.Bundle reply = new android.os.Bundle();
+            reply.putInt("pid", android.os.Process.myPid());
+            ProviderFailure.request(reply);
+            // Binder threads need not inherit the guest main thread's loader.
+            reply.putBoolean("application", getContext() == instance
+                    && getContext().getClassLoader() == getClass().getClassLoader()
+                    && "attach/Primary/app".equals(sequence));
+            return reply;
+        }
+    }
     public static final class Disabled extends Marker {}
 
     public abstract static class Marker extends ContentProvider {
