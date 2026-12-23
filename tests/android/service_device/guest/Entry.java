@@ -125,6 +125,19 @@ public final class Entry extends android.app.Activity {
         private int previousPid;
 
         private void checkRemoteProvider() {
+            android.net.Uri root = android.net.Uri.parse("content://com.xrdroid.fixture.primary/reverse");
+            getContentResolver().registerContentObserver(root, true,
+                    new android.database.ContentObserver(null) {
+                        @Override public void onChange(boolean self, android.net.Uri uri, int flags) {
+                            getContentResolver().unregisterContentObserver(this);
+                            String worker = !self && flags == android.content.ContentResolver.NOTIFY_INSERT
+                                    ? uri.getLastPathSegment() : "bad";
+                            sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
+                                    .setPackage("com.xrdroid.fixturehost")
+                                    .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
+                                    .putExtra("workerChange", android.os.Process.myPid() + "/" + worker));
+                        }
+                    });
             startService(new Intent(this, Probe.class)
                     .putExtra("providerOwner", android.os.Process.myPid())
                     .putExtra("returnViaService", previousPid != 0)

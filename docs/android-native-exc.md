@@ -2195,8 +2195,7 @@ by observer, UID, self-change, flags and user. Dispatch uses the collected
 list. In a private local notification the UID, user and flags are fixed
 and self-change follows the observer transport. XRDroid now groups
 matches per observer in input URI order, keeping repeated matches.
-This adaptation covers local private authorities only. It does not
-provide cross-process observer transport or system scheduling delays.
+In r263 this adaptation covered local private authorities only.
 
 In r262 PID 17320 the fixture registered a then b and notified b then a.
 The observer saw separate callbacks a and b, then two more callbacks
@@ -2212,6 +2211,53 @@ PID 2438 thread dump to its waiting channels shows futex_wait.cold for
 all eight X.1aeM.LJJJJLL stacks. The only BinderProxy.transactNative
 stack belonged to #AnrOptThread (6976) querying process memory. The
 two watchdogs were sleeping. No wait owner follows from these samples.
+
+### Observing a private provider across processes
+
+In r263 the B3110 fixture's Service successfully called the panel's
+Primary provider. Registering an observer on the very same authority
+then reached system_server. PID 21389 died in handleServiceArgs with
+a SecurityException from IContentService.registerContentObserver. Import
+of a ContentProviderHolder had not established observation of that URI.
+
+In r264 each process uses the enabled, non-exported, non-multiprocess
+declarations in its selected archive, even when it has no local providers
+and no live remote holder. Subscription lifetime follows the observing
+Application. A change can originate at the provider or at a client.
+Local delivery retains self filtering and batching. On API 33+ an
+installed Application with a valid session can also receive notifications
+through a dynamically registered, non-exported Android receiver. Its
+action includes host, guest, profile and session. Sends are package
+restricted and registered-only. A recipient ignores its own PID and
+checks each URI against its private declarations before local delivery.
+The last unsubscribe or a failed Application releases the receiver.
+No new manifest component or application-defined Binder endpoint is used.
+
+This is an XRDroid adaptation. The 1.6 wildcard registrar does not prove
+equivalent transport. Cross-process delivery is asynchronous and subject
+to Android broadcast scheduling and parcel limits. It does not start a
+dead process, replay missed notifications, or implement synchronization
+with external accounts. Older platforms retain local handling only.
+The routing fields distinguish cooperating processes under a shared UID,
+not a security boundary between them.
+
+On B3110 the activity fixture saw notifications in both directions
+between Service PID 23604 and panel PIDs 22832 then 22833. The same
+subscription survived the panel replacement. A wrong profile and stale
+session did not trigger callbacks. A further change after unregister
+produced no third callback in the observation window. Installed SHA-256
+was `bbda8c7c6ef9f21899da9ad5f80fb78fc77b272ebd389f2b619c325b4b2133d3`.
+This fixture crash has not been established as a cause of Douyin's ANR.
+
+The lateprovider and lateempty runs subscribed before a holder existed.
+Workers 24150 and 23868 received both updates and both panels received
+the reverse insert. The rollback suite also passed. On the installed
+build Douyin PID 24300 had 46 eligible authorities and 52 local providers.
+The system showed the subscription. Comments still reported a network
+error and both startup AppOps warnings persisted. Search and ranking
+navigation returned to the same feed record (42530304 → 101383874 →
+42530304). No ANR or crash was recorded through 05:20:47. This run
+does not demonstrate a second Douyin process consuming a notification.
 
 ### Provider ownership on failed startup
 

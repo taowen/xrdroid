@@ -297,6 +297,13 @@ public final class Bootstrap extends Application {
     public static final class Last extends Marker {}
     public static final class Primary extends Marker {
         @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+            if ("change".equals(method)) {
+                Uri root = Uri.parse("content://com.xrdroid.fixture.primary/watch/" + android.os.Process.myPid());
+                getContext().getContentResolver().notifyChange(java.util.Arrays.asList(
+                        root.buildUpon().appendPath("b").build(), root.buildUpon().appendPath("a").build()),
+                        null, android.content.ContentResolver.NOTIFY_UPDATE);
+                return android.os.Bundle.EMPTY;
+            }
             if (!"owner".equals(method)) return null;
             android.os.Bundle reply = new android.os.Bundle();
             reply.putInt("pid", android.os.Process.myPid());

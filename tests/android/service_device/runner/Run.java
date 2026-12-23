@@ -2102,6 +2102,8 @@ public final class Run extends Instrumentation {
         BlockingQueue<Integer> previous = new LinkedBlockingQueue<>();
         BlockingQueue<String> provider = new LinkedBlockingQueue<>();
         BlockingQueue<String> reverse = new LinkedBlockingQueue<>();
+        BlockingQueue<String> observedProviders = new LinkedBlockingQueue<>();
+        BlockingQueue<String> workerChanges = new LinkedBlockingQueue<>();
         BlockingQueue<String> returned = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> panelMail = new LinkedBlockingQueue<>();
         BlockingQueue<String> panelSeries = new LinkedBlockingQueue<>();
@@ -2112,6 +2114,10 @@ public final class Run extends Instrumentation {
                     networks.offer(message.getLongExtra("network", 0));
                 else if (message.hasExtra("child"))
                     child.offer(message.getIntExtra("child", -1));
+                else if (message.hasExtra("observed"))
+                    observedProviders.offer(message.getStringExtra("observed"));
+                else if (message.hasExtra("workerChange"))
+                    workerChanges.offer(message.getStringExtra("workerChange"));
                 else if (message.hasExtra("reverse"))
                     reverse.offer(message.getStringExtra("reverse"));
                 else if (message.hasExtra("provider"))
@@ -2273,6 +2279,8 @@ public final class Run extends Instrumentation {
                     if (lateProvider) require(first.equals(pid + worker), "replaced early worker " + first);
                     worker = first.substring(first.indexOf('/'));
                     trace.append("panel-provider/").append(first).append(' ');
+                    checkObservedProvider(observedProviders, workerChanges, first, 1);
+                    checkObserverIsolation(observedProviders, session);
                     if (!emptyWorker) checkReverseProvider(reverse, first);
                 }
                 if (webProbe && i == 0) {
@@ -2314,11 +2322,41 @@ public final class Run extends Instrumentation {
                 String second = provider.poll(8, TimeUnit.SECONDS);
                 require((restored + worker).equals(second), "restored panel provider " + second);
                 trace.append("restored-provider/").append(second).append(' ');
+                checkObservedProvider(observedProviders, workerChanges, second, 2);
+                require(observedProviders.poll(500, TimeUnit.MILLISECONDS) == null, "observer survived unregister");
                 if (!emptyWorker) checkReverseProvider(reverse, second);
             }
         } finally {
             host.unregisterReceiver(listener);
         }
+    }
+
+    private void checkObserverIsolation(BlockingQueue<String> reports, String session) throws InterruptedException {
+        // A second fixture session/profile in this UID must not notify the
+        // existing subscription, even when its authority and paths coincide.
+        android.net.Uri root = android.net.Uri.parse("content://com.xrdroid.fixture.primary/watch/foreign");
+        java.util.ArrayList<android.net.Uri> batch = new java.util.ArrayList<>(java.util.Arrays.asList(
+                android.net.Uri.withAppendedPath(root, "b"), android.net.Uri.withAppendedPath(root, "a")));
+        for (String suffix : new String[]{"default/" + session + "-old", "p1/" + session}) {
+            host.sendBroadcast(new Intent(host.getPackageName() + ".PRIVATE_CHANGE/" + PKG + "/" + suffix)
+                    .setPackage(host.getPackageName()).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                    .putExtra("pid", android.os.Process.myPid()).putExtra("user", 0)
+                    .putExtra("flags", ContentResolver.NOTIFY_UPDATE).putParcelableArrayListExtra("uris", batch));
+        }
+        require(reports.poll(250, TimeUnit.MILLISECONDS) == null, "cross-session observer");
+        trace.append("observer-isolated ");
+    }
+
+    private void checkObservedProvider(BlockingQueue<String> reports, BlockingQueue<String> reverse,
+                                       String service, int count) throws InterruptedException {
+        String actual = reports.poll(5, TimeUnit.SECONDS);
+        String pair = service.substring(0, service.lastIndexOf('/'));
+        require((pair + "/" + count).equals(actual),
+                "panel observer " + count + " got " + actual);
+        trace.append("panel-observer/").append(actual).append(' ');
+        String changed = reverse.poll(5, TimeUnit.SECONDS);
+        require(pair.equals(changed), "worker notification " + count + " got " + changed);
+        trace.append("worker-notify/").append(changed).append(' ');
     }
 
     private void checkReverseProvider(BlockingQueue<String> reverse, String service) throws InterruptedException {

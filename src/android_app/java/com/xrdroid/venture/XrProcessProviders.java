@@ -191,6 +191,7 @@ final class XrProcessProviders {
                 && sessionId.equals(envelope.getStringExtra("TARGET_SESSION")) && envelope.hasExtra(EXTRA))
             incoming = Framework.read(envelope.getParcelableExtra(EXTRA));
         Set<String> reserved = new HashSet<>();
+        List<ProviderInfo> observable = new ArrayList<>();
         List<Entry> batch = new ArrayList<>();
         List<ProviderInfo> local = new ArrayList<>();
         List<Entry> remote = new ArrayList<>();
@@ -201,6 +202,7 @@ final class XrProcessProviders {
                     if (!authority.isEmpty()) reserved.add(authority);
             }
             if (!info.enabled) continue;
+            if (!info.exported && !info.multiprocess) observable.add(info);
             String owner = info.processName == null ? pkg : info.processName;
             // A service worker can share the logical process name with the activity
             // while running in another PID. Prefer the session's existing owner.
@@ -215,6 +217,9 @@ final class XrProcessProviders {
                 batch.add(new Entry(info));
         }
         reserve(context, reserved);
+        // Subscriptions belong to the declaration and can outlive a remote
+        // holder. A worker with no local providers may still subscribe.
+        context.installObservers(observable);
         if (local.isEmpty() && remote.isEmpty()) {
             if (!batch.isEmpty()) publish(context, sessionId, batch);
             return;
@@ -240,7 +245,6 @@ final class XrProcessProviders {
             imported++;
         }
         // A remote that died between selection and import can now be local.
-        context.installObservers(local);
         local.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
         for (ProviderInfo info : local) {
             batch.add(framework.install(application, prepare(context, info), null));

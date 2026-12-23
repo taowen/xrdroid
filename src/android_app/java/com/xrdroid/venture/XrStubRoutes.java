@@ -81,6 +81,11 @@ final class XrStubRoutes {
     private static String archivePath;
 
     static String sessionId() { return config.session; }
+    static String observerAction() {
+        if (!config.valid() || config.hostPkg.isEmpty() || config.session == null
+                || config.session.isEmpty()) return null;
+        return config.hostPkg + ".PRIVATE_CHANGE/" + config.pkg + "/" + config.profile + "/" + config.session;
+    }
     static boolean ownsPanelLaunch(Context host, int slot, String pkg, String apk, String libDir,
                                    String application, String profile, String session) {
         if (!config.valid() || !config.pkg.equals(pkg) || !config.apk.equals(apk)

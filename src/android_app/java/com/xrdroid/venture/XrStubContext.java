@@ -193,7 +193,7 @@ public final class XrStubContext extends ContextWrapper {
 
     void installObservers(java.util.List<ProviderInfo> providers) {
         if (providerObservers != null) providerObservers.discard();
-        providerObservers = XrLocalObservers.install(providers);
+        providerObservers = XrLocalObservers.install(getBaseContext().getApplicationContext(), providers);
     }
 
     XrProcessProviders.Framework pendingProviders;

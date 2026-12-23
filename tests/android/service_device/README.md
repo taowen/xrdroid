@@ -168,6 +168,16 @@ Use `-Suite lateempty -HostApk <apk>` to disable both local worker
 providers. This requires attach/app instead of attach/First/Last/app
 before any remote holder arrives.
 
+The activity, lateprovider and lateempty suites verify two-way private
+content notifications. In the late suites Probe subscribes before the first
+panel exists. It must receive a single ordered b,a update from each panel
+PID, including after replacement, without registering again. The panel
+also observes an insert notification originating in the worker. Compare
+panel-observer and worker-notify PID pairs. The fixture sends changes
+for a stale session and a different profile and checks for no callback
+before the valid second update. Probe unregisters after that update and
+asks Primary to notify once more. No third event may arrive within 500 ms.
+
 Use `-Suite activity -HostApk <apk>` for the numbered panel probe. It
 publishes a fixture in a separate UID, reserves slot 1, launches
 StubActivityAct1 and waits for the guest Activity to report its PID.

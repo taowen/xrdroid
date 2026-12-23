@@ -743,6 +743,41 @@ public class Probe extends Service {
             signal("unexpected-disconnect", null, 0);
         }
     };
+    private android.database.ContentObserver subscription;
+    private void observePanel(boolean available) {
+        android.net.Uri primary = android.net.Uri.parse("content://com.xrdroid.fixture.primary");
+        if (subscription == null) {
+            subscription = new android.database.ContentObserver(new Handler(Looper.getMainLooper())) {
+                int count;
+                @Override public void onChange(boolean self, java.util.Collection<android.net.Uri> uris, int flags) {
+                    java.util.Iterator<android.net.Uri> it = uris.iterator();
+                    android.net.Uri b = it.next();
+                    String pid = b.getPathSegments().get(1);
+                    boolean ok = !self && flags == android.content.ContentResolver.NOTIFY_UPDATE
+                            && uris.size() == 2 && "b".equals(b.getLastPathSegment())
+                            && "a".equals(it.next().getLastPathSegment());
+                    sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
+                            .setPackage("com.xrdroid.fixturehost")
+                            .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
+                            .putExtra("observed", (ok ? pid : "bad") + "/" + android.os.Process.myPid()
+                                    + "/" + ++count));
+                    if (count == 2) {
+                        getContentResolver().unregisterContentObserver(this);
+                        getContentResolver().call(primary, "change", null, null);
+                    }
+                }
+            };
+            getContentResolver().registerContentObserver(android.net.Uri.withAppendedPath(primary, "watch"),
+                    true, subscription);
+        }
+        if (available) {
+            getContentResolver().call(primary, "change", null, null);
+            getContentResolver().notifyChange(primary.buildUpon().appendPath("reverse")
+                    .appendPath(String.valueOf(android.os.Process.myPid())).build(), null,
+                    android.content.ContentResolver.NOTIFY_INSERT);
+        }
+    }
+
     @Override public int onStartCommand(Intent i, int flags, int id) {
         if (i.hasExtra("providerOwner")) {
             int owner = i.getIntExtra("providerOwner", 0);
@@ -762,6 +797,7 @@ public class Probe extends Service {
                 boolean initial = owner == 0 && reply == null && (i.getBooleanExtra("emptyWorker", false)
                         ? Bootstrap.startedWithoutProviders(getApplication()) : Bootstrap.owns(getApplication()));
                 String result = initial ? "absent" : String.valueOf(valid ? owner : -1);
+                if (initial || valid) observePanel(valid);
                 if (valid && Bootstrap.owns(getApplication())) {
                     if (i.getBooleanExtra("returnViaService", false))
                         startService(new Intent(this, Entry.PanelWorker.class).putExtra("queryWorker", true));
