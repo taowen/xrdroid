@@ -494,9 +494,21 @@ for result data. The collector at 0x195994 calls 0x195b34, which checks
 the package of mBoundApplication.info and can read an mPackages weak
 reference. It caches the LoadedApk.getClassLoader result and passes the
 loader to the readBundle helper at 0x14db10. The audit checks the direct
-call chain. The indirect method identities come from the reference JNI
-cache in the Ghidra export at 0x182460. A main-thread loader test alone
-does not verify guest Parcelable delivery through this path.
+call chain and the argument transfers at ELF 0x1c449c through 0x1c44d0.
+The loader moves from x0 to x2. The decoded Bundle is saved at sp+0x98
+and passed as x2 to writeBundle at 0x14da14. The audit also checks the JNI method names
+and descriptors loaded into x2 and x3 in the cache initializer at ELF
+0x82460 (Ghidra 00182460).
+
+XRDroid still relies on ReceiverDispatcher for registered receivers and
+final results. It selects the host bridge's class loader before dispatch.
+On PICO API 36 this broke the explicit ordered result when a worker
+returned a Parcelable defined only in the guest. In deliver_broadcast,
+set the Intent and existing result Bundle loaders from the actual callback
+class before transferring PendingResult. This keeps the Framework token
+and leaves null extras absent. Manifest delivery still uses scheduleReceiver.
+The device test covers callback behavior, while the original manager
+transaction and its LoadedApk lookup remain separate implementation gaps.
 
 ## Process loading
 

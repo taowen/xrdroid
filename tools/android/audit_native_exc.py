@@ -203,11 +203,22 @@ def inspect_framework_calls(root, elf, data, delta, cases):
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
     # finishReceiver looks up the guest LoadedApk loader for readBundle.
     # This path does not imply a thread context loader assignment.
-    verify(0x1C4124, sizes[0x1C4124], [0x195994, 0x14DB10])
+    verify(0x1C4124, sizes[0x1C4124], [0x195994, 0x14DB10, 0x14DA14])
+    # Verify both arguments, not just call order. The loader in x0 moves
+    # into x2 for readBundle. Its return value survives the parcel lookup
+    # in [sp,#0x98] and is reloaded into x2 for writeBundle.
+    flow = bytes.fromhex(
+        "3e45ff97 e10f40f9 e20300aa e01340f9 9925fe97 e04f00f9 "
+        "a8835bf8 e81700f9 a0035cf8 85a2ff97 e10300aa e01740f9 e24f40f9 5125fe97")
+    offset = next(elf.address_offsets(0x1C449C))
+    if data[offset:offset + len(flow)] != flow:
+        raise ValueError("review finishReceiver loader and Bundle arguments")
+    print("  finishReceiver passes loader to readBundle and its result to writeBundle")
     verify(0x195994, sizes[0x195994], [0x195B34])
     verify(0x195B34, sizes[0x195B34], [0x14BF44, 0x196C54, 0x196C54,
                                       0x196C54, imports["strcmp"], 0x196C54])
     verify(0x14DB10, sizes[0x14DB10], [0x14C81C, 0x14C978])
+    verify(0x14DA14, sizes[0x14DA14], [0x14C81C, 0x14C978])
     for handler, calls in (
             (0x1BDDE4, ("AParcel_readStrongBinder", "AIBinder_decStrong", "AParcel_writeInt32")),
             (0x1C4124, ("AParcel_readStrongBinder", "AParcel_writeStrongBinder",
@@ -243,6 +254,13 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x1C5450, 1, b"TRANSACTION_getContentProvider"),
             (0x1C547C, 1, b"TRANSACTION_getContentProvider"),
             (0x1C54A8, 0, b"android.app.IActivityManager"),
+            # x2 and x3 supply the method name and descriptor to the JNI cache.
+            (0x82C14, 2, b"getClassLoader"),
+            (0x82C1C, 3, b"()Ljava/lang/ClassLoader;"),
+            (0x834F4, 2, b"writeBundle"),
+            (0x834FC, 3, b"(Landroid/os/Bundle;)V"),
+            (0x83518, 2, b"readBundle"),
+            (0x83520, 3, b"(Ljava/lang/ClassLoader;)Landroid/os/Bundle;"),
             (0x1BEAC8, 1, b"android/app/ContentProviderHolder"),
             (0x1BEAF4, 2, b"info"),
             (0x140FF0, 8, b"android/app/INotificationManager$Stub"),

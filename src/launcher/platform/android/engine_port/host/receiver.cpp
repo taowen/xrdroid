@@ -13,6 +13,26 @@ namespace desk {
 using namespace host;
 
 namespace {
+// ReceiverDispatcher selected the bridge class loader. Restore the actual
+// receiver's loader before either lazy parcel can be read or handed to goAsync.
+bool prepare_receiver_extras(JNIEnv* env, jobject receiver, jobject intent, jobject pending) {
+  auto klass = env->FindClass("java/lang/Class");
+  auto get_loader = klass ? env->GetMethodID(klass, "getClassLoader", "()Ljava/lang/ClassLoader;") : nullptr;
+  if (!get_loader) return false;
+  jvalue loader[1]{};
+  loader[0].l = env->CallObjectMethod(env->GetObjectClass(receiver), get_loader);
+  if (env->ExceptionCheck()) return false;
+  constexpr auto signature = "(Ljava/lang/ClassLoader;)V";
+  if (!call_void(env, intent, env->GetObjectClass(intent), "setExtrasClassLoader", signature, loader))
+    return false;
+  if (!pending) return true;
+  auto field = env->GetFieldID(env->GetObjectClass(pending), "mResultExtras", "Landroid/os/Bundle;");
+  if (!field) return false;
+  auto extras = env->GetObjectField(pending, field);
+  if (env->ExceptionCheck()) return false;
+  return !extras || call_void(env, extras, env->GetObjectClass(extras), "setClassLoader", signature, loader);
+}
+
 // ActivityThread finishes ReceiverData only when the receiver still has its
 // PendingResult. Transfer the actual object for the duration of onReceive.
 // A null field on return means goAsync() handed completion to the guest.
@@ -29,7 +49,7 @@ bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject cont
   if (!field) return false;
   if (env->GetObjectField(receiver, field) || env->ExceptionCheck()) return false;
   auto pending = env->GetObjectField(stub, field);
-  if (env->ExceptionCheck()) return false;
+  if (env->ExceptionCheck() || !prepare_receiver_extras(env, receiver, intent, pending)) return false;
   if (pending) {
     env->SetObjectField(receiver, field, pending);
     if (env->ExceptionCheck()) return false;

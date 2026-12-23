@@ -5,6 +5,22 @@ import android.os.*;
 import android.util.Log;
 
 public class Probe extends Service {
+    public static final class Payload implements Parcelable {
+        final int value;
+        Payload(int value) { this.value = value; }
+        @Override public int describeContents() { return 0; }
+        @Override public void writeToParcel(Parcel out, int flags) { out.writeInt(value); }
+        public static final Creator<Payload> CREATOR = new Creator<Payload>() {
+            @Override public Payload createFromParcel(Parcel in) { return new Payload(in.readInt()); }
+            @Override public Payload[] newArray(int size) { return new Payload[size]; }
+        };
+    }
+
+    private static boolean payload(Bundle extras, int expected) {
+        Payload value = extras == null ? null : extras.getParcelable("payload");
+        return value != null && value.value == expected;
+    }
+
     public static final class Sibling extends Probe {}
     public static final class Primary extends Probe {}
     public static final class Direct1 extends Probe {}
@@ -44,6 +60,7 @@ public class Probe extends Service {
         @Override public void onReceive(Context context, Intent intent) {
             if (fanout(context, intent, isOrderedBroadcast())) return;
             boolean valid = isOrderedBroadcast() && getResultCode() == 41
+                    && payload(intent.getExtras(), 40) && payload(getResultExtras(false), 41)
                     && "initial".equals(getResultData()) && getResultExtras(true).getInt("seed") == 7
                     && intent.getIntExtra("origin", 0) == android.os.Process.myPid()
                     && !intent.hasExtra("TARGET_SESSION") && Bootstrap.owns(context.getApplicationContext());
@@ -51,6 +68,7 @@ public class Probe extends Service {
             new Handler(Looper.getMainLooper()).post(() -> {
                 Bundle extras = new Bundle();
                 extras.putInt("seed", 9);
+                extras.putParcelable("payload", new Payload(43));
                 pending.setResult(valid ? 43 : 99, "first", extras);
                 pending.finish();
             });
@@ -64,7 +82,8 @@ public class Probe extends Service {
             Handler handler = new Handler(thread.getLooper());
             String action = "com.xrdroid.fixture.DYNAMIC";
             Intent message = new Intent(action).setPackage(app.getPackageName()).addCategory("fixture")
-                    .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("seed", 7);
+                    .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("seed", 7)
+                    .putExtra("payload", new Payload(51));
             BroadcastReceiver listener = new BroadcastReceiver() {
                 private int deliveries;
                 @Override public void onReceive(Context owner, Intent received) {
@@ -72,6 +91,7 @@ public class Probe extends Service {
                             && isOrderedBroadcast() && message.filterEquals(received)
                             && ((received.getFlags() ^ message.getFlags())
                                 & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0
+                            && payload(received.getExtras(), 51)
                             && received.getIntExtra("seed", 0) == 7 && !received.hasExtra("TARGET_SESSION")
                             && !received.hasExtra("afterUnregister") && getResultCode() == 41;
                     PendingResult result = goAsync();
@@ -79,6 +99,7 @@ public class Probe extends Service {
                     // outstanding ordered result still belongs to this send.
                     if (++deliveries == 2) app.unregisterReceiver(this);
                     handler.post(() -> {
+                        result.getResultExtras(true).putParcelable("payload", new Payload(52));
                         result.setResultCode(valid ? 52 : 99);
                         result.finish();
                     });
@@ -94,7 +115,9 @@ public class Probe extends Service {
                 int phase;
                 String codes = "";
                 @Override public void onReceive(Context owner, Intent received) {
-                    codes += "/" + getResultCode();
+                    boolean valid = payload(received.getExtras(), 51)
+                            && (getResultCode() != 52 || payload(getResultExtras(false), 52));
+                    codes += "/" + (valid ? getResultCode() : 98);
                     if (++phase == 1) message.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
                     else if (phase == 2) {
                         // Send again while unregistered, then reuse the same listener.
@@ -147,6 +170,7 @@ public class Probe extends Service {
                 Context app = context.getApplicationContext();
                 if (intent.hasExtra("origin")) {
                     boolean valid = isOrderedBroadcast() && getResultCode() == (chain ? 43 : 41)
+                            && payload(intent.getExtras(), 40) && payload(getResultExtras(false), chain ? 43 : 41)
                             && (chain ? "first" : "initial").equals(getResultData())
                             && getResultExtras(true).getInt("seed") == (chain ? 9 : 7)
                             && intent.getIntExtra("origin", 0) == android.os.Process.myPid()
@@ -155,6 +179,7 @@ public class Probe extends Service {
                     new Handler(Looper.getMainLooper()).post(() -> {
                         Bundle extras = new Bundle();
                         extras.putInt("reply", 8);
+                        extras.putParcelable("payload", new Payload(42));
                         pending.setResult(valid ? 42 : 99, "delivered", extras);
                         pending.finish();
                     });
@@ -180,10 +205,13 @@ public class Probe extends Service {
                 }
                 Bundle seed = new Bundle();
                 seed.putInt("seed", 7);
+                seed.putParcelable("payload", new Payload(41));
+                original.putExtra("payload", new Payload(40));
                 Intent expected = new Intent(original);
                 app.sendOrderedBroadcast(original, null, new BroadcastReceiver() {
                     @Override public void onReceive(Context owner, Intent result) {
-                        boolean valid = expected.filterEquals(result) && !result.hasExtra("TARGET_SESSION")
+                        boolean valid = payload(result.getExtras(), 40) && payload(getResultExtras(false), miss ? 41 : 42)
+                                && expected.filterEquals(result) && !result.hasExtra("TARGET_SESSION")
                                 && result.getIntExtra("origin", 0) == android.os.Process.myPid();
                         state.putString("event", "ordered-relay/" + (app == boundApplication)
                                 + "/" + getResultCode() + "/" + getResultData() + "/"

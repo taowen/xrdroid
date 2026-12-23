@@ -173,6 +173,15 @@ uses a dedicated HandlerThread and takes its result with goAsync. A second
 send to an absent component must return 41/initial/7 exactly once. Both
 callbacks verify the original filter, payload, Application and thread.
 
+The guest alone defines Probe.Payload. Explicit and chained deliveries
+read value 40 from the Intent and 41 from initial result extras. FirstMail
+returns 43 asynchronously. Mail returns 42, and a miss preserves 41.
+Registered receivers read 51 and return 52 through goAsync. The final
+callback checks both parcels in the guest before sending a primitive
+summary to the runner. Expect 52/52/41/52/41 for each dynamic sequence.
+A timeout with BadParcelableException in OrderedReply points to the final
+callback loader. Check the device Parcel and XrGame logs for the stack.
+
 For a package-scoped broadcast the fixture declares FirstMail after Mail,
 with two matching filters and a higher priority. The unordered test expects
 one event per receiver in either order. In the ordered test FirstMail
