@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "pending_stub.h"
+#include <android/log.h>
+#include <condition_variable>
+#include <mutex>
+#include <pthread.h>
+
+namespace desk {
+namespace {
+
+// The caller keeps the publication lock until this synchronous operation
+// returns. No application bootstrap, guest class lookup or Bundle unpacking
+// is allowed here. All references crossing threads are global.
+struct Request {
+  jclass type;
+  jobject owner;
+  jobject result = nullptr;
+  jthrowable error = nullptr;
+  bool done = false;
+  bool executed = false;
+};
+
+jobject snapshot(JNIEnv* env, jclass type, jobject owner) {
+  auto intent = claim_stub(env, type, owner, true, g_vapp);
+  if (!intent || env->ExceptionCheck()) return nullptr;
+  auto cls = env->FindClass("android/content/Intent");
+  auto copy = cls ? env->GetMethodID(cls, "<init>", "(Landroid/content/Intent;)V") : nullptr;
+  return copy ? env->NewObject(cls, copy, intent) : nullptr;
+}
+
+// The normal path in ELF 0x13cdc4 waits for a single callback on 0x13cf78.
+// Reentry and unavailable worker paths execute on the calling thread.
+thread_local bool in_callback = false;
+
+class ReceiverWorker {
+ public:
+  bool run(JavaVM* vm, Request& request) {
+    std::unique_lock<std::mutex> guard(lock_);
+    changed_.wait(guard, [this] { return !pending_; });
+    if (!started_) {
+      vm_ = vm;
+      pthread_t thread;
+      if (pthread_create(&thread, nullptr, enter, this) != 0) return false;
+      pthread_detach(thread);
+      started_ = true;
+    }
+    pending_ = &request;
+    changed_.notify_all();
+    changed_.wait(guard, [&request] { return request.done; });
+    return request.executed;
+  }
+
+ private:
+  static void* enter(void* arg) {
+    auto& worker = *static_cast<ReceiverWorker*>(arg);
+    in_callback = true;
+    JavaVMAttachArgs attach{JNI_VERSION_1_6, const_cast<char*>("XRReceiver"), nullptr};
+    JNIEnv* env = nullptr;
+    if (worker.vm_->AttachCurrentThreadAsDaemon(&env, &attach) != JNI_OK) {
+      std::lock_guard<std::mutex> guard(worker.lock_);
+      worker.started_ = false;
+      worker.pending_->done = true;
+      worker.pending_ = nullptr;
+      worker.changed_.notify_all();
+      return nullptr;
+    }
+    __android_log_print(ANDROID_LOG_INFO, "XrGame", "Receiver claim worker attached");
+    worker.loop(env);
+    return nullptr;
+  }
+
+  void loop(JNIEnv* env) {
+    std::unique_lock<std::mutex> guard(lock_);
+    for (;;) {
+      changed_.wait(guard, [this] { return pending_ != nullptr; });
+      auto& request = *pending_;
+      guard.unlock();
+      if (env->PushLocalFrame(64) == JNI_OK) {
+        request.executed = true;
+        auto result = snapshot(env, request.type, request.owner);
+        if (result && !env->ExceptionCheck()) request.result = env->NewGlobalRef(result);
+        env->PopLocalFrame(nullptr);
+      }
+      if (!request.executed) env->ExceptionClear();
+      if (env->ExceptionCheck()) {
+        auto error = env->ExceptionOccurred();
+        env->ExceptionClear();
+        request.error = static_cast<jthrowable>(env->NewGlobalRef(error));
+        env->DeleteLocalRef(error);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+      }
+      guard.lock();
+      request.done = true;
+      pending_ = nullptr;
+      changed_.notify_all();
+    }
+  }
+
+  std::mutex lock_;
+  std::condition_variable changed_;
+  JavaVM* vm_ = nullptr;
+  Request* pending_ = nullptr;
+  bool started_ = false;
+};
+}  // namespace
+
+jobject claim_receiver(JNIEnv* env, jclass type, jobject stub) {
+  if (!type || !stub) return nullptr;
+  JavaVM* vm = nullptr;
+  if (in_callback || env->GetJavaVM(&vm) != JNI_OK) return snapshot(env, type, stub);
+  auto cls = static_cast<jclass>(env->NewGlobalRef(type));
+  if (!cls) return nullptr;
+  Request request{cls, env->NewGlobalRef(stub)};
+  if (!request.owner) {
+    env->DeleteGlobalRef(cls);
+    return nullptr;
+  }
+  // Detached daemon and synchronization objects live for the engine process.
+  static auto* worker = new ReceiverWorker;
+  bool ran = worker->run(vm, request);
+  env->DeleteGlobalRef(request.owner);
+  env->DeleteGlobalRef(cls);
+  if (!ran) return snapshot(env, type, stub);
+  if (request.error) {
+    env->Throw(request.error);
+    env->DeleteGlobalRef(request.error);
+    return nullptr;
+  }
+  if (!request.result) return nullptr;
+  auto result = env->NewLocalRef(request.result);
+  env->DeleteGlobalRef(request.result);
+  return result;
+}
+}  // namespace desk

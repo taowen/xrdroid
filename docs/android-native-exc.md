@@ -62,7 +62,11 @@ the pair and returns. The finishReceiver observer checks the actual Binder,
 the finished bit and ownership of the PendingResult monitor before the native
 claim. The process Binder can be shared between unrelated broadcasts.
 A native claim with a missing Intent preserves the owner. A different owner
-or a replay cannot consume the pair.
+or a replay cannot consume the pair. The calling thread validates token and
+monitor ownership. A process-local native worker consumes the pair and
+returns an Intent copy before the publication lock is released. This uses
+the Android copy constructor, so a nested mutable object is not guaranteed
+to be deep-copied. Guest extras are not unpacked by the callback worker.
 
 On PICO API 36 PendingResult.finish can defer sendFinished to QueuedWork.
 sendFinished holds the PendingResult monitor and skips the manager call
@@ -543,9 +547,23 @@ At ELF 0x1c41bc the reference finishReceiver checks pending state through
 worker 0x13cf78 and waits on a condition variable until the callback slot
 is cleared. The ELF audit checks the worker address and pthread imports.
 The Ghidra export shows inline paths for reentry and thread creation failure.
-XRDroid keeps the synchronous claim and posts preparation to main. It does
-not reproduce that dedicated native thread. This evidence does not establish
-how the original groups multiple receivers or handles abort across processes.
+The audit also checks the slot predicate at 0x13cf34, the branch after
+pthread_cond_wait, PushLocalFrame(64), PopLocalFrame and the clear before
+pthread_cond_broadcast. XRDroid receiver_claim.cpp uses a lazy detached
+pthread attached to ART as a daemon. It serializes requests, runs reentrant
+claims inline and uses an inline fallback if startup or frame setup fails.
+Only global JNI references cross threads. The caller waits for its own
+completion flag, so a following request cannot mask a completed claim.
+The worker handles claim and snapshot only. Target lookup, application
+initialization and Framework scheduling still run through the main looper.
+The reference callback reaches target lookup and dispatch itself. This
+evidence does not establish how the original groups multiple receivers or handles abort across processes.
+
+The 1.6 libvhost row at ELF 0xcc7c8 has IActivityManager$Stub and
+TRANSACTION_finishReceiver relocations. At offset +0x18, where libnative
+stores its handler, the packaged host image has zero and no .rela.dyn
+relocation. This does not exclude runtime initialization. The guest callback
+addresses above are specific to libnative.
 
 The ARM64 finishReceiver handler at ELF 0x1c4124 uses a separate loader
 for result data. The collector at 0x195994 calls 0x195b34, which checks
@@ -779,7 +797,7 @@ The following comparison concerns the Android engine only.
 | stopServiceToken 0x1c0c14 and unbindService 0x1bdf48 | Local token stop crosses JNI. Unbind uses XrServiceConnection. |
 | serviceDoneExecuting 0x1c3510 and publishService 0x1c2f20 | Java observes Framework callbacks and C++ consumes matching service receipts. |
 | setServiceForeground 0x1c468c | C++ resolves the owner component and system token together for foreground changes and type queries. |
-| finishReceiver 0x1c4124 | API 36 manifest workers consume the published stub at finish and handle intermediate same-worker completions. The original native callback thread and cross-worker abort remain open. |
+| finishReceiver 0x1c4124 | API 36 manifest workers consume the published stub at finish and handle intermediate same-worker completions. The native callback worker handles claim and copy. Dispatch thread placement and cross-worker abort remain open. |
 | publishContentProviders 0x1c3c80 | Both paths use ContentProviderHolder entries. XRDroid forwards them in a private Framework parcel slice. |
 | getContentProvider 0x1be290 | The candidate guards private authority misses after ActivityThread lookup. |
 

@@ -213,6 +213,18 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x13CF78, ("pthread_mutex_lock", "pthread_cond_wait", "pthread_cond_broadcast"))):
         verify(start, sizes[start], [imports[name] for name in names])
         print(f"  callback worker {start:#x} imports", *names)
+    # Check the wait predicate and JNI local frame around the indirect
+    # callback. A pthread import inventory cannot establish either one.
+    for pc, words in (
+            (0x13CF34, "089100b0 087d47f9 080100b4"),  # callback slot, cbz
+            (0x13CF54, "e7190494 f7ffff17"),           # wait, branch back
+            (0x13D060, "084d40f9 01088052 00013fd6"),  # PushLocalFrame(64)
+            (0x13D0AC, "00013fd6 a8c35db8 88010034"),  # callback, check frame
+            (0x13D0D4, "085140f9 e1031faa 00013fd6"),  # PopLocalFrame(null)
+            (0x13D0E4, "09910090 e8031faa 287d07f9 00910090 00203c91 92180494")):
+        if not data.startswith(bytes.fromhex(words), next(elf.address_offsets(pc))):
+            raise ValueError(f"review native callback synchronization at {pc:#x}")
+    print("  callback worker uses a 64-reference frame and clears the slot before waking waiters")
     verify(0x1987D0, sizes[0x1987D0], [0x17D314])
     verify(0x17D314, sizes[0x17D314], [0x17C948])
     verify(0x17C948, sizes[0x17C948], [0x931E8, 0x930CC, 0x931B4])
@@ -392,6 +404,19 @@ def inspect_library(archive, name, exports):
         cases[op] = pc
         location = f"  Ghidra {pc + delta:#x}" if delta is not None else ""
         print(f"  {op:2}  ELF {pc:#x}{location}")
+    if name == "libvhost":
+        # The host table retains transaction names. Unlike libnative, its
+        # finishReceiver row has no static handler pointer at +0x18.
+        reloc = {r["r_offset"]: r["r_addend"]
+                 for r in elf.get_section_by_name(".rela.dyn").iter_relocations()}
+        for slot, value in ((0xCC7C8, b"android/app/IActivityManager$Stub"),
+                            (0xCC7D0, b"TRANSACTION_finishReceiver")):
+            if slot not in reloc or not data.startswith(value + b"\0", next(elf.address_offsets(reloc[slot]))):
+                raise ValueError(f"review libvhost receiver entry at {slot:#x}")
+        slot = 0xCC7E0
+        if slot in reloc or struct.unpack_from("<Q", data, next(elf.address_offsets(slot)))[0] != 0:
+            raise ValueError("review libvhost finishReceiver handler slot")
+        print("  libvhost finishReceiver row at 0xcc7c8 has zero unrelocated +0x18 slot")
     if name == "libnative" and exports:
         inspect_framework_calls(exports, elf, data, delta, cases)
     return set(cases)

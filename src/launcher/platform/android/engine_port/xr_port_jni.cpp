@@ -182,7 +182,7 @@ extern "C" JNIEXPORT jobject JNICALL
 Java_com_xrdroid_venture_XrRuntime_claimReceiver(
     JNIEnv* env, jclass, jobject stub) {
   auto type = env->FindClass("com/sanbuff/stub/StubReceiverBase");
-  return desk::claim_stub(env, type, stub, true, desk::g_vapp);
+  return desk::claim_receiver(env, type, stub);
 }
 
 extern "C" JNIEXPORT void JNICALL

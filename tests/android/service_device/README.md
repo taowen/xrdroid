@@ -149,6 +149,11 @@ The ordered suite first exercises the real native receiver claim with a
 different owner, the exact owner, a replay and an empty pending Intent.
 A partial publication keeps its owner across a claim and a null callback.
 Publishing the missing Intent then allows exactly one complete claim.
+The returned Intent must be a distinct copy. Replacing a primitive extra
+on the source must leave the copy unchanged and vice versa. The runner
+then alternates two owners for 64 claims, checks sequence numbers,
+and compares the live XRReceiver thread before and after the loop.
+Expect receiver-snapshots-64 and worker-reused in the ordered trace.
 On PICO API 36, the guest records its attachBaseContext stack and rejects
 bootstrap nested in StubReceiverBase.onReceive. Check XrGame in both
 workers for finishReceiver consumed stub queued=true on a hit and

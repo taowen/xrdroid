@@ -3,6 +3,8 @@
 #include "vapp_native.h"
 
 namespace desk {
+jobject claim_receiver(JNIEnv* env, jclass type, jobject stub);
+
 // Android serializes Activity lifecycle on the main looper. Receiver
 // publication and claim share StubReceiverBase.class, released before delivery.
 // Never retain a borrowed reference or call guest code during a claim.

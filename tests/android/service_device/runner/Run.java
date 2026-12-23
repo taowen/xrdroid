@@ -160,6 +160,17 @@ public final class Run extends Instrumentation {
         trace.append("fixture-session ");
         return id;
     }
+    private Thread receiverWorker() {
+        Thread found = null;
+        for (Thread thread : Thread.getAllStackTraces().keySet()) {
+            if (!"XRReceiver".equals(thread.getName()) || !thread.isAlive()) continue;
+            require(found == null && thread != Thread.currentThread(), "receiver worker duplicated");
+            found = thread;
+        }
+        require(found != null, "no attached receiver worker");
+        return found;
+    }
+
     private void checkReceiverClaim() throws Exception {
         ClassLoader loader = host.getClassLoader();
         Class<?> base = loader.loadClass("com.sanbuff.stub.StubReceiverBase");
@@ -177,8 +188,15 @@ public final class Run extends Instrumentation {
                 pending.set(null, intent);
                 require(claim.invoke(null, other) == null && stub.get(null) == owner
                         && pending.get(null) == intent, "wrong receiver consumed pending fields");
-                require(claim.invoke(null, owner) == intent && stub.get(null) == null
-                        && pending.get(null) == null, "receiver did not consume the exact pair");
+                intent.putExtra("sequence", 1);
+                Intent first = (Intent) claim.invoke(null, owner);
+                require(first != null && first != intent && first.filterEquals(intent)
+                        && stub.get(null) == null && pending.get(null) == null,
+                        "receiver claim did not snapshot the published Intent");
+                intent.putExtra("sequence", 2);
+                first.putExtra("private", true);
+                require(first.getIntExtra("sequence", 0) == 1 && !intent.hasExtra("private"),
+                        "receiver claim shared mutable extras");
                 require(claim.invoke(null, owner) == null, "receiver claim replayed");
                 stub.set(null, other);
                 require(claim.invoke(null, other) == null && stub.get(null) == other,
@@ -187,14 +205,26 @@ public final class Run extends Instrumentation {
                 require(stub.get(null) == other && pending.get(null) == null,
                         "null callback replaced partial publication");
                 pending.set(null, intent);
-                require(claim.invoke(null, other) == intent && stub.get(null) == null
-                        && pending.get(null) == null, "late Intent was lost");
+                Intent late = (Intent) claim.invoke(null, other);
+                require(late != null && late != intent && late.getIntExtra("sequence", 0) == 2
+                        && stub.get(null) == null && pending.get(null) == null, "late Intent was lost");
+                Thread worker = receiverWorker();
+                for (int i = 3; i < 67; i++) {
+                    Object next = (i & 1) == 0 ? owner : other;
+                    stub.set(null, next);
+                    pending.set(null, intent.putExtra("sequence", i));
+                    Intent copy = (Intent) claim.invoke(null, next);
+                    require(copy != null && copy != intent && copy.getIntExtra("sequence", 0) == i
+                            && stub.get(null) == null && pending.get(null) == null,
+                            "stale receiver snapshot " + i);
+                }
+                require(receiverWorker() == worker, "receiver worker replaced during claims");
             } finally {
                 pending.set(null, null);
                 stub.set(null, null);
             }
         }
-        trace.append("receiver-claim ");
+        trace.append("receiver-claim receiver-snapshots-64 worker-reused ");
     }
 
     private void orderedWorker() throws Exception {
