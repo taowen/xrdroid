@@ -185,12 +185,52 @@ public final class Bootstrap extends Application {
         }
     }
 
+    static boolean dispatchingFirst;
+
+    // A pre-existing callback may dispatch a message itself and return true.
+    // Only wrap FirstMail so other deliveries also exercise normal fallthrough.
+    private static void wrapFirstReceiver() {
+        try {
+            Class<?> type = Class.forName("android.app.ActivityThread");
+            Object thread = type.getMethod("currentActivityThread").invoke(null);
+            java.lang.reflect.Field h = type.getDeclaredField("mH");
+            h.setAccessible(true);
+            android.os.Handler handler = (android.os.Handler) h.get(thread);
+            java.lang.reflect.Field info = Class.forName("android.app.ActivityThread$ReceiverData")
+                    .getDeclaredField("info");
+            info.setAccessible(true);
+            java.lang.reflect.Field field = android.os.Handler.class.getDeclaredField("mCallback");
+            field.setAccessible(true);
+            android.os.Handler.Callback prior = (android.os.Handler.Callback) field.get(handler);
+            field.set(handler, (android.os.Handler.Callback) message -> {
+                if (prior != null && prior.handleMessage(message)) return true;
+                if (!info.getDeclaringClass().isInstance(message.obj)) return false;
+                try {
+                    android.content.pm.ActivityInfo target = (android.content.pm.ActivityInfo) info.get(message.obj);
+                    if (!Probe.FirstMail.class.getName().equals(target.name)) return false;
+                } catch (IllegalAccessException error) {
+                    throw new AssertionError(error);
+                }
+                dispatchingFirst = true;
+                try {
+                    handler.handleMessage(message);
+                    return true;
+                } finally {
+                    dispatchingFirst = false;
+                }
+            });
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
     @Override public void onCreate() {
         initialProcess = android.app.Application.getProcessName();
         Log.i("XrServiceProbe", "Application process=" + initialProcess);
         super.onCreate();
         verifyLoader(this, "create");
         captureHostNetwork();
+        if ("com.xrdroid.fixture:worker".equals(getApplicationInfo().processName)) wrapFirstReceiver();
         sequence += "app";
         BroadcastReceiver probe = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {}

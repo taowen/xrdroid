@@ -367,9 +367,14 @@ public final class XrStubRuntime {
     }
 
     // scheduleReceiver posts the same ActivityInfo to the main Handler.
-    // Keep unconsumed metadata weak, including when a schedule is rejected.
+    // Native scheduling cancels rejected deliveries. A message discarded by
+    // the looper must not keep its ActivityInfo alive either.
     private static final java.util.Map<android.content.pm.ActivityInfo, OrderedToken> deliveries =
             new java.util.WeakHashMap<>();
+
+    private static void cancelReceiverInfo(android.content.pm.ActivityInfo info) {
+        synchronized (deliveries) { deliveries.remove(info); }
+    }
 
     private static native boolean scheduleNextReceiver(android.content.BroadcastReceiver.PendingResult pending,
             android.app.Application app, android.content.pm.ApplicationInfo info, String name,
@@ -440,8 +445,13 @@ public final class XrStubRuntime {
         if (receiverOwner != null && receiverOwner != ai) return false;
         OrderedToken continuation = abortKey != null || (remaining != null && remaining.length != 0)
                 ? new OrderedToken(app, intent, remaining, abortKey) : null;
+        if (receiverOwner == null) observeReceiverMessages(thread, ai);
         synchronized (deliveries) { deliveries.put(info, continuation); }
-        if (receiverOwner != null) return true;
+        return true;
+    }
+
+    private static void observeReceiverMessages(Object thread, android.content.pm.ApplicationInfo ai)
+            throws ReflectiveOperationException {
         java.lang.reflect.Field h = thread.getClass().getDeclaredField("mH");
         h.setAccessible(true);
         Handler handler = (Handler) h.get(thread);
@@ -454,18 +464,24 @@ public final class XrStubRuntime {
         Handler.Callback observer = new Handler.Callback() {
             public boolean handleMessage(android.os.Message message) {
                 try {
-                    if (prior != null && prior.handleMessage(message)) return true;
-                    if (!metadata.getDeclaringClass().isInstance(message.obj)) return false;
-                    android.content.pm.ActivityInfo current =
-                            (android.content.pm.ActivityInfo) metadata.get(message.obj);
-                    OrderedToken token;
-                    synchronized (deliveries) {
-                        if (!deliveries.containsKey(current)) return false;
-                        token = deliveries.remove(current);
+                    android.content.pm.ActivityInfo current = null;
+                    OrderedToken token = null;
+                    if (metadata.getDeclaringClass().isInstance(message.obj)) {
+                        android.content.pm.ActivityInfo info =
+                                (android.content.pm.ActivityInfo) metadata.get(message.obj);
+                        synchronized (deliveries) {
+                            if (deliveries.containsKey(info)) {
+                                current = info;
+                                token = deliveries.remove(info);
+                            }
+                        }
                     }
+                    if (current == null) return prior != null && prior.handleMessage(message);
+                    // A prior callback can synchronously call H.handleMessage
+                    // and return true. Its receiver must already own the chain.
                     if (token != null) token.attach(message.obj);
                     try {
-                        handler.handleMessage(message);
+                        if (prior == null || !prior.handleMessage(message)) handler.handleMessage(message);
                     } catch (RuntimeException failure) {
                         if (!finishedReceiverFailure(message.obj, failure)) throw failure;
                         Log.e(TAG, "Guest receiver failed after result " + current.name, failure);
@@ -478,7 +494,6 @@ public final class XrStubRuntime {
         };
         callback.set(handler, observer);
         receiverOwner = ai;
-        return true;
     }
 
     // The reference copies the routed Intent. A flat delivery must retain

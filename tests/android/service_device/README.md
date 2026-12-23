@@ -381,6 +381,15 @@ Parcelable. With FLAG_RECEIVER_NO_ABORT the same call must allow Mail to
 return 42/delivered/8. The runner checks for a duplicate after each send.
 These cases cover two manifest receivers in one process.
 
+The fixture worker installs a Handler.Callback before the first scheduled
+delivery. It calls H.handleMessage for FirstMail and returns true, while
+Mail takes the ordinary path. The chain and abort cases must still work.
+During chain, FirstMail also requests a nested schedule with an Intent
+that throws from setComponent on the receiver worker. The fixture holds
+the published ActivityInfo strongly and checks for immediate removal and
+the identical exception before finishing its real result. Look for
+`rejected receiver row removed` in both process roles.
+
 The ordered guest is packaged with hardware acceleration disabled.
 FirstMail reads the actual ReceiverData.info via goAsync. It checks
 ActivityInfo.flags == 0x200 and the package as processName, then checks

@@ -266,6 +266,26 @@ forwards completion to Android. The final worker’s last receiver uses its ordi
 This relies on the six-argument finishReceiver and ReceiverData.mToken
 inherited from PendingResult, verified on PICO API 36.
 
+The reference audit verifies the 0x17c034 → 0x1948e0 → 0x193f80
+scheduling path. The ordered chain and its Handler observer are port
+adaptations. On B3110 a pre-existing Handler.Callback that dispatched
+FirstMail via H.handleMessage and returned true reproduced "context abort
+lost" with r260. It could finish before the observer attached its token.
+In r261 the observer takes the exact ActivityInfo row before calling
+the prior callback. It holds no map lock during either callback. If the
+prior callback consumes the message, the observer never dispatches it
+again. Unrelated messages still follow the prior callback's return value.
+
+The row is now published only after observer installation. On failed
+enqueue, C++ removes that row before propagating the scheduler exception.
+The lateordered fixture pinned the failed ActivityInfo during an injected
+setComponent exception and verified removal and throwable identity in
+both the receiver process (16477) and service process (16572). The
+original chain then completed with 42/delivered/8. Installed r261 SHA-256
+was `a2606f2da943f0dc25ce87d0dda4bd17a05f65e459ad2fecd476df19f40a30e6`.
+This evidence covers callbacks installed before the observer. It does
+not establish behavior if a guest later replaces it without delegation.
+
 For separate manifest workers, each intermediate delivery has a private
 random key on its outer envelope. Native scheduling forwards this key
 only to the local completion token, including the last receiver in that

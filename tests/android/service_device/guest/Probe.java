@@ -120,6 +120,51 @@ public class Probe extends Service {
         return nested != null && nested.getInt("sequence") == 1;
     }
 
+    // Fail between publication and scheduleReceiver. Keep the new key alive
+    // so a WeakHashMap collection cannot masquerade as rollback.
+    private static void rejectSchedule(Context context, BroadcastReceiver.PendingResult pending) {
+        try {
+            java.lang.reflect.Field token = BroadcastReceiver.PendingResult.class.getDeclaredField("mToken");
+            token.setAccessible(true);
+            ClassLoader loader = token.get(pending).getClass().getClassLoader();
+            Class<?> runtime = loader.loadClass("com.xrdroid.venture.XrStubRuntime");
+            java.lang.reflect.Field registry = runtime.getDeclaredField("deliveries");
+            registry.setAccessible(true);
+            java.util.Map<?, ?> rows = (java.util.Map<?, ?>) registry.get(null);
+            java.lang.reflect.Method schedule = runtime.getDeclaredMethod("scheduleNextReceiver",
+                    BroadcastReceiver.PendingResult.class, android.app.Application.class,
+                    android.content.pm.ApplicationInfo.class, String.class, Intent.class,
+                    String[].class, String.class);
+            schedule.setAccessible(true);
+            Object[] published = new Object[1];
+            IllegalStateException rejected = new IllegalStateException("fixture enqueue failure");
+            Intent failing = new Intent("com.xrdroid.fixture.CHAIN") {
+                @Override public Intent setComponent(ComponentName component) {
+                    synchronized (rows) {
+                        for (Object key : rows.keySet())
+                            if (Mail.class.getName().equals(((android.content.pm.ActivityInfo) key).name))
+                                published[0] = key;
+                    }
+                    throw rejected;
+                }
+            };
+            try {
+                schedule.invoke(null, pending, context.getApplicationContext(), context.getApplicationInfo(),
+                        Mail.class.getName(), failing, new String[]{FirstMail.class.getName()}, null);
+                throw new AssertionError("enqueue failure lost");
+            } catch (java.lang.reflect.InvocationTargetException expected) {
+                if (expected.getCause() != rejected) throw expected;
+            }
+            synchronized (rows) {
+                if (published[0] == null || rows.containsKey(published[0]))
+                    throw new AssertionError("failed receiver delivery was not rolled back");
+            }
+            Log.i("XrServiceProbe", "rejected receiver row removed");
+        } catch (ReflectiveOperationException error) {
+            throw new AssertionError(error);
+        }
+    }
+
     // Declared after Mail, but with higher priority and two matching filters.
     public static final class FirstMail extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {
@@ -133,7 +178,7 @@ public class Probe extends Service {
                 abortBroadcast();
                 return;
             }
-            boolean valid = Looper.myLooper() == Looper.getMainLooper()
+            boolean valid = Bootstrap.dispatchingFirst && Looper.myLooper() == Looper.getMainLooper()
                     && originalPayload(intent)
                     && !intent.hasExtra("XR_ORDERED_ABORT")
                     && isOrderedBroadcast() && getResultCode() == 41
@@ -147,6 +192,7 @@ public class Probe extends Service {
             intent.setComponent(null).putExtra("firstOnly", true);
             PendingResult pending = goAsync();
             boolean metadata = receiverMetadata(context, pending, null);
+            if ("chain".equals(intent.getStringExtra("mode"))) rejectSchedule(context, pending);
             new Handler(Looper.getMainLooper()).post(() -> {
                 Bundle extras = new Bundle();
                 extras.putInt("seed", 9);

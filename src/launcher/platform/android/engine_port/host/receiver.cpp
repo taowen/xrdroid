@@ -227,7 +227,9 @@ bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_in
       "(Ljava/lang/Object;Landroid/app/Application;"
       "Landroid/content/pm/ApplicationInfo;Landroid/content/pm/ActivityInfo;"
       "Landroid/content/Intent;[Ljava/lang/String;Ljava/lang/String;)Z") : nullptr;
-  if (!prepare) return false;
+  auto cancel = prepare ? env->GetStaticMethodID(runtime, "cancelReceiverInfo",
+      "(Landroid/content/pm/ActivityInfo;)V") : nullptr;
+  if (!cancel) return false;
   auto owner = ready_worker_application(env, app_info);
   if (!owner || (app && !env->IsSameObject(app, owner))) {
     host_log("receiver: stale worker application");
@@ -254,6 +256,18 @@ bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_in
   env->DeleteGlobalRef(intent_ref);
   env->DeleteGlobalRef(pending_ref);
   env->DeleteGlobalRef(at_ref);
+  if (!queued) {
+    // No ReceiverData will consume this registration. Preserve a scheduler
+    // exception for the original caller while dropping the exact row.
+    auto failure = env->ExceptionOccurred();
+    if (failure) env->ExceptionClear();
+    env->CallStaticVoidMethod(runtime, cancel, activity);
+    if (failure) {
+      if (env->ExceptionCheck()) env->ExceptionClear();
+      env->Throw(failure);
+      env->DeleteLocalRef(failure);
+    }
+  }
   return queued;
 }
 
