@@ -1671,7 +1671,8 @@ public final class Run extends Instrumentation {
             if ("created".equals(expected))
                 require(actual != null && actual.matches("created/[0-9]+"), "owner " + actual);
             else if ("openxr".equals(expected))
-                require(actual != null && actual.startsWith("openxr/"), "runtime " + actual);
+                require(actual != null && actual.startsWith("openxr/") && actual.endsWith("/visible=1"),
+                        "runtime " + actual);
             else require(expected.equals(actual), "immersive " + expected + " received " + actual);
             trace.append("immersive-").append(actual).append(' ');
         }

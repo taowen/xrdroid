@@ -874,9 +874,24 @@ same PICO. The loader confirmed XR_APILAYER_VENTURE_quest_compat and the
 layer logged window owner binding. In a separate control without either
 a guest tag or a layer, the runtime rejected xrCreateInstance with -1 and
 reported missing VR metadata. The installed host Activity carried the tag
-in all three cases. These are XRDroid platform extensions. The probes do
-not establish Sanbuff parity, automatic image adaptation, frame delivery
-or a particular game's login or rendering behavior.
+in all three cases. These are XRDroid platform extensions.
+
+The frame probes on the same build each skipped one non-renderable frame
+and submitted three nonempty frames. Each checked its GLES image before
+release, observed VISIBLE or FOCUSED during submission, completed
+xrRequestExitSession and xrEndSession and saw Activity pause and destruction.
+This validates runtime acceptance. It cannot certify the headset display
+or long-running rendering stability.
+
+A separate private-library launch of Cubism reached FOCUSED on B3110.
+The Quest layer reported the first accepted frame with one guest layer.
+The log in src/quest_layer/layer.cpp requires XR_SUCCESS from the downstream
+end_frame call and a nonzero guest layer count. This run used the existing
+imported image. It did not test fresh import or prove Sanbuff parity.
+Interaction stopped at the Meta account requirement. Unity also reported
+Directory.CreateDirectory on the existing game.apk file and a version
+parse exception from SaveFileView.SetProgressString. Their causes and
+impact on game progress remain unverified.
 
 ### Application reentry and data ownership
 

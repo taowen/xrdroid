@@ -18,9 +18,17 @@ OPENXR_SOURCE_DIR from CMakeCache.txt for its headers. Both suites reserve
 slot 1 in the separate fixture host and launch its XrImmersiveActivity.
 The probe checks both component names, both Applications, guest loader and
 data directory, intent categories and the create/resume/pause/destroy sequence.
-It creates an OpenXR instance, queries the headset, creates a GLES session
-with an ES3 pbuffer, counts swapchain formats and releases the session and
-instance. The fixture intentionally stops before beginning a frame loop.
+A separate render thread creates an OpenXR instance, queries the headset,
+creates an ES3 session with a pbuffer and enumerates swapchain formats.
+On READY it begins the session. Each renderable frame clears a 128 by 128
+swapchain image, checks a center pixel and submits a view-space quad for
+both eyes. Only successful xrEndFrame calls with that layer count toward
+the required three submissions. At least one must occur in VISIBLE or
+FOCUSED. Empty frames for shouldRender=false are counted separately.
+The worker requests exit, waits for STOPPING and ends the session before
+finishing the Activity. An eight-second event-loop deadline and the
+runner's twelve-second callback timeout bound the observation. Run on
+a headset where the immersive process can become visible.
 
 The immersive guest declares pvr.app.type=vr. The quest variant removes
 that declaration and packages the candidate's implicit Quest layer manifest

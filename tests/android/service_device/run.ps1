@@ -77,7 +77,7 @@ function Build-ProbeApk([string]$Name) {
                         $source.GetEntry('assets/quest_layer/libventure_quest_layer.so'), "$work/assets/libventure_quest_layer.so")
                 }
                 & $cc --target=aarch64-linux-android29 -shared -fPIC -Wall -Werror "-I$sdk/include" `
-                    "$PSScriptRoot/guest/immersive/probe.c" $loader -lEGL '-Wl,--no-undefined' -o "$work/assets/libxrprobe.so"
+                    "$PSScriptRoot/guest/immersive/probe.c" $loader -lEGL -lGLESv3 '-Wl,--no-undefined' -o "$work/assets/libxrprobe.so"
                 Assert-ProbeCommand 'OpenXR guest'
             } catch { $source.Dispose(); throw }
         }

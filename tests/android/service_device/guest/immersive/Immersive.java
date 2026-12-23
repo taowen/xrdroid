@@ -57,7 +57,7 @@ public final class Immersive extends Activity {
         if (resumed) return;
         resumed = true;
         signal("resumed");
-        getWindow().getDecorView().post(() -> {
+        new Thread(() -> {
             try {
                 System.loadLibrary("openxr_loader");
                 System.loadLibrary("xrprobe");
@@ -65,9 +65,9 @@ public final class Immersive extends Activity {
             } catch (Throwable failure) {
                 signal(failure.toString());
             } finally {
-                finish();
+                runOnUiThread(this::finish);
             }
-        });
+        }, "XRFixtureRender").start();
     }
     @Override protected void onPause() { super.onPause(); signal("paused"); }
     @Override protected void onDestroy() { super.onDestroy(); signal("destroyed"); }
