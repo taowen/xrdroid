@@ -22,7 +22,7 @@ struct HostState {
   // One positive index per guest instance, independent of its Android stub/token.
   int page_index = 0;
   jobject activity = nullptr;  // global ref to current target Activity
-  jobject instr = nullptr;     // global ref to Instrumentation facade
+  jobject instr = nullptr;     // global ref to the original Framework Instrumentation
   bool created = false;
   bool started = false;
   bool started_once = false;

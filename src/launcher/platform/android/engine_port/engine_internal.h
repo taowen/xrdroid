@@ -222,6 +222,7 @@ void engine_stub_permission_result(JNIEnv* env, int request_code,
 int engine_stub_lifecycle_index();
 jobject engine_stub_find_activity(JNIEnv* env, int index);
 int engine_stub_slot_of_activity(JNIEnv* env, jobject activity);
+bool engine_bind_launch_page(JNIEnv* env, jobject activity, int page);
 int engine_stub_slot_of_token(JNIEnv* env, jobject token);
 jobject engine_stub_token_for_index(JNIEnv* env, int index);
 void engine_retire_page_requests(int index);

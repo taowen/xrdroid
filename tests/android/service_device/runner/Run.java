@@ -696,49 +696,72 @@ public final class Run extends Instrumentation {
         }
         trace.append("fallback-dispatch ");
     }
-    // Exercise the real adapter without launching a permission dialog.
-    public static final class LaunchProbe extends Instrumentation {
-        Runnable during;
-        boolean invoked;
-
-        public ActivityResult execStartActivity(Context who, IBinder thread, IBinder token,
-                String caller, Intent intent, int request, Bundle options) {
-            invoked = "fixture".equals(caller) && request == 81;
-            return null;
-        }
-
-        public ActivityResult execStartActivity(Context who, IBinder thread, IBinder token,
-                String caller, Intent intent, int request, Bundle options, UserHandle user) {
-            invoked = "fixture".equals(caller) && request == 82
-                    && android.os.Process.myUserHandle().equals(user);
-            return null;
-        }
-
-        public ActivityResult execStartActivity(Context who, IBinder thread, IBinder token,
-                android.app.Activity caller, Intent intent, int request, Bundle options) {
-            invoked = true;
-            if (during != null) during.run();
-            return null;
-        }
+    // Use the device's real interface and live caller token. The final
+    // delegate returns a controlled status instead of opening a permission UI.
+    private void launch(Class<?> adapter, int owner, int code, Runnable during) throws Exception {
+        taskStart(adapter, owner, code, during, 0, false);
     }
 
-    private static void launch(Class<?> adapter, int owner, int code, Runnable during) throws Exception {
-        LaunchProbe probe = new LaunchProbe();
-        probe.during = during;
-        Object instance = adapter.getConstructor(int.class, Instrumentation.class).newInstance(owner, probe);
-        Method start = adapter.getMethod("execStartActivity", Context.class, IBinder.class,
-                IBinder.class, android.app.Activity.class, Intent.class, int.class, Bundle.class);
+    private void taskStart(Class<?> adapter, int owner, int code, Runnable during,
+                           int status, boolean asUser) throws Exception {
+        android.app.Activity caller = (android.app.Activity) call(adapter, "resolveHost",
+                new Class[]{int.class}, owner);
+        // resultTo is the Activity record token, distinct from the decor's window token.
+        java.lang.reflect.Field field = android.app.Activity.class.getDeclaredField("mToken");
+        field.setAccessible(true);
+        IBinder token = caller == null ? new Binder() : (IBinder) field.get(caller);
+        require(Integer.valueOf(owner).equals(call(adapter, "pageForToken",
+                new Class[]{IBinder.class}, token)), "wrong caller token " + owner);
+        Class<?> api = Class.forName("android.app.IActivityTaskManager");
+        String name = asUser ? "startActivityAsUser" : "startActivity";
+        Method method = null;
+        for (Method candidate : api.getMethods()) {
+            if (candidate.getName().equals(name) && candidate.getParameterCount() == (asUser ? 12 : 11))
+                method = candidate;
+        }
+        require(method != null, "missing task manager method " + name);
+        Intent original = new Intent("fixture").setClassName(PKG, PKG + ".Entry");
+        Object[] args = new Object[method.getParameterCount()];
+        args[1] = host.getPackageName();
+        args[2] = "fixture.feature";
+        args[3] = original;
+        args[4] = "text/plain";
+        args[5] = token;
+        args[6] = "fixture.who";
+        args[7] = code;
+        args[8] = 0;
+        args[10] = new Bundle();
+        if (asUser) args[11] = 0;
+        boolean[] invoked = {false};
+        Object delegate = java.lang.reflect.Proxy.newProxyInstance(api.getClassLoader(),
+                new Class<?>[]{api}, (proxy, m, values) -> {
+                    require(name.equals(m.getName()) && !invoked[0], "unexpected task dispatch");
+                    invoked[0] = true;
+                    for (int i = 0; i < args.length; ++i)
+                        if (i != 3) require(java.util.Objects.equals(values[i], args[i]), "argument " + i);
+                    Intent launch = (Intent) values[3];
+                    if (caller == null) require(launch == original, "foreign token routed");
+                    else require(caller.getComponentName().equals(launch.getComponent())
+                            && (PKG + ".Entry").equals(launch.getStringExtra("TARGET_CLASS")),
+                            "wrong task route");
+                    if (during != null) during.run();
+                    return status;
+                });
+        java.lang.reflect.Constructor<?> ctor = adapter.getDeclaredConstructor(Object.class);
+        ctor.setAccessible(true);
+        java.lang.reflect.InvocationHandler handler =
+                (java.lang.reflect.InvocationHandler) ctor.newInstance(delegate);
         try {
-            start.invoke(instance, null, null, null, null, new Intent("fixture"), code, null);
-        } catch (java.lang.reflect.InvocationTargetException error) {
-            if (error.getCause() instanceof RuntimeException)
-                throw (RuntimeException) error.getCause();
-            throw error;
+            Object result = handler.invoke(null, method, args);
+            require(Integer.valueOf(status).equals(result) && invoked[0] && args[3] == original,
+                    "task status or original arguments changed");
+        } catch (Throwable error) {
+            if (error instanceof Exception) throw (Exception) error;
+            throw new AssertionError(error);
         }
-        require(probe.invoked, "launch delegate not invoked");
     }
 
-    private static void rejectLaunch(Class<?> adapter, int owner, int code) throws Exception {
+    private void rejectLaunch(Class<?> adapter, int owner, int code) throws Exception {
         RuntimeException failure = new IllegalArgumentException("fixture rejection");
         try {
             launch(adapter, owner, code, () -> { throw failure; });
@@ -750,7 +773,7 @@ public final class Run extends Instrumentation {
 
     private void checkResultClaims(Class<?> app, Method dispatch) throws Exception {
         ClassLoader loader = host.getClassLoader();
-        Class<?> adapter = loader.loadClass("com.xrdroid.venture.XrActivityInstrumentation");
+        Class<?> adapter = loader.loadClass("com.xrdroid.venture.XrActivityLaunch");
         Object current = loader.loadClass("com.sanbuff.stub.StubActivity").getField("sInstance").get(null);
         // A fresh fixture process allocates instance 1 to Entry. Verify its
         // identity before exercising the production registration method.
@@ -771,22 +794,17 @@ public final class Run extends Instrumentation {
         require("P80 ".equals(System.getProperty(key)), "request missing during launch");
         dispatch.invoke(null, 20, 80, new String[]{"fixture"}, new int[]{-1});
         require("P80 ".equals(System.getProperty(key)), "consumed request restored");
-        LaunchProbe named = new LaunchProbe();
-        Object launcher = adapter.getConstructor(int.class, Instrumentation.class).newInstance(1, named);
-        adapter.getMethod("execStartActivity", Context.class, IBinder.class, IBinder.class,
-                String.class, Intent.class, int.class, Bundle.class)
-                .invoke(launcher, null, null, null, "fixture", new Intent(), 81, null);
-        require(named.invoked, "missing named launch");
-        named.invoked = false;
-        adapter.getMethod("execStartActivity", Context.class, IBinder.class, IBinder.class,
-                String.class, Intent.class, int.class, Bundle.class, UserHandle.class)
-                .invoke(launcher, null, null, null, "fixture", new Intent(), 82, null,
-                        android.os.Process.myUserHandle());
-        require(named.invoked, "missing user launch");
+        taskStart(adapter, 0, 81, null, 0, false);
+        taskStart(adapter, 1, 82, null, -92, false);
+        for (int code : new int[]{81, 82})
+            dispatch.invoke(null, 20, code, new String[]{"fixture"}, new int[]{-1});
+        require("P80 ".equals(System.getProperty(key)), "unowned or rejected launch recorded");
+        taskStart(adapter, 1, 81, null, 0, false);
+        taskStart(adapter, 1, 82, null, 0, true);
         for (int code : new int[]{81, 82})
             dispatch.invoke(null, 20, code, new String[]{"fixture"}, new int[]{-1});
         require("P80 P81 P82 ".equals(System.getProperty(key)), "named result lost");
-        trace.append("named-launch ");
+        trace.append("task-launch ");
         System.clearProperty(key);
         for (int code = 80; code < 88; code++) launch(adapter, 1, code, null);
         rejectLaunch(adapter, 1, 88);
@@ -818,7 +836,7 @@ public final class Run extends Instrumentation {
         String key = "com.xrdroid.fixture.cross";
         ClassLoader loader = host.getClassLoader();
         Class<?> app = loader.loadClass("com.sanbuff.virtual.VApp");
-        Class<?> adapter = loader.loadClass("com.xrdroid.venture.XrActivityInstrumentation");
+        Class<?> adapter = loader.loadClass("com.xrdroid.venture.XrActivityLaunch");
         Class<?> stub = loader.loadClass("com.sanbuff.stub.StubActivity");
         String received = "detail";
         for (int code : new int[]{91, 92}) {

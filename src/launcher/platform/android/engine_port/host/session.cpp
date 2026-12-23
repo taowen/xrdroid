@@ -55,6 +55,7 @@ HostState* host_state_for(JNIEnv* env, jobject host) {
 void clear_host_state(JNIEnv* env, HostState* st) {
   if (!st)
     return;
+  if (st->host) engine_bind_launch_page(env, st->host, 0);
   clear_result_receipts(env, st);
   engine_retire_page_requests(st->page_index);
   delete_global(env, st->activity);
@@ -226,7 +227,7 @@ bool adopt_target_window(JNIEnv* env, HostState* st, jobject new_host) {
     }
   }
   st->resumed = false;
-  return true;
+  return engine_bind_launch_page(env, new_host, st->page_index);
 }
 
 }  // namespace desk::host

@@ -184,8 +184,14 @@ It covers repeated returns and two children that finish early. It also
 attaches an Activity-context custom Toast and checks the host package on
 the real window layout while the Activity still reports the guest package.
 
-A device Instrumentation delegate consumes a permission result before
-execStartActivity returns. A throwing delegate also exercises rollback
+The runner declares a non-exported provider under the same authority as a
+guest worker. A lookup with no worker must return no client. The local
+primary provider must still resolve.
+
+The probe uses the device IActivityTaskManager interface with a controlled
+delegate and real Activity tokens. It checks startActivity, startActivityAsUser,
+foreign tokens, unchanged arguments, negative status and a permission result
+before the delegate returns. A throwing delegate also exercises rollback
 after replacing a different caller and after evicting a full table entry.
 These calls use the production launch adapter without opening system UI.
 

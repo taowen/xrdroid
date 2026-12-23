@@ -48,7 +48,7 @@ from the incoming Binder at 0x156684. It records the code through 0x18ad84,
 handled branch at 0x1c8434 can return without this registration.
 
 XRDroid uses the attached Activity and checks its host and supplied token
-at the Instrumentation boundary. C++ records the caller before entering
+at the ActivityTaskManager boundary. C++ records the caller before entering
 the delegate. If the delegate throws, rollback is limited to that launch
 generation. A synchronous callback may already have consumed the entry.
 This failure handling is a local adaptation. Both operations consume the
@@ -118,9 +118,13 @@ complete Android task routing policy in the original APK.
 
 ### System Activity ownership
 
-For an explicit launch within the guest package, XrActivityInstrumentation
-passes a new Intent addressed to the caller's registered stub component
-to Android's Instrumentation. It carries an independent copy of the guest
+Guest attach keeps the original Framework Instrumentation. The process-local
+XrActivityLaunch adapter handles startActivity and startActivityAsUser calls
+at IActivityTaskManager, before the Binder call. It resolves the resultTo
+token through the C++ stub registry. Calls without a live token or a known
+argument layout retain the original system path. For explicit in-package
+launches only the Intent argument changes. The new Intent addresses the
+caller's registered stub component and carries a copy of the guest
 Intent, including its original action and extras. Each launch receives a
 system ActivityRecord and token. Android owns the task order, finish, Back
 and caller relationship. The C++ registry associates a live host with its

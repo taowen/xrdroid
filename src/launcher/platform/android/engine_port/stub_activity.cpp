@@ -5,6 +5,7 @@
 #include "engine_internal.h"
 #include "service/process_slots.h"
 #include "host/activity_requests.h"
+#include "host/attach.h"
 #include <android/log.h>
 
 namespace desk {
@@ -175,6 +176,7 @@ namespace {
 struct StubActivitySlot {
   bool used;
   int index;
+  int page;  // Monotonic guest identity, distinct from the reusable stub slot.
   jobject ref;   // global ref to the StubActivity instance
   jobject token; // global ref to Activity.mToken (ActivityClientRecord.token)
 };
@@ -381,6 +383,7 @@ int stub_register_activity(JNIEnv* env, jobject activity, int hint) {
     if (slot->token)
       env->DeleteGlobalRef(slot->token);
     slot->token = token_global;
+    slot->page = 0;
   } else {
     int target = alloc_activity_slot_locked();
     if (target < 0) {
@@ -415,6 +418,97 @@ int stub_activity_index_from_instance(JNIEnv* env, jobject activity) {
   int index = activity_index_of_object_locked(env, activity);
   pthread_mutex_unlock(&g_stub_activity_mutex);
   return index;
+}
+
+bool engine_bind_launch_page(JNIEnv* env, jobject activity, int page) {
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  auto* slot = find_activity_slot_locked(activity_index_of_object_locked(env, activity));
+  if (slot) slot->page = page;
+  bool bound = slot != nullptr;
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  return bound;
+}
+
+static jint JNICALL page_for_token(JNIEnv* env, jclass, jobject token) {
+  if (!token) return 0;
+  int page = 0;
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  for (int i = 0; i < g_stub_activity_count; ++i) {
+    const auto& slot = g_stub_activities[i];
+    if (slot.used && slot.page && slot.token && env->IsSameObject(slot.token, token)) {
+      page = slot.page;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  return page;
+}
+
+static StubActivitySlot* launch_page_locked(int page) {
+  if (page <= 0) return nullptr;
+  for (int i = 0; i < g_stub_activity_count; ++i) {
+    auto& slot = g_stub_activities[i];
+    if (slot.used && slot.page == page && slot.ref) return &slot;
+  }
+  return nullptr;
+}
+
+static jobject JNICALL resolve_launch_host(JNIEnv* env, jclass, jint page) {
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  auto* slot = launch_page_locked(page);
+  jobject host = slot ? env->NewLocalRef(slot->ref) : nullptr;
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  return host;
+}
+
+// Record before forwarding, as in 0x1c6204. The system may return a
+// negative start status or throw. Do not resurrect a consumed generation.
+static jobject JNICALL forward_launch(JNIEnv* env, jclass, jobject system, jobject method,
+                                      jobjectArray args, jobject token, jint page, jint request) {
+  auto cls = env->GetObjectClass(method);
+  if (!cls) return nullptr;
+  auto invoke = env->GetMethodID(cls, "invoke",
+      "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;");
+  if (!invoke) return nullptr;
+  auto integer = env->FindClass("java/lang/Integer");
+  if (!integer) return nullptr;
+  auto value = env->GetMethodID(integer, "intValue", "()I");
+  if (!value) return nullptr;
+  // The host may have been recreated while the Intent was being packed.
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  auto* slot = launch_page_locked(page);
+  if (!slot || !env->IsSameObject(slot->token, token)) {
+    pthread_mutex_unlock(&g_stub_activity_mutex);
+    auto error = env->FindClass("java/lang/IllegalStateException");
+    if (error) env->ThrowNew(error, "Activity no longer owns the launch token");
+    return nullptr;
+  }
+  auto change = host::activity_requests.begin(page, request);
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  auto result = env->CallObjectMethod(method, invoke, system, args);
+  if (env->ExceptionCheck() || !result || env->CallIntMethod(result, value) < 0) {
+    pthread_mutex_lock(&g_stub_activity_mutex);
+    if (!launch_page_locked(change.displaced.owner)) change.displaced = {};
+    host::activity_requests.rollback(change);
+    pthread_mutex_unlock(&g_stub_activity_mutex);
+  }
+  return result;
+}
+
+bool host::install_activity_launch(JNIEnv* env, jclass cls) {
+  JNINativeMethod methods[] = {
+      {const_cast<char*>("pageForToken"), const_cast<char*>("(Landroid/os/IBinder;)I"),
+       reinterpret_cast<void*>(page_for_token)},
+      {const_cast<char*>("resolveHost"), const_cast<char*>("(I)Landroid/app/Activity;"),
+       reinterpret_cast<void*>(resolve_launch_host)},
+      {const_cast<char*>("forward"), const_cast<char*>(
+          "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;Landroid/os/IBinder;II)Ljava/lang/Object;"),
+       reinterpret_cast<void*>(forward_launch)}};
+  if (!cls || env->RegisterNatives(cls, methods, 3) != JNI_OK) return false;
+  auto install = env->GetStaticMethodID(cls, "install", "()V");
+  if (!install) return false;
+  env->CallStaticVoidMethod(cls, install);
+  return !env->ExceptionCheck();
 }
 
 bool engine_select_stub(JNIEnv* env, jobject activity) {

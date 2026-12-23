@@ -402,32 +402,8 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   if (!target_app) goto done;
   instr = get_obj_field(env, host, activity_cls, "mInstrumentation",
                         "Landroid/app/Instrumentation;");
-  if (!instr) {
-    jclass icls = env->FindClass("android/app/Instrumentation");
-    if (icls) {
-      jmethodID ctor = env->GetMethodID(icls, "<init>", "()V");
-      if (ctor) {
-        instr = env->NewObject(icls, ctor);
-        if (env->ExceptionCheck()) {
-          clear_exception(env, "new Instrumentation");
-          instr = nullptr;
-        }
-      }
-      env->DeleteLocalRef(icls);
-    }
-  }
-  if (!instr)
-    goto done;
-  {
-    page_index = allocate_page_index();
-    jobject facade = create_host_instrumentation(env, instr, page_index);
-    if (!facade) {
-      clear_exception(env, "create activity instrumentation");
-      goto done;
-    }
-    env->DeleteLocalRef(instr);
-    instr = facade;
-  }
+  if (!instr) goto done;
+  page_index = allocate_page_index();
   token = get_obj_field(env, host, activity_cls, "mToken",
                         "Landroid/os/IBinder;");
   {
@@ -442,7 +418,11 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
     }
   }
   {
-    auto type = env->FindClass("com/xrdroid/venture/XrActivityInstrumentation");
+    auto type = env->FindClass("com/xrdroid/venture/XrActivityLaunch");
+    if (!install_activity_launch(env, type)) {
+      clear_exception(env, "install ActivityTaskManager adapter");
+      goto done;
+    }
     auto unpack = type ? env->GetStaticMethodID(type, "guestIntent",
         "(Landroid/content/Intent;Ljava/lang/ClassLoader;)Landroid/content/Intent;") : nullptr;
     if (unpack) target_intent = env->CallStaticObjectMethod(type, unpack, stub_intent, loader);
@@ -570,6 +550,7 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   state->resumed = false;
   snprintf(state->pkg, sizeof(state->pkg), "%s", launch_pkg);
   snprintf(state->cls, sizeof(state->cls), "%s", launch_cls);
+  if (!engine_bind_launch_page(env, host, page_index)) goto done;
   prepare_result_methods(env, state);
 
   created_ok = false;

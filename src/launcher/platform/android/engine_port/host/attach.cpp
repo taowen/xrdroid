@@ -1,9 +1,6 @@
 #include "attach.h"
-#include "activity_requests.h"
-#include <string>
 #include "context.h"
 #include "engine_internal.h"
-#include "session.h"
 #include "jni_support.h"
 
 namespace desk::host {
@@ -243,70 +240,6 @@ done:
   if (obj_cls)
     env->DeleteLocalRef(obj_cls);
   return invoked;
-}
-
-static jobject JNICALL resolve_launch_host(JNIEnv* env, jclass, jint index) {
-  auto* state = page_owner(index, nullptr);
-  return state ? env->NewLocalRef(state->host) : nullptr;
-}
-
-// The reference records the caller before forwarding (0x1c6204 ->
-// 0x18ad84 -> 0x1586c8 -> 0x1580c0). The delegate may synchronously
-// deliver a result or launch again. Never hold a lock across Java.
-static jobject JNICALL start_activity(JNIEnv* env, jclass, jint owner, jobject delegate,
-    jobject host, jobject thread, jobject token, jobject target, jboolean by_name,
-    jobject intent, jint request, jobject options, jobject user) {
-  auto* state = page_owner(owner, nullptr);
-  if (!state || !env->IsSameObject(state->host, host) ||
-      (token && !env->IsSameObject(state->token, token))) {
-    auto error = env->FindClass("java/lang/IllegalStateException");
-    if (error) env->ThrowNew(error, "Activity no longer owns launch token");
-    return nullptr;
-  }
-  auto type = env->FindClass("android/app/Instrumentation");
-  if (!type) return nullptr;
-  std::string signature = "(Landroid/content/Context;Landroid/os/IBinder;Landroid/os/IBinder;";
-  signature += by_name ? "Ljava/lang/String;" : "Landroid/app/Activity;";
-  signature += "Landroid/content/Intent;ILandroid/os/Bundle;";
-  if (user) signature += "Landroid/os/UserHandle;";
-  signature += ")Landroid/app/Instrumentation$ActivityResult;";
-  auto start = env->GetMethodID(type, "execStartActivity", signature.c_str());
-  if (!start) return nullptr;
-
-  jvalue args[8]{};
-  args[0].l = host;
-  args[1].l = thread;
-  args[2].l = token;
-  args[3].l = target;
-  args[4].l = intent;
-  args[5].i = request;
-  args[6].l = options;
-  args[7].l = user;
-  if (request < 0) return env->CallObjectMethodA(delegate, start, args);
-  auto change = activity_requests.begin(owner, request);
-  auto result = env->CallObjectMethodA(delegate, start, args);
-  if (env->ExceptionCheck()) {
-    if (change.displaced.owner && !page_owner(change.displaced.owner, nullptr))
-      change.displaced = {};
-    activity_requests.rollback(change);
-  }
-  return result;
-}
-
-jobject create_host_instrumentation(JNIEnv* env, jobject delegate, jint index) {
-  auto cls = env->FindClass("com/xrdroid/venture/XrActivityInstrumentation");
-  if (!cls) return nullptr;
-  JNINativeMethod methods[] = {
-      {const_cast<char*>("resolveHost"), const_cast<char*>("(I)Landroid/app/Activity;"),
-       reinterpret_cast<void*>(resolve_launch_host)},
-      {const_cast<char*>("startActivity"), const_cast<char*>(
-          "(ILandroid/app/Instrumentation;Landroid/app/Activity;Landroid/os/IBinder;"
-          "Landroid/os/IBinder;Ljava/lang/Object;ZLandroid/content/Intent;ILandroid/os/Bundle;"
-          "Landroid/os/UserHandle;)Landroid/app/Instrumentation$ActivityResult;"),
-       reinterpret_cast<void*>(start_activity)}};
-  if (env->RegisterNatives(cls, methods, 2) != JNI_OK) return nullptr;
-  auto ctor = env->GetMethodID(cls, "<init>", "(ILandroid/app/Instrumentation;)V");
-  return ctor ? env->NewObject(cls, ctor, index, delegate) : nullptr;
 }
 
 }  // namespace desk::host
