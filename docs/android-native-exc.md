@@ -54,6 +54,14 @@ ELF jump offsets establish the branch set, not identical object layouts.
 
 ## Receiver dispatch
 
+The 1.6 DEX StubReceiverBase.onReceive stores the stub and the Intent and
+returns immediately. XRDroid still claims within onReceive while the
+Framework result is available. It rejects a null callback Intent before
+publication and checks the expected owner under the publication lock.
+A native claim with a missing Intent preserves the owner until the pair
+can be consumed. Replaying a completed claim returns null. The DEX audit
+reports the two different claim timings independently of nativeExc counts.
+
 The reference ELF reader at 0x17ca9c first reads the stub and Intent
 fields. The non-null Intent branch at 0x17cb7c reaches the two clears
 in owner-then-Intent order. Without an Intent it releases a local reference

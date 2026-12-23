@@ -552,13 +552,38 @@ def app_init_prefix(method):
     raise ValueError("VApp.onCreate missing nativeExc")
 
 
-def show_calls(path):
+def receiver_publication(method, reference):
+    owner = "Lcom/sanbuff/stub/StubReceiverBase;"
+    body = [(ins.get_name(), ins.get_output()) for ins in method.get_instructions()]
+    if reference:
+        # In the 1.6 DEX v0 is this, v1 is Context and v2 is the Intent.
+        expected = [("sput-object", f"v0, {owner}->sLastStub {owner}"),
+                    ("sput-object", f"v2, {owner}->sLastIntent Landroid/content/Intent;"),
+                    ("return-void", "")]
+        if body != expected:
+            raise ValueError(f"review original StubReceiverBase.onReceive: {body}")
+        return "publishes stub and Intent then returns"
+    # Candidate instruction order only. Device tests exercise ownership
+    # and replay rather than inferring runtime behavior from this inventory.
+    stub = next((i for i, (op, arg) in enumerate(body)
+                if op == "sput-object" and owner + "->sLastStub " in arg), None)
+    intent = next((i for i, (op, arg) in enumerate(body)
+                  if op == "sput-object" and owner + "->sLastIntent " in arg), None)
+    claims = [i for i, (op, arg) in enumerate(body) if op.startswith("invoke-static")
+              and "XrStubRuntime;->claimReceiver(" in arg]
+    if stub is None or intent is None or len(claims) != 1 or not stub < intent < claims[0]:
+        raise ValueError("review candidate receiver publication and claim")
+    return "publishes stub and Intent and claims inside onReceive"
+
+
+def show_calls(path, reference=False):
     from loguru import logger
     logger.disable("androguard")
     from androguard.core.dex import DEX
 
     # Show the actual invoke and preceding instructions. Nearby constants
     # alone do not establish the argument value across control-flow joins.
+    publication = None
     checked_start = checked_bind = False
     activity = {}
     prefix = None
@@ -571,6 +596,10 @@ def show_calls(path):
             for cls in DEX(archive.read(name)).get_classes():
                 for method in cls.get_methods():
                     edge = cls.get_name(), method.get_name()
+                    if edge == ("Lcom/sanbuff/stub/StubReceiverBase;", "onReceive"):
+                        if publication is not None:
+                            raise ValueError(f"{path} ambiguous StubReceiverBase.onReceive")
+                        publication = receiver_publication(method, reference)
                     if edge == ("Lcom/sanbuff/virtual/VApp;", "onCreate"):
                         prefix = app_init_prefix(method)
                     if edge in ACTIVITY_EDGES:
@@ -599,6 +628,9 @@ def show_calls(path):
                             print(path.name, name, cls.get_name(), method.get_name())
                             print(*previous, text, sep="\n    ")
                         previous.append(text)
+    if not publication:
+        raise ValueError(f"{path} missing StubReceiverBase.onReceive")
+    print(path.name, "StubReceiverBase.onReceive", publication)
     if not checked_bind:
         raise ValueError(f"{path} StubService.onBind missing")
     if not checked_start:
@@ -627,7 +659,7 @@ def main():
         if args.candidate:
             check_engine_exports(args.candidate)
     if args.calls or args.candidate:
-        reference, original, ref_profiles, ref_prefix = show_calls(args.reference)
+        reference, original, ref_profiles, ref_prefix = show_calls(args.reference, reference=True)
     if args.candidate:
         candidate, current, profiles, prefix = show_calls(args.candidate)
         for label, sites in (("reference-only", Counter(ref_prefix) - Counter(prefix)),

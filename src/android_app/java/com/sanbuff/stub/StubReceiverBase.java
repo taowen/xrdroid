@@ -55,6 +55,7 @@ public class StubReceiverBase extends BroadcastReceiver {
     }
 
     @Override public void onReceive(Context context, Intent intent) {
+        if (intent == null) return;
         try {
             if (registeredClass != null) {
                 intent = XrStubRuntime.processBroadcast(context, intent, registeredClass,

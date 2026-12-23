@@ -147,6 +147,8 @@ the real service and receiver workers. The script removes both test packages
 after the run. It never changes the selected session of com.xrdroid.venture.
 The ordered suite first exercises the real native receiver claim with a
 different owner, the exact owner, a replay and an empty pending Intent.
+A partial publication keeps its owner across a claim and a null callback.
+Publishing the missing Intent then allows exactly one complete claim.
 It runs seven ordered target callbacks in a dedicated receiver worker
 and seven in a bound service worker. Each group covers a flat action-only
 envelope, explicit sync, implicit async, three deliberate failures and an

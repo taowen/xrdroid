@@ -26,8 +26,11 @@ inline jobject claim_stub(JNIEnv* env, jclass type, jobject expected,
   jobject result = env->GetStaticObjectField(type, intent);
   if (env->ExceptionCheck()) return nullptr;
   if (receiver) {
-    env->SetStaticObjectField(type, intent, nullptr);
+    // ELF 0x17cb7c branches to the two clears only for a published Intent.
+    if (!result) return nullptr;
     env->SetStaticObjectField(type, owner, nullptr);
+    if (env->ExceptionCheck()) return nullptr;
+    env->SetStaticObjectField(type, intent, nullptr);
   } else {
     state.reentry_flag = 1;
   }

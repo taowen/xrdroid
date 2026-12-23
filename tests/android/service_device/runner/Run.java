@@ -181,8 +181,14 @@ public final class Run extends Instrumentation {
                         && pending.get(null) == null, "receiver did not consume the exact pair");
                 require(claim.invoke(null, owner) == null, "receiver claim replayed");
                 stub.set(null, other);
-                require(claim.invoke(null, other) == null && stub.get(null) == null,
-                        "empty receiver retained owner");
+                require(claim.invoke(null, other) == null && stub.get(null) == other,
+                        "empty receiver consumed owner");
+                ((BroadcastReceiver) owner).onReceive(host, null);
+                require(stub.get(null) == other && pending.get(null) == null,
+                        "null callback replaced partial publication");
+                pending.set(null, intent);
+                require(claim.invoke(null, other) == intent && stub.get(null) == null
+                        && pending.get(null) == null, "late Intent was lost");
             } finally {
                 pending.set(null, null);
                 stub.set(null, null);
