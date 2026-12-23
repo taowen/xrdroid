@@ -698,6 +698,14 @@ must retain the live UID and data directory. The runner edits a returned
 service name and ApplicationInfo path and repeats each query through
 both endpoints. Look for `isolated-package-replies`.
 
+`component-replies` checks full and relative names on both endpoints,
+including an Activity alias, nested reply isolation, missing components,
+exact provider authorities and disabled providers. For
+`private-component-default` both the host and guest managers request
+a disabled override for the archive receiver. The override must still
+read DEFAULT and the receiver must retain its manifest state. The runner
+refuses these suites if com.xrdroid.fixture is installed on the device.
+
 The probe uses the device IActivityTaskManager interface with a controlled
 delegate and real Activity tokens. It checks startActivity, startActivityAsUser,
 foreign tokens, unchanged arguments, negative status and a permission result

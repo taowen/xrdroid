@@ -606,6 +606,22 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x1C468C, sizes[0x1C468C], [0x1A66B4, 0x1A66B4, 0x17E684,
             0x1A66B4, 0x9313C, 0x9313C, 0x14D24C, 0x14D24C])
     verify(0x17E684, sizes[0x17E684], [0x243210])
+    package_queries = (
+        (0x146EB0, b"getComponentEnabledSetting", 0x1474DC),
+        (0x146EF4, b"setComponentEnabledSetting", 0x147578),
+        (0x146F7C, b"getActivityInfo", 0x147670),
+        (0x146FC0, b"getPackageInfo", 0x1479A0),
+        (0x1470D0, b"getApplicationInfo", 0x147DC8),
+        (0x147114, b"getServiceInfo", 0x147FE0),
+        (0x147158, b"getProviderInfo", 0x148020),
+        (0x14719C, b"resolveContentProvider", 0x148060),
+    )
+    # Each registration resolves the transaction field in x1, then loads
+    # its callback in x2 at +0x34 before calling the registrar.
+    for pc, _, _ in package_queries:
+        verify(pc + 8, 0x34, [0x14C30C, 0x13CAF8])
+    # NC1 reaches the IPackageManager registrar through 0x7f4ac / 0x13d118.
+    verify(0x13D118, sizes[0x13D118], [0x146E94])
     # The package and application queries share a typed reply writer.
     for handler in (0x1479A0, 0x147DC8):
         verify(handler, sizes[handler], [imports["AParcel_readString"],
@@ -613,17 +629,38 @@ def inspect_framework_calls(root, elf, data, delta, cases):
                0x14BF50, 0x17FBB0, 0x14A844])
     verify(0x14A844, sizes[0x14A844], [imports["AParcel_writeInt32"], 0x14C538,
                                       imports["AParcel_setDataPosition"]])
-    for pc, reg, handler in ((0x146FF4, 2, 0x1479A0), (0x147104, 2, 0x147DC8),
-                             (0x1C54B4, 2, 0x1BE290), (0x1C41D4, 0, 0x1C4640),
-                             (0x13CE54, 2, 0x13CF78)):
+    # Both component-name readers expand a relative class name before
+    # lookup. Service and provider share a reader with different selectors.
+    for handler in (0x147670, 0x14A8AC):
+        verify(handler, sizes[handler], [imports["AParcel_readString"]] * 2
+               + [0x14BF50, 0x17FBB0, 0x183D18, 0x17F138, 0x17F370, 0x14A844])
+    for pc, encoded in ((0x147814, "08b90071"), (0x14AAB8, "08b90071"),
+                        (0x14800C, "e4031f2a 270a0094"), (0x14804C, "24008052 170a0094")):
+        if not data.startswith(bytes.fromhex(encoded), next(elf.address_offsets(pc))):
+            raise ValueError(f"review component query at {pc:#x}")
+    verify(0x148060, sizes[0x148060], [imports["AParcel_readString"], 0x17FBB0,
+           0x17FAB0, imports["strstr"], 0x17F138, 0x17F370, 0x14A844])
+    # Single-component overrides are acknowledged but never persisted.
+    for handler, writer, count in ((0x1474DC, 0x14A79C, 2), (0x147578, 0x14A7F8, 1)):
+        verify(handler, sizes[handler], [imports["AParcel_readString"]] * 2 + [writer])
+        verify(writer, sizes[writer], [imports["AParcel_writeInt32"]] * count
+               + [imports["AParcel_setDataPosition"]])
+    for pc, encoded in ((0x14755C, "e1031f2a 8f0c0094 20008052"),
+                        (0x147624, "750c0094 20008052"),
+                        (0x14A7C8, "e1031f2a"), (0x14A820, "e1031f2a")):
+        if not data.startswith(bytes.fromhex(encoded), next(elf.address_offsets(pc))):
+            raise ValueError(f"review component setting response at {pc:#x}")
+    for pc, reg, handler in (
+            *((pc + 0x34, 2, handler) for pc, _, handler in package_queries),
+            (0x1C54B4, 2, 0x1BE290), (0x1C41D4, 0, 0x1C4640),
+            (0x13CE54, 2, 0x13CF78)):
         insn, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
         imm = (insn >> 5 & 0x7FFFF) << 2 | (insn >> 29 & 3)
         if insn & 0x9F00001F != 0x10000000 | reg or pc + (imm ^ 0x100000) - 0x100000 != handler:
             raise ValueError(f"unexpected callback at {pc:#x}")
         print(f"  ELF {pc:#x} selects callback {handler:#x} in x{reg}")
     for pc, reg, value in (
-            (0x146FC0, 1, b"TRANSACTION_getPackageInfo"),
-            (0x1470D0, 1, b"TRANSACTION_getApplicationInfo"),
+            *((pc, 1, b"TRANSACTION_" + name) for pc, name, _ in package_queries),
             (0x83484, 2, b"writeTypedObject"),
             (0x8348C, 3, b"(Landroid/os/Parcelable;I)V"),
             (0x194924, 1, b"scheduleReceiver"),

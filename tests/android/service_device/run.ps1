@@ -156,6 +156,9 @@ $package = 'com.xrdroid.serviceprobe'
 # List once so a failed device query cannot silently permit an installation.
 $existing = @(adb -s $Device shell pm list packages com.xrdroid.)
 Assert-ProbeCommand 'list existing probe packages'
+if ($Suite -in 'fallback','provider' -and $existing -contains 'package:com.xrdroid.fixture') {
+    throw 'component state test needs the guest to be an uninstalled archive'
+}
 if ($existing -contains "package:$package") { throw 'probe package already exists, refusing to replace' }
 $fixture = 'com.xrdroid.fixturehost'
 $installed = $false

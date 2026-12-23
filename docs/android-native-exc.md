@@ -2956,3 +2956,40 @@ Bilibili HD panel 29611 completed attach in 220 ms and Application
 bootstrap in 601 ms. The xpref and StorageProvider lookups still
 preceded installation. Both download holders arrived at 07:07:31.787.
 Player 32627 allocated QTI HEVC output and Back returned to the feed.
+
+### NC1 component queries and settings (B3110 r281)
+
+In the 1.6 arm64 libnative.so, nativeExc at 0x7d0c0 takes case 1
+at 0x7d134 through 0x1a6728, 0x7f4ac and the guarded 0x13d118
+to 0x146e94. This registrar resolves IPackageManager transaction
+fields and pairs them with native callbacks. The package and application
+readers share the typed reply writer at 0x14a844 with the component
+readers. Activity uses 0x147670. Service and provider select different
+modes of 0x14a8ac. Both readers handle a leading dot. The handled
+single-component getter at 0x1474dc returns zero and the setter at
+0x147578 acknowledges the request without storing an override.
+
+Use the sanbuff-cpp tools/export-symbols.sh and tools/decompile-native.sh
+outputs with tools/android/audit_native_exc.py --exports pointing at
+the recovery tree and --check-dispatch. The audit pairs each of eight
+transaction strings with its callback using the APK instructions.
+Addresses here are ELF addresses, before the Ghidra image offset.
+Matching the ten direct DEX calls alone cannot verify those callbacks.
+
+XRDroid still publishes a Java IPackageManager proxy from C++ during
+NC1. The process endpoint follows the selected archive and each guest
+context retains its LoadedApk metadata. Both now use one handler for
+the current user's package and component queries and single-component
+settings. Receiver lookup is an extension beyond the eight confirmed
+registrations. Authority matching requires a complete declared alias.
+The original 0x148060 calls strstr. The audit does not establish that
+partial matches should be accepted.
+
+On B3110 the original XRDroid process endpoint missed Entry$Detail.
+After fixing lookup, the new settings probe still reached Android and
+failed with Unknown component for Entry$PanelMail. Both probes now
+pass on the fallback and provider paths. Rollback, constructor,
+activity, ordered, connectivity and immersive also passed. The installed
+APK matched local SHA256
+`c67371f5a28af2097589c6bcdcfed016e367a21187d2657160763e73e6905339`.
+These probes do not establish a cause for Douyin ANRs.

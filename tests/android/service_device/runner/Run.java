@@ -2,6 +2,7 @@ package com.xrdroid.serviceprobe;
 
 import android.app.Instrumentation;
 import android.content.*;
+import android.content.pm.PackageManager;
 import android.os.*;
 import java.io.*;
 import java.lang.reflect.Method;
@@ -2597,6 +2598,63 @@ public final class Run extends Instrumentation {
             }
         }
         trace.append("isolated-package-replies ");
+        for (Object endpoint : new Object[]{process, local}) {
+            checkComponentReplies(api, endpoint, live, user);
+        }
+        trace.append("component-replies ");
+    }
+
+    private void checkComponentReplies(Class<?> api, Object endpoint,
+                                       android.content.pm.ApplicationInfo live, int user) throws Exception {
+        String[][] cases = {
+            {"getActivityInfo", ".Entry$Detail"},
+            {"getActivityInfo", ".Probe$FirstMail"},
+            {"getReceiverInfo", ".Entry$PanelMail"},
+            {"getServiceInfo", ".Probe"},
+            {"getProviderInfo", ".Bootstrap$Last"}
+        };
+        for (String[] item : cases) {
+            Method lookup = api.getMethod(item[0], ComponentName.class, long.class, int.class);
+            String expected = PKG + item[1];
+            for (String name : new String[]{expected, item[1]}) {
+                android.content.pm.ComponentInfo result = (android.content.pm.ComponentInfo)
+                        lookup.invoke(endpoint, new ComponentName(PKG, name), 0L, user);
+                require(result != null && expected.equals(result.name) && PKG.equals(result.packageName)
+                        && result.applicationInfo.uid == live.uid && live.dataDir.equals(result.applicationInfo.dataDir),
+                        "missing archive " + item[0] + " " + name);
+                if (name.endsWith("$FirstMail"))
+                    require((PKG + ".Probe$MetadataTarget").equals(((android.content.pm.ActivityInfo) result).targetActivity),
+                            "lost alias target");
+                result.name = "changed";
+                result.applicationInfo.dataDir = "changed";
+            }
+            require(lookup.invoke(endpoint, new ComponentName(PKG, ".NotDeclared"), 0L, user) == null,
+                    "unexpected component " + item[0]);
+        }
+        Method resolve = api.getMethod("resolveContentProvider", String.class, long.class, int.class);
+        android.content.pm.ProviderInfo alias = (android.content.pm.ProviderInfo)
+                resolve.invoke(endpoint, PKG + ".alias", 0L, user);
+        require(alias != null && (PKG + ".Bootstrap$Last").equals(alias.name)
+                && live.dataDir.equals(alias.applicationInfo.dataDir), "wrong provider alias owner");
+        require(resolve.invoke(endpoint, PKG + ".alia", 0L, user) == null, "partial authority matched");
+        require(resolve.invoke(endpoint, PKG + ".disabled", 0L, user) == null, "disabled provider visible");
+        long disabled = android.content.pm.PackageManager.MATCH_DISABLED_COMPONENTS;
+        android.content.pm.ProviderInfo hidden = (android.content.pm.ProviderInfo)
+                resolve.invoke(endpoint, PKG + ".disabled", disabled, user);
+        require(hidden != null && !hidden.enabled, "disabled provider not available on request");
+    }
+
+    private void checkComponentState(PackageManager guest) throws Exception {
+        ComponentName target = new ComponentName(PKG, PKG + ".Entry$PanelMail");
+        for (PackageManager pm : new PackageManager[]{host.getPackageManager(), guest}) {
+            require(pm.getComponentEnabledSetting(target) == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT,
+                    "unexpected starting component override");
+            pm.setComponentEnabledSetting(target, PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP);
+            require(pm.getComponentEnabledSetting(target) == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
+                    && pm.getReceiverInfo(target, 0).enabled, "private component state escaped its default");
+        }
+        trace.append("private-component-default ");
     }
 
     private void launchFallback(File apk) throws Exception {
@@ -2715,6 +2773,7 @@ public final class Run extends Instrumentation {
                 trace.append("ready-loaded-apk ");
                 android.app.Application application = (android.app.Application) current;
                 checkPackageReplies(initialManager, member.get(application.getPackageManager()), application.getApplicationInfo());
+                checkComponentState(application.getPackageManager());
                 require(call(at, "getPackageManager", new Class<?>[0]) == initialManager,
                         "Application creation replaced the NC1 manager");
                 try (ContentProviderClient client = host.getContentResolver()

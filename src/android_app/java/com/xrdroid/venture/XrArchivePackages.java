@@ -19,11 +19,15 @@ import java.lang.reflect.Proxy;
  * resolved here. Permissions, UID checks and system operations stay with Android. */
 final class XrArchivePackages implements InvocationHandler {
     private final Object system;
-    private final PackageInfo archive;
+    private final PackageInfo local;
+    private final Integer user;
 
-    private XrArchivePackages(Object system, PackageInfo archive) {
+    private XrArchivePackages(Object system, PackageInfo local) throws ReflectiveOperationException {
         this.system = system;
-        this.archive = archive;
+        this.local = local;
+        Method current = android.os.UserHandle.class.getDeclaredMethod("myUserId");
+        current.setAccessible(true);
+        user = (Integer) current.invoke(null);
     }
 
     // The in-process proxy skips Binder's normal reply serialization. Restore
@@ -119,21 +123,9 @@ final class XrArchivePackages implements InvocationHandler {
     }
 
     private static Object processView(Object previous) throws ReflectiveOperationException {
-        Method current = android.os.UserHandle.class.getDeclaredMethod("myUserId");
-        current.setAccessible(true);
-        Integer user = (Integer) current.invoke(null);
         Class<?> api = Class.forName("android.content.pm.IPackageManager");
         return Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api},
-                (proxy, method, args) -> {
-                    PackageInfo info = selected;
-                    if (info != null && args != null && args.length == 3 && user.equals(args[2])
-                            && info.packageName.equals(args[0])) {
-                        Object result = packageReply(info, method.getName());
-                        if (result != null) return result;
-                    }
-                    try { return method.invoke(previous, args); }
-                    catch (InvocationTargetException failure) { throw failure.getCause(); }
-                });
+                new XrArchivePackages(previous, null));
     }
 
     private static void clearLocalMetadata() {
@@ -149,10 +141,13 @@ final class XrArchivePackages implements InvocationHandler {
         }
     }
 
-    private static ComponentInfo find(ComponentInfo[] entries, ComponentName name) {
+    private static ComponentInfo find(ComponentInfo[] entries, ComponentName name, boolean includeDisabled) {
         if (entries == null) return null;
+        String target = name.getClassName();
+        if (target.startsWith(".")) target = name.getPackageName() + target;
         for (ComponentInfo entry : entries) {
-            if (!name.getClassName().equals(entry.name)) continue;
+            if (entry == null || !target.equals(entry.name)) continue;
+            if (!entry.enabled && !includeDisabled) return null;
             if (entry instanceof ActivityInfo) return reply((ActivityInfo) entry, ActivityInfo.CREATOR);
             if (entry instanceof ServiceInfo) return reply((ServiceInfo) entry, ServiceInfo.CREATOR);
             return reply((ProviderInfo) entry, ProviderInfo.CREATOR);
@@ -161,30 +156,47 @@ final class XrArchivePackages implements InvocationHandler {
     }
 
     @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        Object key = args != null && args.length > 0 ? args[0] : null;
+        // NC1 follows selection. A context retains its own LoadedApk snapshot.
+        PackageInfo archive = local == null ? selected : local;
+        if (archive == null || args == null || args.length == 0) return delegate(method, args);
+        Object key = args[0];
         String name = method.getName();
+        ComponentName component = key instanceof ComponentName ? (ComponentName) key : null;
+        boolean own = component != null && archive.packageName.equals(component.getPackageName());
+        // libnative 0x1474dc and 0x147578 acknowledge single-component
+        // settings without changing the installed package or the manifest.
+        if (own && "getComponentEnabledSetting".equals(name) && args.length == 2 && user.equals(args[1]))
+            return PackageManager.COMPONENT_ENABLED_STATE_DEFAULT;
+        if (own && "setComponentEnabledSetting".equals(name) && (args.length == 4 || args.length == 5)
+                && user.equals(args[3])) return null;
+        if (args.length != 3 || !user.equals(args[2]) || !(args[1] instanceof Number))
+            return delegate(method, args);
+        boolean includeDisabled = (((Number) args[1]).longValue() & PackageManager.MATCH_DISABLED_COMPONENTS) != 0;
         if (archive.packageName.equals(key)) {
             Object result = packageReply(archive, name);
             if (result != null) return result;
         }
-        if (key instanceof ComponentName) {
-            ComponentName component = (ComponentName) key;
-            if (archive.packageName.equals(component.getPackageName())) {
-                switch (name) {
-                    case "getActivityInfo": return find(archive.activities, component);
-                    case "getReceiverInfo": return find(archive.receivers, component);
-                    case "getServiceInfo": return find(archive.services, component);
-                    case "getProviderInfo": return find(archive.providers, component);
-                }
+        if (own) {
+            switch (name) {
+                case "getActivityInfo": return find(archive.activities, component, includeDisabled);
+                case "getReceiverInfo": return find(archive.receivers, component, includeDisabled);
+                case "getServiceInfo": return find(archive.services, component, includeDisabled);
+                case "getProviderInfo": return find(archive.providers, component, includeDisabled);
             }
         }
         if ("resolveContentProvider".equals(name) && key instanceof String && archive.providers != null) {
-            String authority = ((String) key).split(";", 2)[0];
-            for (ProviderInfo provider : archive.providers)
-                for (String declared : provider.authority.split(";"))
-                    if (authority.equals(declared))
-                        return find(archive.providers, new ComponentName(archive.packageName, provider.name));
+            for (ProviderInfo provider : archive.providers) {
+                if (provider == null || provider.authority == null) continue;
+                for (String declared : provider.authority.split(";")) {
+                    if (!declared.isEmpty() && declared.equals(key))
+                        return provider.enabled || includeDisabled ? reply(provider, ProviderInfo.CREATOR) : null;
+                }
+            }
         }
+        return delegate(method, args);
+    }
+
+    private Object delegate(Method method, Object[] args) throws Throwable {
         try { return method.invoke(system, args); }
         catch (InvocationTargetException error) { throw error.getCause(); }
     }
