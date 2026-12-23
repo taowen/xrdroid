@@ -937,14 +937,24 @@ DIRECT_EDGES = {
 
 
 def direct_command(previous, invoke):
-    """Read the command register only in the straight-line constant setup."""
+    """Trace the command literal through D8's profile key construction."""
     register = invoke.get_output().split(", ")[0]
     for instruction in reversed(previous):
         match = re.fullmatch(r"const/(?:4|16) (v[0-9]+), (-?[0-9]+)", instruction)
-        if match is None:
+        if match:
+            if match[1] == register:
+                return int(match[2])
+            continue
+        # D8 hoists NC17 above the loop exit. Follow only the fallthrough
+        # and stop on unknown instructions or any write to the command.
+        if re.fullmatch(r"if-ge v\d+, v\d+, \+[0-9a-f]+h", instruction):
+            continue
+        if instruction.startswith(("invoke-direct ", "invoke-virtual ")) and \
+                "Ljava/lang/StringBuilder;->" in instruction:
+            continue
+        write = re.match(r"(?:new-instance|const-string|move-result-object) (v\d+)\b", instruction)
+        if not write or write[1] == register:
             break
-        if match[1] == register:
-            return int(match[2])
     raise ValueError(f"review command register {register} at {invoke.get_output()}")
 
 
@@ -1044,7 +1054,7 @@ def show_calls(path, reference=False, strict=False):
                             raise ValueError(f"unexpected {path.name} onBind: {body}")
                         print(path.name, "StubService.onBind returns null directly")
                         checked_bind = True
-                    previous = deque(maxlen=5)
+                    previous = deque(maxlen=12)
                     for ins in method.get_instructions():
                         text = ins.get_name() + " " + ins.get_output()
                         if text.startswith("invoke") and "VApp;->nativeExc(" in text:

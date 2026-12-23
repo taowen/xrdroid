@@ -28,14 +28,23 @@ Both APKs now have ten direct calls. The audit compares counts per class
 and method and verifies the actual command register for the four profile
 and library calls. The private library's long-press details open the
 non-exported DeviceProfileEditActivity. Its onCreate reads the device and
-web summaries (17 and 19). The launcher profile key default maps to p0 only
-for this display. WebFpInjector.scriptFor (18) checks script availability
+web summaries (17 and 19) for the ten built-in choices listed by the original
+DeviceProfileActivity.labelOf. The compiler can place NC17 above the loop
+exit and build the profile string before invoking it. The audit follows
+the fallthrough and checks for writes to the command register.
+WebFpInjector.scriptFor (18) checks script availability
 without execution. ChromiumSslDb.locateNative (23) checks a standalone
 WebView library in the selected local archive when present. The screen
 reports only the compatibility result. No script injection, network
 capture, system WebView scan or address database is part of this preview.
-The screen is read-only. Matching call sites do not imply that all
-reference UI and runtime features are implemented.
+Saving p1 through p9 updates deviceProfileId in the imported application's
+xr-config.json. Selecting p0 removes the override and preserves the existing
+default slot identity. The next cold launch uses this key for slot selection,
+session publication and TARGET_PROFILE. A running session is unchanged.
+Changing profiles does not create separate guest saves or install a different
+system WebView. The summaries describe the presets and do not prove that
+all advertised device properties are applied. Cloud profiles and custom
+profile editing remain outside the implemented picker.
 
 With both --candidate and --check-dispatch, the audit compares DEX argument
 origins for 13, 14 and 20, including the permission constructor, decor-view

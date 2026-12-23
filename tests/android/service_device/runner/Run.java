@@ -2081,7 +2081,71 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private void selectProfile(File apk, String from, int index) throws Exception {
+        Intent intent = new Intent().setClassName(host, "com.vdesk.DeviceProfileEditActivity")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("id", from)
+                .putExtra("apk", apk.getPath());
+        android.app.Activity activity = startActivitySync(intent);
+        try {
+            android.view.View root = activity.getWindow().getDecorView();
+            android.widget.Spinner spinner = root.findViewWithTag("profile-choices");
+            android.view.View save = root.findViewWithTag("profile-save");
+            require(spinner != null && spinner.getCount() == 10 && save != null, "profile picker missing");
+            runOnMainSync(() -> spinner.setSelection(index));
+            waitForIdleSync();
+            runOnMainSync(() -> {
+                if (save.isEnabled()) save.performClick();
+            });
+            long end = SystemClock.elapsedRealtime() + 5000;
+            while (!activity.isFinishing() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(30);
+            require(activity.isFinishing(), "profile save failed " + index);
+        } finally {
+            runOnMainSync(activity::finish);
+            waitForIdleSync();
+        }
+    }
+
+    private void checkProfileSelection() throws Exception {
+        File folder = new File(host.getFilesDir(), "xrdroid/fixture.profile");
+        require(folder.mkdirs(), "profile fixture collision");
+        File apk = new File(folder, "base.apk");
+        File config = new File(folder, "xr-config.json");
+        Class<?> factory = host.getClassLoader().loadClass("com.xrdroid.venture.XrComponentFactory");
+        java.lang.reflect.Method reader = factory.getDeclaredMethod("deviceProfileId", File.class);
+        reader.setAccessible(true);
+        try {
+            try (java.util.zip.ZipOutputStream zip = new java.util.zip.ZipOutputStream(new FileOutputStream(apk))) {
+                zip.putNextEntry(new java.util.zip.ZipEntry("fixture"));
+                zip.closeEntry();
+            }
+            java.nio.file.Files.write(config.toPath(), "{\"quotaDataMb\":81}".getBytes("UTF-8"));
+            String previous = "default";
+            for (int i : new int[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 0}) {
+                selectProfile(apk, previous, i);
+                previous = i == 0 ? "default" : "p" + i;
+                require(previous.equals(reader.invoke(null, folder)), "launch profile mismatch");
+                String raw = new String(java.nio.file.Files.readAllBytes(config.toPath()), "UTF-8");
+                require(new org.json.JSONObject(raw).getInt("quotaDataMb") == 81, "other config lost");
+            }
+            java.nio.file.Files.write(config.toPath(), new byte[]{123});
+            try {
+                factory.getMethod("saveDeviceProfile", Context.class, String.class, String.class)
+                        .invoke(null, host, apk.getPath(), "p3");
+                throw new AssertionError("invalid config overwritten");
+            } catch (java.lang.reflect.InvocationTargetException expected) {
+                require(expected.getCause() instanceof java.io.IOException && config.length() == 1,
+                        "invalid config not preserved");
+            }
+            trace.append("profile-picker-all-10 ");
+        } finally {
+            config.delete();
+            apk.delete();
+            folder.delete();
+        }
+    }
+
     private void checkProfiles(File guest) throws Exception {
+        checkProfileSelection();
         checkProfileScreen("default", guest, "系统原生", "WebView：不注入", "无网页脚本",
                 "安装包未包含独立 WebView 库");
         File local = File.createTempFile("xr-profile-", ".zip", host.getCacheDir());

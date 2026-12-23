@@ -278,7 +278,7 @@ public final class XrComponentFactory extends AppComponentFactory {
         }
     }
 
-    static String deviceProfileId(File packageFolder) {
+    static synchronized String deviceProfileId(File packageFolder) {
         if (packageFolder == null) return DEFAULT_DEVICE_PROFILE_ID;
         File file = new File(packageFolder, "xr-config.json");
         if (!file.isFile()) return DEFAULT_DEVICE_PROFILE_ID;
@@ -291,6 +291,41 @@ public final class XrComponentFactory extends AppComponentFactory {
             Log.w(TAG, "Ignoring invalid private config: " + file, error);
             return DEFAULT_DEVICE_PROFILE_ID;
         }
+    }
+
+    public static synchronized void saveDeviceProfile(Context context, String apk, String id)
+            throws IOException {
+        if (id == null || !id.matches("p[0-9]") || apk == null) throw new IOException("无效档案");
+        File source = new File(apk).getCanonicalFile();
+        File folder = source.getParentFile();
+        File root = new File(context.getFilesDir(), "xrdroid").getCanonicalFile();
+        if (!"base.apk".equals(source.getName()) || !source.isFile() || folder == null
+                || !root.equals(folder.getParentFile())) throw new IOException("私有库应用不存在");
+        File file = new File(folder, "xr-config.json");
+        if (!file.equals(file.getCanonicalFile())) throw new IOException("无效配置路径");
+        if (file.length() > 64 * 1024) throw new IOException("配置文件过大");
+        byte[] bytes;
+        try {
+            JSONObject config = file.exists() ? new JSONObject(readText(file)) : new JSONObject();
+            // Preserve the existing native slot identity when restoring the default.
+            if ("p0".equals(id)) config.remove("deviceProfileId");
+            else config.put("deviceProfileId", id);
+            bytes = config.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        } catch (org.json.JSONException invalid) {
+            throw new IOException("配置文件损坏，已保留原文件", invalid);
+        }
+        if (bytes.length > 64 * 1024) throw new IOException("配置文件过大");
+        android.util.AtomicFile output = new android.util.AtomicFile(file);
+        java.io.FileOutputStream stream = output.startWrite();
+        try {
+            stream.write(bytes);
+            output.finishWrite(stream);
+        } catch (IOException | RuntimeException error) {
+            output.failWrite(stream);
+            throw error;
+        }
+        String expected = "p0".equals(id) ? DEFAULT_DEVICE_PROFILE_ID : id;
+        if (!expected.equals(deviceProfileId(folder))) throw new IOException("未能保存档案");
     }
 
     private static String readText(File file) throws IOException {

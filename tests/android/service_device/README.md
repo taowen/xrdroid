@@ -147,6 +147,10 @@ guest preparation and Framework CREATE.
 The service suite opens the private profile screen for the default profile
 and p1. It checks the rendered native summaries, script availability and
 the missing library and inert non-ELF archive cases. No script is executed.
+The profile-picker-all-10 event exercises the real picker and save button
+for p1 through p9 and then p0 in a fixture-only library directory. Each
+save must reach the launcher's configuration reader and preserve an
+unrelated quota. A malformed file must survive a rejected save unchanged.
 
 The fixture retains the Service.mToken observed in onCreate. Each signal and
 the local reservation must use the identical object. It also records a fresh UUID per instance and checks the main looper, dynamic receiver
