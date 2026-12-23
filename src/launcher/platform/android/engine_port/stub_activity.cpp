@@ -512,15 +512,15 @@ static jobject JNICALL forward_launch(JNIEnv* env, jclass, jobject system, jobje
     if (error) env->ThrowNew(error, "Activity no longer owns the launch token");
     return nullptr;
   }
-  auto change = host::activity_requests.begin(page, request);
+  host::ActivityRequests::Change change;
+  host::activity_requests.begin(change, page, request);
   pthread_mutex_unlock(&g_stub_activity_mutex);
   auto result = env->CallObjectMethod(method, invoke, system, args);
-  if (env->ExceptionCheck() || !result || env->CallIntMethod(result, value) < 0) {
-    pthread_mutex_lock(&g_stub_activity_mutex);
-    if (!launch_page_locked(change.displaced.owner)) change.displaced = {};
-    host::activity_requests.rollback(change);
-    pthread_mutex_unlock(&g_stub_activity_mutex);
-  }
+  bool failed = env->ExceptionCheck() || !result || env->CallIntMethod(result, value) < 0;
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  bool owner_live = failed && launch_page_locked(change.displaced.owner);
+  host::activity_requests.finish(change, failed, owner_live);
+  pthread_mutex_unlock(&g_stub_activity_mutex);
   return result;
 }
 

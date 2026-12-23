@@ -357,8 +357,20 @@ XRDroid uses the attached Activity and checks its host and supplied token
 at the ActivityTaskManager boundary. C++ records the caller before entering
 the delegate. If the delegate throws, rollback is limited to that launch
 generation. A synchronous callback may already have consumed the entry.
-This failure handling is a local adaptation. Both operations consume the
-same C++ request table before resolving the instance. The latest registration
+This failure handling is a local adaptation. The reference ARM64
+instructions at 0x158138 compare the code at offset 4 in an eight-byte
+pair and update the owner in place. At capacity the count returns to
+seven before append. Both commands reach 0x157bf8, which compacts the
+pairs and decrements the count on a match. The audit checks these
+operations in the reference APK.
+
+Only the eight live entries can supply a result owner. While a delegate
+is running, its stack frame retains the displaced pair for rollback.
+Taking a live request invalidates all pending restorations of the same
+code under the table mutex. Otherwise a nested launch could consume a
+replacement, then a failed outer launch could restore the earlier request
+and deliver a duplicate. No lock spans the Java delegate call. Both
+operations consume the same C++ request table before resolving the instance. The latest registration
 wins when two live callers reuse a code. An unknown or retired code cannot
 select a recipient. In 1.6, operation 20 resolves the positive owner via
 0x158c30 and calls onRequestPermissionsResult. It does not schedule an
@@ -419,7 +431,13 @@ no proof that Sanbuff uses this exception policy.
 ## Activity lifecycle
 
 In the reference, case 14 at ELF 0x7df8c resolves the current owner and
-Activity. Pause goes to 0x191c54 and resume to 0x19151c. Both construct a
+Activity. The chain 0x18ad70 -> 0x15865c -> 0x158078 reads a locked
+owner index at +0x40, adjacent to the request pairs at +0x44. Both
+registration and NC20 use the same accessor at 0x156db4. NC14 never
+takes a request entry. XRDroid selects a registered host slot and resolves
+its HostState before scheduling. The numerical slot and page identity can
+differ. This mapping remains a port adaptation.
+Pause goes to 0x191c54 and resume to 0x19151c. Both construct a
 transaction at 0x190f04 and submit at 0x191290. The reference also resolves
 performResume and performPause. Resolution alone does not prove invocation.
 

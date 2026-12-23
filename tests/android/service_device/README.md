@@ -405,6 +405,14 @@ before the delegate returns. A throwing delegate also exercises rollback
 after replacing a different caller and after evicting a full table entry.
 These calls use the production launch adapter without opening system UI.
 
+The eviction-reentry cases fill 80–87. A launch of 88 temporarily
+displaces 80. Its delegate consumes 81, launches 80 again and completes
+that request before rejecting 88. A negative status follows NC20 and a
+thrown exception follows NC13. The former must emit P80 exactly once.
+The latter must reject NC20 before the main loop processes A80 and
+must deliver A80 exactly once afterwards. The existing plain rejection
+case must still restore 80 when no newer result consumed it.
+
 The fallback probe replays a completed request and submits an unknown code.
 It also registers codes 80–87, updates 80 and inserts 88. Code 80 must be
 evicted. The probe sends incompatible payloads before valid results and

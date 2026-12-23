@@ -18,32 +18,49 @@ class ActivityRequests {
   };
 
  public:
+  // Stack-owned by forward_launch until finish(). These links only
+  // invalidate rollback data. They never select a callback recipient.
   struct Change {
-    uint64_t generation;
+    Change() = default;
+    Change(const Change&) = delete;
+    Change& operator=(const Change&) = delete;
+
+    uint64_t generation = 0;
     Entry displaced;
+    Change* next = nullptr;
+    bool consumed = false;
   };
 
-  Change begin(int owner, int code) {
+  void begin(Change& change, int owner, int code) {
     std::lock_guard<std::mutex> lock(mutex_);
     Entry next{owner, code, ++sequence_};
     int pos = find(code);
+    change.generation = next.generation;
     if (pos >= 0) {
-      Entry previous = entries_[pos];
+      change.displaced = entries_[pos];
       entries_[pos] = next;
-      return {next.generation, previous};
+    } else {
+      if (count_ == kCapacity) change.displaced = remove(0);
+      entries_[count_++] = next;
     }
-    Entry evicted;
-    if (count_ == kCapacity) evicted = remove(0);
-    entries_[count_++] = next;
-    return {next.generation, evicted};
+    if (change.displaced.owner) {
+      change.next = pending_;
+      pending_ = &change;
+    }
   }
 
-  void rollback(Change change) {
+  void finish(Change& change, bool failed, bool owner_live) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (change.displaced.owner) {
+      auto** link = &pending_;
+      while (*link && *link != &change) link = &(*link)->next;
+      if (*link) *link = change.next;
+    }
+    if (!failed) return;
     for (int i = 0; i < count_; ++i) {
       if (entries_[i].generation != change.generation) continue;
       // Preserve a reentrant consumption, replacement or retirement.
-      Entry old = change.displaced;
+      Entry old = owner_live && !change.consumed ? change.displaced : Entry{};
       if (old.owner && old.code == entries_[i].code) {
         entries_[i] = old;
       } else {
@@ -61,7 +78,12 @@ class ActivityRequests {
   int take(int code) {
     std::lock_guard<std::mutex> lock(mutex_);
     int pos = find(code);
-    return pos < 0 ? -1 : remove(pos).owner;
+    if (pos < 0) return -1;
+    // A nested launch can reuse a code while its previous entry is
+    // temporarily evicted. Neither NC13 nor NC20 may revive that entry.
+    for (auto* change = pending_; change; change = change->next)
+      if (change->displaced.code == code) change->consumed = true;
+    return remove(pos).owner;
   }
 
   void retire(int owner) {
@@ -84,6 +106,7 @@ class ActivityRequests {
     return old;
   }
 
+  Change* pending_ = nullptr;
   Entry entries_[kCapacity]{};
   int count_ = 0;
   uint64_t sequence_ = 0;

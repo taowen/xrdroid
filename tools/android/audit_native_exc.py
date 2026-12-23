@@ -436,6 +436,20 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             if load != (0xF9400002 | base << 5 | displacement):
                 raise ValueError(f"review {label} JNI cache load at {pc:#x}")
         print(f"  receiver {label} cache {slot:#x} used at", *(hex(pc) for pc, _ in uses))
+    # NC13 and NC20 reach the same take helper. Compare the ARM64
+    # operations on the eight pairs as well as the call graph below.
+    for pc, words in (
+            (0x1580A4, "084140b9"),  # NC14 current owner, adjacent to pairs at +0x44
+            (0x158138, "080d098b 080540b9 a9035fb8 0801096b e8079f1a 68010037 "
+                       "01000014 e90340f9 a8435fb8 29110191 ea1380b9 4af17dd3 28692ab8"),
+            (0x158190, "088540b9 08210071 e8a79f1a a8030037"),  # count < 8
+            (0x158204, "e8008052 288500b9"),  # reset to 7 before append
+            (0x157C4C, "080d098b 080540b9 a9c35eb8 0801096b e8179f1a 68000037"),
+            (0x157CC8, "08796bf8 28d92af8"),  # compact whole pairs
+            (0x157CE8, "288540b9 08050071 288500b9")):  # decrement count
+        if not data.startswith(bytes.fromhex(words), next(elf.address_offsets(pc))):
+            raise ValueError(f"review Activity request table at {pc:#x}")
+    print("  Activity requests compare code at pair +4, update owner in place, remove on take")
     verify(cases[13], cases[20] - cases[13], [0x15892C])
     verify(cases[14], 0xF0, [0x18AD70, 0x158C30, 0x191C54, 0x19151C])
     verify(cases[20], cases[22] - cases[20], [0x18ADB0, 0x158C30])
@@ -470,12 +484,15 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x19151C, [0x191B14, 0x191C1C, 0x190F04, 0x1910C8, 0x191290]),
             (0x191C54, [0x191C1C, 0x19201C, 0x190F04, 0x191290]),
             (0x1C6204, [0x1C5BD8, 0x156684, 0x18AD84, 0x1C5BD8, 0x156684]),
-            (0x18AD84, [0x1586C8]), (0x1586C8, [0x1580C0]),
+            (0x18AD84, [0x1586C8]), (0x1586C8, [0x156DB4, 0x1580C0]),
+            (0x18AD70, [0x15865C]), (0x15865C, [0x156DB4, 0x158078]),
+            (0x158078, [0x8CF4C, 0x8D420]),
+            (0x158C30, [0x156DB4, 0x157314, 0x15720C, 0x157610, 0x156C5C]),
             (0x15892C, [0x157A98]), (0x157A98, [0x157BF8, 0x157368, 0x1569F8]),
             (0x1569F8, [0x1934B8]), (0x1934B8, [0x193500]),
             (0x193500, [0x158B08, 0x19201C, 0x190F04, 0x191290]),
             (0x156BE4, [0x1566BC]), (0x1566BC, [0x155EE0]), (0x18ADB0, [0x15872C]),
-            (0x15872C, [0x157BF8])):
+            (0x15872C, [0x156DB4, 0x157BF8])):
         verify(start, sizes[start], expected)
 
 

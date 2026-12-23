@@ -1181,6 +1181,49 @@ public final class Run extends Instrumentation {
                 "failed launch changed other entries");
         System.clearProperty(key);
         for (int code = 80; code < 88; code++) launch(adapter, 1, code, null);
+        // The rejected launch temporarily evicts 80. During its delegate
+        // a newer 80 completes. Rollback must not make the old 80 live.
+        taskStart(adapter, 1, 88, () -> {
+            try {
+                dispatch.invoke(null, 20, 81, new String[]{"fixture"}, new int[]{-1});
+                launch(adapter, 1, 80, null);
+                dispatch.invoke(null, 20, 80, new String[]{"fixture"}, new int[]{-1});
+            } catch (Exception failure) {
+                throw new AssertionError(failure);
+            }
+        }, -92, false);
+        for (int code = 80; code <= 88; ++code)
+            dispatch.invoke(null, 20, code, new String[]{"fixture"}, new int[]{-1});
+        String afterRollback = System.getProperty(key);
+        require("P81 P80 P82 P83 P84 P85 P86 P87 ".equals(afterRollback),
+                "rollback replayed a consumed request " + afterRollback);
+        System.clearProperty(key);
+        // NC13 consumes synchronously even though its callback is queued.
+        // A throwing delegate cannot allow a second NC20 claim in between.
+        for (int code = 80; code < 88; code++) launch(adapter, 1, code, null);
+        RuntimeException rejection = new IllegalStateException("outer launch failed");
+        try {
+            launch(adapter, 1, 88, () -> {
+                try {
+                    dispatch.invoke(null, 20, 81, new String[]{"fixture"}, new int[]{-1});
+                    launch(adapter, 1, 80, null);
+                    dispatch.invoke(null, 13, 80, -1, new Intent("probe"));
+                } catch (Exception failure) {
+                    throw new AssertionError(failure);
+                }
+                throw rejection;
+            });
+            throw new AssertionError("reentrant delegate failure swallowed");
+        } catch (RuntimeException caught) {
+            require(caught == rejection, "reentrant failure replaced");
+        }
+        for (int code = 80; code <= 88; ++code)
+            dispatch.invoke(null, 20, code, new String[]{"fixture"}, new int[]{-1});
+        require("P81 P82 P83 P84 P85 P86 P87 ".equals(System.getProperty(key)),
+                "NC20 reclaimed queued NC13 " + System.getProperty(key));
+        trace.append("eviction-reentry ");
+        System.clearProperty(key);
+        for (int code = 80; code < 88; code++) launch(adapter, 1, code, null);
         launch(adapter, 1, 80, null); // update in place, no change to eviction order
         launch(adapter, 1, 88, null);
         for (int code = 80; code <= 88; code++) {
@@ -1561,7 +1604,7 @@ public final class Run extends Instrumentation {
                 replay.get();
                 waitForIdleSync();
                 String claims = System.getProperty("com.xrdroid.fixture.claims");
-                require("P81 P83 P85 P87 A82 A84 A86 A88 ".equals(claims), "queued claims " + claims);
+                require("P81 P83 P85 P87 A80 A82 A84 A86 A88 ".equals(claims), "queued claims " + claims);
                 require("ready".equals(System.getProperty(key)), "unclaimed callback " + System.getProperty(key));
                 checkResultRecovery(dispatch, false);
                 require((PKG + ".Bootstrap$GuestLoader").equals(main.getContextClassLoader().getClass().getName()),
