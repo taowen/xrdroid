@@ -83,15 +83,29 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         0x255960: b"(Ljava/util/List;Z)",
         0x255970: b"(Landroid/os/IBinder;Ljava/util/List;)V",
     }
+    # PauseActivityItem factory prefixes and constructor descriptors
+    # registered by the same reference function. 0x2558b0 is a sentinel.
+    pause_signatures = {
+        0x255888: b"(ZZIZZ)", 0x255890: b"(ZZIZ)",
+        0x255898: b"(Landroid/os/IBinder;ZZIZZ)",
+        0x2558A0: b"(Landroid/os/IBinder;ZZIZ)", 0x2558A8: b"()",
+        0x2558B8: b"(Landroid/os/IBinder;ZZZZ)V",
+        0x2558C0: b"(Landroid/os/IBinder;ZZZ)V",
+        0x2558C8: b"(Landroid/os/IBinder;Z)V",
+        0x2558D0: b"(Landroid/os/IBinder;)V",
+    }
     signatures = {}
     for relocation in elf.get_section_by_name(".rela.dyn").iter_relocations():
         slot = relocation["r_offset"]
-        if slot in expected_signatures:
+        if slot in expected_signatures or slot in pause_signatures:
             start = next(elf.address_offsets(relocation["r_addend"]))
             signatures[slot] = data[start:data.index(b"\0", start)]
-    if signatures != expected_signatures:
-        raise ValueError(f"review ActivityResultItem descriptors: {signatures}")
-    print("  NC13 ActivityResultItem descriptors:", *(s.decode() for s in signatures.values()))
+    for name, expected in (("NC13 ActivityResultItem", expected_signatures),
+                           ("NC14 PauseActivityItem", pause_signatures)):
+        actual = [signatures.get(slot) for slot in expected]
+        if actual != list(expected.values()):
+            raise ValueError(f"review {name} descriptors: {actual}")
+        print(f"  {name} descriptors:", *(s.decode() for s in actual))
     # A BL target inventory alone cannot tell which mode NC22 requests.
     # mov w4,wzr; mov x5,xzr; bl 0x17afe4. The selector then loads the
     # saved w4 and branches past scheduleCreateService only if nonzero.

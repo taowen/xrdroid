@@ -262,27 +262,19 @@ public class StubActivity extends Activity {
         }
     }
 
-    private static final android.os.Handler MAIN =
-            new android.os.Handler(android.os.Looper.getMainLooper());
-
-    private native void deliverLifecycle(int page, int event, long generation, Object token);
-
-    private boolean postLifecycle(int page, int event, long generation, Object token) {
-        return MAIN.post(() -> deliverLifecycle(page, event, generation, token));
-    }
-
-    private native void dispatchResultTransaction(int page, Object token, Handler handler, Message message);
+    private native void dispatchActivityTransaction(int page, int event, long generation,
+                                                    Object token, Handler handler, Message message);
 
     // ActivityThread owns scheduling. Scope the recipient change to the exact
     // local transaction while H handles it. No request codes or result data here.
-    private static final class ResultScope implements Handler.Callback {
+    private static final class TransactionScope implements Handler.Callback {
         private final Handler handler;
         private final Handler.Callback prior;
         private final java.lang.reflect.Field callback;
         private final java.util.IdentityHashMap<Object, Recipient> recipients =
                 new java.util.IdentityHashMap<>();
 
-        ResultScope(Handler handler, Handler.Callback prior, java.lang.reflect.Field callback) {
+        TransactionScope(Handler handler, Handler.Callback prior, java.lang.reflect.Field callback) {
             this.handler = handler;
             this.prior = prior;
             this.callback = callback;
@@ -294,7 +286,7 @@ public class StubActivity extends Activity {
                 try {
                     if (callback.get(handler) == this) callback.set(handler, prior);
                 } catch (IllegalAccessException error) {
-                    Log.w(TAG, "Could not detach result scope", error);
+                    Log.w(TAG, "Could not detach transaction scope", error);
                 }
             }
             return recipient;
@@ -303,7 +295,8 @@ public class StubActivity extends Activity {
         @Override public boolean handleMessage(Message message) {
             Recipient owner = take(message.obj);
             if (owner == null) return prior != null && prior.handleMessage(message);
-            owner.stub.dispatchResultTransaction(owner.page, owner.token, handler, message);
+            owner.stub.dispatchActivityTransaction(owner.page, owner.event, owner.generation,
+                    owner.token, handler, message);
             return true;
         }
     }
@@ -311,24 +304,28 @@ public class StubActivity extends Activity {
     private static final class Recipient {
         final StubActivity stub;
         final int page;
+        final int event;
+        final long generation;
         final Object token;
 
-        Recipient(StubActivity stub, int page, Object token) {
+        Recipient(StubActivity stub, int page, int event, long generation, Object token) {
             this.stub = stub;
             this.page = page;
+            this.event = event;
+            this.generation = generation;
             this.token = token;
         }
     }
 
-    private boolean scheduleResult(Handler handler, Object transaction, int page, Object token)
-            throws ReflectiveOperationException {
+    private boolean scheduleActivityTransaction(Handler handler, Object transaction, int page,
+            int event, long generation, Object token) throws ReflectiveOperationException {
         if (android.os.Looper.myLooper() != handler.getLooper()) return false;
         java.lang.reflect.Field field = Handler.class.getDeclaredField("mCallback");
         field.setAccessible(true);
         Handler.Callback prior = (Handler.Callback) field.get(handler);
-        ResultScope scope = prior instanceof ResultScope ? (ResultScope) prior
-                : new ResultScope(handler, prior, field);
-        scope.recipients.put(transaction, new Recipient(this, page, token));
+        TransactionScope scope = prior instanceof TransactionScope ? (TransactionScope) prior
+                : new TransactionScope(handler, prior, field);
+        scope.recipients.put(transaction, new Recipient(this, page, event, generation, token));
         boolean sent = false;
         try {
             if (scope != prior) field.set(handler, scope);

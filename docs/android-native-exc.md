@@ -191,21 +191,27 @@ Activity. Pause goes to 0x191c54 and resume to 0x19151c. Both construct a
 transaction at 0x190f04 and submit at 0x191290. The reference also resolves
 performResume and performPause. Resolution alone does not prove invocation.
 
-NC14 uses the main Looper through a separate stub Handler. NC13 reaches
-ActivityThread.H through the local ApplicationThread. A synchronous
-resume could overtake an already queued result, causing handleSendResult
-to pause and resume a second time. Stop completes any outstanding pause
-before performStop and invalidates the prior start interval. Delivery checks
-the page, interval, token and stub before invoking guest code.
+NC13 and NC14 share the local ApplicationThread, ClientTransaction
+builder, schedule method and registered-record scope. On PICO API 36
+the executor receives a ResumeActivityItem or PauseActivityItem through
+ActivityThread.H. The older obtain-based ClientTransaction uses
+setLifecycleStateRequest for these items and addCallback for results.
 
-In XRDroid the system Activity record belongs to the stub. Re-scheduling
-the same lifecycle item for its token would address the stub again.
-The guest uses Activity.performStart, performRestart(false), performResume
-and performStop with the stub retaining window ownership. On PICO API 36
-these transitions dispatch platform Fragment events and onPostResume.
-Instrumentation already enters performPause and performDestroy. An unavailable
-perform method falls back to Instrumentation with reduced lifecycle coverage.
-A guest exception never triggers a second dispatch through the fallback.
+The APK relocation slots 0x255888–0x2558d0 identify the pause factories
+and constructors. The argument builder at 0x19201c reads integer and
+boolean arrays separately. The call at 0x191c54 supplies zero integers
+and the four flags false, false, true, false. On this PICO build the
+third flag suppresses duplicate pause reporting. Resume probes the
+single-boolean factory first. The port uses explicit additional signatures
+where the reference can discover a factory reflectively.
+
+Delivery checks page, interval, token and stub before calling guest code.
+NC14 skips a transition already completed by NC13. Stop invalidates
+pending NC14 work and completes any outstanding pause via Instrumentation
+before performStop. Start, restart and stop still use Activity.perform*
+with an Instrumentation fallback for missing methods. The stub retains
+window ownership. The temporary callback scope and lifecycle state
+adjustment remain adaptations. Older platforms are unverified.
 
 ### Toast window attribution
 

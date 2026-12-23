@@ -216,6 +216,10 @@ launch may resume the finished page. Each must return its own result.
 Entry installs a platform Fragment. The probe compares Activity start,
 resume, pause and stop counts with the Fragment, checks one post-resume
 per resume, and verifies the Fragment is resumed before onPostResume.
+The first resume and the three pauses before child launches must run
+through ActivityThread.H, TransactionExecutor and the matching lifecycle
+item with the guest registered under its own token. An NC13 transaction
+can itself resume the page after returning a result.
 Each controlled child return must produce one resume per start. An extra
 resume while the result waits on the main queue fails this test.
 It covers repeated returns and two children that finish early. It also

@@ -20,7 +20,34 @@ public final class Entry extends android.app.Activity {
 
     @Override protected void onStart() { super.onStart(); starts++; }
     @Override protected void onRestart() { super.onRestart(); restarts++; }
-    @Override protected void onPause() { pauses++; super.onPause(); }
+    private int pauseTransactions;
+
+    private void traceTransition(String transition) {
+        boolean executor = false, scheduled = false, lifecycle = false;
+        for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+            String owner = frame.getClassName();
+            String method = frame.getMethodName();
+            executor |= "android.app.servertransaction.TransactionExecutor".equals(owner)
+                    && "execute".equals(method);
+            scheduled |= "android.app.ActivityThread$H".equals(owner) && "handleMessage".equals(method);
+            lifecycle |= ("android.app.servertransaction." + transition + "ActivityItem").equals(owner)
+                    && "execute".equals(method);
+        }
+        boolean registered = registeredActivity() == this;
+        android.util.Log.i("XrServiceProbe", transition + " executor=" + executor
+                + " scheduled=" + scheduled + " item=" + lifecycle + " registered=" + registered);
+        if ("Pause".equals(transition) && executor && scheduled && lifecycle && registered)
+            pauseTransactions++;
+        if ("Resume".equals(transition) && resumes == 0 &&
+                (!executor || !scheduled || !lifecycle || !registered))
+            System.setProperty(KEY, "missing-first-resume-transaction");
+    }
+
+    @Override protected void onPause() {
+        traceTransition("Pause");
+        pauses++;
+        super.onPause();
+    }
     @Override protected void onStop() {
         stops++;
         super.onStop();
@@ -54,7 +81,7 @@ public final class Entry extends android.app.Activity {
                 + "/" + pauses + "/" + stops + " fragment=" + fragment.starts + "/"
                 + fragment.resumes + "/" + fragment.pauses + "/" + fragment.stops;
         android.util.Log.i("XrServiceProbe", "Entry lifecycle " + counts);
-        if (starts == stops + 1 && restarts == stops && resumes == pauses + 1
+        if (pauseTransactions == pauses && starts == stops + 1 && restarts == stops && resumes == pauses + 1
                 && resumes == postResumes && starts == fragment.starts && resumes == fragment.resumes
                 && pauses == fragment.pauses && stops == fragment.stops && fragment.isResumed())
             return true;
@@ -78,6 +105,7 @@ public final class Entry extends android.app.Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        traceTransition("Resume");
         resumes++;
         if (!Bootstrap.owns(getApplication())) {
             System.setProperty(KEY, "bad-owner");

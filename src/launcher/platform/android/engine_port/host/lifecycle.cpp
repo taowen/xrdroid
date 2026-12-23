@@ -4,6 +4,7 @@
 #include "jni_support.h"
 #include "launch.h"
 #include "session.h"
+#include "transaction.h"
 
 namespace desk {
 
@@ -131,13 +132,6 @@ static bool transition(JNIEnv* env, HostState* state, const char* name, const ch
   return false;
 }
 
-static void resume_guest(JNIEnv* env, HostState* st) {
-  if (!st || !st->started || st->resumed || guest_finishing(env, st->activity)) return;
-  const int page = st->page_index;
-  if (transition(env, st, "performResume", "(ZLjava/lang/String;)V", "callActivityOnResume") &&
-      page_owner(page, nullptr) == st) st->resumed = true;
-}
-
 static void pause_guest(JNIEnv* env, HostState* st) {
   if (!env || !st || !st->activity || !st->instr || !st->resumed)
     return;
@@ -195,30 +189,13 @@ Java_com_sanbuff_stub_StubActivity_setRegisteredStarted(JNIEnv* env, jobject hos
   }
 }
 
-// Keep NC14 on the same main queue as NC13. An inline resume could
-// overtake the result and trigger a second pause/resume in handleSendResult.
 void schedule_host_lifecycle(JNIEnv* env, jobject host, jint event) {
   auto* st = host_state_for(env, host);
-  if (!st || !st->started || !st->token) return;
-  auto type = env->GetObjectClass(host);
-  auto post = type ? env->GetMethodID(type, "postLifecycle",
-      "(IIJLjava/lang/Object;)Z") : nullptr;
-  bool sent = post && env->CallBooleanMethod(host, post, st->page_index, event,
-                                               st->lifecycle_generation, st->token);
-  if (!sent || env->ExceptionCheck()) {
-    clear_exception(env, "postLifecycle");
-    host_log("Activity lifecycle post failed event=%d", event);
+  if (!st || !st->started || !st->token || (event != 1 && event != 2)) return;
+  if (!schedule_lifecycle_transaction(env, st, event)) {
+    clear_exception(env, "schedule lifecycle transaction");
+    host_log("Activity lifecycle submission failed event=%d", event);
   }
-}
-
-extern "C" JNIEXPORT void JNICALL
-Java_com_sanbuff_stub_StubActivity_deliverLifecycle(
-    JNIEnv* env, jobject host, jint page, jint event, jlong generation, jobject token) {
-  auto* st = page_owner(page, nullptr);
-  if (!st || !st->started || st->lifecycle_generation != generation ||
-      !env->IsSameObject(st->host, host) || !env->IsSameObject(st->token, token)) return;
-  if (event == 2) pause_guest(env, st);
-  else if (event == 1) resume_guest(env, st);
 }
 
 }  // namespace desk
