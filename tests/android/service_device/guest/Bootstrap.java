@@ -151,6 +151,16 @@ public final class Bootstrap extends Application {
             }
         }
         super.attachBaseContext(base);
+        String probe = "com.xrdroid.fixture.probeAttachAlias";
+        if ("pending".equals(System.getProperty(probe))) {
+            try (android.content.ContentProviderClient client = base.getContentResolver()
+                    .acquireUnstableContentProviderClient("com.xrdroid.fixture.alias")) {
+                System.setProperty(probe, client == null ? "reserved" : "foreign");
+            } catch (SecurityException error) {
+                Log.e("XrServiceProbe", "attach alias reached another UID", error);
+                System.setProperty(probe, "denied");
+            }
+        }
         verifyLoader(base, "attach");
         instance = this;
         sequence += "attach/";
@@ -314,7 +324,9 @@ public final class Bootstrap extends Application {
         return "com.xrdroid.fixture".equals(process) && sequence.equals("attach/Primary/app");
     }
 
-    public static final class First extends Marker {
+    public static final class First extends WorkerMarker {}
+    public static final class Last extends WorkerMarker {}
+    public abstract static class WorkerMarker extends Marker {
         @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
             if (!"owner".equals(method)) return null;
             android.os.Bundle result = new android.os.Bundle();
@@ -323,7 +335,6 @@ public final class Bootstrap extends Application {
             return result;
         }
     }
-    public static final class Last extends Marker {}
     public static final class Primary extends Marker {
         @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
             if ("change".equals(method)) {

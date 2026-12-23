@@ -2797,3 +2797,51 @@ miss or system copy launch refusal. This does not prove a download or
 a successful retry of the initial storage operation. The player in
 9363 allocated QTI HEVC output and Back returned to recommendations.
 AppOps and secure settings warnings persist.
+
+### Authority ownership before Application attachment (r274)
+
+The 1.6 ARM64 getContentProvider reply handler tests the status at
+0x1be38c. A nonzero status calls the parcel copy helper 0x1ad8d4
+at 0x1be3a8 and returns. The success path also copies the reply at
+0x1be8f0. With an authority and Binder it calls 0x1df584, then
+0x1df32c. This routine compares strings and reuses an existing entry.
+On a miss it checks the count against 16 at 0x1df428 before allocating
+0x180 bytes. The APK audit checks both paths against the library and
+the Ghidra function sizes. The bound applies to that lookup table.
+It does not establish a 16-provider limit for the guest manifest or
+show how a missing process would start.
+
+On B3110, 52c31cb reserved non-exported provider names only. A query
+for the secondary name of an exported worker provider reached another
+UID's non-exported Collision provider. Android denied UID 11120 access
+to UID 11121. Reserving all declared names at provider installation
+fixed the post-start check in r273 but a query from attachBaseContext
+still reached UID 11133 from UID 11132.
+
+The C++ Application startup now reserves all archive authorities after
+factory creation and before attach. Actual provider installation stays
+after attachment and before onCreate. Failed setup discards reservations
+with the provider batch. The IAM guard applies only after the Framework
+cache misses. Export flags and observer scope are unchanged. Unrelated
+authorities still use the system. This is an archive isolation decision,
+not evidence that the reference intercepts the same miss. A request
+before the remote worker exists can still return no client.
+
+B3110 installed SHA-256
+`b72ed933c0c5b3540e74ebec0f09ea9edc10709aa375d891f8902ab93c7613a8`.
+Fallback and provider verified the alias during attach and after launch.
+Rollback observed a reservation in attach and no owner after failure.
+Connectivity panel 12691 resolved First, Last and Last's alias to worker
+14788. Lateempty and lateprovider passed. The immersive suite retained
+the host Application and created an OpenXR instance in PID 15144.
+
+Bilibili HD r272 reached the system copy of XprefProvider at
+06:28:25.924 and received a denial from UID 10149. On r274, panel
+15472 missed xpref at 06:38:40.768, 74 ms before local provider
+initialization finished. Silhouette logged Unknown authority. There
+was no observed external XprefProvider lookup. The storage miss at
+06:38:43.229 also preceded download worker 16637. The panel imported
+both download holders at 06:38:45.265. No successful retry of either
+early operation is established. Player 16392 allocated QTI HEVC output
+at 06:38:56.249 and Back returned to recommendations. The AppOps and
+secure settings errors remain.

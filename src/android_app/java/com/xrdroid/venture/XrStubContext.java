@@ -194,6 +194,10 @@ public final class XrStubContext extends ContextWrapper {
     }
 
     // Activity, receiver and service hosts call this between attach and onCreate.
+    private void reserveProviderAuthorities(ProviderInfo[] providers) {
+        XrProcessProviders.reserve(this, providers);
+    }
+
     public void installProviders(ProviderInfo[] providers, Intent envelope) throws ReflectiveOperationException {
         XrProcessProviders.install(this, providers, envelope);
     }

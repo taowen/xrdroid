@@ -6,7 +6,7 @@ import android.content.ContentValues;
 import android.database.Cursor;
 import android.net.Uri;
 
-/** Different UID, same authority as a private provider in the guest worker. */
+/** Different UID, same names as the guest's private provider and exported alias. */
 public final class Collision extends ContentProvider {
     @Override public boolean onCreate() { return true; }
     @Override public Cursor query(Uri uri, String[] projection, String selection,

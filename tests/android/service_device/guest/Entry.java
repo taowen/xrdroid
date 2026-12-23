@@ -58,15 +58,21 @@ public final class Entry extends android.app.Activity {
         throw new AssertionError("active network absent from legacy list");
     }
 
-    private static void reportWorker(Context context) {
-        int worker = -1;
+    private static int workerOwner(Context context, String authority) {
         try {
             android.os.Bundle result = context.getContentResolver().call(android.net.Uri.parse(
-                    "content://com.xrdroid.fixture.first"), "owner", null, null);
-            if (result != null) worker = result.getInt("pid", -1);
+                    "content://com.xrdroid.fixture." + authority), "owner", null, null);
+            if (result != null) return result.getInt("pid", -1);
         } catch (RuntimeException error) {
             android.util.Log.w("XrServiceProbe", "worker provider unavailable", error);
         }
+        return -1;
+    }
+
+    private static void reportWorker(Context context) {
+        int worker = workerOwner(context, "first");
+        if (worker > 0 && (workerOwner(context, "last") != worker || workerOwner(context, "alias") != worker))
+            throw new AssertionError("exported worker authority and alias must share First's PID");
         context.sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
                 .setPackage("com.xrdroid.fixturehost")
                 .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)

@@ -70,18 +70,26 @@ final class XrProcessProviders {
     private static BroadcastReceiver panelListener;
     private static String session;
     private static XrStubContext authorityOwner;
-    private static Set<String> privateAuthorities = Collections.emptySet();
+    private static Set<String> archiveAuthorities = Collections.emptySet();
 
     // A process may import a provider whose owner dies later. The resulting
     // ActivityThread cache miss must not resolve to a different installed UID.
-    static synchronized boolean isPrivateAuthority(String guest, String authority) {
+    static synchronized boolean ownsAuthority(String guest, String authority) {
         return authorityOwner != null && guest.equals(authorityOwner.mPkg)
-                && privateAuthorities.contains(authority);
+                && archiveAuthorities.contains(authority);
     }
 
-    private static synchronized void reserve(XrStubContext context, Set<String> authorities) {
+    static synchronized void reserve(XrStubContext context, ProviderInfo[] providers) {
+        Set<String> authorities = new HashSet<>();
+        for (ProviderInfo info : providers) {
+            if (info == null || info.authority == null || !context.mPkg.equals(info.packageName)) continue;
+            // Export controls access by other apps. It does not transfer
+            // ownership to a system-installed copy during worker startup.
+            for (String authority : info.authority.split(";"))
+                if (!authority.isEmpty()) authorities.add(authority);
+        }
         authorityOwner = context;
-        privateAuthorities = authorities;
+        archiveAuthorities = authorities;
     }
 
     private XrProcessProviders() {}
@@ -158,7 +166,7 @@ final class XrProcessProviders {
 
     static synchronized void discard(XrStubContext context) {
         if (authorityOwner == context) {
-            privateAuthorities = Collections.emptySet();
+            archiveAuthorities = Collections.emptySet();
             authorityOwner = null;
         }
         if (owner != context) return;
@@ -232,17 +240,12 @@ final class XrProcessProviders {
         if (envelope != null && sessionId != null && !sessionId.isEmpty()
                 && sessionId.equals(envelope.getStringExtra("TARGET_SESSION")) && envelope.hasExtra(EXTRA))
             incoming = Framework.read(envelope.getParcelableExtra(EXTRA));
-        Set<String> reserved = new HashSet<>();
         List<ProviderInfo> observable = new ArrayList<>();
         List<Entry> batch = new ArrayList<>();
         List<ProviderInfo> local = new ArrayList<>();
         List<Entry> remote = new ArrayList<>();
         for (ProviderInfo info : providers) {
             if (info == null || info.authority == null || !pkg.equals(info.packageName)) continue;
-            if (!info.exported) {
-                for (String authority : info.authority.split(";"))
-                    if (!authority.isEmpty()) reserved.add(authority);
-            }
             if (!info.enabled) continue;
             if (!info.exported && !info.multiprocess) observable.add(info);
             String owner = info.processName == null ? pkg : info.processName;
@@ -258,7 +261,6 @@ final class XrProcessProviders {
             else
                 batch.add(new Entry(info));
         }
-        reserve(context, reserved);
         // Subscriptions belong to the declaration and can outlive a remote
         // holder. A worker with no local providers may still subscribe.
         context.installObservers(observable);

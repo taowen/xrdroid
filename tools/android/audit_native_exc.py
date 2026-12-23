@@ -465,11 +465,24 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     # then locates the provider Binder in the same parcel.
     verify(0x1BE290, sizes[0x1BE290], [
         imports["AParcel_setDataPosition"], imports["AParcel_readInt32"],
-        imports["AParcel_getDataPosition"], 0x1BEA34, imports["AParcel_setDataPosition"],
+        0x1AD8D4, imports["AParcel_getDataPosition"], 0x1BEA34, imports["AParcel_setDataPosition"],
         0x14D598, 0x15BF40, 0x15BF40, 0x15BF40, 0x93CAC, 0x1545B8, 0x1DF620,
         imports["AParcel_setDataPosition"], imports["AParcel_readStrongBinder"],
-        0x1DF584, 0x1DF7CC,
+        0x1AD8D4, 0x1DF584, 0x1DF7CC,
     ])
+    # Nonzero reply status goes to parcel copy and returns before the
+    # holder decoder. A valid transport goes through an authority lookup.
+    verify(0x1AD8D4, sizes[0x1AD8D4], [0x1ACED4, 0x1ACED4, 0x1AD128])
+    verify(0x1DF584, sizes[0x1DF584], [0x1DF32C])
+    verify(0x1DF32C, sizes[0x1DF32C], [0x1CAD10, imports["strcmp"], 0x1DA63C, 0x1DA9F4])
+    for pc, encoded in (
+            (0x1BE38C, "a8c35bb8 08010071 e8179f1a e8000037 01000014 "
+                       "a0035df8 a1835df8 4bbdff97 a0c31fb8 9c010014"),
+            (0x1DF410, "080100f1 e8079f1a 28080037 01000014 28a900f0 085144b9 "
+                       "08410071 e8a79f1a 88000037 01000014 bf831ff8 4c000014 003080d2")):
+        if not data.startswith(bytes.fromhex(encoded), next(elf.address_offsets(pc))):
+            raise ValueError(f"review provider reply branch at {pc:#x}")
+    print("  getContentProvider copies error replies and checks a 16-entry limit on authority insertion")
     # One syscall site with two alternative prctl installation branches.
     # This checks the reference sites only. Runtime scope needs device logs.
     verify(0x23502C, sizes[0x23502C],

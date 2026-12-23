@@ -416,11 +416,11 @@ final class XrActivityManager implements InvocationHandler {
                 }
             }
             // ActivityThread has already tried its live local/imported providers.
-            // Returning no holder preserves a private miss without contacting AMS.
+            // An archive miss must not start another UID's provider via AMS.
             if (guest != null && "getContentProvider".equals(method.getName()) && args != null && args.length == 5
                     && args[2] instanceof String && args[3] instanceof Integer && args[4] instanceof Boolean
                     && "android.app.ContentProviderHolder".equals(method.getReturnType().getName())
-                    && XrProcessProviders.isPrivateAuthority(guest, (String) args[2])) {
+                    && XrProcessProviders.ownsAuthority(guest, (String) args[2])) {
                 return null;
             }
             // A Framework-created service has the archive's ContextImpl. Only

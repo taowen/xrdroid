@@ -166,7 +166,8 @@ its separate manager. Look for XrServiceProbe's service network created
 and retained messages in each PID. No server is contacted.
 
 After the runner binds the remote Service, it asks the panel's registered
-receiver to query First directly. No guest Service or manifest receiver
+receiver to query First, Last and Last's secondary authority directly.
+All three calls must identify the same worker. No guest Service or manifest receiver
 request is sent back to the panel. Check that `worker-publication/P/W`
 reports the panel PID P and the same PID W as `network-bind/W`. A missing
 holder yields -1 even if the worker installed both providers successfully.
@@ -661,9 +662,14 @@ Entry queries widget IDs through its Activity and Application contexts.
 The runner uses a controlled IAppWidgetService to check the package filter,
 profile, category, unrelated component IDs and original manager identity.
 
-The runner declares a non-exported provider under the same authority as a
-guest worker. A lookup with no worker must return no client. The local
-primary provider must still resolve.
+The runner's non-exported provider shares two names with the archive.
+One belongs to the private First provider. The other is an alias of
+the exported Last provider. With no worker, both lookups must return
+no client without accessing the runner's UID. Look for
+`attach-alias-reserved` during Application attachment and
+`worker-alias-reserved` after startup. The local primary provider must
+still resolve. The rollback suite requires `rollback-alias` after a
+failed Application releases the reservation.
 
 The probe uses the device IActivityTaskManager interface with a controlled
 delegate and real Activity tokens. It checks startActivity, startActivityAsUser,

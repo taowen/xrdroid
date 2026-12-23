@@ -52,8 +52,7 @@ function Build-ProbeApk([string]$Name) {
     }
     if ($Name -eq 'guest' -and $Suite -eq 'lateempty') {
         $xml = (Get-Content -Raw $manifest).Replace(
-            'android:process=":worker" android:exported="false" android:initOrder=',
-            'android:process=":worker" android:exported="false" android:enabled="false" android:initOrder=')
+            ' android:initOrder=', ' android:enabled="false" android:initOrder=')
         $manifest = "$stage/AndroidManifest.xml"
         [IO.File]::WriteAllText($manifest, $xml)
     }

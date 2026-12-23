@@ -14,8 +14,8 @@
         android:configChanges="orientation|keyboardHidden"/>
     <activity-alias android:name=".Probe$FirstMail" android:targetActivity=".Probe$MetadataTarget"
         android:exported="false"/>
-    <provider android:name=".Bootstrap$Last" android:authorities="com.xrdroid.fixture.last"
-        android:process=":worker" android:exported="false" android:initOrder="1"/>
+    <provider android:name=".Bootstrap$Last" android:authorities="com.xrdroid.fixture.last;com.xrdroid.fixture.alias"
+        android:process=":worker" android:exported="true" android:initOrder="1"/>
     <provider android:name=".Bootstrap$First" android:authorities="com.xrdroid.fixture.first"
         android:process=":worker" android:exported="false" android:initOrder="100"/>
     <provider android:name=".Bootstrap$Primary" android:authorities="com.xrdroid.fixture.primary"

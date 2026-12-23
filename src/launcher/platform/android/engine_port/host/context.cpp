@@ -390,8 +390,13 @@ jobject prepare_application_loader(JNIEnv* env, jobject loaded, jobject context,
   // ActivityThread.handleReceiver casts Application.getBaseContext() to
   // ContextImpl. Establish it once, before providers and Application.onCreate.
   jvalue base[1]{};
-  bool ok = false;
-  if (!immersive) {
+  // Guest attachBaseContext can query an authority before any provider
+  // instance exists. Reserve the names inside the same rollback boundary.
+  jvalue declarations[1]{};
+  declarations[0].l = providers;
+  bool ok = !providers || call_void(env, context, ctx, "reserveProviderAuthorities",
+                                    "([Landroid/content/pm/ProviderInfo;)V", declarations);
+  if (ok && !immersive) {
     auto impl = env->FindClass("android/app/ContextImpl");
     base[0].l = impl ? create_application_context(env, impl, loaded, type, context, ctx) : nullptr;
     ok = base[0].l && !env->ExceptionCheck() &&
@@ -403,7 +408,7 @@ jobject prepare_application_loader(JNIEnv* env, jobject loaded, jobject context,
       outer[0].l = app;
       ok = call_void(env, base[0].l, impl, "setOuterContext", "(Landroid/content/Context;)V", outer);
     }
-  } else {
+  } else if (ok) {
     base[0].l = context;
     ok = call_void(env, app, app_type, "attachBaseContext", "(Landroid/content/Context;)V", base) &&
          ApplicationRegistration::owns(env, app, package_field, previous_package);

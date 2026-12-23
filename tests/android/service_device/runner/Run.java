@@ -2590,6 +2590,7 @@ public final class Run extends Instrumentation {
         System.setProperty(PKG + ".replaceLoader", "true");
         if (displaced) System.setProperty(PKG + ".displaced", "true");
         if (rollbackProbe) System.setProperty("com.xrdroid.fixture.failCreate", "true");
+        System.setProperty(PKG + ".probeAttachAlias", "pending");
         File libs = new File(host.getCacheDir(), "fixture-libs");
         require(libs.isDirectory() || libs.mkdirs(), "fixture native directory");
         host.startActivity(new Intent().setClassName(host, base).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -2635,6 +2636,12 @@ public final class Run extends Instrumentation {
                     } else require(packageOwner() == initialPackage, "failed LoadedApk retained in mPackages");
                     trace.append("rollback-loaded-apk ");
                     require(!guestPublished(), "failed guest still published to ActivityManager");
+                    Class<?> providers = host.getClassLoader().loadClass("com.xrdroid.venture.XrProcessProviders");
+                    require("reserved".equals(System.getProperty(PKG + ".probeAttachAlias"))
+                            && Boolean.FALSE.equals(call(providers, "ownsAuthority",
+                                new Class<?>[]{String.class, String.class}, PKG, PKG + ".alias")),
+                            "failed Application did not release its worker alias");
+                    trace.append("rollback-alias ");
                     if (panelRollback) checkPanelCleanup();
                     checkBoundTarget(apk);
                     trace.append("rollback-loader rollback-app rollback-packages rollback-provider rollback-manager ");
@@ -2651,6 +2658,9 @@ public final class Run extends Instrumentation {
                 require(ownerState != null && ownerState.startsWith("shared/"),
                         "Activity metadata owner mismatch " + ownerState);
                 trace.append("activity-app-info ");
+                require("reserved".equals(System.clearProperty(PKG + ".probeAttachAlias")),
+                        "alias was not reserved during Application attachment");
+                trace.append("attach-alias-reserved ");
                 Object current = call(at, "currentApplication", new Class<?>[0]);
                 java.lang.reflect.Field owner = android.app.Application.class.getDeclaredField("mLoadedApk");
                 owner.setAccessible(true);
@@ -2662,6 +2672,11 @@ public final class Run extends Instrumentation {
                 try (ContentProviderClient client = host.getContentResolver()
                         .acquireUnstableContentProviderClient("com.xrdroid.fixture.first")) {
                     require(client == null, "unavailable worker resolved outside guest");
+                }
+                try (ContentProviderClient client = host.getContentResolver()
+                        .acquireUnstableContentProviderClient("com.xrdroid.fixture.alias")) {
+                    require(client == null, "exported worker alias resolved outside guest");
+                    trace.append("worker-alias-reserved ");
                 }
                 try (ContentProviderClient client = host.getContentResolver()
                         .acquireUnstableContentProviderClient("com.xrdroid.fixture.primary")) {
@@ -3619,6 +3634,7 @@ public final class Run extends Instrumentation {
             if (fallbackProbe) System.clearProperty(PKG + ".replaceLoader");
             if (displaced) System.clearProperty(PKG + ".displaced");
             if (rollbackProbe) System.clearProperty("com.xrdroid.fixture.failCreate");
+            System.clearProperty(PKG + ".probeAttachAlias");
             if (apk != null) apk.delete();
             report.putString("events",trace.toString());
             finish(result,report);

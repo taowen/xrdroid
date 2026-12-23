@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.xrdroid.serviceprobe">
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
   <application android:hasCode="true">
-    <provider android:name=".Collision" android:authorities="com.xrdroid.fixture.first"
+    <provider android:name=".Collision" android:authorities="com.xrdroid.fixture.first;com.xrdroid.fixture.alias"
         android:exported="false"/>
   </application>
   <instrumentation android:name=".Run" android:targetPackage="com.xrdroid.venture"
