@@ -1503,12 +1503,33 @@ primary actions started in PID 17140, then created PanelWorker in 21148
 and delivered PanelMail in 21161. Both reported a different Application.
 
 The panel lease records session identity separately from NC1 registration
-availability. The lookup checks the selected slot, profile, package,
+availability. The lookup checks the slot, profile, package,
 session and live kernel lock. Explicit components use the panel even
 without a registered action. The NC1 broadcast selection still requires
 registration. Immersive sessions do not publish a panel owner. The
 initial process-wide registration indicator was replaced in r239 by
 the class and action lookup described under NC1 process receivers.
+
+On B3110 r249 the panel fixture published a second launcher selection
+while the first session was still live. With e14ad72, PID 19843 retained
+its lease but the first session selected StubServiceSvc1 and
+StubReceiverRcv1 for its own main-process components. The probe checked
+the destinations before delivery to avoid starting duplicate Applications.
+
+Private component requests now resolve the caller's session directly in
+the native Activity pool under one shared lock. The receiving stub checks
+the same owner. Registered process broadcasts still require the selected
+session, exact slot and matching receiver registration. This does not
+transfer an old panel to a new session. The reference APK audit follows
+libvhost nativeAllocateActIdx through 0xb5bf4 to 0xb4d28 and checks the
+act selector, ten slots and 0xdc0 stride. The session lease and extra
+Panel components remain XRDroid extensions.
+
+Installed SHA-256 `b6cc7dea1c125a077064ba9185bdcd8cd3a3b63e9ffbcb7005e29f777d0fc4ba`.
+The Service and receiver both executed in PID 20882 after reselection.
+The new session and wrong profile did not match. After process death
+the original session could no longer resolve a slot or PID. Activity
+recreation and late worker provider publication also passed.
 
 On r238 the installed APK SHA-256 was
 `a362caf6943f3e0d4a0cdbbdbe531f717bdfe915b24451fc56e27cb3ec16a168`.
@@ -1550,6 +1571,14 @@ After routing main services to the panel, a widget broadcast initialized
 another main Application in :rcvstub1 and PID 19109 exited at the same
 native site. These observations establish duplicate initialization and
 the crash site. They do not identify which file mapping faulted.
+
+The B3110 libc.so Build ID aa4df89a8ce0ae379dd2400bed672c82 matches
+the PID 17939 crash. At 0x9ed1c the instruction is
+`stp x10, x11, [x3, #0x30]`. With x3 equal to 0x70b660afd0, the
+destination starts at 0x70b660b000, exactly on a 4096-byte page
+boundary. This narrows the SIGBUS to a destination write. The saved
+log lacks the memory map and reports no fault address. It cannot
+identify a truncated file or link that write to session reselection.
 
 When the selected panel has a live Activity lease, main-process services
 and explicit manifest receivers now use private registrations in its

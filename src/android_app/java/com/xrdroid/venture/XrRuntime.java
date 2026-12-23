@@ -30,6 +30,7 @@ final class XrRuntime {
     static native int reserveImmersiveSlot(String root, String pkg, String profile);
     static native boolean confirmActivitySlot(String root, int slot, String pkg, String profile,
             String session, boolean panel);
+    static native int panelOwnerSlot(String root, String session, String pkg, String profile);
     static native int panelOwnerPid(String root, String session, String pkg, String profile,
             int slot, String receiver, String action);
     static native int serviceSlot(String root, String session, String pkg,

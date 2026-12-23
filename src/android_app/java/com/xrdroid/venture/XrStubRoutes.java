@@ -413,13 +413,8 @@ final class XrStubRoutes {
     // One live main Application must own all its declared components.
     private static int livePanelSlot(Context host, String process) {
         if (!config.pkg.equals(process)) return 0;
-        try {
-            int slot = selectedPanelSlot(XrRuntime.selected(host));
-            return slot > 0 && XrRuntime.panelOwnerPid(host.getNoBackupFilesDir().getPath(),
-                    config.session, config.pkg, config.profile, slot, null, null) > 0 ? slot : 0;
-        } catch (java.io.IOException error) {
-            return 0;
-        }
+        return XrRuntime.panelOwnerSlot(host.getNoBackupFilesDir().getPath(),
+                config.session, config.pkg, config.profile);
     }
 
     private static String panelService(Context host, String service) {

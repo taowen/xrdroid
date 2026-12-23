@@ -1862,6 +1862,12 @@ public final class Run extends Instrumentation {
                 new Class[]{String.class, String.class, String.class, String.class, int.class, String.class, String.class},
                 host.getNoBackupFilesDir().getPath(), session, PKG, profile, slot, receiver, action);
     }
+    private int panelSlot(String session, String profile) throws Exception {
+        Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
+        Class<?> s = String.class;
+        return (Integer) call(runtime, "panelOwnerSlot", new Class[]{s,s,s,s},
+                host.getNoBackupFilesDir().getPath(), session, PKG, profile);
+    }
     private void checkReleasedPanel() throws Exception {
         require("com.xrdroid.fixturehost".equals(host.getPackageName()), "unexpected panel host");
         Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
@@ -1869,12 +1875,14 @@ public final class Run extends Instrumentation {
         require(selected != null, "missing panel selection after process death");
         java.lang.reflect.Field id = selected.getClass().getDeclaredField("id");
         id.setAccessible(true);
-        String session = (String) id.get(selected);
+        String session = host.getSharedPreferences("panel-probe", 0).getString("owner", null);
+        require(session != null && !session.equals(id.get(selected)), "selection did not change");
         File lease = new File(host.getNoBackupFilesDir(), "xr-activity-1");
         byte[] bytes = java.nio.file.Files.readAllBytes(lease.toPath());
         require(session != null && !session.isEmpty() && new String(bytes,
                 java.nio.charset.StandardCharsets.UTF_8).startsWith(session + "\0"), "missing stale panel lease");
-        require(panelOwner(session, "default", 1, false) == 0, "dead panel still owns components");
+        require(panelOwner(session, "default", 1, false) == 0 && panelSlot(session, "default") == 0,
+                "dead panel still owns components");
         trace.append("panel-released ");
     }
     private void activityMail(File apk) throws Exception {
@@ -1928,10 +1936,12 @@ public final class Run extends Instrumentation {
         host.registerReceiver(listener, new IntentFilter(PKG + ".PRIMARY_READY"), Context.RECEIVER_NOT_EXPORTED);
         try {
             String worker = null;
-            if (lateProvider) {
+            if (lateProvider || panelProbe) {
                 Class<?> s = String.class;
                 call(routes, "setConfig", new Class[]{s,s,s,s,s,s,s,s}, PKG, apk.getPath(),
                         PKG + ".Bootstrap", libs.getPath(), "default", host.getPackageName(), PKG, session);
+            }
+            if (lateProvider) {
                 android.app.Activity foreground = startActivitySync(new Intent()
                         .setClassName(host, "android.app.Activity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 try {
@@ -1981,7 +1991,33 @@ public final class Run extends Instrumentation {
             String expected = panelProbe ? "/42/42/42/42/42/42" : "/42/54/42/42/54/42";
             require(expected.equals(series), "panel broadcast path " + series);
             trace.append("panel-broadcast").append(series).append(' ');
-            if (panelProbe) return;
+            if (panelProbe) {
+                // A new launcher selection must not reroute the running guest's
+                // private components into another copy of its Application.
+                require(host.getSharedPreferences("panel-probe", 0).edit().putString("owner", session).commit(),
+                        "cannot persist original panel session");
+                String next = publishFixture();
+                require(!session.equals(next) && panelOwner(session, "default", slot, false) == pid
+                        && panelOwner(next, "default", slot, false) == 0
+                        && panelSlot(next, "default") == 0 && panelSlot(session, "p1") == 0
+                        && panelSlot(session, "default") == slot, "lost original panel lease");
+                String service = (String) call(routes, "serviceStub", new Class[]{Context.class, String.class},
+                        host, PKG + ".Entry$PanelWorker");
+                Intent mail = new Intent().setClassName(PKG, PKG + ".Entry$PanelMail");
+                java.util.List<?> targets = (java.util.List<?>) call(routes, "broadcastTargets",
+                        new Class[]{Context.class, Intent.class, boolean.class}, host, mail, false);
+                Intent routed = targets.size() == 1 ? (Intent) targets.get(0) : null;
+                String receiver = routed == null ? null : routed.getComponent().getClassName();
+                require(("com.sanbuff.stub.StubService$Panel" + slot).equals(service)
+                        && ("com.sanbuff.stub.StubReceiverBase$Panel" + slot).equals(receiver),
+                        "selection split panel " + service + " " + receiver);
+                launch(new Intent().setClassName(PKG, PKG + ".Entry$PanelWorker"));
+                host.sendBroadcast(routed);
+                require(pid.equals(panelService.poll(6, TimeUnit.SECONDS))
+                        && pid.equals(panelMail.poll(6, TimeUnit.SECONDS)), "panel changed after selection");
+                trace.append("retained-panel/").append(pid).append(' ');
+                return;
+            }
             ActivityMonitor monitor = webProbe ? null : addMonitor("android.app.Activity", null, false);
             for (int i = 0; i < 2; i++) {
                 host.sendOrderedBroadcast(new Intent(PKG + ".PRIMARY_MAIL").setPackage(host.getPackageName())

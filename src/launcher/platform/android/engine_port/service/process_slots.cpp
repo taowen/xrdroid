@@ -877,28 +877,51 @@ bool desk::service::confirm_activity(JNIEnv* env, jstring root, int slot, jstrin
   return true;
 }
 
+namespace {
+struct PanelOwner {
+  int slot;
+  int pid;
+};
+struct PanelRegistration {
+  std::string receiver;
+  std::string action;
+};
+
+// A zero slot resolves an existing session independently of the launcher's
+// latest selection. Registered callbacks must still name their exact slot.
+PanelOwner panel_owner(const std::string& dir, const std::string& id,
+                       const std::string& pkg, const std::string& profile, int requested,
+                       const PanelRegistration* registration = nullptr) {
+  if (dir.empty() || pkg.empty() || id.empty()) return {};
+  File gate(dir + "/pool.ipc");
+  if (gate.fd < 0 || flock(gate.fd, LOCK_SH)) return {};
+  const int last = requested ? requested : kSlots;
+  for (int slot = requested ? requested : 1; slot <= last; ++slot) {
+    Record row{};
+    if (pread(gate.fd, &row, sizeof(row), activity_offset(slot)) != sizeof(row)) return {};
+    if (row.worker <= 0 || !activity_identity(row, pkg, profile)) continue;
+    File lease(activity_lease(dir, slot));
+    if (lease.fd < 0 || !same_session(lease.fd, id)) continue;
+    if (registration && !registered_for(lease.fd, registration->receiver, registration->action)) continue;
+    if (flock(lease.fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK) return {slot, row.worker};
+  }
+  return {};
+}
+}  // namespace
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_xrdroid_venture_XrRuntime_panelOwnerSlot(JNIEnv* env, jclass, jstring root,
+    jstring session, jstring package, jstring profile) {
+  return panel_owner(utf(env, root), utf(env, session), utf(env, package), utf(env, profile), 0).slot;
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_xrdroid_venture_XrRuntime_panelOwnerPid(JNIEnv* env, jclass, jstring root,
     jstring session, jstring package, jstring profile, jint slot, jstring receiver, jstring action) {
   if (slot < 1 || slot > kSlots) return 0;
-  auto dir = utf(env, root);
-  auto pkg = utf(env, package);
-  auto id = utf(env, session);
-  auto profile_id = utf(env, profile);
-  auto name = utf(env, receiver);
-  auto filter = utf(env, action);
-  if (dir.empty() || pkg.empty() || id.empty()) return 0;
-  File gate(dir + "/pool.ipc");
-  if (gate.fd < 0 || flock(gate.fd, LOCK_SH)) return 0;
-  Record row{};
-  if (pread(gate.fd, &row, sizeof(row), activity_offset(slot)) != sizeof(row) ||
-      row.worker <= 0 || !activity_identity(row, pkg, profile_id)) return 0;
-  File lease(activity_lease(dir, slot));
-  // Panel components started from Application.onCreate already belong to
-  // this slot. Only registered callbacks need the ready snapshot here.
-  if (lease.fd < 0 || !same_session(lease.fd, id) ||
-      ((receiver || action) && !registered_for(lease.fd, name, filter))) return 0;
-  return flock(lease.fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK ? row.worker : 0;
+  PanelRegistration registration{utf(env, receiver), utf(env, action)};
+  return panel_owner(utf(env, root), utf(env, session), utf(env, package), utf(env, profile),
+                     slot, receiver || action ? &registration : nullptr).pid;
 }
 
 extern "C" JNIEXPORT jint JNICALL

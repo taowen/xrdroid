@@ -731,6 +731,20 @@ def inspect_library(archive, name, exports):
     if name == "libvhost":
         verify_calls(elf, data, loader["st_value"], loader["st_size"],
                      [0xB758C, 0xADC9C, 0x35BB4, 0xAEEA8, 0xB01B4, 0xADEFC, 0x2E408])
+        allocator = elf.get_section_by_name(".dynsym").get_symbol_by_name(
+            "Java_com_sanbuff_virtual_VApp_nativeAllocateActIdx")[0]
+        verify_calls(elf, data, allocator["st_value"], allocator["st_size"], [0xB5BF4])
+        verify_calls(elf, data, 0xB5BF4, 208, [0xB4D28])
+        # ADRP/ADD x0 at the allocator call site selects the act pool.
+        if not data.startswith(bytes.fromhex("c0faff90 00a82b91"), next(elf.address_offsets(0xB60D0))) or \
+                not data.startswith(b"act\0", next(elf.address_offsets(0xEAEA))):
+            raise ValueError("review reference activity pool selector")
+        for pc in (0xB5038, 0xB5268, 0xB5608):
+            # Each iteration compares with ten and uses a 0xdc0 byte stride.
+            for addr, word in ((pc, 0x71002908), (pc + 0x18, 0xD281B80A)):
+                if struct.unpack_from("<I", data, next(elf.address_offsets(addr)))[0] != word:
+                    raise ValueError(f"review activity pool traversal at {addr:#x}")
+        print("  libvhost nativeAllocateActIdx selects act, 10 records of 0xdc0 bytes")
     else:
         verify_calls(elf, data, loader["st_value"], loader["st_size"],
                      [0x150DC0, 0x150E80, 0x150DC0, 0x150D8C, 0x14E378, 0x7C9FC, 0x150F90])
