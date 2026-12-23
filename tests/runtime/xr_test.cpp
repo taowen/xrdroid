@@ -16,6 +16,7 @@ using EGLenum = unsigned int;
 #include "core/process.h"
 #include "gfx/gpu_device.h"
 #include "gfx/queue_priority.h"
+#include "gfx/robust_access.h"
 #include "gfx/gpu_device_internal.h"
 #include "hle/libc/vfs.h"
 #include "hle/openxr/openxr.h"
@@ -167,6 +168,101 @@ TEST_CASE("XR queue priority is high only on a local Steam Frame") {
   REQUIRE(apply_queue_priority(info, {&ext, 1}, priority, true));
   CHECK(priority.priorities.front().globalPriority == VK_QUEUE_GLOBAL_PRIORITY_HIGH_KHR);
   CHECK(info.pQueueCreateInfos->pNext == priority.priorities.data());
+}
+
+TEST_CASE("Bounds-checked buffer access is set in copies, never in the caller's device features") {
+  using namespace venture::gfx;
+  // What ANGLE hands over is const: every write here would be a write to its storage.
+  const auto core = [] {
+    VkPhysicalDeviceFeatures f{};
+    f.samplerAnisotropy = VK_TRUE;
+    return f;
+  }();
+  const VkPhysicalDeviceVulkan12Features behind{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  const auto untouched = [&] { return !core.robustBufferAccess && core.samplerAnisotropy && !behind.pNext; };
+  SUBCASE("pEnabledFeatures, as ANGLE lists them") {
+    VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &behind};
+    info.pEnabledFeatures = &core;
+    RobustAccess robust;
+    apply_robust_access(info, true, robust);
+    CHECK(robust.on);
+    CHECK_FALSE(robust.asked);
+    CHECK(info.pEnabledFeatures == &robust.features);
+    CHECK(robust.features.robustBufferAccess == VK_TRUE);
+    CHECK(robust.features.samplerAnisotropy == VK_TRUE);
+    CHECK(info.pNext == &behind);
+    CHECK(untouched());
+    // A retry starts from a copy of the create info and creates the same device.
+    const VkDeviceCreateInfo retry = info;
+    CHECK(retry.pEnabledFeatures->robustBufferAccess == VK_TRUE);
+  }
+  SUBCASE("VkPhysicalDeviceFeatures2 at the head of the chain") {
+    const VkPhysicalDeviceFeatures2 head{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+                                         const_cast<VkPhysicalDeviceVulkan12Features*>(&behind), core};
+    VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &head};
+    RobustAccess robust;
+    apply_robust_access(info, true, robust);
+    CHECK(robust.on);
+    CHECK(info.pEnabledFeatures == nullptr);
+    CHECK(info.pNext == &robust.features2);
+    CHECK(robust.features2.features.robustBufferAccess == VK_TRUE);
+    CHECK(robust.features2.features.samplerAnisotropy == VK_TRUE);
+    // The rest of the chain follows the copy.
+    CHECK(robust.features2.pNext == &behind);
+    CHECK_FALSE(head.features.robustBufferAccess);
+    CHECK(head.pNext == &behind);
+    CHECK(untouched());
+  }
+  SUBCASE("VkPhysicalDeviceFeatures2 behind another structure is left alone") {
+    const VkPhysicalDeviceFeatures2 deep{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, nullptr, core};
+    const VkPhysicalDeviceVulkan12Features first{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
+                                                 const_cast<VkPhysicalDeviceFeatures2*>(&deep)};
+    VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &first};
+    RobustAccess robust;
+    apply_robust_access(info, true, robust);
+    CHECK_FALSE(robust.on);
+    CHECK_FALSE(robust.replaceable);
+    CHECK(info.pNext == &first);
+    CHECK(first.pNext == &deep);
+    CHECK_FALSE(deep.features.robustBufferAccess);
+  }
+  SUBCASE("No core features listed") {
+    VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &behind};
+    RobustAccess robust;
+    apply_robust_access(info, true, robust);
+    CHECK(robust.on);
+    CHECK(info.pEnabledFeatures == &robust.features);
+    CHECK(robust.features.robustBufferAccess == VK_TRUE);
+    CHECK_FALSE(robust.features.samplerAnisotropy);
+    CHECK(info.pNext == &behind);
+  }
+  SUBCASE("Off (VENTURE_ANGLE_ROBUST_ACCESS=0, or a GPU without it) changes nothing") {
+    VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &behind};
+    info.pEnabledFeatures = &core;
+    RobustAccess robust;
+    apply_robust_access(info, false, robust);
+    CHECK_FALSE(robust.on);
+    CHECK(info.pEnabledFeatures == &core);
+    CHECK(info.pNext == &behind);
+    CHECK(untouched());
+  }
+  SUBCASE("A caller that asked for it itself") {
+    auto with = core;
+    with.robustBufferAccess = VK_TRUE;
+    VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO};
+    info.pEnabledFeatures = &with;
+    RobustAccess robust;
+    apply_robust_access(info, false, robust);
+    CHECK(robust.asked);
+    CHECK(robust.on);
+    CHECK(info.pEnabledFeatures == &with);
+  }
+  // Buffers updated after bind need the GPU's robustBufferAccessUpdateAfterBind as well.
+  VkPhysicalDeviceVulkan12Features indexing{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
+  VkDeviceCreateInfo info{VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, &indexing};
+  CHECK_FALSE(buffer_update_after_bind(info));
+  indexing.descriptorBindingStorageBufferUpdateAfterBind = VK_TRUE;
+  CHECK(buffer_update_after_bind(info));
 }
 
 TEST_CASE("GLES sessions list Quest's 8-bit GL color formats for any host RGBA8 order") {
@@ -3004,6 +3100,139 @@ TEST_CASE("XR gives games upright LOCAL and LOCAL_FLOOR spaces when the host's a
   venture::xr::install_xr_images(nullptr);
 }
 
+// A mock runtime setting (VENTURE_MOCK_*) that is on for a scope.
+struct MockSetting {
+  explicit MockSetting(const char* name) : name(name) { set("1"); }
+  ~MockSetting() { set(""); }
+  void set(const char* value) const {
+#ifdef _WIN32
+    _putenv_s(name, value);
+#else
+    if (*value) setenv(name, value, 1); else unsetenv(name);
+#endif
+    venture::environment::refresh();
+    ventureMockXrRefreshEnvironment();
+  }
+  const char* name;
+};
+TEST_CASE("XR keeps LOCAL and LOCAL_FLOOR upright when a host with LOCAL on the floor turns them over later") {
+  // SteamVR started by the game itself: LOCAL and LOCAL_FLOOR were upright at the
+  // STAGE origin when the game made its spaces, and upside down seconds later.
+  // BodyCombat's floor-level head then read 1.5 m below the floor, the view turned over.
+  MockSetting on_floor("VENTURE_MOCK_LOCAL_ON_FLOOR");
+  venture::test::XrImageFixture interop;
+  venture::xr::install_xr_images(&interop);
+  const char* extensions[]{"XR_KHR_opengl_es_enable"};
+  XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
+  create.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+  create.enabledExtensionNames = extensions;
+  create.enabledExtensionCount = 1;
+  XrInstance instance{};
+  REQUIRE(xg::xrCreateInstance(&create, &instance) == XR_SUCCESS);
+  xg::GlesBinding binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR, nullptr, 1, 2, 3};
+  XrSessionCreateInfo session_info{XR_TYPE_SESSION_CREATE_INFO, &binding, 0, 1};
+  XrSession session{};
+  REQUIRE(xg::xrCreateSession(instance, &session_info, &session) == XR_SUCCESS);
+  auto space = [&](XrReferenceSpaceType type) {
+    XrReferenceSpaceCreateInfo info{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr, type, {{0, 0, 0, 1}, {0, 0, 0}}};
+    XrSpace out{};
+    REQUIRE(xg::xrCreateReferenceSpace(session, &info, &out) == XR_SUCCESS);
+    return out;
+  };
+  // OVRPlugin's order: its legacy floor-level space first, LOCAL after it.
+  const auto view = space(XR_REFERENCE_SPACE_TYPE_VIEW), legacy_floor = space(XrReferenceSpaceType(1000043001)),
+             local = space(XR_REFERENCE_SPACE_TYPE_LOCAL), floor = space(XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR);
+  XrTime now{};
+  std::int64_t monotonic{};
+  REQUIRE(venture::xr::clock_sample(&now, &monotonic) == XR_SUCCESS);
+  auto head_in = [&](XrSpace base) {
+    XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+    REQUIRE(xg::xrLocateSpace(view, base, now, &location) == XR_SUCCESS);
+    return location.pose;
+  };
+  auto check_spaces = [&] {
+    for (const auto base : {local, floor, legacy_floor})
+      CHECK(venture::xr::rotate(head_in(base).orientation, {0, 1, 0}).y > 0.99f);
+    // LOCAL starts at the head, LOCAL_FLOOR on the floor below it.
+    CHECK(std::abs(head_in(local).position.y) < 1e-3f);
+    CHECK(std::abs(head_in(floor).position.y - 1.6f) < 1e-3f);
+    CHECK(std::abs(head_in(legacy_floor).position.y - 1.6f) < 1e-3f);
+  };
+  check_spaces();
+  {
+    MockSetting turned_over("VENTURE_MOCK_UPSIDE_DOWN_LOCAL");
+    check_spaces();
+    // A space made after the host's turned over shares the first ones' origin.
+    const auto later = space(XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR);
+    CHECK(venture::xr::rotate(head_in(later).orientation, {0, 1, 0}).y > 0.99f);
+    CHECK(std::abs(head_in(later).position.y - 1.6f) < 1e-3f);
+  }
+  CHECK(xg::xrDestroySession(session) == XR_SUCCESS);
+  CHECK(xg::xrDestroyInstance(instance) == XR_SUCCESS);
+  venture::xr::install_xr_images(nullptr);
+}
+
+TEST_CASE("XR corrects LOCAL on a host with LOCAL on the floor when LOCAL_FLOOR was asked for before the head was tracked") {
+  // A sample taken while the head is not tracked cannot tell how far LOCAL is below
+  // it. It must not settle the session: the LOCAL made once tracking is back still
+  // starts at the head.
+  MockSetting on_floor("VENTURE_MOCK_LOCAL_ON_FLOOR");
+  venture::test::XrImageFixture interop;
+  venture::xr::install_xr_images(&interop);
+  const char* extensions[]{"XR_KHR_opengl_es_enable"};
+  XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO};
+  create.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
+  create.enabledExtensionNames = extensions;
+  create.enabledExtensionCount = 1;
+  XrInstance instance{};
+  REQUIRE(xg::xrCreateInstance(&create, &instance) == XR_SUCCESS);
+  xg::GlesBinding binding{XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR, nullptr, 1, 2, 3};
+  XrSessionCreateInfo session_info{XR_TYPE_SESSION_CREATE_INFO, &binding, 0, 1};
+  XrSession session{};
+  REQUIRE(xg::xrCreateSession(instance, &session_info, &session) == XR_SUCCESS);
+  auto space = [&](XrReferenceSpaceType type) {
+    XrReferenceSpaceCreateInfo info{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr, type, {{0, 0, 0, 1}, {0, 0, 0}}};
+    XrSpace out{};
+    REQUIRE(xg::xrCreateReferenceSpace(session, &info, &out) == XR_SUCCESS);
+    return out;
+  };
+  const auto view = space(XR_REFERENCE_SPACE_TYPE_VIEW);
+  XrTime now{};
+  std::int64_t monotonic{};
+  REQUIRE(venture::xr::clock_sample(&now, &monotonic) == XR_SUCCESS);
+  auto head_in = [&](XrSpace base) {
+    XrSpaceLocation location{XR_TYPE_SPACE_LOCATION};
+    REQUIRE(xg::xrLocateSpace(view, base, now, &location) == XR_SUCCESS);
+    return location;
+  };
+  XrSpace early_floor{};
+  {
+    MockSetting untracked("VENTURE_MOCK_HEAD_UNTRACKED");
+    early_floor = space(XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR);
+    CHECK(head_in(early_floor).locationFlags == 0);
+  }
+  // Tracking is back. The early space is the host's, upright on the floor.
+  CHECK(std::abs(head_in(early_floor).pose.position.y - 1.6f) < 1e-3f);
+  const auto local = space(XR_REFERENCE_SPACE_TYPE_LOCAL), floor = space(XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR);
+  // LOCAL starts at the head, not 1.6 m below it on the host's floor-level origin.
+  CHECK(std::abs(head_in(local).pose.position.y) < 1e-3f);
+  CHECK(std::abs(head_in(floor).pose.position.y - 1.6f) < 1e-3f);
+  for (const auto base : {local, floor}) CHECK(venture::xr::rotate(head_in(base).pose.orientation, {0, 1, 0}).y > 0.99f);
+  {
+    // That measurement settled the session: the host turning its spaces over
+    // afterwards moves neither space, nor one made from then on.
+    MockSetting turned_over("VENTURE_MOCK_UPSIDE_DOWN_LOCAL");
+    CHECK(std::abs(head_in(local).pose.position.y) < 1e-3f);
+    CHECK(std::abs(head_in(floor).pose.position.y - 1.6f) < 1e-3f);
+    const auto later = space(XR_REFERENCE_SPACE_TYPE_LOCAL);
+    CHECK(venture::xr::rotate(head_in(later).pose.orientation, {0, 1, 0}).y > 0.99f);
+    CHECK(std::abs(head_in(later).pose.position.y) < 1e-3f);
+  }
+  CHECK(xg::xrDestroySession(session) == XR_SUCCESS);
+  CHECK(xg::xrDestroyInstance(instance) == XR_SUCCESS);
+  venture::xr::install_xr_images(nullptr);
+}
+
 TEST_CASE("XR leaves out the smallest layers when the host takes fewer than the game submits") {
   // SteamVR on Linux refused every frame (XR_ERROR_LAYER_LIMIT_EXCEEDED) once
   // AC Nexus showed more panels than it takes; the game froze.
@@ -4605,6 +4834,40 @@ TEST_CASE("XR guest lifecycle and real Vulkan swapchain through mock loader") {
   // Native errors retire the frame. Do not retry EndFrame with edited layers:
   // begin a fresh frame, allowing runtimes that discard the rejected one here.
   CHECK(xg::xrEndFrame(session, &end) == XR_ERROR_CALL_ORDER_INVALID);
+  {
+    // Photon: Immersive Media submits its video sphere with NaN angles and pose and a 0x0
+    // rect while the video's size is not known yet, beside its other layers. Only that
+    // layer is left out: the frame is accepted and the valid layer reaches the host.
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    auto empty = sphere;
+    empty.centralHorizontalAngle = empty.upperVerticalAngle = empty.lowerVerticalAngle = nan;
+    empty.pose = {{nan, nan, nan, nan}, {nan, nan, nan}};
+    empty.subImage.imageRect.extent = {0, 0};
+    const auto* empty_layer = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&empty);
+    for (const bool empty_first : {true, false}) {
+      const XrCompositionLayerBaseHeader* both[]{empty_first ? empty_layer : layer, empty_first ? layer : empty_layer};
+      REQUIRE(xg::xrWaitFrame(session, nullptr, &frame) == XR_SUCCESS);
+      REQUIRE(XR_SUCCEEDED(xg::xrBeginFrame(session, nullptr)));
+      auto mixed = end;
+      mixed.displayTime = frame.predictedDisplayTime;
+      mixed.layerCount = 2;
+      mixed.layers = both;
+      const auto before = ventureMockXrStats();
+      CHECK(xg::xrEndFrame(session, &mixed) == XR_SUCCESS);
+      CHECK(ventureMockXrStats().ends == before.ends + 1);
+      CHECK(ventureMockXrStats().equirect == before.equirect + 1);
+    }
+    // Alone, it leaves a frame without layers rather than a refused one.
+    REQUIRE(xg::xrWaitFrame(session, nullptr, &frame) == XR_SUCCESS);
+    REQUIRE(XR_SUCCEEDED(xg::xrBeginFrame(session, nullptr)));
+    auto alone = end;
+    alone.displayTime = frame.predictedDisplayTime;
+    alone.layers = &empty_layer;
+    const auto before = ventureMockXrStats();
+    CHECK(xg::xrEndFrame(session, &alone) == XR_SUCCESS);
+    CHECK(ventureMockXrStats().ends == before.ends + 1);
+    CHECK(ventureMockXrStats().equirect == before.equirect);
+  }
   REQUIRE(xg::xrWaitFrame(session, nullptr, &frame) == XR_SUCCESS);
   REQUIRE(XR_SUCCEEDED(xg::xrBeginFrame(session, nullptr)));
   end.displayTime = frame.predictedDisplayTime;
