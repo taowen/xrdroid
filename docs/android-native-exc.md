@@ -149,19 +149,32 @@ The reference resolves the transaction token via 0x158b08 and 0x1566bc.
 Ghidra's INDEX.tsv counts body bytes, including non-contiguous blocks.
 Check the fallback BL at 0x158bf4 directly against the APK.
 
-Operation 13 consumes the request once and posts the original ResultInfo
-on the main looper. At delivery the page, stub, token and system record
-must still agree. ActivityThread.deliverResults receives a separate
-ActivityClientRecord containing the live guest, its ActivityInfo, Intent
-and token. Framework selects the guest loader for extras and performs
-Activity.dispatchActivityResult including Fragment state and caller handling.
-There is no lookup by Intent, retained result receipt or second stub callback.
+At 0x18d300, the reference resolves ActivityResultItem.obtain before the
+constructor. The APK relocation entries at 0x255958, 0x255960 and 0x255970
+give the List, List/boolean and IBinder/List signatures. The argument array
+at 0x193500 carries the result list at offset 0x30. The 0x19201c item
+builder consumes that slot for type 9. This differs from the equally sized
+ApplicationThread schedule arguments used for services and receivers.
 
-The original 0x193500 builds and submits a ClientTransaction. XRDroid still
-owns a registered Android stub at that token. Targeting it again would
-re-enter NC13 and can force RESUMED on PICO API 36. The local delivery
-record is a platform adaptation. It is never inserted into mActivities.
-Other ROMs need verification of the record constructor and deliverResults.
+Operation 13 consumes the request once. The port builds a ResultInfo and
+resolves ActivityResultItem in the same order. Only missing signatures
+permit trying another method. On PICO API 36 the constructor takes the
+token and list. Its execute overload accepts the guest ActivityClientRecord
+directly and calls ActivityThread.handleSendResult. The paused flag comes
+from the guest at delivery. Framework performs the temporary pause/resume
+for a resumed recipient, assigns the extras loader and dispatches to the
+Activity. No result receipts, Intent comparisons or nested stub callbacks
+are involved. When the item or record-aware execute overload is unavailable,
+only the older direct deliverResults path remains. The two obtain variants
+and that fallback still require device verification on older systems.
+
+The original 0x193500 builds and submits a full ClientTransaction. XRDroid
+still has a registered Android stub at that token. Targeting it again would
+re-enter NC13 and can force RESUMED on PICO API 36. Instead the queued
+item is executed against a local guest record after validating the page,
+stub, token and live system record. The guest record is never inserted into
+mActivities. TransactionExecutor and post-execution transitions are not
+identical to the reference.
 
 ## Activity lifecycle
 
@@ -169,6 +182,12 @@ In the reference, case 14 at ELF 0x7df8c resolves the current owner and
 Activity. Pause goes to 0x191c54 and resume to 0x19151c. Both construct a
 transaction at 0x190f04 and submit at 0x191290. The reference also resolves
 performResume and performPause. Resolution alone does not prove invocation.
+
+XRDroid queues NC14 on the same main handler as NC13. A synchronous
+resume could overtake an already queued result, causing handleSendResult
+to pause and resume a second time. Stop completes any outstanding pause
+before performStop and invalidates the prior start interval. Delivery checks
+the page, interval, token and stub before invoking guest code.
 
 In XRDroid the system Activity record belongs to the stub. Re-scheduling
 the same lifecycle item for its token would address the stub again.

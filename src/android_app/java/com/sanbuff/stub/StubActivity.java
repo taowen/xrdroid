@@ -260,11 +260,19 @@ public class StubActivity extends Activity {
         }
     }
 
-    private native void deliverScheduledResult(int page, Object token, Object results);
+    private static final android.os.Handler MAIN =
+            new android.os.Handler(android.os.Looper.getMainLooper());
 
-    private boolean postScheduledResult(int page, Object token, Object results) {
-        return new android.os.Handler(android.os.Looper.getMainLooper()).post(
-                () -> deliverScheduledResult(page, token, results));
+    private native void deliverLifecycle(int page, int event, long generation, Object token);
+
+    private boolean postLifecycle(int page, int event, long generation, Object token) {
+        return MAIN.post(() -> deliverLifecycle(page, event, generation, token));
+    }
+
+    private native void deliverScheduledResult(int page, Object token, Object payload);
+
+    private boolean postScheduledResult(int page, Object token, Object payload) {
+        return MAIN.post(() -> deliverScheduledResult(page, token, payload));
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {

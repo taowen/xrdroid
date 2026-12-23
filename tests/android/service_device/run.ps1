@@ -73,14 +73,17 @@ $processes = adb -s $Device shell ps -A
 Assert-ProbeCommand 'ps'
 if ($processes -match 'com.xrdroid.venture:(act|svc|rcv)?stub') { throw 'guest active' }
 $package = 'com.xrdroid.serviceprobe'
-$existing = adb -s $Device shell pm path $package
-if ($existing -match '^package:') { throw 'probe package already exists, refusing to replace' }
+# pm path exits 1 both for an absent package and for some transport errors.
+# List once so a failed device query cannot silently permit an installation.
+$existing = @(adb -s $Device shell pm list packages com.xrdroid.)
+Assert-ProbeCommand 'list existing probe packages'
+if ($existing -contains "package:$package") { throw 'probe package already exists, refusing to replace' }
 $fixture = 'com.xrdroid.fixturehost'
 $installed = $false
 $runner = $false
 try {
     if ($Suite -ne 'service') {
-        if (adb -s $Device shell pm path $fixture | Select-String '^package:') { throw 'fixture host exists' }
+        if ($existing -contains "package:$fixture") { throw 'fixture host exists' }
         adb -s $Device install --no-incremental "$work/host.apk"
         Assert-ProbeCommand 'install isolated fixture host'
         $installed = $true

@@ -240,8 +240,7 @@ bool target_host_launch(JNIEnv* env, jobject host, jobject stub_intent);
 bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
                                    jstring receiver_name, jobject original_intent,
                                    jobject envelope, jobject stub);
-void target_host_on_resume(JNIEnv* env, jobject host);
-void target_host_on_pause(JNIEnv* env, jobject host);
+void schedule_host_lifecycle(JNIEnv* env, jobject host, jint event);
 bool target_host_on_activity_result(JNIEnv* env, int page_index,
                                     int request_code, int result_code, jobject data);
 bool target_host_on_permission_result(JNIEnv* env, int page_index,

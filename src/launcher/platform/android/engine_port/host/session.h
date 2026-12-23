@@ -16,6 +16,7 @@ struct HostState {
   bool started = false;
   bool started_once = false;
   bool resumed = false;
+  jlong lifecycle_generation = 0;
   char pkg[256] = {};
   char cls[256] = {};
 };

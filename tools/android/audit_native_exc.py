@@ -74,6 +74,24 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         print(f"  ELF {start:#x} calls " + ", ".join(hex(addr) for addr in found))
 
     print("libnative Framework dispatch (direct calls in the reference only)")
+    # Ghidra 0x28d300 registers ActivityResultItem.obtain and then the
+    # constructor. Resolve the actual signature strings in the APK, not
+    # the abbreviated PTR_s_ labels emitted by DecompileAll.java.
+    verify(0x18D300, sizes[0x18D300], [0x18E028, 0x18E2E4] * 4)
+    expected_signatures = {
+        0x255958: b"(Ljava/util/List;)",
+        0x255960: b"(Ljava/util/List;Z)",
+        0x255970: b"(Landroid/os/IBinder;Ljava/util/List;)V",
+    }
+    signatures = {}
+    for relocation in elf.get_section_by_name(".rela.dyn").iter_relocations():
+        slot = relocation["r_offset"]
+        if slot in expected_signatures:
+            start = next(elf.address_offsets(relocation["r_addend"]))
+            signatures[slot] = data[start:data.index(b"\0", start)]
+    if signatures != expected_signatures:
+        raise ValueError(f"review ActivityResultItem descriptors: {signatures}")
+    print("  NC13 ActivityResultItem descriptors:", *(s.decode() for s in signatures.values()))
     # A BL target inventory alone cannot tell which mode NC22 requests.
     # mov w4,wzr; mov x5,xzr; bl 0x17afe4. The selector then loads the
     # saved w4 and branches past scheduleCreateService only if nonzero.

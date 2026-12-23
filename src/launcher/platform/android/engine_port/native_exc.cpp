@@ -67,8 +67,7 @@ jobject dispatch_stub_lifecycle(JNIEnv* env, jobject a, jobject, jobject) {
   auto activity = engine_stub_find_activity(env, index);
   if (!activity) return nullptr;
   // 0x7e038 -> 0x191c54 (pause), 0x7e064 -> 0x19151c (resume).
-  if (event == 2) target_host_on_pause(env, activity);
-  else target_host_on_resume(env, activity);
+  schedule_host_lifecycle(env, activity, event);
   env->DeleteLocalRef(activity);
   return nullptr;
 }

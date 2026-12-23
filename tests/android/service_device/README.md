@@ -216,6 +216,8 @@ launch may resume the finished page. Each must return its own result.
 Entry installs a platform Fragment. The probe compares Activity start,
 resume, pause and stop counts with the Fragment, checks one post-resume
 per resume, and verifies the Fragment is resumed before onPostResume.
+Each controlled child return must produce one resume per start. An extra
+resume while the result waits on the main queue fails this test.
 It covers repeated returns and two children that finish early. It also
 attaches an Activity-context custom Toast and checks the host package on
 the real window layout while the Activity still reports the guest package.
@@ -250,7 +252,8 @@ is requested.
 
 The detail page also stays in the foreground while the probe registers
 91–93 for the background caller. Requests 91 and 92 enter through the
-actual StubActivity callback. The guest checks ActivityThread.deliverResults,
+actual StubActivity callback. The guest checks ActivityResultItem.execute,
+ActivityThread.handleSendResult, ActivityThread.deliverResults,
 its own Activity.dispatchActivityResult, the extras loader and absence of
 any enclosing StubActivity.onActivityResult frame. Results 91 and 92 must arrive after the
 JNI call returns. Permission 93 consumes its request before a replay of 13.

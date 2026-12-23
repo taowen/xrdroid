@@ -120,6 +120,10 @@ public final class Entry extends android.app.Activity {
 
     private void checkReturn() {
         if (System.getProperty(KEY) != null || !checkLifecycle()) return;
+        if (resumes != starts) {
+            System.setProperty(KEY, "unexpected-result-resume-" + resumes + "-" + starts);
+            return;
+        }
         String trace = callbacks.toString();
         if (results != nextRequest - 42 || !repeated || destroyed > 1) {
             System.setProperty(KEY, "bad-return-" + results + "-" + repeated + "-" + destroyed);
@@ -167,14 +171,19 @@ public final class Entry extends android.app.Activity {
         super.onActivityResult(request, code, data);
         if (request >= 91 && request <= 93) {
             boolean dispatched = false, framework = false, stub = false;
+            boolean item = false, send = false;
             for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
                 String type = frame.getClassName();
                 String method = frame.getMethodName();
                 stub |= "com.sanbuff.stub.StubActivity".equals(type) && "onActivityResult".equals(method);
                 dispatched |= "android.app.Activity".equals(type) && "dispatchActivityResult".equals(method);
                 framework |= "android.app.ActivityThread".equals(type) && "deliverResults".equals(method);
+                send |= "android.app.ActivityThread".equals(type) && "handleSendResult".equals(method);
+                item |= "android.app.servertransaction.ActivityResultItem".equals(type) && "execute".equals(method);
             }
-            dispatched &= framework && !stub;
+            dispatched &= framework && send && item && !stub;
+            android.util.Log.i("XrServiceProbe", "result item=" + item + " send=" + send
+                    + " deliver=" + framework + " stub=" + stub);
             if (data != null && data.hasExtra("request")) {
                 dispatched &= data.getIntExtra("request", -1) == request
                         && data.getExtras().getClassLoader() == getClassLoader();
