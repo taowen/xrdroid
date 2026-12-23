@@ -204,6 +204,15 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     # Pending stub Intent check precedes decoding the system finish.
     # The callback address is passed through ADR x0, not a BL target.
     verify(0x1C4124, sizes[0x1C4124], [0x1987D0, 0x13CDC4, imports["AParcel_readStrongBinder"]])
+    # 0x13cdc4 synchronizes with a detached worker on the normal path.
+    # There are also indirect inline calls for reentry and thread failure.
+    for start, names in (
+            (0x13CDC4, ("pthread_mutex_lock", "pthread_create", "pthread_detach",
+                        "pthread_mutex_unlock", "pthread_cond_broadcast", "pthread_cond_wait",
+                        "pthread_mutex_unlock")),
+            (0x13CF78, ("pthread_mutex_lock", "pthread_cond_wait", "pthread_cond_broadcast"))):
+        verify(start, sizes[start], [imports[name] for name in names])
+        print(f"  callback worker {start:#x} imports", *names)
     verify(0x1987D0, sizes[0x1987D0], [0x17D314])
     verify(0x17D314, sizes[0x17D314], [0x17C948])
     verify(0x17C948, sizes[0x17C948], [0x931E8, 0x930CC, 0x931B4])
@@ -249,7 +258,8 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x1C468C, sizes[0x1C468C], [0x1A66B4, 0x1A66B4, 0x17E684,
             0x1A66B4, 0x9313C, 0x9313C, 0x14D24C, 0x14D24C])
     verify(0x17E684, sizes[0x17E684], [0x243210])
-    for pc, reg, handler in ((0x1C54B4, 2, 0x1BE290), (0x1C41D4, 0, 0x1C4640)):
+    for pc, reg, handler in ((0x1C54B4, 2, 0x1BE290), (0x1C41D4, 0, 0x1C4640),
+                             (0x13CE54, 2, 0x13CF78)):
         insn, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
         imm = (insn >> 5 & 0x7FFFF) << 2 | (insn >> 29 & 3)
         if insn & 0x9F00001F != 0x10000000 | reg or pc + (imm ^ 0x100000) - 0x100000 != handler:
@@ -565,15 +575,14 @@ def receiver_publication(method, reference):
         return "publishes stub and Intent then returns"
     # Candidate instruction order only. Device tests exercise ownership
     # and replay rather than inferring runtime behavior from this inventory.
-    stub = next((i for i, (op, arg) in enumerate(body)
-                if op == "sput-object" and owner + "->sLastStub " in arg), None)
-    intent = next((i for i, (op, arg) in enumerate(body)
-                  if op == "sput-object" and owner + "->sLastIntent " in arg), None)
-    claims = [i for i, (op, arg) in enumerate(body) if op.startswith("invoke-static")
-              and "XrStubRuntime;->claimReceiver(" in arg]
-    if stub is None or intent is None or len(claims) != 1 or not stub < intent < claims[0]:
-        raise ValueError("review candidate receiver publication and claim")
-    return "publishes stub and Intent and claims inside onReceive"
+    writes = [(i, arg) for i, (op, arg) in enumerate(body)
+              if op == "sput-object" and owner + "->sLast" in arg]
+    if (len(writes) != 2 or "->sLastStub " not in writes[0][1]
+            or "->sLastIntent " not in writes[1][1]
+            or any("->claimReceiver(" in arg for _, arg in body)):
+        raise ValueError("review candidate receiver publication")
+    return "publishes stub and Intent without claiming inside onReceive"
+
 
 
 def show_calls(path, reference=False):

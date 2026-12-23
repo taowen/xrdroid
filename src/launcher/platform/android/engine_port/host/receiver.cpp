@@ -541,6 +541,38 @@ Java_com_xrdroid_venture_XrStubContext_deliverOrderedResult(
                       int(delivered), completion);
 }
 
+// A process Binder alone cannot identify a delivery. On API 36 sendFinished
+// owns this exact PendingResult monitor while it calls IActivityManager.
+// A null token is the pre-publication check, before Framework calls finish.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_xrdroid_venture_XrRuntime_receiverFinishMatches(
+    JNIEnv* env, jclass, jobject stub, jobject token) {
+  using namespace desk::host;
+  if (!stub || android_get_device_api_level() != 36) return JNI_FALSE;
+  auto receiver = env->FindClass("android/content/BroadcastReceiver");
+  auto pending = receiver ? get_obj_field(env, stub, receiver, "mPendingResult",
+      "Landroid/content/BroadcastReceiver$PendingResult;") : nullptr;
+  if (!pending) return JNI_FALSE;
+  auto type = env->GetObjectClass(pending);
+  auto kind = env->GetFieldID(type, "mType", "I");
+  auto assumed = kind ? env->GetFieldID(type, "mAssumeDeliveredHint", "Z") : nullptr;
+  auto finished = assumed ? env->GetFieldID(type, "mFinished", "Z") : nullptr;
+  if (!finished) {
+    clear_exception(env, "receiver finish metadata");
+    return JNI_FALSE;
+  }
+  if (env->GetIntField(pending, kind) != 0 || env->GetBooleanField(pending, assumed))
+    return JNI_FALSE;
+  auto system = get_obj_field(env, pending, type, "mToken", "Landroid/os/IBinder;");
+  if (!system) return JNI_FALSE;
+  if (!token) return !env->GetBooleanField(pending, finished);
+  if (!env->IsSameObject(system, token)) return JNI_FALSE;
+  auto thread = env->FindClass("java/lang/Thread");
+  auto holds = thread ? env->GetStaticMethodID(thread, "holdsLock", "(Ljava/lang/Object;)Z") : nullptr;
+  if (!holds || !env->CallStaticBooleanMethod(thread, holds, pending)) return JNI_FALSE;
+  return env->GetBooleanField(pending, finished);
+}
+
 // Only a fresh, private holder receives this reference. Reattaching it to
 // the original stub could race ActivityThread's finish check after goAsync.
 extern "C" JNIEXPORT jboolean JNICALL

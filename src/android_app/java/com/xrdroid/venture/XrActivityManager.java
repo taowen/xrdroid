@@ -9,6 +9,7 @@ import android.content.IntentFilter;
 import android.os.IBinder;
 import android.os.Looper;
 import com.sanbuff.stub.StubService;
+import com.sanbuff.stub.StubReceiverBase;
 import android.util.Log;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationHandler;
@@ -52,8 +53,45 @@ final class XrActivityManager implements InvocationHandler {
 
     // nativeExc(1) can precede both the first START and the first BIND.
     // No guest policy is active until the private envelope has been checked.
-    private static boolean observeServiceWorker(android.app.Application app) {
-        return observe(app.getPackageName()) != null;
+    private static volatile android.app.Application receiverHost;
+
+    private static boolean observeWorker(android.app.Application app) {
+        if (observe(app.getPackageName()) == null) return false;
+        receiverHost = app;
+        return true;
+    }
+
+    static boolean observesReceiverFinish() { return receiverHost != null; }
+
+    // sendFinished holds the PendingResult monitor. Claim under the publication
+    // lock, then bootstrap on main outside both monitors. If dispatch fails,
+    // return the original completion to Android exactly once.
+    private boolean finishStub(Method method, Object[] args, IBinder token) {
+        StubReceiverBase stub;
+        Intent envelope;
+        synchronized (StubReceiverBase.class) {
+            stub = StubReceiverBase.sLastStub;
+            if (stub == null || !XrRuntime.receiverFinishMatches(stub, token)) return false;
+            envelope = XrRuntime.claimReceiver(stub);
+        }
+        if (envelope == null) return false;
+        return new android.os.Handler(Looper.getMainLooper()).post(() -> {
+            boolean queued = false;
+            try {
+                queued = XrStubRuntime.receive(receiverHost, envelope, stub);
+                Log.i("XrGame", "finishReceiver consumed stub queued=" + queued);
+            } catch (RuntimeException | LinkageError error) {
+                Log.e("XrGame", "Pending receiver dispatch failed", error);
+            } finally {
+                if (!queued) {
+                    try {
+                        method.invoke(system, args);
+                    } catch (ReflectiveOperationException error) {
+                        Log.e("XrGame", "Pending receiver completion failed", error);
+                    }
+                }
+            }
+        });
     }
 
     static boolean published() { return active != null; }
@@ -269,12 +307,16 @@ final class XrActivityManager implements InvocationHandler {
     }
 
     @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        if ("finishReceiver".equals(method.getName()) && args != null && args.length == 6
-                && args[0] instanceof XrStubRuntime.OrderedToken) {
-            XrStubRuntime.OrderedToken token = (XrStubRuntime.OrderedToken) args[0];
-            if (token.advance((Boolean) args[4])) return null;
-            args = args.clone();
-            args[0] = token.system;
+        if ("finishReceiver".equals(method.getName()) && args != null && args.length == 6) {
+            if (args[0] instanceof XrStubRuntime.OrderedToken) {
+                XrStubRuntime.OrderedToken token = (XrStubRuntime.OrderedToken) args[0];
+                if (token.advance((Boolean) args[4])) return null;
+                args = args.clone();
+                args[0] = token.system;
+            } else if (args[0] instanceof IBinder && StubReceiverBase.sLastIntent != null
+                    && finishStub(method, args, (IBinder) args[0])) {
+                return null;
+            }
         }
         Routing routing = active;
         if (routing != null && routing.manager != this) routing = null;

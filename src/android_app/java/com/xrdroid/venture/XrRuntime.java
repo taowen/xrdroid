@@ -60,6 +60,7 @@ final class XrRuntime {
     static native void receiveRegistered(android.content.Context context,
             android.content.BroadcastReceiver bridge, android.content.BroadcastReceiver target, Intent intent);
     static native Object orderedDispatcher(Object endpoint, Intent original);
+    static native boolean receiverFinishMatches(android.content.BroadcastReceiver stub, android.os.IBinder token);
     static native Intent claimReceiver(android.content.BroadcastReceiver stub);
     // Delivers a stub-routed broadcast to the target receiver in the stub
     // receiver process (original StubReceiverRcvN/SvcN dispatch).

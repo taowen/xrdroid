@@ -62,7 +62,7 @@ verifies that Application creation preserves it.
 The service suite first binds the system stub with the session removed.
 It requires a null binding and no guest callback, then runs a valid
 bind-first scenario in the same PID. Look for cold-null followed by bind-first in events.
-Check worker logs for nativeExc(1) service publication observer=1 before
+Check worker logs for nativeExc(1) worker publication observer=1 before
 guest preparation and Framework CREATE.
 
 The service suite opens the private profile screen for the default profile
@@ -149,6 +149,12 @@ The ordered suite first exercises the real native receiver claim with a
 different owner, the exact owner, a replay and an empty pending Intent.
 A partial publication keeps its owner across a claim and a null callback.
 Publishing the missing Intent then allows exactly one complete claim.
+On PICO API 36, the guest records its attachBaseContext stack and rejects
+bootstrap nested in StubReceiverBase.onReceive. Check XrGame in both
+workers for finishReceiver consumed stub queued=true on a hit and
+queued=false on the unknown action. A miss must preserve 35/untouched.
+The observer can receive a completion from QueuedWork. The actual guest
+bootstrap and callback must still run on the main thread.
 It runs seven ordered target callbacks in a dedicated receiver worker
 and seven in a bound service worker. Each group covers a flat action-only
 envelope, explicit sync, implicit async, three deliberate failures and an

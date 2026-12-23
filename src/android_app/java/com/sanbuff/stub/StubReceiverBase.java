@@ -62,24 +62,23 @@ public class StubReceiverBase extends BroadcastReceiver {
                         registeredSlot, serviceWorker);
                 if (intent == null) return;
             }
-            Intent pending;
-            synchronized (StubReceiverBase.class) {
-                sLastStub = this;
-                sLastIntent = intent;
-                try {
-                    pending = XrStubRuntime.claimReceiver(this);
-                } catch (Throwable failure) {
-                    sLastStub = null;
-                    sLastIntent = null;
-                    throw failure;
-                }
-            }
-            if (pending == null) return;
             Looper main = Looper.getMainLooper();
             if (Looper.myLooper() == main) {
-                XrStubRuntime.receive(context, pending, this);
+                // Manifest finish can run on QueuedWork. Never overwrite an
+                // outstanding publication, even if the system token is reused.
+                if (registeredClass == null && XrStubRuntime.awaitReceiverFinish(this)) {
+                    synchronized (StubReceiverBase.class) {
+                        if (sLastStub == null && sLastIntent == null) {
+                            sLastStub = this;
+                            sLastIntent = intent;
+                            return;
+                        }
+                    }
+                }
+                XrStubRuntime.receive(context, intent, this);
                 return;
             }
+            Intent pending = intent;
             Handler handler = new Handler(main);
             PendingResult result = goAsync();
             boolean posted = false;

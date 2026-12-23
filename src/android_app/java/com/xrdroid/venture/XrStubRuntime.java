@@ -469,20 +469,25 @@ public final class XrStubRuntime {
     }
 
     /** Prepares StubReceiverRcvN/SvcN and dispatches the target receiver. */
-    public static void receive(Context context, Intent envelope,
+    public static boolean receive(Context context, Intent envelope,
                                android.content.BroadcastReceiver stub) {
-        if (context == null || envelope == null) return;
+        if (context == null || envelope == null) return false;
         String receiver = extra(envelope, "TARGET_RECEIVER_CLASS");
         if ((receiver == null || receiver.isEmpty())
-                && (envelope.getAction() == null || envelope.getAction().isEmpty())) return;
-        if (!prepareReceiver(context, envelope)) return;
+                && (envelope.getAction() == null || envelope.getAction().isEmpty())) return false;
+        if (!prepareReceiver(context, envelope)) return false;
         try {
             Intent original = receiverPayload(envelope);
-            if (original == null) return;
-            XrRuntime.dispatchStubReceiver(context, receiver, original, envelope, stub);
+            if (original == null) return false;
+            return XrRuntime.dispatchStubReceiver(context, receiver, original, envelope, stub);
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "Stub receiver dispatch failed for " + receiver, error);
+            return false;
         }
+    }
+
+    public static boolean awaitReceiverFinish(android.content.BroadcastReceiver stub) {
+        return XrActivityManager.observesReceiverFinish() && XrRuntime.receiverFinishMatches(stub, null);
     }
 
     public static boolean dispatchActivity(Activity stub) {

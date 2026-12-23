@@ -280,6 +280,7 @@ public class Probe extends Service {
             }
             Log.i("XrServiceProbe", "mail handler=" + handler + " framework=" + framework + " nested=" + nested);
             boolean valid = handler && framework && !nested
+                    && (Build.VERSION.SDK_INT != 36 || !Bootstrap.receiverAttachNested)
                     && "android.app.ReceiverRestrictedContext".equals(context.getClass().getName())
                     && intent.getClass() == Intent.class
                     && new ComponentName(context, Mail.class).equals(intent.getComponent())

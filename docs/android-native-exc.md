@@ -55,12 +55,24 @@ ELF jump offsets establish the branch set, not identical object layouts.
 ## Receiver dispatch
 
 The 1.6 DEX StubReceiverBase.onReceive stores the stub and the Intent and
-returns immediately. XRDroid still claims within onReceive while the
-Framework result is available. It rejects a null callback Intent before
-publication and checks the expected owner under the publication lock.
-A native claim with a missing Intent preserves the owner until the pair
-can be consumed. Replaying a completed claim returns null. The DEX audit
-reports the two different claim timings independently of nativeExc counts.
+returns immediately. For API 36 manifest broadcasts in receiver and service
+workers, NC1 installs an ActivityManager observer before guest initialization.
+When a Framework component result expects a system finish, the stub publishes
+the pair and returns. The finishReceiver observer checks the actual Binder,
+the finished bit and ownership of the PendingResult monitor before the native
+claim. The process Binder can be shared between unrelated broadcasts.
+A native claim with a missing Intent preserves the owner. A different owner
+or a replay cannot consume the pair.
+
+On PICO API 36 PendingResult.finish can defer sendFinished to QueuedWork.
+sendFinished holds the PendingResult monitor and skips the manager call
+for assumed deliveries. XRDroid claims under the publication lock, posts
+initialization to the main looper and uses the host Application after the
+stub callback ends. A failed post or rejected delivery forwards the original
+completion. A queued guest delivery finishes through Framework. Registered
+receivers, assumed deliveries, other API levels, unavailable observers and
+collisions with an outstanding publication retain direct scheduling without
+overwriting the pair. Off-main callbacks keep the existing goAsync handoff.
 
 The reference ELF reader at 0x17ca9c first reads the stub and Intent
 fields. The non-null Intent branch at 0x17cb7c reaches the two clears
@@ -527,7 +539,12 @@ At ELF 0x1c41bc the reference finishReceiver checks pending state through
 0x1987d0, 0x17d314 and 0x17c948. The JNI cache names sLastIntent at
 0x84740. The conditional path selects callback 0x1c4640 with ADR x0 at
 0x1c41d4 and calls 0x13cdc4 before reading the Binder. The callback reaches
-0x17ca14 via 0x1987f4 and 0x17d338. This evidence does not establish
+0x17ca14 via 0x1987f4 and 0x17d338. The normal path in 0x13cdc4 selects
+worker 0x13cf78 and waits on a condition variable until the callback slot
+is cleared. The ELF audit checks the worker address and pthread imports.
+The Ghidra export shows inline paths for reentry and thread creation failure.
+XRDroid keeps the synchronous claim and posts preparation to main. It does
+not reproduce that dedicated native thread. This evidence does not establish
 how the original groups multiple receivers or handles abort across processes.
 
 The ARM64 finishReceiver handler at ELF 0x1c4124 uses a separate loader
@@ -762,7 +779,7 @@ The following comparison concerns the Android engine only.
 | stopServiceToken 0x1c0c14 and unbindService 0x1bdf48 | Local token stop crosses JNI. Unbind uses XrServiceConnection. |
 | serviceDoneExecuting 0x1c3510 and publishService 0x1c2f20 | Java observes Framework callbacks and C++ consumes matching service receipts. |
 | setServiceForeground 0x1c468c | C++ resolves the owner component and system token together for foreground changes and type queries. |
-| finishReceiver 0x1c4124 | XRDroid consumes intermediate same-worker manifest completions. The original checks sLastIntent before decoding the parcel. Cross-worker abort and the original pending-state mechanism remain open. |
+| finishReceiver 0x1c4124 | API 36 manifest workers consume the published stub at finish and handle intermediate same-worker completions. The original native callback thread and cross-worker abort remain open. |
 | publishContentProviders 0x1c3c80 | Both paths use ContentProviderHolder entries. XRDroid forwards them in a private Framework parcel slice. |
 | getContentProvider 0x1be290 | The candidate guards private authority misses after ActivityThread lookup. |
 

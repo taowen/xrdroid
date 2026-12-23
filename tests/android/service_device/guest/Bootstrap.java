@@ -35,8 +35,16 @@ public final class Bootstrap extends Application {
     }
 
     static Context base;
+    static boolean receiverAttachNested;
     @Override protected void attachBaseContext(Context base) {
         Bootstrap.base = base;
+        for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+            if (frame.getClassName().equals("com.sanbuff.stub.StubReceiverBase")
+                    && frame.getMethodName().equals("onReceive")) {
+                receiverAttachNested = true;
+                Log.e("XrServiceProbe", "Application attached inside stub onReceive");
+            }
+        }
         super.attachBaseContext(base);
         verifyLoader(base, "attach");
         instance = this;
