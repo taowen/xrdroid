@@ -14,6 +14,8 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
+import java.util.IdentityHashMap;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
@@ -123,6 +125,7 @@ final class XrProcessProviders {
         if (application == null) throw new IllegalStateException("Provider installation before Application.attach");
         Bundle batch = new Bundle();
         Framework framework = new Framework(!remote.isEmpty());
+        context.pendingProviders = framework;
         // A local provider may query another process during its own onCreate.
         int imported = 0;
         for (ProviderInfo info : remote) {
@@ -156,7 +159,7 @@ final class XrProcessProviders {
 
     // Mirror ActivityThread's local installation without publishing guest
     // authorities to system_server. The runtime owns the transport lifetime.
-    private static final class Framework {
+    static final class Framework {
         private final Class<?> holder = Class.forName("android.app.ContentProviderHolder");
         private final Field provider = holder.getField("provider");
         private final Class<?> type = Class.forName("android.app.ActivityThread");
@@ -168,11 +171,40 @@ final class XrProcessProviders {
         private final Method asInterface;
         private final Field noReleaseNeeded;
 
+        private final Map<?, ?> authorities = index("mProviderMap");
+        private final Map<?, ?> local = index("mLocalProviders");
+        private final Map<?, ?> names = index("mLocalProvidersByName");
+        private final Map<?, ?> references;
+        private final Field client;
+        private final Set<Object> added = Collections.newSetFromMap(new IdentityHashMap<>());
+
+        private Map<?, ?> index(String name) throws ReflectiveOperationException {
+            Field field = type.getDeclaredField(name);
+            field.setAccessible(true);
+            return (Map<?, ?>) field.get(thread);
+        }
+
+        // Only records returned by this install batch belong to the failed
+        // Application. Other providers can be acquired inside guest callbacks.
+        void rollback() {
+            synchronized (authorities) {
+                for (Map<?, ?> map : new Map<?, ?>[]{authorities, names, local, references}) {
+                    if (map == null) continue;
+                    java.util.Iterator<?> values = map.values().iterator();
+                    while (values.hasNext()) if (added.contains(values.next())) values.remove();
+                }
+            }
+        }
+
         Framework(boolean importsProviders) throws ReflectiveOperationException {
             newHolder = importsProviders ? holder.getConstructor(ProviderInfo.class) : null;
             asInterface = importsProviders ? Class.forName("android.content.ContentProviderNative")
                     .getMethod("asInterface", IBinder.class) : null;
             noReleaseNeeded = importsProviders ? holder.getField("noReleaseNeeded") : null;
+            references = importsProviders ? index("mProviderRefCountMap") : null;
+            client = importsProviders ? Class.forName("android.app.ActivityThread$ProviderRefCount")
+                    .getDeclaredField("client") : null;
+            if (client != null) client.setAccessible(true);
             install.setAccessible(true);
         }
 
@@ -185,10 +217,27 @@ final class XrProcessProviders {
                 noReleaseNeeded.setBoolean(source, true);
             }
             try {
+                boolean existing;
+                synchronized (authorities) {
+                    existing = binder == null
+                            ? names.containsKey(new android.content.ComponentName(info.packageName, info.name))
+                            : references.containsKey(binder);
+                }
+                // Never hold ActivityThread's provider lock across guest code.
                 Object result = install.invoke(thread, context, source, info, false, true, true);
                 if (result == null || provider.get(result) == null)
                     throw new IllegalStateException("Missing provider transport " + info.name);
-                return ((IInterface) provider.get(result)).asBinder();
+                IBinder transport = ((IInterface) provider.get(result)).asBinder();
+                if (!existing) {
+                    synchronized (authorities) {
+                        Object record = binder == null ? local.get(transport) : references.get(transport);
+                        if (record != null) {
+                            added.add(record);
+                            if (binder != null) added.add(client.get(record));
+                        }
+                    }
+                }
+                return transport;
             } catch (InvocationTargetException error) {
                 throw new IllegalStateException("Provider initialization failed " + info.name, error.getCause());
             }

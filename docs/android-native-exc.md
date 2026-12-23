@@ -602,3 +602,23 @@ the installed manager through the wrapper. No process-wide notification
 singleton is replaced. This is a compatibility adaptation. Channel IDs,
 notification tags and cancelAll scope are shared with the host. Separate
 derived contexts and posting guest resource icons remain unverified.
+
+### Provider ownership on failed startup
+
+The 1.6 ARM64 registrar at ELF 0x1c5428 resolves getContentProvider and
+passes 0x1be290 to the IActivityManager registrar. The handler calls
+0x1bea34 to resolve holder fields and 0x14d598 for parcel decoding.
+The audit checks the callback address, both transaction lookups and
+the ContentProviderHolder class and info field against the APK.
+This is evidence for acquiring providers. It does not establish how
+the reference unwinds a failed Application.
+
+XRDroid still forwards private transports through service envelopes.
+During startup the C++ bootstrap retains a pending batch through
+provider callbacks, Application.onCreate and owner validation. Java
+records the identities of newly installed Framework records. Failure
+removes only matching entries under the provider lock. The callback
+itself runs outside that lock. Success drops the pending batch.
+The device fixture checks all three local indexes in both outcomes.
+Imported-provider failure, concurrent installation of the same authority
+and previously distributed Binder handles are outside these assertions.

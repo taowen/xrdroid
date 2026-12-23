@@ -471,6 +471,8 @@ jobject prepare_application_impl(JNIEnv* env, jobject loaded, jobject context,
     immersive_host = env->NewGlobalRef(registration.previous);
     ok = immersive_host != nullptr;
   }
+  // Keep the provider batch reversible through onCreate and owner checks.
+  if (ok && providers) ok = call_void(env, context, ctx, "commitProviders", "()V");
   if (!ok) {
     if (env->ExceptionCheck()) clear_exception(env, "retain Application owner");
     registration.rollback(env, app);

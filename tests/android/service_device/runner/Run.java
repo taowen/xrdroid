@@ -1303,6 +1303,35 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private Object primaryProvider() throws Exception {
+        Class<?> type = Class.forName("android.app.ActivityThread");
+        Object thread = call(type, "currentActivityThread", new Class<?>[0]);
+        java.lang.reflect.Field providers = type.getDeclaredField("mLocalProvidersByName");
+        providers.setAccessible(true);
+        java.lang.reflect.Field lock = type.getDeclaredField("mProviderMap");
+        lock.setAccessible(true);
+        synchronized (lock.get(thread)) {
+            Object named = ((java.util.Map<?, ?>) providers.get(thread)).get(
+                    new ComponentName(PKG, PKG + ".Bootstrap$Primary"));
+            for (String index : new String[]{"mLocalProviders", "mProviderMap"}) {
+                java.lang.reflect.Field field = type.getDeclaredField(index);
+                field.setAccessible(true);
+                Object found = null;
+                for (Object row : ((java.util.Map<?, ?>) field.get(thread)).values()) {
+                    java.lang.reflect.Field local = row.getClass().getDeclaredField("mLocalProvider");
+                    local.setAccessible(true);
+                    Object provider = local.get(row);
+                    if (provider != null && (PKG + ".Bootstrap$Primary").equals(provider.getClass().getName())) {
+                        require(found == null || found == row, "duplicate provider in " + index);
+                        found = row;
+                    }
+                }
+                require(named == found, "inconsistent provider in " + index);
+            }
+            return named;
+        }
+    }
+
     private void launchFallback(File apk) throws Exception {
         publishFixture();
         String base = "com.sanbuff.stub.StubActivity";
@@ -1320,6 +1349,7 @@ public final class Run extends Instrumentation {
         member.setAccessible(true);
         require(member.get(host.getPackageManager()) == initialManager, "NC1 package endpoints differ");
         trace.append("nc1-packages ");
+        require(primaryProvider() == null, "dirty provider baseline");
         if (rollbackProbe) System.setProperty("com.xrdroid.fixture.failCreate", "true");
         File libs = new File(host.getCacheDir(), "fixture-libs");
         require(libs.isDirectory() || libs.mkdirs(), "fixture native directory");
@@ -1348,7 +1378,8 @@ public final class Run extends Instrumentation {
                         host.getPackageManager().getPackageInfo(PKG, 0);
                         throw new AssertionError("failed guest retained in package cache");
                     } catch (android.content.pm.PackageManager.NameNotFoundException expected) {}
-                    trace.append("rollback-loader rollback-app rollback-packages ");
+                    require(primaryProvider() == null, "failed guest retained in mLocalProvidersByName");
+                    trace.append("rollback-loader rollback-app rollback-packages rollback-provider ");
                     return;
                 }
                 require("ready".equals(state), "Activity round trip failed " + state);
@@ -1384,6 +1415,7 @@ public final class Run extends Instrumentation {
                 require("P81 P83 P85 P87 A82 A84 A86 A88 ".equals(claims), "queued claims " + claims);
                 require("ready".equals(System.getProperty(key)), "unclaimed callback " + System.getProperty(key));
                 checkResultRecovery(dispatch, false);
+                require(primaryProvider() != null, "successful guest lost its provider");
                 trace.append("launch-reentry launch-rollback fallback-resumed detail-result instant-result replay-rejected shared-claims ");
                 return;
             }

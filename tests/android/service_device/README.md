@@ -30,7 +30,11 @@ stable ContextImpl, class loader, host operation package, guest package,
 archive metadata and a preference written by the Activity. The rollback
 suite primes the guest package cache, fails Application.onCreate and
 checks that the original NC1 manager stays installed and guest package
-lookup is cleared. The fallback suite checks the same object in both
+lookup is cleared. Both rollback and fallback start without the fixture
+provider. After failed startup the provider must be absent from the
+component, binder and authority indexes. After successful startup those
+three indexes must identify the same record. The fallback suite checks
+the same package manager object in both
 ActivityThread and the host manager before launching the guest, then
 verifies that Application creation preserves it.
 

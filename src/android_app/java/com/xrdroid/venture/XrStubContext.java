@@ -151,6 +151,12 @@ public final class XrStubContext extends ContextWrapper {
         providerObservers = XrLocalObservers.install(providers);
     }
 
+    XrProcessProviders.Framework pendingProviders;
+
+    public void commitProviders() {
+        pendingProviders = null;
+    }
+
     // Called by native bootstrap if provider or Application setup fails.
     public void discardProviders() {
         if (providerObservers != null) {
@@ -158,6 +164,10 @@ public final class XrStubContext extends ContextWrapper {
             providerObservers = null;
         }
         XrProcessProviders.discard(this);
+        if (pendingProviders != null) {
+            pendingProviders.rollback();
+            pendingProviders = null;
+        }
     }
 
     private XrGuestLayout layout() {

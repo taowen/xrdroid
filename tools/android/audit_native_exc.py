@@ -141,7 +141,22 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x13D118, sizes[0x13D118], [0x140FE4])
     verify(0x140FE4, sizes[0x140FE4], [0x14C30C] * 2 + [0x13CAF8] * 2)
     verify(0x1411E4, sizes[0x1411E4], [0x14BF50, 0x141398, 0x243260])
+    # getContentProvider registration and ContentProviderHolder decoding.
+    verify(0x1C5428, sizes[0x1C5428], [0x14C30C, 0x150448, 0x1B0EA0])
+    verify(0x1BE290, sizes[0x1BE290], [0x1BEA34, 0x14D598])
+    verify(0x1BEA34, sizes[0x1BEA34], [0x984F8] * 3)
+    # ADR x2 selects the transport handler passed to the registrar.
+    pc = 0x1C54B4
+    insn, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
+    imm = (insn >> 5 & 0x7FFFF) << 2 | (insn >> 29 & 3)
+    if insn & 0x9F00001F != 0x10000002 or pc + (imm ^ 0x100000) - 0x100000 != 0x1BE290:
+        raise ValueError("unexpected getContentProvider handler")
     for pc, reg, value in (
+            (0x1C5450, 1, b"TRANSACTION_getContentProvider"),
+            (0x1C547C, 1, b"TRANSACTION_getContentProvider"),
+            (0x1C54A8, 0, b"android.app.IActivityManager"),
+            (0x1BEAC8, 1, b"android/app/ContentProviderHolder"),
+            (0x1BEAF4, 2, b"info"),
             (0x140FF0, 8, b"android/app/INotificationManager$Stub"),
             (0x141000, 1, b"TRANSACTION_enqueueToast"),
             (0x141014, 1, b"TRANSACTION_cancelAllNotifications"),
@@ -149,12 +164,12 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         page, add = struct.unpack_from("<II", data, next(elf.address_offsets(pc)))
         if (page & 0x9F00001F != 0x90000000 | reg or
                 add & 0xFFC003FF != 0x91000000 | reg << 5 | reg):
-            raise ValueError(f"unexpected notification string load at {pc:#x}")
+            raise ValueError(f"unexpected Framework string load at {pc:#x}")
         imm = ((page >> 5 & 0x7FFFF) << 2) | (page >> 29 & 3)
         address = (pc & ~4095) + (((imm ^ 0x100000) - 0x100000) << 12) + (add >> 10 & 4095)
         pos = next(elf.address_offsets(address))
         if not data.startswith(value + b"\0", pos):
-            raise ValueError(f"unexpected notification string at {address:#x}")
+            raise ValueError(f"unexpected Framework string at {address:#x}")
         print(f"  ELF {pc:#x} loads {value.decode()}")
     verify(cases[13], cases[20] - cases[13], [0x15892C])
     verify(cases[14], 0xF0, [0x18AD70, 0x158C30, 0x191C54, 0x19151C])
