@@ -109,7 +109,7 @@ final class XrProcessProviders {
             imported++;
         }
         // A remote that died between selection and import can now be local.
-        XrLocalObservers.install(local);
+        context.installObservers(local);
         local.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
         for (ProviderInfo info : local) {
             IBinder binder = framework.install(application, prepare(context, info), null);

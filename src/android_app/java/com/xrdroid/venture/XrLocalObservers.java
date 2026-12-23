@@ -47,11 +47,37 @@ final class XrLocalObservers implements InvocationHandler {
                 boolean.class, Uri[].class, int.class, int.class);
     }
 
-    static void install(List<ProviderInfo> local) {
+    private volatile boolean retired;
+    private Field serviceField;
+
+    // Retire by handler identity. A failed bootstrap may unwind after another
+    // context took the slot, or before the provider batch was published.
+    void discard() {
+        synchronized (XrLocalObservers.class) {
+            retired = true;
+            synchronized (observers) { observers.clear(); }
+            try {
+                Object current = serviceField.get(null);
+                Object previous = current;
+                while (previous != null && Proxy.isProxyClass(previous.getClass())) {
+                    InvocationHandler handler = Proxy.getInvocationHandler(previous);
+                    if (!(handler instanceof XrLocalObservers)) break;
+                    XrLocalObservers layer = (XrLocalObservers) handler;
+                    if (!layer.retired) break;
+                    previous = layer.system;
+                }
+                if (current != previous) serviceField.set(null, previous);
+            } catch (ReflectiveOperationException | RuntimeException error) {
+                Log.w("XrGame", "Private observer cleanup failed", error);
+            }
+        }
+    }
+
+    static synchronized XrLocalObservers install(List<ProviderInfo> local) {
         Set<String> names = new HashSet<>();
         for (ProviderInfo info : local) if (!info.exported && !info.multiprocess)
             Collections.addAll(names, info.authority.split(";"));
-        if (names.isEmpty()) return;
+        if (names.isEmpty()) return null;
         try {
             Class<?> api = Class.forName("android.content.IContentService");
             Field field = ContentResolver.class.getDeclaredField("sContentService");
@@ -63,17 +89,20 @@ final class XrLocalObservers implements InvocationHandler {
                 previous = get.invoke(null);
             }
             if (!api.isInstance(previous)) throw new IllegalStateException("Content service absent");
-            Object proxy = Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api},
-                    new XrLocalObservers(previous, names));
+            XrLocalObservers layer = new XrLocalObservers(previous, names);
+            layer.serviceField = field;
+            Object proxy = Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api}, layer);
             field.set(null, proxy);
             Log.i("XrGame", "Private observer authorities=" + names.size());
+            return layer;
         } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
             Log.w("XrGame", "Private observer support unavailable", e);
+            return null;
         }
     }
 
     private boolean local(Uri uri) {
-        return uri != null && "content".equals(uri.getScheme()) && authorities.contains(uri.getAuthority());
+        return !retired && uri != null && "content".equals(uri.getScheme()) && authorities.contains(uri.getAuthority());
     }
 
     @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
@@ -81,7 +110,7 @@ final class XrLocalObservers implements InvocationHandler {
         if ("registerContentObserver".equals(name) && args.length >= 4 && args[0] instanceof Uri
                 && local((Uri) args[0]) && args[2] instanceof IInterface) {
             Entry entry = new Entry((Uri) args[0], (boolean) args[1], (IInterface) args[2], (int) args[3]);
-            synchronized (observers) { observers.add(entry); }
+            synchronized (observers) { if (!retired) observers.add(entry); }
             Log.d("XrGame", "Private observer registered");
             return null;
         }
@@ -111,6 +140,7 @@ final class XrLocalObservers implements InvocationHandler {
         synchronized (observers) { snapshot = new ArrayList<>(observers); }
         int delivered = 0;
         for (Entry entry : snapshot) {
+            if (retired) return;
             boolean self = origin != null && origin.asBinder() == entry.observer.asBinder();
             if (self && !includeSelf) continue;
             List<Uri> matches = new ArrayList<>();

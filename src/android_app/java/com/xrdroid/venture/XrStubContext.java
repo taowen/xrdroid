@@ -41,6 +41,7 @@ public final class XrStubContext extends ContextWrapper {
     public String mPkg;
     public Resources mRes;
     private XrGuestLayout layout;
+    private XrLocalObservers providerObservers;
     private WindowManager windows;
     private PackageManager guestPackages;
 
@@ -60,8 +61,17 @@ public final class XrStubContext extends ContextWrapper {
         XrProcessProviders.install(this, providers, envelope);
     }
 
+    void installObservers(java.util.List<ProviderInfo> providers) {
+        if (providerObservers != null) providerObservers.discard();
+        providerObservers = XrLocalObservers.install(providers);
+    }
+
     // Called by native bootstrap if provider or Application setup fails.
     public void discardProviders() {
+        if (providerObservers != null) {
+            providerObservers.discard();
+            providerObservers = null;
+        }
         XrProcessProviders.discard(this);
     }
 
