@@ -243,6 +243,42 @@ public final class Run extends Instrumentation {
         trace.append("receiver-claim receiver-snapshots-64 worker-reused ");
     }
 
+    private String reservePartialRegistration() throws Exception {
+        String process = PKG + ":worker";
+        String[][] rows = ((String[][]) call(routes, "processReceivers",
+                new Class[]{Context.class, String.class}, host, process)).clone();
+        rows[0] = rows[0].clone();
+        // One of the first sixteen actions is only present on the live
+        // dedicated worker. Keep MAIL and CHAIN on both registrations.
+        String action = rows[0][6];
+        require(action.startsWith(PKG + ".SLOT"), "missing partial action " + action);
+        // Swap with the eighteenth action instead of removing an entry.
+        // The independent sixteenth/seventeenth boundary must stay fixed.
+        rows[0][6] = rows[0][19];
+        rows[0][19] = action;
+        Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
+        Class<?> s = String.class;
+        String session = (String) call(routes, "sessionId", new Class[]{});
+        int slot = (Integer) call(runtime, "serviceSlot",
+                new Class[]{s,s,s,s,s,s,int.class,boolean.class,String[][].class},
+                host.getNoBackupFilesDir().getPath(), session, PKG, "default", process, PKG+".Probe",
+                10, true, rows);
+        require(slot > 0, "cannot reserve partial service worker");
+        return action;
+    }
+    private void registeredOnlyLookup(String action) throws Exception {
+        Intent request = new Intent(action).setPackage(host.getPackageName())
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND | Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                .putExtra("lookup", true);
+        host.sendOrderedBroadcast(request, null, new BroadcastReceiver() {
+            @Override public void onReceive(Context owner, Intent received) {
+                events.offer("partial/" + getResultCode());
+            }
+        }, new Handler(Looper.getMainLooper()), 41, null, null);
+        String result = events.poll(7, TimeUnit.SECONDS);
+        require("partial/61".equals(result), "registered action lost " + action + " " + result);
+        trace.append("partial/61 ");
+    }
     private void orderedWorker() throws Exception {
         checkReceiverClaim();
         trace.append("dedicated-receiver ");
@@ -253,6 +289,8 @@ public final class Run extends Instrumentation {
         failedMail(false);
         relayMail(false);
         trace.append("ordered-worker ");
+        String dedicatedAction = reservePartialRegistration();
+        registeredOnlyLookup(dedicatedAction);
         Client client = new Client();
         client.bind(new Intent("com.xrdroid.fixture.BROADCAST").setClassName(PKG,PKG+".Probe")
                 .putExtra("receiver", endpoint()));
@@ -261,6 +299,7 @@ public final class Run extends Instrumentation {
             id = expect("bind", null);
             trace.append("service-receiver ");
             registeredMail(true);
+            registeredOnlyLookup(dedicatedAction);
             orderedMail(true, true, true);
             orderedMail(false, true, false);
             orderedMail(true, true, false);
@@ -1699,10 +1738,14 @@ public final class Run extends Instrumentation {
     }
 
     private int panelOwner(String session, String profile, int slot, boolean registered) throws Exception {
+        return panelOwner(session, profile, slot, registered ? PKG + ".Entry$Inbox$Mail" : null,
+                registered ? PKG + ".PRIMARY_MAIL" : null);
+    }
+    private int panelOwner(String session, String profile, int slot, String receiver, String action) throws Exception {
         Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
         return (Integer) call(runtime, "panelOwnerPid",
-                new Class[]{String.class, String.class, String.class, String.class, int.class, boolean.class},
-                host.getNoBackupFilesDir().getPath(), session, PKG, profile, slot, registered);
+                new Class[]{String.class, String.class, String.class, String.class, int.class, String.class, String.class},
+                host.getNoBackupFilesDir().getPath(), session, PKG, profile, slot, receiver, action);
     }
     private void checkReleasedPanel() throws Exception {
         require("com.xrdroid.fixturehost".equals(host.getPackageName()), "unexpected panel host");
@@ -1765,6 +1808,8 @@ public final class Run extends Instrumentation {
             require(pid != null && pid > 0 && pid != android.os.Process.myPid(), "Activity not ready " + pid);
             require(panelOwner(session, "default", slot, false) == pid
                     && panelOwner(session, "default", slot, true) == (panelProbe ? 0 : pid)
+                    && panelOwner(session, "default", slot, PKG + ".Entry$PanelMail", PKG + ".PRIMARY_MAIL") == 0
+                    && panelOwner(session, "default", slot, PKG + ".Entry$Inbox$Mail", PKG + ".OTHER") == 0
                     && panelOwner(session + "-stale", "default", slot, false) == 0
                     && panelOwner(session, "p1", slot, false) == 0
                     && panelOwner(session, "default", slot + 1, false) == 0,

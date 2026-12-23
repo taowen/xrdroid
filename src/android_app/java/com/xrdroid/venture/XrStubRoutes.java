@@ -395,7 +395,7 @@ final class XrStubRoutes {
         try {
             int slot = selectedPanelSlot(XrRuntime.selected(host));
             return slot > 0 && XrRuntime.panelOwnerPid(host.getNoBackupFilesDir().getPath(),
-                    config.session, config.pkg, config.profile, slot, false) > 0 ? slot : 0;
+                    config.session, config.pkg, config.profile, slot, null, null) > 0 ? slot : 0;
         } catch (java.io.IOException error) {
             return 0;
         }
@@ -600,7 +600,7 @@ final class XrStubRoutes {
     // process's entire broadcast queue. Choose one destination before send.
     private static long activeReceiverWorker(Context host, String process) {
         long worker = XrRuntime.receiverWorker(host.getNoBackupFilesDir().getPath(),
-                config.session, config.pkg, config.profile, process);
+                config.session, config.pkg, config.profile, process, null, null);
         if (worker == 0) return 0;
         try {
             ActivityManager manager = host.getSystemService(ActivityManager.class);
@@ -670,10 +670,11 @@ final class XrStubRoutes {
         }
         String root = host.getNoBackupFilesDir().getPath();
         int panel = panelSlot > 0 && receiver.process.equals(config.pkg)
-                ? XrRuntime.panelOwnerPid(root, config.session, config.pkg, config.profile, panelSlot, true) : 0;
+                ? XrRuntime.panelOwnerPid(root, config.session, config.pkg, config.profile,
+                        panelSlot, name, source.getAction()) : 0;
         if (activity != (panel != 0) || (activity && panel != android.os.Process.myPid())) return null;
         long worker = activity ? 0 : XrRuntime.receiverWorker(root,
-                config.session, config.pkg, config.profile, receiver.process);
+                config.session, config.pkg, config.profile, receiver.process, name, source.getAction());
         if (service != (worker != 0) || (service && (int) worker != slot)) return null;
         Intent original = new Intent(source);
         if (config.hostPkg.equals(original.getPackage())) original.setPackage(config.pkg);

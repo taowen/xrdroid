@@ -373,6 +373,13 @@ must reach Mail and FirstMail once each, including when both receiver and
 service workers are live. This checks registrations created by NC1 before
 any guest call to registerReceiver.
 
+The ordered suite reserves the service with the fifth and eighteenth
+actions swapped in its private copy. The dedicated receiver retains the
+original order. A registered-only send to the fifth action must return
+partial/61 both before and after binding the service. Its absence from
+the service's first sixteen entries must not suppress the dedicated
+worker. Both workers still exercise the original 16/17 lookup boundary.
+
 In each worker role a guest listener registers on a HandlerThread. A
 matching host listener must remain silent. The guest checks its Context,
 Intent, categories and registered-only bit, then completes asynchronously.

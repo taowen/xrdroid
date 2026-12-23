@@ -317,7 +317,7 @@ public final class XrStubRuntime {
                 || !prepareStubProcess(host, envelope, "svcstub")) return false;
         long live = XrRuntime.receiverWorker(host.getNoBackupFilesDir().getPath(),
                 extra(envelope, "TARGET_SESSION"), extra(envelope, "TARGET_PACKAGE"),
-                extra(envelope, "TARGET_PROFILE"), extra(envelope, "TARGET_GUEST_PROCESS"));
+                extra(envelope, "TARGET_PROFILE"), extra(envelope, "TARGET_GUEST_PROCESS"), null, null);
         if (live != expected) return false;
         Log.i(TAG, "Receiver reusing service worker slot=" + (int) live);
         return true;

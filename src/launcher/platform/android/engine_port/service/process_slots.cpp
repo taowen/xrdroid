@@ -10,7 +10,7 @@
 #include <atomic>
 #include <pthread.h>
 #include "process_slots.h"
-#include "host/receiver.h"
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -115,12 +115,40 @@ struct Session {
   char id[256];
 };
 
-// Explicit components belong to the panel even when NC1 registered no
-// actions. Only implicit broadcasts need a registered recipient.
-struct PanelLease {
-  Session session;
-  unsigned char registered;
+constexpr size_t kMaxReceivers = 512;
+// Reservations contain raw ReceiverRows. After NC1, only a committed,
+// sorted table of successful registrations can suppress another worker.
+struct RegistrationHeader {
+  uint32_t tag;
+  uint32_t count;
 };
+constexpr uint32_t kRegistered = 0x52454731;
+
+bool registered_for(int fd, const std::string& name, const std::string& action) {
+  if (name.empty() && action.empty()) return true;  // explicit component
+  if (name.empty() || action.empty()) return false;
+  RegistrationHeader header{};
+  if (pread(fd, &header, sizeof(header), sizeof(Session)) != sizeof(header) ||
+      header.tag != kRegistered || header.count > kMaxReceivers) return false;
+  uint32_t lo = 0, hi = header.count;
+  while (lo < hi) {
+    const auto mid = lo + (hi - lo) / 2;
+    ReceiverRow row{};
+    const off_t pos = sizeof(Session) + sizeof(header) + mid * sizeof(row);
+    if (pread(fd, &row, sizeof(row), pos) != sizeof(row)) return false;
+    int order = strncmp(row.name, name.c_str(), sizeof(row.name));
+    if (order < 0) lo = mid + 1;
+    else if (order > 0) hi = mid;
+    else {
+      for (const auto& value : row.actions) {
+        if (!value[0]) break;
+        if (!strncmp(value, action.c_str(), sizeof(value))) return true;
+      }
+      return false;
+    }
+  }
+  return false;
+}
 
 bool read_session(int fd, Session& session) {
   return pread(fd, &session, sizeof(session), 0) == sizeof(session) &&
@@ -216,7 +244,8 @@ bool request_stop(int fd, int slot, Record& row, const char* cls) {
 // arrive while the worker's first Service is still being constructed.
 // The receiving main looper rechecks both the prepared session and lease.
 jlong receiver_worker(const std::string& dir, const std::string& id, const std::string& pkg,
-                      const std::string& profile, const std::string& process) {
+                      const std::string& profile, const std::string& process,
+                      const std::string& receiver, const std::string& action) {
   if (dir.empty() || id.empty() || pkg.empty() || process.empty() ||
       profile.size() >= sizeof(Record::profile) || id.size() >= sizeof(Session::id) || pkg.size() >= sizeof(Record::package) ||
       process.size() >= sizeof(Record::process)) return 0;
@@ -233,7 +262,7 @@ jlong receiver_worker(const std::string& dir, const std::string& id, const std::
         strncmp(row.profile, profile.c_str(), sizeof(row.profile)) ||
         strncmp(row.process, process.c_str(), sizeof(row.process))) continue;
     File lease(dir + "/xr-service-" + std::to_string(i));
-    if (lease.fd >= 0 && same_session(lease.fd, id) &&
+    if (lease.fd >= 0 && same_session(lease.fd, id) && registered_for(lease.fd, receiver, action) &&
         flock(lease.fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK)
       return (jlong(row.worker) << 32) | i;
   }
@@ -261,8 +290,6 @@ int claim_worker(int fd, const std::string& dir, Worker role, int slot, Record& 
   }
   return slot;
 }
-
-constexpr size_t kMaxReceivers = 512;
 
 ReceiverRows receiver_rows(JNIEnv* env, jobjectArray filters) {
   ReceiverRows result;
@@ -398,6 +425,27 @@ bool pending_activity(const Record& row, int64_t now) {
 }
 
 }  // namespace
+
+bool desk::service::publish_registrations(const std::string& dir, int slot, bool panel, ReceiverRows rows) {
+  if (slot < 1 || slot > kSlots || rows.size() > kMaxReceivers) return false;
+  std::sort(rows.begin(), rows.end(), [](const ReceiverRow& a, const ReceiverRow& b) {
+    return strcmp(a.name, b.name) < 0;
+  });
+  File gate(dir + "/pool.ipc");
+  if (gate.fd < 0 || flock(gate.fd, LOCK_EX)) return false;
+  Record row{};
+  const auto pos = panel ? activity_offset(slot) : service_offset(slot);
+  if (pread(gate.fd, &row, sizeof(row), pos) != sizeof(row) || row.worker != getpid()) return false;
+  File lease(panel ? activity_lease(dir, slot) : worker_lease(dir, Worker::service, slot));
+  // Preserve the session prefix. For panels it is filled at Activity
+  // confirmation. Never mistake the sender's reservation for a live filter.
+  if (lease.fd < 0 || ftruncate(lease.fd, sizeof(Session))) return false;
+  RegistrationHeader header{kRegistered, static_cast<uint32_t>(rows.size())};
+  const auto bytes = rows.size() * sizeof(ReceiverRow);
+  if (bytes && pwrite(lease.fd, rows.data(), bytes, sizeof(Session) + sizeof(header)) != ssize_t(bytes))
+    return false;
+  return pwrite(lease.fd, &header, sizeof(header), sizeof(Session)) == sizeof(header);
+}
 
 desk::service::ReceiverRows desk::service::startup_receivers(
     JNIEnv* env, jobject app, const std::string& package, int slot) {
@@ -725,9 +773,9 @@ std::string desk::service::take_pool_stop(uint32_t sequence) {
 
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_xrdroid_venture_XrRuntime_receiverWorker(JNIEnv* env, jclass, jstring root,
-    jstring session, jstring package, jstring profile, jstring process) {
+    jstring session, jstring package, jstring profile, jstring process, jstring receiver, jstring action) {
   return receiver_worker(utf(env, root), utf(env, session), utf(env, package),
-                         utf(env, profile), utf(env, process));
+                         utf(env, profile), utf(env, process), utf(env, receiver), utf(env, action));
 }
 
 extern "C" JNIEXPORT jint JNICALL
@@ -785,20 +833,21 @@ Java_com_xrdroid_venture_XrRuntime_confirmActivitySlot(JNIEnv* env, jclass, jstr
   File gate(dir + "/pool.ipc");
   if (gate.fd < 0 || flock(gate.fd, LOCK_EX)) return false;
   File lease(activity_lease(dir, slot));
-  PanelLease owner{};
-  strcpy(owner.session.id, id.c_str());
-  owner.registered = desk::host::has_panel_receivers();
+  Session owner{};
+  strcpy(owner.id, id.c_str());
   return lease.fd >= 0 && pwrite(lease.fd, &owner, sizeof(owner), 0) == sizeof(owner);
 }
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_xrdroid_venture_XrRuntime_panelOwnerPid(JNIEnv* env, jclass, jstring root,
-    jstring session, jstring package, jstring profile, jint slot, jboolean require_registration) {
+    jstring session, jstring package, jstring profile, jint slot, jstring receiver, jstring action) {
   if (slot < 1 || slot > kSlots) return 0;
   auto dir = utf(env, root);
   auto pkg = utf(env, package);
   auto id = utf(env, session);
   auto profile_id = utf(env, profile);
+  auto name = utf(env, receiver);
+  auto filter = utf(env, action);
   if (dir.empty() || pkg.empty() || id.empty()) return 0;
   File gate(dir + "/pool.ipc");
   if (gate.fd < 0 || flock(gate.fd, LOCK_SH)) return 0;
@@ -806,10 +855,7 @@ Java_com_xrdroid_venture_XrRuntime_panelOwnerPid(JNIEnv* env, jclass, jstring ro
   if (pread(gate.fd, &row, sizeof(row), activity_offset(slot)) != sizeof(row) ||
       row.worker <= 0 || !activity_identity(row, pkg, profile_id)) return 0;
   File lease(activity_lease(dir, slot));
-  PanelLease owner{};
-  if (lease.fd < 0 || pread(lease.fd, &owner, sizeof(owner), 0) != sizeof(owner) ||
-      !memchr(owner.session.id, 0, sizeof(owner.session.id)) || id != owner.session.id ||
-      (require_registration && !owner.registered)) return 0;
+  if (lease.fd < 0 || !same_session(lease.fd, id) || !registered_for(lease.fd, name, filter)) return 0;
   return flock(lease.fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK ? row.worker : 0;
 }
 

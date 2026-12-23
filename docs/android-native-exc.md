@@ -315,8 +315,38 @@ C++. Registration uses Context with the declared permission and
 RECEIVER_NOT_EXPORTED. Android owns the registered endpoint. The process
 can accept these broadcasts only after guest configuration. A matching
 session, full guest filter and live lease are required before handing the
-result to scheduleReceiver. A service lease takes precedence if both
-worker types are registered for the same logical process.
+result to scheduleReceiver. Among live workers the panel, service and
+dedicated receiver have priority in that order for a given receiver class
+and action. The process lease alone does not establish registration.
+
+The registration loop at 0x1af380 visits a class and its actions for
+the selected process. The 16-action limit checked at 0x181b50 means
+two workers need not have the same filters even for the same class.
+XRDroid keeps the original rows for action lookup. Separately, only
+successful Android registrations enter a sorted snapshot in the panel
+or service lease. The session prefix remains at offset zero. Under the
+pool lock the writer replaces the reservation tail and commits the header
+after the rows. Readers require a matching session and live kernel lease,
+then match the class and action before suppressing another recipient.
+Explicit delivery remains independent of this snapshot. The snapshot
+format is an XRDroid adaptation, not an inferred Sanbuff file format.
+
+On B3110 r239pre a registered-only SLOT10 broadcast returned 61 before
+a service bound, then 41 (unchanged) while that service was live without
+the action. The first fixture omitted the action and shifted the cutoff.
+The final ordered fixture swaps positions 5 and 18 for the service, keeping
+16 and 17 unchanged. Both sends returned 61 on r239b. Shared MAIL and
+CHAIN still selected the service without duplicates. The panel probe
+also rejects an unmatched class with a valid action and the converse.
+The test varies registration coverage, not an Android registration exception.
+Delivery racing the registration loop and changes in ownership while
+Android is already dispatching a broadcast remain unverified.
+
+B3110 r239b used installed APK SHA-256
+`785e4ed4e297b836cd079835a11c9653a8ee41bd19cb5cc44179cb271422f60e`.
+Ordered, activity, panel and lease passed. The two panel roles reported
+PIDs 23812 and 24835. The second phase rejected the stopped panel's
+session and the service probe reclaimed the slot in PID 29075.
 
 This implements the Context branch for numbered panels, services and
 receivers on API 33+. The direct system transaction remains a gap. Older systems retain explicit manifest delivery.
@@ -1316,13 +1346,13 @@ least one successful registration. On B3110 r238pre a guest with zero
 primary actions started in PID 17140, then created PanelWorker in 21148
 and delivered PanelMail in 21161. Both reported a different Application.
 
-PanelLease now records session identity separately from NC1 registration
+The panel lease records session identity separately from NC1 registration
 availability. The lookup checks the selected slot, profile, package,
 session and live kernel lock. Explicit components use the panel even
 without a registered action. The NC1 broadcast selection still requires
 registration. Immersive sessions do not publish a panel owner. The
-registration indicator is per process and does not track individual
-failed filters.
+initial process-wide registration indicator was replaced in r239 by
+the class and action lookup described under NC1 process receivers.
 
 On r238 the installed APK SHA-256 was
 `a362caf6943f3e0d4a0cdbbdbe531f717bdfe915b24451fc56e27cb3ec16a168`.

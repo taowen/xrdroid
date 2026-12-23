@@ -320,20 +320,15 @@ bool load_receiver_package(JNIEnv* env, jobject host_context, const char* pkg, c
 }
 }  // namespace
 
-// Written during Application.onCreate and read when confirming the slot
-// on the same main thread.
-static bool panel_receivers = false;
-bool host::has_panel_receivers() { return panel_receivers; }
-
 // NC1 0x1a6728 -> 0x1af380 / 0x183e68. The reservation has already
 // selected rows for getProcName. Use the Context registration path so
 // Android owns the registered dispatcher, filter and caller identity.
-void host::register_process_receivers(JNIEnv* env, jobject app, int slot, const char* role,
-                                      service::ReceiverRows selected) {
+service::ReceiverRows host::register_process_receivers(JNIEnv* env, jobject app, int slot, const char* role,
+                                                       service::ReceiverRows selected) {
   auto table = publish_receiver_rows(std::move(selected));
   const auto& rows = *table;
   const bool service_worker = !strcmp(role, "svc");
-  if (rows.empty() || android_get_device_api_level() < 33) return;
+  if (rows.empty() || android_get_device_api_level() < 33) return {};
   auto stub = env->FindClass("com/sanbuff/stub/StubReceiverBase");
   auto ctor = stub ? env->GetMethodID(stub, "<init>", "()V") : nullptr;
   auto install = ctor ? env->GetMethodID(stub, "register",
@@ -342,12 +337,13 @@ void host::register_process_receivers(JNIEnv* env, jobject app, int slot, const 
   auto filter = install ? env->FindClass("android/content/IntentFilter") : nullptr;
   auto create = filter ? env->GetMethodID(filter, "<init>", "()V") : nullptr;
   auto add = create ? env->GetMethodID(filter, "addAction", "(Ljava/lang/String;)V") : nullptr;
-  if (!add) return;
-  int registered = 0;
+  if (!add) return {};
+  service::ReceiverRows registered;
+  registered.reserve(rows.size());
   for (const auto& row : rows) {
     if (!row.name[0] || !row.actions[0][0] || !memchr(row.name, 0, sizeof(row.name)) ||
         !memchr(row.permission, 0, sizeof(row.permission))) continue;
-    if (env->PushLocalFrame(24) < 0) return;
+    if (env->PushLocalFrame(24) < 0) break;
     auto actions = env->NewObject(filter, create);
     for (const auto& action : row.actions) {
       if (!actions || !action[0] || !memchr(action, 0, sizeof(action))) break;
@@ -361,7 +357,7 @@ void host::register_process_receivers(JNIEnv* env, jobject app, int slot, const 
     auto permission = name && row.permission[0] ? env->NewStringUTF(row.permission) : nullptr;
     if (name && !env->ExceptionCheck()) {
       env->CallVoidMethod(instance, install, app, name, actions, permission, slot, jint(service_worker));
-      if (!env->ExceptionCheck()) ++registered;
+      if (!env->ExceptionCheck()) registered.push_back(row);
     }
     if (env->ExceptionCheck()) {
       env->ExceptionClear();
@@ -369,9 +365,9 @@ void host::register_process_receivers(JNIEnv* env, jobject app, int slot, const 
     }
     env->PopLocalFrame(nullptr);
   }
-  if (!strcmp(role, "act")) panel_receivers = registered > 0;
-  __android_log_print(ANDROID_LOG_INFO, "XrGame", "nativeExc(1) %s slot=%d receivers=%d/%zu",
-                      role, slot, registered, rows.size());
+  __android_log_print(ANDROID_LOG_INFO, "XrGame", "nativeExc(1) %s slot=%d receivers=%zu/%zu",
+                      role, slot, registered.size(), rows.size());
+  return registered;
 }
 
 // Deliver a broadcast routed through StubReceiverRcvN/SvcN to the target
