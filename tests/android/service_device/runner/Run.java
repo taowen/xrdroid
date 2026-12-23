@@ -286,15 +286,29 @@ public final class Run extends Instrumentation {
                 && fanout.contains("fanout/" + PKG + ".Probe$FirstMail/true"), "worker fanout " + fanout);
         require(events.poll(200, TimeUnit.MILLISECONDS) == null, "duplicate worker fanout");
         trace.append("worker-fanout ");
+        Intent direct = new Intent(PKG + ".CROSS").setPackage(PKG)
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("fromContext", true);
+        CompletableFuture<Boolean> halted = new CompletableFuture<>();
+        guest.sendOrderedBroadcast(direct, null, new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent received) {
+                halted.complete(getResultCode() == 47 && "context".equals(getResultData())
+                        && getResultExtras(false) == null && direct.filterEquals(received)
+                        && !received.hasExtra("XR_ORDERED_ABORT"));
+            }
+        }, null, 41, "initial", null);
+        require(halted.get(7, TimeUnit.SECONDS), "context abort lost");
+        trace.append("context-abort ");
         for (String mode : new String[]{"explicit", "missing", "staleOwner", "throwManager",
-                "nullManager", "foreignInfo", "bothMissing", "chain", "noAbort", "abort", "unmatched", "registered"}) {
+                "nullManager", "foreignInfo", "bothMissing", "chain", "noAbort", "abort", "unmatched", "registered",
+                "crossPass", "crossNoAbort", "crossAbort", "crossNull", "crossEmpty"}) {
             boolean missing = mode.equals("missing") || mode.equals("unmatched") || mode.equals("registered");
             guest.sendBroadcast(new Intent(PKG + ".ORDERED_RELAY").setClassName(PKG, PKG + ".Probe$Mail")
                     .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("observer", endpoint())
                     .putExtra("mode", mode));
             String result = events.poll(7, TimeUnit.SECONDS);
-            boolean stop = mode.equals("abort") || mode.equals("staleOwner") || mode.equals("bothMissing");
-            String expected = missing ? "41/initial/7" : stop ? "43/first/9" : "42/delivered/8";
+            boolean stop = mode.equals("crossAbort") || mode.equals("abort") || mode.equals("staleOwner") || mode.equals("bothMissing");
+            String expected = mode.equals("crossNull") ? "43/null/9" : mode.equals("crossEmpty") ? "43//9"
+                    : missing ? "41/initial/7" : stop ? "43/first/9" : "42/delivered/8";
             require(("ordered-relay/" + service + "/" + expected + "/true/true/true").equals(result),
                     "ordered worker relay " + mode + " " + result);
             require(events.poll(200, TimeUnit.MILLISECONDS) == null, "duplicate ordered relay");

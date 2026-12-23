@@ -202,7 +202,7 @@ jobject receiver_info(JNIEnv* env, jclass runtime, jobject owner, jobject app_in
 }
 
 bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_info,
-                       jstring name, jobject intent, jobjectArray remaining) {
+                       jstring name, jobject intent, jobjectArray remaining, jstring abort_key) {
   auto at = env->FindClass("android/app/ActivityThread");
   auto current = at ? env->GetStaticMethodID(at, "currentActivityThread",
       "()Landroid/app/ActivityThread;") : nullptr;
@@ -211,13 +211,13 @@ bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_in
   auto type = env->FindClass("android/content/BroadcastReceiver$PendingResult");
   auto ordered = type ? env->GetFieldID(type, "mOrderedHint", "Z") : nullptr;
   if (!ordered) return false;
-  bool chain = remaining && env->GetBooleanField(pending, ordered);
+  bool chain = (remaining || abort_key) && env->GetBooleanField(pending, ordered);
   if (env->ExceptionCheck()) return false;
   auto runtime = env->FindClass("com/xrdroid/venture/XrStubRuntime");
   auto prepare = runtime ? env->GetStaticMethodID(runtime, "prepareReceiverInfo",
       "(Ljava/lang/Object;Landroid/app/Application;"
       "Landroid/content/pm/ApplicationInfo;Landroid/content/pm/ActivityInfo;"
-      "Landroid/content/Intent;[Ljava/lang/String;)Z") : nullptr;
+      "Landroid/content/Intent;[Ljava/lang/String;Ljava/lang/String;)Z") : nullptr;
   if (!prepare) return false;
   auto owner = ready_worker_application(env, app_info);
   if (!owner || (app && !env->IsSameObject(app, owner))) {
@@ -228,7 +228,8 @@ bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_in
   // PackageManager can re-enter guest code before we publish the delivery.
   if (!activity || env->ExceptionCheck() || !ready_worker_application(env, app_info)) return false;
   auto prepared = env->CallStaticBooleanMethod(runtime, prepare, thread, owner, app_info, activity,
-                                                intent, chain ? remaining : nullptr);
+                                                intent, chain ? remaining : nullptr,
+                                                chain ? abort_key : nullptr);
   if (env->ExceptionCheck() || !prepared) return false;
   auto at_ref = env->NewGlobalRef(thread);
   auto pending_ref = at_ref ? env->NewGlobalRef(pending) : nullptr;
@@ -525,7 +526,14 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
   auto remaining = static_cast<jobjectArray>(env->CallObjectMethod(
       envelope, get_tail, env->NewStringUTF("XR_ORDERED_RECEIVERS")));
   if (env->ExceptionCheck()) return false;
-  bool queued = schedule_receiver(env, pending, app, app_info, receiver_name, original_intent, remaining);
+  auto get_key = env->GetMethodID(env->GetObjectClass(envelope), "getStringExtra",
+                                  "(Ljava/lang/String;)Ljava/lang/String;");
+  if (!get_key) return false;
+  auto key = static_cast<jstring>(env->CallObjectMethod(
+      envelope, get_key, env->NewStringUTF("XR_ORDERED_ABORT")));
+  if (env->ExceptionCheck()) return false;
+  bool queued = schedule_receiver(env, pending, app, app_info, receiver_name,
+                                  original_intent, remaining, key);
   if (queued) env->SetObjectField(stub, field, nullptr);
   if (env->ExceptionCheck()) clear_exception(env, "scheduleReceiver");
   __android_log_print(queued ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "XrGame",
@@ -538,8 +546,8 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrStubRuntime_scheduleNextReceiver(
     JNIEnv* env, jclass, jobject pending, jobject app, jobject info, jstring name,
-    jobject intent, jobjectArray remaining) {
-  return app && desk::schedule_receiver(env, pending, app, info, name, intent, remaining);
+    jobject intent, jobjectArray remaining, jstring abort_key) {
+  return app && desk::schedule_receiver(env, pending, app, info, name, intent, remaining, abort_key);
 }
 
 static jobject receiver_dispatcher(JNIEnv* env, jobject context, jobject receiver,

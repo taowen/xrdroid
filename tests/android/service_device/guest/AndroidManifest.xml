@@ -60,6 +60,10 @@
     <receiver android:name=".Probe$FirstMail" android:process=":worker" android:exported="false">
       <intent-filter android:priority="20"><action android:name="com.xrdroid.fixture.CHAIN"/></intent-filter>
       <intent-filter><action android:name="com.xrdroid.fixture.CHAIN"/></intent-filter>
+      <intent-filter android:priority="20"><action android:name="com.xrdroid.fixture.CROSS"/></intent-filter>
+    </receiver>
+    <receiver android:name=".Probe$OtherMail" android:process=":other" android:exported="false">
+      <intent-filter><action android:name="com.xrdroid.fixture.CROSS"/></intent-filter>
     </receiver>
   </application>
 </manifest>

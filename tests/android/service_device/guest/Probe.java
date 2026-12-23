@@ -96,6 +96,19 @@ public class Probe extends Service {
         }
     }
 
+    public static final class OtherMail extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            boolean valid = isOrderedBroadcast() && getResultCode() == 43 && "first".equals(getResultData())
+                    && payload(getResultExtras(false), 43) && getResultExtras(true).getInt("seed") == 9
+                    && intent.getIntExtra("origin", 0) != android.os.Process.myPid()
+                    && !intent.hasExtra("firstOnly") && !intent.hasExtra("TARGET_SESSION");
+            Bundle result = new Bundle();
+            result.putInt("reply", 8);
+            result.putParcelable("payload", new Payload(42));
+            setResult(valid ? 42 : 99, "delivered", result);
+        }
+    }
+
     // Declared after Mail, but with higher priority and two matching filters.
     public static final class FirstMail extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {
@@ -104,7 +117,13 @@ public class Probe extends Service {
                 return;
             }
             if (fanout(context, intent, isOrderedBroadcast())) return;
+            if (intent.getBooleanExtra("fromContext", false)) {
+                setResult(47, "context", null);
+                abortBroadcast();
+                return;
+            }
             boolean valid = Looper.myLooper() == Looper.getMainLooper()
+                    && !intent.hasExtra("XR_ORDERED_ABORT")
                     && isOrderedBroadcast() && getResultCode() == 41
                     && new ComponentName(context, FirstMail.class).equals(intent.getComponent())
                     && payload(intent.getExtras(), 40) && payload(getResultExtras(false), 41)
@@ -119,9 +138,12 @@ public class Probe extends Service {
                 Bundle extras = new Bundle();
                 extras.putInt("seed", 9);
                 extras.putParcelable("payload", new Payload(43));
-                pending.setResult(valid && metadata ? 43 : 99, "first", extras);
                 String mode = intent.getStringExtra("mode");
-                if ("abort".equals(mode) || "noAbort".equals(mode)) pending.abortBroadcast();
+                String data = "crossNull".equals(mode) ? null : "crossEmpty".equals(mode) ? "" : "first";
+                pending.setResult(valid && metadata ? 43 : 99, data, extras);
+                if ("crossNull".equals(mode) || "crossEmpty".equals(mode) ||
+                        "abort".equals(mode) || "noAbort".equals(mode) || "crossAbort".equals(mode)
+                        || "crossNoAbort".equals(mode)) pending.abortBroadcast();
                 if (lookupMode(mode) || "bothMissing".equals(mode)) {
                     Bootstrap.finishWithLookup(mode, pending);
                     return;
@@ -279,17 +301,19 @@ public class Probe extends Service {
                 thread.start();
                 Intent original = new Intent(intent).putExtra("origin", android.os.Process.myPid());
                 String mode = intent.getStringExtra("mode");
-                boolean stopAfterFirst = "abort".equals(mode) || "staleOwner".equals(mode)
+                boolean cross = mode != null && mode.startsWith("cross");
+                boolean stopAfterFirst = "crossNull".equals(mode) || "crossEmpty".equals(mode)
+                        || "crossAbort".equals(mode) || "abort".equals(mode) || "staleOwner".equals(mode)
                         || "bothMissing".equals(mode);
-                boolean miss = !"explicit".equals(mode) && !"chain".equals(mode)
+                boolean miss = !cross && !"explicit".equals(mode) && !"chain".equals(mode)
                         && !stopAfterFirst && !lookupMode(mode) && !"noAbort".equals(mode);
-                if ("noAbort".equals(mode)) original.addFlags(Intent.FLAG_RECEIVER_NO_ABORT);
+                if ("noAbort".equals(mode) || "crossNoAbort".equals(mode)) original.addFlags(Intent.FLAG_RECEIVER_NO_ABORT);
                 if ("missing".equals(mode)) {
                     original.setClassName("com.xrdroid.fixture", "com.xrdroid.fixture.Absent");
                 } else if (!"explicit".equals(mode)) {
                     original.setComponent(null).setPackage(app.getPackageName())
                             .setAction("unmatched".equals(mode) ? "com.xrdroid.fixture.NO_MATCH"
-                                    : "com.xrdroid.fixture.CHAIN");
+                                    : cross ? "com.xrdroid.fixture.CROSS" : "com.xrdroid.fixture.CHAIN");
                     if ("registered".equals(mode)) original.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
                 }
                 Bundle seed = new Bundle();
@@ -301,6 +325,9 @@ public class Probe extends Service {
                     @Override public void onReceive(Context owner, Intent result) {
                         boolean valid = payload(result.getExtras(), 40) && payload(getResultExtras(false), miss ? 41 : stopAfterFirst ? 43 : 42)
                                 && expected.filterEquals(result) && !result.hasExtra("firstOnly")
+                                && !result.hasExtra("XR_ORDERED_ABORT")
+                                && (!"crossNull".equals(mode) || getResultData() == null)
+                                && (!"crossEmpty".equals(mode) || "".equals(getResultData()))
                                 && !result.hasExtra("TARGET_SESSION")
                                 && result.getIntExtra("origin", 0) == android.os.Process.myPid();
                         state.putString("event", "ordered-relay/" + (app == boundApplication)

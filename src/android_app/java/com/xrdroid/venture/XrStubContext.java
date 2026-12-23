@@ -479,7 +479,8 @@ public final class XrStubContext extends ContextWrapper {
             @Override public void onReceive(Context context, Intent ignored) {
                 Bundle updated = getResultExtras(false);
                 if (updated != null) updated.setClassLoader(getClassLoader());
-                if (next < targets.size() && !getAbortBroadcast()) {
+                boolean aborted = XrStubRoutes.restoreAbort(targets.get(next - 1), this);
+                if (next < targets.size() && !aborted && !getAbortBroadcast()) {
                     sender.send(targets.get(next++), this, getResultCode(), getResultData(), updated);
                 } else if (result != null) {
                     deliverOrderedResult(XrStubContext.this, this, result, original);

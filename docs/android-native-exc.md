@@ -233,14 +233,25 @@ a copy of the original Intent. No IPC targets this token. On finishReceiver,
 the manager consumes it once. An effective abort returns the system token
 to Android immediately. Otherwise the native scheduler reads the completed
 PendingResult and queues the next validated receiver. A rejected schedule
-forwards completion to Android. The last receiver uses its ordinary token.
+forwards completion to Android. The final worker’s last receiver uses its ordinary token.
 This relies on the six-argument finishReceiver and ReceiverData.mToken
 inherited from PendingResult, verified on PICO API 36.
 
-At a registered-to-manifest or process boundary a one-shot dispatcher
-still passes results between separate system calls. The abort bit can
-still be lost across that boundary. Only the last system delivery receives
-the caller's final dispatcher.
+For separate manifest workers, each intermediate delivery has a private
+random key on its outer envelope. Native scheduling forwards this key
+only to the local completion token, including the last receiver in that
+worker. If a receiver aborts, the manager prefixes the intermediate
+result data with the key. The bare key represents null. A separator
+before the original string preserves empty data. The relay restores
+the data and ends the chain without touching guest Parcelable extras.
+FLAG_RECEIVER_NO_ABORT suppresses this mechanism. For Framework callers
+the existing registered-only completion route delivers the result on the
+original dispatcher. The Context wrapper transfers its pending result
+directly to the final callback.
+
+This is an XRDroid adaptation for separate system sends. The 1.6
+finishReceiver parcel evidence does not establish that it uses such a
+marker. The registered-to-manifest boundary still loses abort state.
 
 ### NC1 process receivers
 
@@ -324,7 +335,7 @@ observations do not establish the original rollback behavior.
 
 Unscoped implicit and sticky worker sends remain outside this adapter.
 Dynamic and manifest priorities are not interleaved, and abort does not
-propagate across separate system sends.
+propagate from a dynamically registered receiver to the manifest chain.
 The panel fixture covers fresh preferences and a package lookup. Worker storage
 and cross-process migration are unverified. PICO uses the 12-argument form of
 scheduleReceiver. The older 9-argument signature remains unverified.
@@ -1155,7 +1166,7 @@ The following comparison concerns the Android engine only.
 | stopServiceToken 0x1c0c14 and unbindService 0x1bdf48 | Local token stop crosses JNI. Unbind uses XrServiceConnection. |
 | serviceDoneExecuting 0x1c3510 and publishService 0x1c2f20 | Java observes Framework callbacks and C++ consumes matching service receipts. |
 | setServiceForeground 0x1c468c | C++ resolves the owner component and system token together for foreground changes and type queries. |
-| finishReceiver 0x1c4124 | API 36 manifest workers consume the published stub at finish and handle intermediate same-worker completions. The native worker claims, copies, resolves and queues in separate calls. Cross-worker abort and exact original result handling remain open. |
+| finishReceiver 0x1c4124 | API 36 manifest workers consume the published stub at finish and handle intermediate same-worker completions. The native worker claims, copies, resolves and queues in separate calls. Manifest abort crosses private workers. Dynamic abort and exact original result handling remain open. |
 | publishContentProviders 0x1c3c80 | Both paths use ContentProviderHolder entries. XRDroid forwards them in a private Framework parcel slice. |
 | getContentProvider 0x1be290 | The candidate guards private authority misses after ActivityThread lookup. |
 

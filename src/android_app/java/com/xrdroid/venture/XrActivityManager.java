@@ -246,11 +246,20 @@ final class XrActivityManager implements InvocationHandler {
         }
 
         @Override public void onReceive(Context context, Intent ignored) {
+            boolean aborted = XrStubRoutes.restoreAbort(targets.get(next - 1), this);
             args[index + 3] = getResultCode();
             args[index + 4] = getResultData();
             args[index + 5] = getResultExtras(false);
             try {
-                send();
+                if (aborted) {
+                    if (completion == null) return;
+                    // Finish on the caller's dispatcher and original Handler.
+                    // No further manifest or registered receiver may run.
+                    args[index] = new Intent().setComponent(new android.content.ComponentName(
+                            worker, OrderedReply.class)).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+                    args[index + 2] = completion;
+                    method.invoke(system, args);
+                } else send();
             } catch (ReflectiveOperationException error) {
                 Log.e("XrGame", "Private ordered broadcast continuation failed", error);
             }
@@ -313,6 +322,8 @@ final class XrActivityManager implements InvocationHandler {
                 if (token.advance((Boolean) args[4])) return null;
                 args = args.clone();
                 args[0] = token.system;
+                if (token.abortKey != null && (Boolean) args[4])
+                    args[2] = args[2] == null ? token.abortKey : token.abortKey + ":" + args[2];
             } else if (args[0] instanceof IBinder && StubReceiverBase.sLastIntent != null
                     && finishStub(method, args, (IBinder) args[0])) {
                 return null;

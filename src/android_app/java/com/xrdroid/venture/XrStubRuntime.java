@@ -348,7 +348,7 @@ public final class XrStubRuntime {
 
     private static native boolean scheduleNextReceiver(android.content.BroadcastReceiver.PendingResult pending,
             android.app.Application app, android.content.pm.ApplicationInfo info, String name,
-            Intent intent, String[] remaining);
+            Intent intent, String[] remaining, String abortKey);
 
     // Local identity only. No Binder transaction is sent to this object.
     // The system token is shared by multiple deliveries in the same process.
@@ -356,13 +356,15 @@ public final class XrStubRuntime {
         final android.app.Application app;
         final Intent original;
         final String[] remaining;
+        final String abortKey;
         android.os.IBinder system;
         android.content.BroadcastReceiver.PendingResult pending;
 
-        OrderedToken(android.app.Application app, Intent original, String[] remaining) {
+        OrderedToken(android.app.Application app, Intent original, String[] remaining, String abortKey) {
             this.app = app;
             this.original = new Intent(original);
             this.remaining = remaining;
+            this.abortKey = abortKey;
         }
 
         void attach(Object data) throws ReflectiveOperationException {
@@ -379,9 +381,10 @@ public final class XrStubRuntime {
             android.content.BroadcastReceiver.PendingResult current = pending;
             pending = null;
             if (abort && (original.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) == 0) return false;
+            if (remaining == null || remaining.length == 0) return false;
             try {
                 return scheduleNextReceiver(current, app, receiverOwner, remaining[0], original,
-                        java.util.Arrays.copyOfRange(remaining, 1, remaining.length));
+                        java.util.Arrays.copyOfRange(remaining, 1, remaining.length), abortKey);
             } catch (RuntimeException | LinkageError error) {
                 Log.e(TAG, "Ordered receiver scheduling failed", error);
                 return false;
@@ -403,15 +406,15 @@ public final class XrStubRuntime {
     // context or replace the ReceiverData passed to ActivityThread.
     private static boolean prepareReceiverInfo(Object thread,
             android.app.Application app, android.content.pm.ApplicationInfo ai,
-            android.content.pm.ActivityInfo info, Intent intent, String[] remaining) throws ReflectiveOperationException {
+            android.content.pm.ActivityInfo info, Intent intent, String[] remaining, String abortKey) throws ReflectiveOperationException {
         if (!XrStubRoutes.resolveReceiver(app, info, ai)) return false;
         Context base = app.getBaseContext();
         if (!Class.forName("android.app.ContextImpl").isInstance(base)
                 || base.getApplicationContext() != app || base.getClassLoader() != app.getClassLoader())
             return false;
         if (receiverOwner != null && receiverOwner != ai) return false;
-        OrderedToken continuation = remaining != null && remaining.length != 0
-                ? new OrderedToken(app, intent, remaining) : null;
+        OrderedToken continuation = abortKey != null || (remaining != null && remaining.length != 0)
+                ? new OrderedToken(app, intent, remaining, abortKey) : null;
         synchronized (deliveries) { deliveries.put(info, continuation); }
         if (receiverOwner != null) return true;
         java.lang.reflect.Field h = thread.getClass().getDeclaredField("mH");
@@ -461,7 +464,7 @@ public final class XrStubRuntime {
         Intent payload = new Intent(envelope);
         for (String key : new String[]{"TARGET_PACKAGE", "TARGET_APK", "TARGET_APP_CLASS",
                 "TARGET_NATIVE_DIR", "TARGET_PROFILE", "TARGET_SESSION", "TARGET_RECEIVER_CLASS",
-                "TARGET_GUEST_PROCESS", "XR_RECEIVER_WORKER", "XR_ORDERED_RECEIVERS", "VDSK_ORIG_INTENT", XrProcessProviders.EXTRA})
+                "TARGET_GUEST_PROCESS", "XR_RECEIVER_WORKER", "XR_ORDERED_RECEIVERS", XrStubRoutes.ABORT_KEY, "VDSK_ORIG_INTENT", XrProcessProviders.EXTRA})
             payload.removeExtra(key);
         return payload;
     }

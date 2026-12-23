@@ -610,6 +610,22 @@ final class XrStubRoutes {
         return routed;
     }
 
+    // Android's final result dispatcher carries code, data and extras but
+    // drops the abort bit. Only intermediate private manifest hops get
+    // a nonce. Keep guest Parcelable extras opaque across the relay.
+    static final String ABORT_KEY = "XR_ORDERED_ABORT";
+    static boolean restoreAbort(Intent sent, android.content.BroadcastReceiver relay) {
+        if (sent.getComponent() == null) return false;
+        String key = sent.getStringExtra(ABORT_KEY);
+        String data = relay.getResultData();
+        if (key == null || data == null || !data.startsWith(key)) return false;
+        // The bare nonce represents null. A separator preserves empty strings.
+        if (data.length() == key.length()) relay.setResultData(null);
+        else if (data.charAt(key.length()) == ':') relay.setResultData(data.substring(key.length() + 1));
+        else return false;
+        return true;
+    }
+
     // Keep one system ordered result for adjacent manifest receivers in
     // the same worker. A new system send would lose the abort bit.
     static List<Intent> broadcastTargets(Context host, Intent source, boolean ordered) {
@@ -670,6 +686,10 @@ final class XrStubRoutes {
             head = routed;
         }
         if (!tail.isEmpty()) head.putExtra("XR_ORDERED_RECEIVERS", tail.toArray(new String[0]));
+        if (ordered && (source.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) == 0) {
+            for (int i = 0; i + 1 < targets.size(); ++i)
+                targets.get(i).putExtra(ABORT_KEY, java.util.UUID.randomUUID().toString());
+        }
         return targets;
     }
 }
