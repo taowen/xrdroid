@@ -51,6 +51,14 @@ public class Probe extends Service {
                     && getResultExtras(false) != null && getResultExtras(false).getInt("seed") == 7
                     && Looper.myLooper() == Looper.getMainLooper()
                     && "com.xrdroid.fixture".equals(context.getPackageName());
+            // The same registration must be rejected here and allowed in Application.onCreate.
+            try {
+                context.registerReceiver(this, new IntentFilter(Intent.ACTION_TIME_TICK));
+                context.unregisterReceiver(this);
+                valid = false;
+            } catch (ReceiverCallNotAllowedException expected) {
+                Log.i("XrServiceProbe", "receiver registration restricted");
+            }
             Context app = context.getApplicationContext();
             String process = context.getApplicationInfo().processName;
             Context inflaterOwner = android.view.LayoutInflater.from(context).getContext();

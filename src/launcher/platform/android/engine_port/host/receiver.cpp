@@ -322,7 +322,14 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
     host_log("receiver: loader/resources missing");
     return false;
   }
-  jobject target_ctx = create_target_context(env, host_context, resources,
+  // The stub's ReceiverRestrictedContext is valid only for onReceive.
+  // Retaining it under the guest Application would also restrict providers
+  // and later service bindings after the broadcast has finished.
+  auto context_type = env->FindClass("android/content/Context");
+  auto host_app = context_type ? call_obj(env, host_context, context_type,
+      "getApplicationContext", "()Landroid/content/Context;") : nullptr;
+  if (!host_app || env->ExceptionCheck()) return false;
+  jobject target_ctx = create_target_context(env, host_app, resources,
                                              loader, app_info, pkg);
   if (!target_ctx) {
     host_log("receiver: TargetContext failed");

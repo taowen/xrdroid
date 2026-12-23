@@ -2,6 +2,10 @@
 package com.xrdroid.fixture;
 
 import android.app.Application;
+import android.content.BroadcastReceiver;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.ReceiverCallNotAllowedException;
 import android.content.ContentProvider;
 import android.content.ContentValues;
 import android.content.Context;
@@ -40,6 +44,17 @@ public final class Bootstrap extends Application {
         super.onCreate();
         verifyLoader(this, "create");
         sequence += "app";
+        BroadcastReceiver probe = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {}
+        };
+        try {
+            registerReceiver(probe, new IntentFilter(Intent.ACTION_TIME_TICK));
+            unregisterReceiver(probe);
+            Log.i("XrServiceProbe", "application registration allowed");
+        } catch (ReceiverCallNotAllowedException restricted) {
+            Log.e("XrServiceProbe", "application registration restricted", restricted);
+            sequence += "/restricted";
+        }
         if (Boolean.getBoolean("com.xrdroid.fixture.failCreate")) {
             System.setProperty("com.xrdroid.fixture.resumed",
                     owns(this) ? "throwing-onCreate" : "bad-owner");

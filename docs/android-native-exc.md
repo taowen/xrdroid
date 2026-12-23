@@ -56,6 +56,13 @@ the incoming stub release its PendingResult. Framework creates its own
 ReceiverData and calls the target factory, onReceive and finish directly.
 The separate final ordered callback still returns the original caller Intent.
 
+A cold receiver bootstrap takes the host application context as the base
+of XrStubContext. Keeping the incoming stub's ReceiverRestrictedContext
+there prevented the guest Application from registering a receiver during
+onCreate. The target onReceive still gets Framework's restricted context.
+On PICO the two-argument registerReceiver overload exercises this boundary.
+The flags overload did not reproduce the exception.
+
 PICO handleReceiver casts Application.getBaseContext() to ContextImpl.
 When the guest uses a context wrapper, a worker Handler.Callback scopes a
 ContextImpl built from its own LoadedApk to the matching application during

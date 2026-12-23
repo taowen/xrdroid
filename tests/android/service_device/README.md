@@ -96,6 +96,10 @@ The fixture requires a plain Intent, ReceiverRestrictedContext, matching
 Application, process, class loader and no XR routing or provider fields.
 The receiver's LayoutInflater must hold the same guest Application as
 getApplicationContext(), including when the inflater was cached earlier.
+Application.onCreate must register and unregister an ACTION_TIME_TICK listener.
+The onReceive context must reject the same two-argument call with
+ReceiverCallNotAllowedException. Check both roles because a cold bootstrap
+can accidentally retain the stub's restricted context for the worker lifetime.
 The service worker also checks that the live Service owns that Application.
 
 Look for dynamic scheduleReceiver calls and the ActivityThread handler
