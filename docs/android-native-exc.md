@@ -2762,3 +2762,38 @@ to the feed and a swipe changed the video. No ANR or fatal crash was
 observed in this interval. Startup AppOps warnings remained. This
 short run does not resolve the earlier coroutine wait, libalog SIGBUS
 or hover race.
+
+### Worker publication after NC1 Application creation (r272)
+
+The 1.6 audit against the APK and sanbuff-cpp exports confirms that
+publishContentProviders (0x1c3c80) processes typed entries after the
+caller Binder. getContentProvider has a distinct reply callback
+(0x1be290). The transport between processes is not established by those
+two observations. Registered-only broadcasts are an XRDroid adaptation.
+
+On fb9d527, panel 31398 queried the First provider after the runner had
+bound worker 5611. Both providers had initialized but the query reported
+31398/-1. No guest component request had returned from the worker.
+On r272 the same test reported 32569/7170. The worker initialized at
+06:26:39.646 and the panel imported First and Last at 06:26:39.648.
+
+On API 33+ the NC1 Application commit now publishes local single-process
+holders to an already registered panel in the same package, profile
+and session. The listener is non-exported. Import uses the same archive
+metadata and liveness checks as component routes, preserving live owners.
+No worker is started on a miss. Delivery is asynchronous and has no
+replay for a panel that starts later. Existing component routes remain
+necessary for restoration and for older releases.
+
+B3110 installed SHA-256
+`3e67eca7bbb6b8f1db890382ef2a4da0d79b2ea536c3937f17e176e2247993cc`.
+Connectivity, activity, lateprovider and provider passed. Bilibili HD
+panel 8249 still missed StorageProvider at 06:28:28.481 before the
+download worker existed. Worker 9887 initialized both local providers
+at 06:28:30.383. The panel imported StorageProvider and
+VideoDownloadProvider at 06:28:30.478. The web worker subsequently
+imported 47 entries. Through 06:28:54 there was no VideoDownloadProvider
+miss or system copy launch refusal. This does not prove a download or
+a successful retry of the initial storage operation. The player in
+9363 allocated QTI HEVC output and Back returned to recommendations.
+AppOps and secure settings warnings persist.

@@ -180,6 +180,7 @@ public final class XrStubContext extends ContextWrapper {
         loaderCaptured = false;
         priorLoader = bootstrapLoader = null;
         pendingProviders = null;
+        XrProcessProviders.committed(this);
     }
 
     private void rollbackApplicationLoader() {

@@ -2253,6 +2253,15 @@ public final class Run extends Instrumentation {
                     instance = expect("bind", null);
                     require(lastBindWorker > 0 && lastBindWorker != pid, "expected remote network worker");
                     trace.append("network-bind/").append(lastBindWorker).append(' ');
+                    // The runner bound the worker. No guest call back into the panel
+                    // can carry a provider holder as a side effect.
+                    host.sendOrderedBroadcast(new Intent(PKG + ".PRIMARY_MAIL").setPackage(host.getPackageName())
+                            .putExtra("queryWorker", true).putExtra("pid", pid)
+                            .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND),
+                            null, null, null, 42, null, null);
+                    String owner = reverse.poll(6, TimeUnit.SECONDS);
+                    require((pid + "/" + lastBindWorker).equals(owner), "worker publication " + owner);
+                    trace.append("worker-publication/").append(owner).append(' ');
                 } finally {
                     remote.release();
                 }

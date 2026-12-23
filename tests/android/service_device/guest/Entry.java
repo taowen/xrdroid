@@ -439,6 +439,7 @@ public final class Entry extends android.app.Activity {
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
                     if (valid && intent.getBooleanExtra("loadPage", false)) current.loadLocalPage();
                     if (valid && intent.getBooleanExtra("probeProvider", false)) current.checkRemoteProvider();
+                    if (valid && intent.getBooleanExtra("queryWorker", false)) reportWorker(current);
                     if (valid && intent.getBooleanExtra("releaseProcess", false)) {
                         current.releaseProcess = true;
                         current.startActivityForResult(new Intent()

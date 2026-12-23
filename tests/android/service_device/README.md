@@ -165,6 +165,12 @@ first start or bind. The installed Application in each process must keep
 its separate manager. Look for XrServiceProbe's service network created
 and retained messages in each PID. No server is contacted.
 
+After the runner binds the remote Service, it asks the panel's registered
+receiver to query First directly. No guest Service or manifest receiver
+request is sent back to the panel. Check that `worker-publication/P/W`
+reports the panel PID P and the same PID W as `network-bind/W`. A missing
+holder yields -1 even if the worker installed both providers successfully.
+
 The same test creates a low-importance channel in the isolated fixture
 Application and queries it through each Service during onCreate and
 the first start or bind. Check for `service manager owner` in both PIDs.

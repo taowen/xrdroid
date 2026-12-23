@@ -2,6 +2,8 @@
 package com.xrdroid.venture;
 
 import android.content.Context;
+import android.content.BroadcastReceiver;
+import android.content.IntentFilter;
 import android.content.Intent;
 import android.content.pm.ProviderInfo;
 import android.os.Parcelable;
@@ -65,6 +67,7 @@ final class XrProcessProviders {
     }
 
     private static XrStubContext owner;
+    private static BroadcastReceiver panelListener;
     private static String session;
     private static XrStubContext authorityOwner;
     private static Set<String> privateAuthorities = Collections.emptySet();
@@ -119,12 +122,51 @@ final class XrProcessProviders {
         published = batch;
     }
 
+    // A worker may never start a component in the panel. Publish its local
+    // holders once Application.onCreate has succeeded, without waking a panel.
+    static void committed(XrStubContext context) {
+        if (android.os.Build.VERSION.SDK_INT < 33) return;
+        String id;
+        synchronized (XrProcessProviders.class) {
+            if (context != owner || published.isEmpty()) return;
+            id = session;
+        }
+        try {
+            Context host = context.getBaseContext().getApplicationContext();
+            String action = XrStubRoutes.sessionAction("PROVIDERS_READY");
+            if (action == null || !id.equals(XrStubRoutes.sessionId())
+                    || !host.getPackageName().equals(XrStubRoutes.hostPackage())) return;
+            if (!XrStubRuntime.inPanelProcess()) {
+                Intent message = new Intent(action).setPackage(host.getPackageName())
+                        .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND);
+                attach(message, id, true);
+                if (message.hasExtra(EXTRA)) host.sendBroadcast(message);
+                return;
+            }
+            BroadcastReceiver listener = new BroadcastReceiver() {
+                @Override public void onReceive(Context ignored, Intent message) {
+                    if (this != panelListener || !action.equals(message.getAction())) return;
+                    refresh(message, id);
+                }
+            };
+            host.registerReceiver(listener, new IntentFilter(action), Context.RECEIVER_NOT_EXPORTED);
+            panelListener = listener;
+        } catch (RuntimeException error) {
+            Log.w("XrGame", "Provider publication unavailable", error);
+        }
+    }
+
     static synchronized void discard(XrStubContext context) {
         if (authorityOwner == context) {
             privateAuthorities = Collections.emptySet();
             authorityOwner = null;
         }
         if (owner != context) return;
+        if (panelListener != null) {
+            try { context.getBaseContext().getApplicationContext().unregisterReceiver(panelListener); }
+            catch (RuntimeException error) { Log.w("XrGame", "Provider listener cleanup failed", error); }
+            panelListener = null;
+        }
         published = Collections.emptyList();
         session = null;
         owner = null;
