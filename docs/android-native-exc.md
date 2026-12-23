@@ -6,7 +6,7 @@ the version-specific ARM64 offsets. The optional exports check compares each
 library with the APK before using the symbol in its Ghidra INDEX.tsv.
 
 ```powershell
-python tools/android/audit_native_exc.py ../recover/sanbuff-1.6.apk --exports ../recover/sanbuff-cpp --candidate $apk
+python tools/android/audit_native_exc.py ../recover/sanbuff-1.6.apk --exports ../recover/sanbuff-cpp --check-dispatch --candidate $apk
 ```
 
 The tool prints non-default jump targets and nearby instructions at DEX calls.
@@ -14,6 +14,15 @@ Check the invoke registers and follow the callee before inferring behavior.
 A switch entry alone does not establish a live caller or lifecycle completion.
 The existing exports from sanbuff-cpp/tools/ghidra/DecompileAll.java suffice.
 The decompile-native.sh wrapper removes previous output before exporting.
+Use export-symbols.sh for the dynamic symbol list and decompile-java.sh to
+read the DEX call sites in context. No regenerated APK is needed.
+
+The optional `--check-dispatch` compares the two reference jump tables to
+the Java constants and C++ operation table in this checkout. It checks scope
+and handler names. The candidate APK is used for the separate DEX listing.
+In 1.6 there are ten direct calls, versus six in XRDroid 0.3.1.1. The missing
+direct callers are DeviceProfileEditActivity (17 and 19), WebFpInjector (18)
+and ChromiumSslDb (23). Neither listing proves functional equivalence.
 
 ## Dispatch boundaries
 
@@ -28,7 +37,11 @@ The decompile-native.sh wrapper removes previous output before exporting.
 In the reference, StubService.onStartCommand passes the stub, intent and
 start ID to operation 22. The libnative ELF branch at 0x7d3e4 calls 0x1981c8
 and reaches 0x16c00c. Binding has independent dispatch paths at 0x15c4c4 and
-0x166ae4. XRDroid combines role selection in vapp_jni.cpp. The service code
+0x166ae4. XRDroid selects the operation and process scope in native_exc.cpp.
+The 1.6 helper at 0x7e0c4 looks up Integer.intValue on java.lang.Integer.
+The port keeps the null default and rejects other types before dispatch.
+Rejecting malformed objects is a defensive choice, not a claim about the
+original runtime under invalid JNI arguments. The service code
 under src/launcher/platform/android/engine_port/service is split by responsibility.
 
 - dispatcher.cpp handles CREATE, START, publication checks and receipts.

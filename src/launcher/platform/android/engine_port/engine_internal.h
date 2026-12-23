@@ -205,8 +205,10 @@ void set_virtual_gid(int gid);
 void restore_zygote_state();
 int write_selinux_context(const char* context);
 
+bool ensure_engine_initialized(JNIEnv* env);
+void throw_engine_unavailable(JNIEnv* env);
+
 // --- stub_activity.cpp ------------------------------------------------------
-int unbox_int(JNIEnv* env, jobject obj);
 int engine_read_cmdline(char* out, size_t size);
 void engine_stub_reentry();
 bool engine_register_stub(JNIEnv* env, jobject activity);
@@ -214,7 +216,7 @@ bool engine_select_stub(JNIEnv* env, jobject activity);
 int engine_unregister_stub(JNIEnv* env, jobject activity);
 jobject engine_app_init(JNIEnv* env, jobject app);
 void engine_stub_activity_result(JNIEnv* env, int request_code,
-                                 int result_code, jobject data, int* flags);
+                                 int result_code, jobject data);
 void engine_stub_permission_result(JNIEnv* env, int request_code,
                                    jobject permissions, jobject grants);
 int engine_stub_lifecycle_index();
@@ -235,8 +237,6 @@ bool target_host_deliver_pending_result_for(JNIEnv* env, jobject host,
 void target_host_clear_pending_results(JNIEnv* env, jobject host);
 int stub_activity_index_from_instance(JNIEnv* env, jobject activity);
 bool engine_stub_host_registered(JNIEnv* env, jobject host);
-void engine_stub_lifecycle_one(JNIEnv* env, jobject activity);
-void engine_stub_lifecycle_two(JNIEnv* env, jobject activity);
 int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
                          const char* profile, const char* process_name);
 

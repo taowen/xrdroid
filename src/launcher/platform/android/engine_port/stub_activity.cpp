@@ -12,25 +12,6 @@ namespace desk {
 // VApp.nativeExc engine delegates
 // ===========================================================================
 
-// 0x7e0c4 - Integer.intValue().
-int unbox_int(JNIEnv* env, jobject obj) {
-  if (!env || !obj)
-    return 0;
-  jclass cls = env->GetObjectClass(obj);
-  if (!cls) {
-    env->ExceptionClear();
-    return 0;
-  }
-  jmethodID method = env->GetMethodID(cls, "intValue", "()I");
-  jint value = 0;
-  if (method)
-    value = env->CallIntMethod(obj, method);
-  if (env->ExceptionCheck())
-    env->ExceptionClear();
-  env->DeleteLocalRef(cls);
-  return static_cast<int>(value);
-}
-
 // 0x1a4674 helper - read /proc/self/cmdline into `out`.
 int engine_read_cmdline(char* out, size_t size) {
   if (!out || size < 2)
@@ -473,18 +454,11 @@ int engine_unregister_stub(JNIEnv* env, jobject activity) {
 
 jobject engine_stub_find_activity(JNIEnv* env, int index);
 
-// Re-entrancy latch for callbacks delivered into StubActivity: StubActivity
-// calls back into VApp.nativeExc from onPause/onResume/onActivityResult/
-// onRequestPermissionsResult, so the outer delivery must not recurse.
-int g_stub_callback_depth = 0;
-
 // The helper records a guest page index, not a reusable system stub number.
 // Both result types consume the original eight-entry request table once.
 void engine_stub_activity_result(JNIEnv* env, int request_code,
-                                 int result_code, jobject data, int* flags) {
-  if (flags)
-    *flags = -1;
-  if (!env || g_stub_callback_depth > 0)
+                                 int result_code, jobject data) {
+  if (!env)
     return;
   {
     jobject current = current_stub_activity(env);
@@ -499,8 +473,6 @@ void engine_stub_activity_result(JNIEnv* env, int request_code,
       return;
   }
   int index = engine_stub_permission_index(request_code);
-  if (flags)
-    *flags = index;
   if (index < 1)
     return;
   target_host_on_activity_result(env, index, request_code, result_code, data);
@@ -669,23 +641,5 @@ bool engine_stub_host_registered(JNIEnv* env, jobject host) {
   pthread_mutex_unlock(&g_stub_activity_mutex);
   return found;
 }
-
-// Deliver a stub lifecycle event to the hosted target Activity.
-// StubActivity.onResume()/onPause() call back into VApp.nativeExc(14).
-// 0x19151c - resume delivery for the Activity slot.
-void engine_stub_lifecycle_one(JNIEnv* env, jobject activity) {
-  if (!env || !activity || g_stub_callback_depth > 0)
-    return;
-  target_host_on_resume(env, activity);
-}
-
-// 0x191c54 - pause delivery for the Activity slot.
-void engine_stub_lifecycle_two(JNIEnv* env, jobject activity) {
-  if (!env || !activity || g_stub_callback_depth > 0)
-    return;
-  target_host_on_pause(env, activity);
-}
-
-// 0x1bccf4 - WebView renderer sandbox process init.  Mirrors the original
 
 }  // namespace desk

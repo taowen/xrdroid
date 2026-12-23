@@ -155,3 +155,7 @@ same Application and class loader, including warm delivery to the worker.
 The early-stop cases call stopSelfResult(37) twice inside the first onBind.
 The direct route must accept exactly once and destroy the target. The remote
 route must reject both calls until publication and destroy after unbind.
+
+Both suites check the host nativeExc entry before publishing a fixture.
+Commands 12 and 22 must return null in this role. Command 21 must reach
+the read-only name guard for a key outside the permitted prefix.

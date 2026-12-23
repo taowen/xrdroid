@@ -11,6 +11,7 @@ from collections import deque
 import hashlib
 import io
 from pathlib import Path
+import re
 import struct
 from zipfile import ZipFile
 
@@ -46,12 +47,35 @@ def inspect_library(archive, name, exports):
     offsets = struct.unpack_from("<23i", data, next(elf.address_offsets(table)))
     print(f"{name} nativeExc ELF {entry:#x}")
     delta = export_delta(exports, name, data, entry) if exports else None
+    codes = set()
     for op, offset in enumerate(offsets, 1):
         pc = base + offset
         if pc == default:
             continue
+        codes.add(op)
         location = f"  Ghidra {pc + delta:#x}" if delta is not None else ""
         print(f"  {op:2}  ELF {pc:#x}{location}")
+    return codes
+
+
+def check_dispatch(branches):
+    """Check the source inventory only. Runtime behavior needs a device probe."""
+    src = Path(__file__).resolve().parents[2] / "src"
+    cpp = (src / "launcher/platform/android/engine_port/native_exc.cpp").read_text(encoding="utf8")
+    java = (src / "android_app/java/com/sanbuff/virtual/VApp.java").read_text(encoding="utf8")
+    entries = re.findall(r"^\s*\{(\d+),\s*Scope::(\w+),\s*dispatch_(\w+)\},", cpp, re.M)
+    constants = re.findall(r"public static final int NC_(\w+)\s*=\s*(\d+);", java)
+    actual = [(int(code), scope, handler) for code, scope, handler in entries]
+    native, host = branches["libnative"], branches["libvhost"]
+    if not host <= native:
+        raise ValueError(f"unmapped host-only operations: {sorted(host - native)}")
+    expected = [(int(code), "shared" if int(code) in host else "stub", name.lower())
+                for name, code in constants]
+    if sorted(code for code, _, _ in expected) != sorted(native):
+        raise ValueError(f"VApp constants differ from libnative: {constants}, {sorted(native)}")
+    if sorted(actual) != sorted(expected):
+        raise ValueError(f"dispatch mismatch: expected {sorted(expected)}, got {sorted(actual)}")
+    print(f"dispatch inventory matches: {len(native)} native, {len(host)} shared")
 
 
 def show_calls(path):
@@ -80,14 +104,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reference", type=Path)
     parser.add_argument("--exports", type=Path, help="sanbuff-cpp checkout")
+    parser.add_argument("--check-dispatch", action="store_true",
+                        help="compare both ELF tables to local C++ entries and Java constants")
     parser.add_argument("--calls", action="store_true", help="print DEX call sites")
     parser.add_argument("--candidate", type=Path, help="also print this APK's DEX calls")
     args = parser.parse_args()
     if hashlib.sha256(args.reference.read_bytes()).hexdigest() != REFERENCE_SHA256:
         parser.error("reference SHA-256 mismatch, cannot use version-specific jump tables")
     with ZipFile(args.reference) as archive:
-        for name in TABLES:
-            inspect_library(archive, name, args.exports)
+        branches = {name: inspect_library(archive, name, args.exports) for name in TABLES}
+    if args.check_dispatch:
+        check_dispatch(branches)
     if args.calls or args.candidate:
         show_calls(args.reference)
     if args.candidate:

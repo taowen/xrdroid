@@ -675,12 +675,27 @@ public final class Run extends Instrumentation {
         require((one.equals(second) && two.equals(replacement)) ||
                 (two.equals(second) && one.equals(replacement)), "wrong retired pair");
     }
+    private void checkHostDispatch() throws Exception {
+        Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
+        Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
+        // libvhost has no 22 branch. An accidental service dispatch would return 2.
+        require(call(app, "nativeExc", signature, 22, null, null, 7) == null,
+                "service command accepted in host");
+        require(call(app, "nativeExc", signature, 12, null, null, null) == null,
+                "reserved command accepted");
+        Object result = call(app, "nativeExc", signature, 21, "fixture.invalid", null, null);
+        require(result instanceof String && ((String) result).startsWith("ERR "),
+                "missing shared property guard");
+        trace.append("host-dispatch ");
+    }
+
     @Override public void onStart() {
         Bundle report = new Bundle();
         int result = 0;
         File apk = null;
         try {
             host = getTargetContext().getApplicationContext();
+            checkHostDispatch();
             routes = host.getClassLoader().loadClass("com.xrdroid.venture.XrStubRoutes");
             File folder = new File(host.getFilesDir(), "xrdroid/" + PKG);
             require(folder.isDirectory() || folder.mkdirs(), "fixture folder");
