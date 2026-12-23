@@ -6,6 +6,7 @@
 #include "service/dispatch_internal.h"
 #endif
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -13,6 +14,22 @@
 
 namespace desk {
 namespace {
+
+// nativeExc has an Object signature. Reject an incompatible payload before
+// taking the request or invoking a strongly typed guest callback.
+bool nullable_arg(JNIEnv* env, jobject value, const char* name) {
+  if (!value) return true;
+  jclass type = env->FindClass(name);
+  if (!type) return false;
+  bool valid = env->IsInstanceOf(value, type);
+  env->DeleteLocalRef(type);
+  return valid;
+}
+
+bool string_args(JNIEnv* env, jobject first, jobject second = nullptr) {
+  return nullable_arg(env, first, "java/lang/String") &&
+         nullable_arg(env, second, "java/lang/String");
+}
 
 jobject dispatch_app_init(JNIEnv* env, jobject a, jobject, jobject) {
   return engine_app_init(env, a);
@@ -32,17 +49,6 @@ bool integer_arg(JNIEnv* env, jobject arg, jint& value) {
   if (!mid) return false;
   value = env->CallIntMethod(arg, mid);
   return !env->ExceptionCheck();
-}
-
-// nativeExc has an Object signature. Reject an incompatible payload before
-// taking the request or invoking a strongly typed guest callback.
-bool nullable_arg(JNIEnv* env, jobject value, const char* name) {
-  if (!value) return true;
-  jclass type = env->FindClass(name);
-  if (!type) return false;
-  bool valid = env->IsInstanceOf(value, type);
-  env->DeleteLocalRef(type);
-  return valid;
 }
 
 jobject dispatch_stub_activity_result(JNIEnv* env, jobject a, jobject b, jobject c) {
@@ -68,6 +74,7 @@ jobject dispatch_stub_lifecycle(JNIEnv* env, jobject a, jobject, jobject) {
 }
 
 jobject dispatch_renderer_init(JNIEnv* env, jobject a, jobject b, jobject c) {
+  if (!string_args(env, b, c)) return nullptr;
   const char* package =
       b ? env->GetStringUTFChars(static_cast<jstring>(b), nullptr) : nullptr;
   const char* service =
@@ -88,18 +95,23 @@ jobject dispatch_renderer_bind(JNIEnv* env, jobject a, jobject b, jobject) {
 }
 
 #endif
-jobject dispatch_profile_summary(JNIEnv* env, jobject a, jobject, jobject) {
-  const char* key =
-      a ? env->GetStringUTFChars(static_cast<jstring>(a), nullptr) : nullptr;
+jobject profile_text(JNIEnv* env, jobject id, int (*query)(const char*, char*, size_t)) {
+  if (!string_args(env, id)) return nullptr;
+  auto name = static_cast<jstring>(id);
+  const char* key = name ? env->GetStringUTFChars(name, nullptr) : nullptr;
+  if (name && !key) return nullptr;
   char buf[1024] = {};
-  int rc = engine_profile_summary(key, buf, sizeof(buf));
-  if (key)
-    env->ReleaseStringUTFChars(static_cast<jstring>(a), key);
-  env->ExceptionClear();
+  int rc = query(key, buf, sizeof(buf));
+  if (key) env->ReleaseStringUTFChars(name, key);
   return rc == 0 ? env->NewStringUTF(buf) : nullptr;
 }
 
+jobject dispatch_profile_summary(JNIEnv* env, jobject a, jobject, jobject) {
+  return profile_text(env, a, engine_profile_summary);
+}
+
 jobject dispatch_profile_webjs(JNIEnv* env, jobject a, jobject, jobject) {
+  if (!string_args(env, a)) return nullptr;
   const char* key =
       a ? env->GetStringUTFChars(static_cast<jstring>(a), nullptr) : nullptr;
   void* buf = malloc(0x4000);
@@ -117,14 +129,7 @@ jobject dispatch_profile_webjs(JNIEnv* env, jobject a, jobject, jobject) {
 }
 
 jobject dispatch_profile_websummary(JNIEnv* env, jobject a, jobject, jobject) {
-  const char* key =
-      a ? env->GetStringUTFChars(static_cast<jstring>(a), nullptr) : nullptr;
-  char buf[1024] = {};
-  int rc = engine_profile_websummary(key, buf, sizeof(buf));
-  if (key)
-    env->ReleaseStringUTFChars(static_cast<jstring>(a), key);
-  env->ExceptionClear();
-  return rc == 0 ? env->NewStringUTF(buf) : nullptr;
+  return profile_text(env, a, engine_profile_websummary);
 }
 
 #ifndef XRDROID_VHOST
@@ -138,6 +143,7 @@ jobject dispatch_stub_permission_result(JNIEnv* env, jobject a, jobject b, jobje
 
 #endif
 jobject dispatch_prop(JNIEnv* env, jobject a, jobject b, jobject) {
+  if (!string_args(env, a, b)) return nullptr;
   if (!a)
     return nullptr;
   const char* name =
@@ -188,6 +194,7 @@ jobject dispatch_stub_svc_args(JNIEnv* env, jobject, jobject b, jobject c) {
 
 #endif
 jobject dispatch_chromium_locate(JNIEnv* env, jobject a, jobject b, jobject) {
+  if (!string_args(env, a, b)) return nullptr;
   const char* container =
       a ? env->GetStringUTFChars(static_cast<jstring>(a), nullptr) : nullptr;
   const char* entry =
@@ -262,21 +269,37 @@ constexpr Operation operations[] = {
     {23, Scope::shared, dispatch_chromium_locate},
 };
 
+// Each engine compiles its own sparse command index. Missing slots have
+// the same null result as the reference default branch.
+constexpr auto command_index = [] {
+  std::array<const Operation*, 24> slots{};
+  for (const auto& op : operations) {
+    if (op.code <= 0 || op.code >= static_cast<jint>(slots.size()) || slots[op.code])
+      return std::array<const Operation*, 24>{};
+    slots[op.code] = &op;
+  }
+  return slots;
+}();
+static_assert(command_index[1] && command_index[23], "Invalid or duplicate nativeExc command");
+#ifdef XRDROID_VHOST
+static_assert(!command_index[13] && !command_index[20] && !command_index[22]);
+#else
+static_assert(command_index[13] && command_index[20] && command_index[22]);
+#endif
+
 }  // namespace
 }  // namespace desk
 
 extern "C" JNIEXPORT jobject JNICALL
 Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
                                         jobject a, jobject b, jobject c) {
-  for (const auto& op : desk::operations) {
-    if (op.code != code) continue;
-    if (op.scope == desk::Scope::stub && !strcmp(desk::stub_role_from_cmdline(), "host"))
-      return nullptr;
-    if (!desk::ensure_engine_initialized(env)) {
-      desk::throw_engine_unavailable(env);
-      return nullptr;
-    }
-    return op.invoke(env, a, b, c);
+  if (code < 0 || static_cast<size_t>(code) >= desk::command_index.size()) return nullptr;
+  const auto* op = desk::command_index[code];
+  if (!op || (op->scope == desk::Scope::stub && !strcmp(desk::stub_role_from_cmdline(), "host")))
+    return nullptr;
+  if (!desk::ensure_engine_initialized(env)) {
+    desk::throw_engine_unavailable(env);
+    return nullptr;
   }
-  return nullptr;
+  return op->invoke(env, a, b, c);
 }

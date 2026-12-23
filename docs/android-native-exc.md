@@ -4,6 +4,9 @@ The reference APK and Ghidra exports stay outside this repository. Use Python
 with pyelftools and androguard installed. The reference SHA-256 check protects
 the version-specific ARM64 offsets. The optional exports check compares each
 library with the APK before using the symbol in its Ghidra INDEX.tsv.
+If native/symbols/*.exports.tsv is available, the audit also checks the
+nativeExc address and function size from export-symbols.sh against .dynsym.
+The ARM64 entries are 0x7d0c0 (4100 bytes) and 0x2e858 (2624 bytes).
 
 ```powershell
 python tools/android/audit_native_exc.py ../recover/sanbuff-1.6.apk --exports ../recover/sanbuff-cpp --check-dispatch --candidate $apk
@@ -23,7 +26,23 @@ and handler names. With a candidate APK the same command checks the packaged eng
 their dynamic dependencies and the DEX call sites.
 In 1.6 there are ten direct calls, versus six in XRDroid 0.3.1.1. The missing
 direct callers are DeviceProfileEditActivity (17 and 19), WebFpInjector (18)
-and ChromiumSslDb (23). Neither listing proves functional equivalence.
+and ChromiumSslDb (23). The audit reports caller multiplicity by class and
+method. Neither listing proves functional equivalence.
+
+With both --candidate and --check-dispatch, the audit compares DEX argument
+origins for 13, 14 and 20, including the permission constructor, decor-view
+post and Runnable.run. It follows straight-line setup through the call and
+allows D8 to reuse parameter registers. It does not compare exception paths,
+subsequent instructions or every caller of the wrappers. In particular,
+XRDroid still checks scheduled Activity result receipts ahead of command 13.
+The stub forwards permission results in a static task without a reference to
+its originating Activity. Command 20 consumes the shared request table.
+
+In XRDroid each engine compiles a separate constant index for 0 through 23.
+Out-of-range values and empty slots return null before engine initialization.
+The host-role guard remains. String arguments are checked before JNI UTF
+conversion. Malformed-input rejection is a local safety check. The reference
+ELF jump offsets establish the branch set, not identical object layouts.
 
 ## Receiver dispatch
 

@@ -236,7 +236,11 @@ The fallback probe replays a completed request and submits an unknown code.
 It also registers codes 80–87, updates 80 and inserts 88. Code 80 must be
 evicted. The probe sends incompatible payloads before valid results and
 then alternates commands 13 and 20. It checks exactly one guest callback
-per surviving code. Permission arrays are synthetic and no device permission
+per surviving code. The detail Activity also receives a synthetic
+onRequestPermissionsResult for a background request. Returning inline fails
+the test, as does dropping or misrouting the posted callback. Host dispatch
+checks negative, reserved and oversized operation numbers and non-string
+identifiers. Permission arrays are synthetic and no device permission
 is requested.
 
 The detail page also stays in the foreground while the probe registers

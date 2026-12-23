@@ -1024,12 +1024,15 @@ public final class Run extends Instrumentation {
         permission.get();
         waitForIdleSync();
         FutureTask<Void> reuse = new FutureTask<>(() -> {
-            call(app, "nativeExc", new Class[]{int.class, Object.class, Object.class, Object.class},
-                    20, 91, new String[]{"fixture"}, new int[]{-1});
+            String before = System.getProperty(key);
+            android.app.Activity detail = (android.app.Activity) stub.getField("sInstance").get(null);
+            detail.onRequestPermissionsResult(91, new String[]{"fixture"}, new int[]{-1});
+            require(before.equals(System.getProperty(key)), "inline permission delivery");
             return null;
         });
         runOnMainSync(reuse);
         reuse.get();
+        waitForIdleSync();
         require((received + "/P93/91/91/P91").equals(System.getProperty(key)),
                 "reused request " + System.getProperty(key));
         FutureTask<Void> input = new FutureTask<>(() -> {
@@ -1131,8 +1134,12 @@ public final class Run extends Instrumentation {
         // libvhost has no 22 branch. An accidental service dispatch would return 2.
         require(call(app, "nativeExc", signature, 22, null, null, 7) == null,
                 "service command accepted in host");
-        require(call(app, "nativeExc", signature, 12, null, null, null) == null,
-                "reserved command accepted");
+        for (int op : new int[]{Integer.MIN_VALUE, -1, 0, 12, 24, Integer.MAX_VALUE})
+            require(call(app, "nativeExc", signature, op, null, null, null) == null,
+                    "reserved command accepted " + op);
+        for (int op : new int[]{17, 18, 19, 21, 23})
+            require(call(app, "nativeExc", signature, op, 42, null, null) == null,
+                    "invalid name accepted " + op);
         Object result = call(app, "nativeExc", signature, 21, "fixture.invalid", null, null);
         require(result instanceof String && ((String) result).startsWith("ERR "),
                 "missing shared property guard");

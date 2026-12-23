@@ -7,7 +7,8 @@ a sanbuff-cpp checkout containing the existing DecompileAll.java INDEX.tsv files
 No APK, binary, or decompiled source is written to the checkout.
 """
 import argparse
-from collections import deque
+from collections import Counter, deque
+import csv
 import hashlib
 import io
 from pathlib import Path
@@ -27,7 +28,16 @@ TABLES = {
 }
 
 
-def export_delta(root, name, data, entry):
+def export_delta(root, name, data, symbol):
+    entry = symbol["st_value"]
+    symbols = root / "native/symbols" / (name + ".exports.tsv")
+    if symbols.exists():
+        with symbols.open(encoding="utf-8", newline="") as source:
+            matches = [row for row in csv.DictReader(source, delimiter="\t") if row["name"] == SYMBOL]
+        if len(matches) != 1 or int(matches[0]["address"], 16) != entry or (
+                int(matches[0]["size"]) != symbol["st_size"] or matches[0]["type"] != "FUNC"):
+            raise ValueError(f"{symbols} disagrees with the reference nativeExc symbol")
+        print(f"  export-symbols.tsv matches ELF {entry:#x}, size {symbol['st_size']}")
     library = root / "app/src/main/jniLibs/arm64-v8a" / (name + ".so")
     if data != library.read_bytes():
         raise ValueError(f"{library} differs from reference APK")
@@ -110,11 +120,12 @@ def inspect_framework_calls(root, elf, data, delta, cases):
 def inspect_library(archive, name, exports):
     data = archive.read(f"lib/arm64-v8a/{name}.so")
     elf = ELFFile(io.BytesIO(data))
-    entry = elf.get_section_by_name(".dynsym").get_symbol_by_name(SYMBOL)[0]["st_value"]
+    symbol = elf.get_section_by_name(".dynsym").get_symbol_by_name(SYMBOL)[0]
+    entry = symbol["st_value"]
     table, base, default = TABLES[name]
     offsets = struct.unpack_from("<23i", data, next(elf.address_offsets(table)))
     print(f"{name} nativeExc ELF {entry:#x}")
-    delta = export_delta(exports, name, data, entry) if exports else None
+    delta = export_delta(exports, name, data, symbol) if exports else None
     cases = {}
     for op, offset in enumerate(offsets, 1):
         pc = base + offset
@@ -219,6 +230,42 @@ def check_service_start(method):
     print("  verified StubService DEX argument sequence", args.rstrip(", "))
 
 
+ACTIVITY = "Lcom/sanbuff/stub/StubActivity"
+ACTIVITY_EDGES = {
+    (ACTIVITY + ";", "nativeStubActivityResult"): "VApp;->nativeExc(",
+    (ACTIVITY + ";", "nativeStubLifecycle"): "VApp;->nativeExc(",
+    (ACTIVITY + ";", "onRequestPermissionsResult"): "View;->post(",
+    (ACTIVITY + "$PermResultPost;", "<init>"): "return-void",
+    (ACTIVITY + "$PermResultPost;", "run"): "VApp;->nativeExc(",
+}
+
+
+def argument_trace(method, stop):
+    """Normalize straight-line DEX setup through the selected call, including reused p registers."""
+    code = method.get_code()
+    first = code.get_registers_size() - code.get_ins_size()
+    registers = {f"v{first+i}": f"p{i}" for i in range(code.get_ins_size())}
+    trace = [method.get_descriptor()]
+    for ins in method.get_instructions():
+        op, text = ins.get_name(), ins.get_output()
+        fields = text.split(", ")
+        if op.startswith("invoke-"):
+            trace.append((op, fields[-1], *(registers[r] for r in fields[:-1])))
+        elif op == "move-result-object":
+            registers[fields[0]] = ("result", len(trace) - 1)
+        elif op.startswith("const/") or op == "new-instance":
+            registers[fields[0]] = fields[1]
+        elif op in ("iget", "iget-object"):
+            registers[fields[0]] = (registers[fields[1]], fields[2])
+        elif op in ("iput", "iput-object"):
+            trace.append((op, fields[2], registers[fields[0]], registers[fields[1]]))
+        elif op != "return-void":
+            raise ValueError(f"review {method.get_name()} DEX before {stop}: {op} {text}")
+        if stop == op or (op.startswith("invoke-") and stop in fields[-1]):
+            return trace
+    raise ValueError(f"{method.get_name()} missing {stop}")
+
+
 def show_calls(path):
     from loguru import logger
     logger.disable("androguard")
@@ -227,12 +274,19 @@ def show_calls(path):
     # Show the actual invoke and preceding instructions. Nearby constants
     # alone do not establish the argument value across control-flow joins.
     checked_start = checked_bind = False
+    activity = {}
+    callers = Counter()
     with ZipFile(path) as archive:
         for name in archive.namelist():
             if not (name.startswith("classes") and name.endswith(".dex")):
                 continue
             for cls in DEX(archive.read(name)).get_classes():
                 for method in cls.get_methods():
+                    edge = cls.get_name(), method.get_name()
+                    if edge in ACTIVITY_EDGES:
+                        if edge in activity:
+                            raise ValueError(f"ambiguous Activity entry {edge}")
+                        activity[edge] = argument_trace(method, ACTIVITY_EDGES[edge])
                     if (cls.get_name() == "Lcom/sanbuff/stub/StubService;"
                             and method.get_name() == "onStartCommand"):
                         check_service_start(method)
@@ -249,6 +303,7 @@ def show_calls(path):
                     for ins in method.get_instructions():
                         text = ins.get_name() + " " + ins.get_output()
                         if text.startswith("invoke") and "VApp;->nativeExc(" in text:
+                            callers[edge] += 1
                             print(path.name, name, cls.get_name(), method.get_name())
                             print(*previous, text, sep="\n    ")
                         previous.append(text)
@@ -256,6 +311,7 @@ def show_calls(path):
         raise ValueError(f"{path} StubService.onBind missing")
     if not checked_start:
         raise ValueError(f"{path} has no StubService.onStartCommand")
+    return activity, callers
 
 
 def main():
@@ -276,9 +332,19 @@ def main():
         if args.candidate:
             check_engine_exports(args.candidate)
     if args.calls or args.candidate:
-        show_calls(args.reference)
+        reference, original = show_calls(args.reference)
     if args.candidate:
-        show_calls(args.candidate)
+        candidate, current = show_calls(args.candidate)
+        print(f"Direct nativeExc calls: reference {sum(original.values())}, candidate {sum(current.values())}")
+        for label, difference in (("reference-only", original - current), ("candidate-only", current - original)):
+            for (owner, method), count in sorted(difference.items()):
+                print(f"  {label} {count}x {owner} {method}")
+        if args.check_dispatch:
+            for edge in ACTIVITY_EDGES:
+                if edge not in reference or reference[edge] != candidate.get(edge):
+                    raise ValueError(f"DEX argument mismatch {edge}: "
+                                     f"{reference.get(edge)} vs {candidate.get(edge)}")
+            print("Activity DEX argument traces match: 13, 14, 20 including permission post")
 
 
 if __name__ == "__main__":

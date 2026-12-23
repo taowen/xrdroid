@@ -278,23 +278,33 @@ public class StubActivity extends Activity {
         }
     }
 
-    @Override public void onRequestPermissionsResult(int requestCode,
-            final String[] permissions, final int[] grants) {
-        super.onRequestPermissionsResult(requestCode, permissions, grants);
-        try {
-            getWindow().getDecorView().post(new Runnable() {
-                @Override public void run() {
-                    try {
-                        VApp.nativeExc(VApp.NC_STUB_PERMISSION_RESULT,
-                                Integer.valueOf(requestCode), permissions, grants);
-                    } catch (Throwable error) {
-                        Log.w(TAG, "nativeStubPermissionResult failed: " + error);
-                    }
-                }
-            });
-        } catch (Throwable error) {
-            Log.w(TAG, "nativeStubPermissionResult post failed: " + error);
+    // The deferred permission payload belongs to the request table. Do not
+    // retain the posting Activity or choose a recipient on the Java side.
+    private static final class PermResultPost implements Runnable {
+        private final int rc;
+        private final String[] perms;
+        private final int[] grants;
+
+        PermResultPost(int requestCode, String[] permissions, int[] results) {
+            rc = requestCode;
+            perms = permissions;
+            grants = results;
         }
+
+        @Override public void run() {
+            try {
+                VApp.nativeExc(VApp.NC_STUB_PERMISSION_RESULT, Integer.valueOf(rc), perms, grants);
+            } catch (Throwable error) {
+                Log.w(TAG, "nativeStubPermissionResult failed", error);
+            }
+        }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode,
+            String[] permissions, int[] grants) {
+        super.onRequestPermissionsResult(requestCode, permissions, grants);
+        if (!getWindow().getDecorView().post(new PermResultPost(requestCode, permissions, grants)))
+            Log.w(TAG, "Permission result post rejected");
     }
 
     @Override protected void onStart() {
