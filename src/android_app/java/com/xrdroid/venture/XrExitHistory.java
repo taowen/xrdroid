@@ -25,7 +25,7 @@ final class XrExitHistory implements InvocationHandler {
     private static final class LocalServiceToken extends android.os.Binder {}
 
     private final Object system;
-    private final String guest;
+    private volatile String guest;
     private final String host;
     private final Method query;
     private final Constructor<?> slice;
@@ -54,8 +54,18 @@ final class XrExitHistory implements InvocationHandler {
         slice = result;
     }
 
-    static synchronized boolean install(String guest, String host) {
-        if (guest == null || guest.isEmpty() || guest.equals(host)) return false;
+    // nativeExc(1) can precede both the first START and the first BIND.
+    // No guest policy is active until the private envelope has been checked.
+    private static boolean observeServiceWorker(android.app.Application app) {
+        return observe(null, app.getPackageName());
+    }
+
+    static boolean install(String guest, String host) {
+        return guest != null && !guest.isEmpty() && !guest.equals(host) && observe(guest, host);
+    }
+
+    private static synchronized boolean observe(String guest, String host) {
+        if (host == null || host.isEmpty()) return false;
         try {
             Class<?> api = Class.forName("android.app.IActivityManager");
             Field field = ActivityManager.class.getDeclaredField("IActivityManagerSingleton");
@@ -68,7 +78,14 @@ final class XrExitHistory implements InvocationHandler {
                 Object system = type.getMethod("get").invoke(singleton);
                 if (!api.isInstance(system)) throw new IllegalStateException("Missing activity manager");
                 if (Proxy.isProxyClass(system.getClass())
-                        && Proxy.getInvocationHandler(system) instanceof XrExitHistory) return true;
+                        && Proxy.getInvocationHandler(system) instanceof XrExitHistory) {
+                    XrExitHistory current = (XrExitHistory) Proxy.getInvocationHandler(system);
+                    if (!host.equals(current.host)) return false;
+                    if (guest == null) return true;
+                    if (current.guest != null) return guest.equals(current.guest);
+                    current.guest = guest;
+                    return true;
+                }
                 XrExitHistory handler = new XrExitHistory(system, guest, host, api);
                 Object local = Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api}, handler);
                 instance.set(singleton, local);
@@ -97,7 +114,8 @@ final class XrExitHistory implements InvocationHandler {
     private static native void serviceReturned(IBinder token, int startId);
 
     @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
-        if (method.equals(query)) {
+        String guest = this.guest;
+        if (guest != null && method.equals(query)) {
             Object packageName = args[0];
             if (packageName == null || guest.equals(packageName) || host.equals(packageName)) {
                 // No guest-scoped exit journal yet. Never substitute host records,
@@ -111,7 +129,7 @@ final class XrExitHistory implements InvocationHandler {
         try {
             // ActivityThread has already tried its live local/imported providers.
             // Returning no holder preserves a private miss without contacting AMS.
-            if ("getContentProvider".equals(method.getName()) && args != null && args.length == 5
+            if (guest != null && "getContentProvider".equals(method.getName()) && args != null && args.length == 5
                     && args[2] instanceof String && args[3] instanceof Integer && args[4] instanceof Boolean
                     && "android.app.ContentProviderHolder".equals(method.getReturnType().getName())
                     && XrProcessProviders.isPrivateAuthority(guest, (String) args[2])) {
@@ -120,7 +138,7 @@ final class XrExitHistory implements InvocationHandler {
             // A Framework-created service has the archive's ContextImpl. Only
             // the actual registered host can own its dynamic receivers. Keep
             // the filter, feature, permission, flags, UID and user untouched.
-            if (args != null && args.length >= 2 && guest.equals(args[1])
+            if (guest != null && args != null && args.length >= 2 && guest.equals(args[1])
                     && ("registerReceiverWithFeature".equals(method.getName())
                         || "registerReceiver".equals(method.getName()))
                     && method.getParameterTypes()[1] == String.class
@@ -184,7 +202,7 @@ final class XrExitHistory implements InvocationHandler {
             Object result = method.invoke(system, args);
             // Only a normal return is observable. CREATE, START and STOP
             // identify distinct transitions, even for the same token.
-            if ("serviceDoneExecuting".equals(method.getName()) && args != null
+            if (this.guest != null && "serviceDoneExecuting".equals(method.getName()) && args != null
                     && (args.length == 4 || args.length == 5)
                     && args[0] instanceof IBinder && args[1] instanceof Integer
                     && args[2] instanceof Integer && args[3] instanceof Integer) {

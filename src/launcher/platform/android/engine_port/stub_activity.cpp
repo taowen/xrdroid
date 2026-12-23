@@ -125,6 +125,16 @@ static jstring startup_package(JNIEnv* env, jobject app, const char* role) {
   return package.empty() ? nullptr : env->NewStringUTF(package.c_str());
 }
 
+static void observe_service_worker(JNIEnv* env, jobject app) {
+  auto observer = env->FindClass("com/xrdroid/venture/XrExitHistory");
+  auto install = observer ? env->GetStaticMethodID(
+      observer, "observeServiceWorker", "(Landroid/app/Application;)Z") : nullptr;
+  bool ready = install && env->CallStaticBooleanMethod(observer, install, app);
+  if (observer) env->DeleteLocalRef(observer);
+  __android_log_print(ready ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "XrGame",
+                      "nativeExc(1) service publication observer=%d", int(ready));
+}
+
 jobject engine_app_init(JNIEnv* env, jobject app) {
   if (!env || !app)
     return nullptr;
@@ -148,6 +158,10 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
   // libvhost 0xb7a10 always returns null, including after successful setup.
   const char* role = stub_role_from_cmdline();
   if (strcmp(role, "host") == 0) return nullptr;
+  if (strcmp(role, "svc") == 0) {
+    observe_service_worker(env, app);
+    if (env->ExceptionCheck()) return nullptr;
+  }
   if (!g_target_package[0] && (strcmp(role, "act") == 0 || strcmp(role, "svc") == 0 ||
                                strcmp(role, "rcv") == 0)) {
     // Only take the process lease here. APK paths and guest code still

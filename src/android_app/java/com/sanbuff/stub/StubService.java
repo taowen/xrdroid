@@ -97,17 +97,7 @@ public class StubService extends Service {
         return new Handler(Looper.getMainLooper()).post(() -> bindingBarrier(token, request));
     }
 
-    private Intent pendingPublication;
-
     @Override public IBinder onBind(Intent intent) {
-        pendingPublication = null;
-        if (destroyed || intent == null || intent.getIdentifier() == null
-                || intent.getIdentifier().isEmpty() || intent.getComponent() == null
-                || !getClass().getName().equals(intent.getComponent().getClassName())
-                || !getPackageName().equals(intent.getComponent().getPackageName())
-                || Looper.myLooper() != Looper.getMainLooper()) return null;
-        if (XrStubRuntime.prepareService(this, intent) && XrStubRuntime.usesFrameworkPublication())
-            pendingPublication = intent;
         return null;
     }
 
@@ -115,9 +105,16 @@ public class StubService extends Service {
     // The client receives the actual guest Binder, including a null result.
     public boolean publishBinding(IBinder registration, Intent request,
             java.util.function.Consumer<IBinder> publish) {
-        if (destroyed || registration == null || request == null || request != pendingPublication
-                || Looper.myLooper() != Looper.getMainLooper()) return false;
-        pendingPublication = null;
+        // Only the system publication for this registered stub may bootstrap
+        // a cold worker. Preparation can run application code and retire it.
+        if (destroyed || registration == null || request == null || publish == null
+                || Looper.myLooper() != Looper.getMainLooper()
+                || request.getIdentifier() == null || request.getIdentifier().isEmpty()
+                || request.getComponent() == null
+                || !getClass().getName().equals(request.getComponent().getClassName())
+                || !getPackageName().equals(request.getComponent().getPackageName())
+                || !XrStubRuntime.prepareService(this, request) || destroyed
+                || !XrStubRuntime.usesFrameworkPublication()) return false;
         Intent copy = new Intent(request);
         IBinder token = beginBinding(copy, registration);
         if (token == null) return false;
@@ -159,7 +156,6 @@ public class StubService extends Service {
 
     @Override public void onDestroy() {
         destroyed = true;
-        pendingPublication = null;
         try {
             // ActivityThread reports STOP after onDestroy. Give that transaction
             // the first chance to retire the actual registration.

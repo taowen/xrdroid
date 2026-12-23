@@ -64,6 +64,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         print(f"  ELF {start:#x} calls " + ", ".join(hex(addr) for addr in found))
 
     print("libnative Framework dispatch (direct calls in the reference only)")
+    verify(cases[1], cases[13] - cases[1], [0x1A6728])
     verify(cases[13], cases[20] - cases[13], [0x15892C])
     verify(cases[14], 0xF0, [0x18AD70, 0x158C30, 0x191C54, 0x19151C])
     verify(cases[20], cases[22] - cases[20], [0x18ADB0, 0x158C30])
@@ -73,6 +74,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x158B08, min(addr for addr in sizes if addr > 0x158B08) - 0x158B08,
            [0x157314, 0x156BE4, 0x1566BC])
     for start, expected in (
+            (0x1A6728, [0x1A3B50, 0x1A3DC0, 0x1A3E18, 0x1A3E70]),
             (0x1981C8, [0x19523C, 0x1A66F8, 0x19831C, 0x1969BC, 0x16C00C]),
             # CREATE and existing-token ARGS occupy separate branches.
             (0x16C00C, [0x16C32C, 0x16C44C, 0x17BCB4, 0x16C4FC, 0x17BDB8, 0x16C57C]),
@@ -206,7 +208,7 @@ def check_service_start(method):
     print("  verified StubService DEX argument sequence", args.rstrip(", "))
 
 
-def show_calls(path, reference=False):
+def show_calls(path):
     from loguru import logger
     logger.disable("androguard")
     from androguard.core.dex import DEX
@@ -224,12 +226,13 @@ def show_calls(path, reference=False):
                             and method.get_name() == "onStartCommand"):
                         check_service_start(method)
                         checked_start = True
-                    if (reference and cls.get_name() == "Lcom/sanbuff/stub/StubService;"
+                    if (cls.get_name() == "Lcom/sanbuff/stub/StubService;"
                             and method.get_name() == "onBind"):
                         body = [(ins.get_name(), ins.get_output()) for ins in method.get_instructions()]
-                        if body != [("const/4", "v1, 0"), ("return-object", "v1")]:
-                            raise ValueError(f"unexpected reference onBind: {body}")
-                        print("  reference StubService.onBind returns null directly")
+                        if (len(body) != 2 or body[0][0] != "const/4" or body[1][0] != "return-object"
+                                or body[0][1] != body[1][1] + ", 0"):
+                            raise ValueError(f"unexpected {path.name} onBind: {body}")
+                        print(path.name, "StubService.onBind returns null directly")
                         checked_bind = True
                     previous = deque(maxlen=5)
                     for ins in method.get_instructions():
@@ -238,8 +241,8 @@ def show_calls(path, reference=False):
                             print(path.name, name, cls.get_name(), method.get_name())
                             print(*previous, text, sep="\n    ")
                         previous.append(text)
-    if reference and not checked_bind:
-        raise ValueError("reference StubService.onBind missing")
+    if not checked_bind:
+        raise ValueError(f"{path} StubService.onBind missing")
     if not checked_start:
         raise ValueError(f"{path} has no StubService.onStartCommand")
 
@@ -262,7 +265,7 @@ def main():
         if args.candidate:
             check_engine_exports(args.candidate)
     if args.calls or args.candidate:
-        show_calls(args.reference, reference=True)
+        show_calls(args.reference)
     if args.candidate:
         show_calls(args.candidate)
 

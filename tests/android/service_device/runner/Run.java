@@ -56,7 +56,7 @@ public final class Run extends Instrumentation {
         }
         throw new AssertionError("no slot for fixture process " + worker);
     }
-    private int lastStart;
+    private int lastStart, lastBindWorker;
     private String expect(String name, String id) throws Exception {
         return expect(name, id, true);
     }
@@ -81,6 +81,7 @@ public final class Run extends Instrumentation {
             lastStart = Integer.parseInt(f[4]);
             if (checkSlot) expectReceipt(Integer.parseInt(f[8]), lastStart);
         }
+        if (name.equals("bind")) lastBindWorker = Integer.parseInt(f[8]);
         if (name.equals("destroy")) require(f[3].equals("handleStopService"), "not framework STOP");
         return f[1];
     }
@@ -193,6 +194,41 @@ public final class Run extends Instrumentation {
         require((async ? "final/34/async/8/true/true" : "final/33/sync/8/true/true").equals(reply),
                 "lost ordered result " + reply);
         require(events.poll(200,TimeUnit.MILLISECONDS) == null, "duplicate broadcast callback");
+    }
+    // Reject a cold publication before preparing any target application.
+    // The next valid request must still be able to bootstrap this worker.
+    private String coldPublication() throws Exception {
+        String target = PKG + ".Probe";
+        Intent source = new Intent(PKG + ".MISSING_SESSION").setClassName(PKG, target)
+                .putExtra("receiver", endpoint());
+        require(target.equals(call(routes, "resolveServiceClass",
+                new Class[]{Context.class, Intent.class}, host, source)), "missing fixture service");
+        String stub = (String) call(routes, "serviceStub",
+                new Class[]{Context.class, String.class, boolean.class}, host, target, true);
+        require(stub != null, "cold slot unavailable");
+        Class<?> s = String.class;
+        Intent bad = (Intent) call(routes, "buildStubIntent", new Class[]{s, Intent.class, s, s, s},
+                stub, source, "TARGET_SERVICE_CLASS", target, PKG + ":worker");
+        bad.setIdentifier("missing-session");
+        bad.removeExtra("TARGET_SESSION");
+        int worker = 0;
+        Client cold = new Client();
+        require(host.bindService(bad, cold, Context.BIND_AUTO_CREATE), "cold stub rejected");
+        try {
+            require(cold.ready.await(6, TimeUnit.SECONDS) && cold.binder == null,
+                    "missing session received a target or no null publication");
+            require(events.poll(150, TimeUnit.MILLISECONDS) == null, "invalid request entered guest");
+            android.app.ActivityManager am = host.getSystemService(android.app.ActivityManager.class);
+            for (android.app.ActivityManager.RunningServiceInfo r : am.getRunningServices(256))
+                if (bad.getComponent().equals(r.service)) worker = r.pid;
+            require(worker > 0, "missing cold worker");
+            trace.append("cold-null/").append(worker).append(' ');
+        } finally {
+            host.unbindService(cold);
+        }
+        String id = scenario(true);
+        require(lastBindWorker == worker, "valid publication did not reuse rejected worker");
+        return id;
     }
     private String scenario(boolean bindFirst) throws Exception {
         trace.append(bindFirst ? "bind-first " : "start-first ");
@@ -1087,7 +1123,7 @@ public final class Run extends Instrumentation {
             if (orderedProbe) {
                 orderedWorker();
             } else {
-                String first = scenario(true);
+                String first = coldPublication();
                 String second = scenario(false);
                 require(!first.equals(second), "old instance reused after STOP");
                 twoClients();

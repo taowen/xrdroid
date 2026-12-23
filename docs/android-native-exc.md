@@ -249,10 +249,22 @@ token within each path. The second path can skip CREATE based on bit
 zero at offset 0x28. The audit checks the direct call sites in the APK.
 This evidence does not establish a particular cancellation algorithm.
 
-XRDroid still prepares the worker in onBind and checks the original
-publishService Intent before accepting a system publication. This single
-Java handoff ends before reservation. The worker keeps each pending
-envelope under its target registration. Only that exact object and token
+Operation 1 at 0x7d134 calls 0x1a6728. The reference queries process
+name, target, profile and package through 0x1a3b50, 0x1a3dc0, 0x1a3e18
+and 0x1a3e70. These calls establish early process lookup. They do not
+prove that the original installs a Java ActivityManager observer.
+
+Both APKs now return null directly in StubService.onBind. The DEX audit
+checks the two instructions in each. In XRDroid, nativeExc(1) installs
+a process-local publication observer for service workers. Guest identity
+is unset until validated configuration. The first system publishService
+with a null binder resolves the live stub by its Android token. Only a
+matching component with a private session can prepare the target. Failure
+leaves the original null publication intact. This platform adapter depends
+on access to the ActivityManager singleton. An unavailable observer cannot
+handle a cold bind. There is no Java pendingPublication slot.
+
+The worker keeps each pending envelope under its target registration. Only that exact object and token
 can consume a reservation. A copied object or replay cannot take another
 client's place. UNBIND can cross Binder, so it cancels by outer identifier
 within that registration. Cancellation keeps the service pinned until

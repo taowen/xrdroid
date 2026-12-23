@@ -273,7 +273,7 @@ static bool verify_registered(JNIEnv* env, jobject at, jclass type, jobject host
   return !env->ExceptionCheck() && verified;
 }
 
-// prepareFramework installs the observer during CREATE. Check after that
+// Guest preparation activates the worker observer. Check after that
 // call, never under the registry mutex. A device without this observer can
 // still publish mServices, but will never send us the matching receipts.
 static bool observes_start_receipts(JNIEnv* env) {

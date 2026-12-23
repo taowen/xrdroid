@@ -12,6 +12,12 @@ executes all lifecycle assertions on Android, using XrStubRoutes and the real wo
 The default service suite installs only the runner and removes it after the run.
 It never selects an application from the private library.
 
+The service suite first binds the system stub with the session removed.
+It requires a null binding and no guest callback, then runs a valid
+bind-first scenario in the same PID. Look for cold-null followed by bind-first in events.
+Check worker logs for nativeExc(1) service publication observer=1 before
+guest preparation and Framework CREATE.
+
 The fixture records a fresh UUID per instance and checks the main looper, dynamic receiver
 registration and the ActivityThread stack for CREATE, ARGS and STOP. The runner exercises
 bind-first and start-first reuse, stopping while bound, two connections with the same filter,
