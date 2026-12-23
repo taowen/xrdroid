@@ -75,6 +75,8 @@ def inspect_framework_calls(root, elf, data, delta, cases):
            [0x157314, 0x156BE4, 0x1566BC])
     for start, expected in (
             (0x1A6728, [0x1A3B50, 0x1A3DC0, 0x1A3E18, 0x1A3E70]),
+            (0x1969BC, [0x1979C4]),
+            (0x1979C4, [0x194F80] * 4),
             (0x1981C8, [0x19523C, 0x1A66F8, 0x19831C, 0x1969BC, 0x16C00C]),
             # CREATE and existing-token ARGS occupy separate branches.
             (0x16C00C, [0x16C32C, 0x16C44C, 0x17BCB4, 0x16C4FC, 0x17BDB8, 0x16C57C]),

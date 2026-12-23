@@ -27,6 +27,10 @@ dispatch methods. It tries a cloned Intent, the reserved object and a replay
 with one token. Only the reserved object may succeed, exactly once. The
 cached Binder must match the live service and the initial client must survive
 the probe's release. Look for reservation-connected and reservation-checked.
+The same worker also passes a local-only envelope for a sibling to
+nativeExc(22). It expects the usual boxed restart policy, then an
+orphan-barrier event from the original service. An unexpected sibling
+START with id 991 before that barrier fails the test.
 The two-client scenario expects the same Binder object and a single final unbind.
 A passing instrumentation run prints status=PASS and INSTRUMENTATION_CODE: -1.
 

@@ -331,10 +331,9 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
       : find_service_registration(env, at, at_cls, args);
   if (env->ExceptionCheck()) return;
   jobject owner = owner_token ? registered_target(env, at, at_cls, owner_token) : nullptr;
-  if (env->ExceptionCheck() || (owner_token && !owner)) return;
-  if (binding_host && (!owner || stopping || !env->IsSameObject(binding_host, owner))) return;
+  if (env->ExceptionCheck() || !owner) return;
+  if (binding_host && (stopping || !env->IsSameObject(binding_host, owner))) return;
   if (stopping) {
-    if (!owner || !owner_token) return;
     std::lock_guard<std::mutex> queue(framework_queue_mutex);
     pthread_mutex_lock(&g_service_mutex);
     auto* start = start_locked(cls);
@@ -344,38 +343,16 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     if (valid) stop_framework_service(env, at, at_cls, cls, -1);
     return;
   }
-  char session[256] = {};
-  // A same-class Framework record cannot authenticate a stale XR owner.
-  if (!owner && intent_get_string_extra(env, args, "TARGET_SESSION", session, sizeof(session)) && session[0]) {
-    venture::log::error("xrdroid", "No live stub for service {}", cls);
-    return;
-  }
-
-  if (env->ExceptionCheck()) return;
-  char start_pkg[256] = {};
-  char start_apk[1024] = {};
-  if (intent_get_string_extra(env, args, "TARGET_PACKAGE", start_pkg,
-                              sizeof(start_pkg)) &&
-      intent_get_string_extra(env, args, "TARGET_APK", start_apk,
-                              sizeof(start_apk)) &&
-      start_pkg[0] && start_apk[0] &&
-      (strcmp(start_pkg, g_target_package) != 0 ||
-       strcmp(start_apk, g_target_apk) != 0)) {
-    engine_configure_from_intent(env, args);
-  }
-  if (env->ExceptionCheck())
-    env->ExceptionClear();
-  if (!g_target_package[0] || !g_target_apk[0]) {
-    jobject launch = nullptr;
-    if (current_launch_intent(env, &launch)) {
-      engine_configure_from_intent(env, launch);
-      env->DeleteLocalRef(launch);
-    }
-  }
+  // Only validated process preparation may set the target. A START without
+  // a live registration must never fall back to the previous launch, and a
+  // local BIND may use only the worker's already configured package and APK.
+  char pkg[sizeof(g_target_package) + 1] = {};
+  char apk[sizeof(g_target_apk) + 1] = {};
   if (!g_target_package[0] || !g_target_apk[0] ||
-      access(g_target_apk, R_OK) != 0) {
-    return;
-  }
+      !intent_get_string_extra(env, args, "TARGET_PACKAGE", pkg, sizeof(pkg)) ||
+      !intent_get_string_extra(env, args, "TARGET_APK", apk, sizeof(apk)) ||
+      strcmp(pkg, g_target_package) || strcmp(apk, g_target_apk) ||
+      access(g_target_apk, R_OK) != 0) return;
 
   engine_exempt_hidden_api(env);
 
@@ -395,8 +372,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     }
     token_local = env->NewLocalRef(target->token);
     auto* start = start_locked(cls);
-    inspect = (!start || !start->starts.barriers || target->owner) &&
-              target->publication != FrameworkPublication::unknown;
+    inspect = target->publication != FrameworkPublication::unknown;
     generation = start ? start->latest_ticket : 0;
   }
   pthread_mutex_unlock(&g_service_mutex);
@@ -494,11 +470,11 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     if (binder && service_info) {
       queue.lock();
       auto token_global = env->NewGlobalRef(binder);
-      auto stub = token_global && owner ? env->NewGlobalRef(owner) : nullptr;
+      auto stub = token_global ? env->NewGlobalRef(owner) : nullptr;
       auto registration = stub ? env->NewGlobalRef(owner_token) : nullptr;
       bool admitted = false;
       pthread_mutex_lock(&g_service_mutex);
-      if (token_global && (!owner || (stub && registration)) && !registration_locked(cls)) {
+      if (registration && !registration_locked(cls)) {
         if (auto* created = new (std::nothrow) Registration{}) {
           snprintf(created->cls, sizeof(created->cls), "%s", cls);
           created->token = token_global;
@@ -520,10 +496,8 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
         // Both START and BIND enqueue CREATE. Only the matching
         // ActivityThread registration can make the instance usable.
         queue.unlock();
-        bool accepted = owner
-            ? create_for_stub(env, at, at_cls, owner, args, binder, service_info,
-                              compat, service_intent)
-            : schedule_create_service(env, at, at_cls, binder, service_info, compat, service_intent);
+        bool accepted = create_for_stub(env, at, at_cls, owner, args, binder, service_info,
+                                        compat, service_intent);
         if (env->ExceptionCheck()) {
           env->ExceptionDescribe();
           env->ExceptionClear();
@@ -532,7 +506,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
         // A throwing handler may already have registered an instance. Never
         // issue a second CREATE until that token has been accounted for.
         bool quarantine = false;
-        if (owner && !accepted) {
+        if (!accepted) {
           auto state = inspect_service_publication(env, at, at_cls, binder, cls);
           quarantine = state != FrameworkPublication::absent;
           if (env->ExceptionCheck()) env->ExceptionClear();
@@ -593,20 +567,18 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
   }
   if (token_local && enqueue_service_args(env, at, at_cls, token_local, service_intent, code)) {
     const jlong ticket = request->ticket;
-    const bool observed = owner && observes_start_receipts(env);
+    const bool observed = observes_start_receipts(env);
     pthread_mutex_lock(&g_service_mutex);
     auto* entry = start_locked(cls);
     const bool tracked = entry && env->IsSameObject(entry->token, token_local);
     if (tracked) {
       auto& slot = *entry;
       slot.latest_ticket = ticket;
-      if (!slot.registration->owner) slot.registration->publication = FrameworkPublication::unknown;
       slot.start_id = code;
       slot.running = 1;
       slot.stop_claimed = false;
-      const bool wait_for_receipts = observed && slot.registration->owner_token;
-      slot.starts.append(request, wait_for_receipts);
-      if (wait_for_receipts) enqueue_receipt_locked(request);
+      slot.starts.append(request, observed);
+      if (observed) enqueue_receipt_locked(request);
       request = nullptr;
     }
     pthread_mutex_unlock(&g_service_mutex);

@@ -192,6 +192,19 @@ public class Probe extends Service {
                     || !Boolean.TRUE.equals(dispatch.invoke(null, request, token, false, null)))
                 throw new IllegalStateException("reservation identity or replay");
             signal("reservation-checked", null, 0);
+            // A local BIND envelope has no system registration. Passing one
+            // to operation 22 must never create an unowned sibling service.
+            Intent sibling = new Intent(source).setClassName(getPackageName(), Sibling.class.getName());
+            sibling.removeExtra("checkReservation");
+            Intent orphan = new Intent(request)
+                    .putExtra("TARGET_SERVICE_CLASS", Sibling.class.getName())
+                    .putExtra("VDSK_ORIG_INTENT", sibling);
+            Class<?> app = Class.forName("com.sanbuff.virtual.VApp", false, loader);
+            Object policy = app.getMethod("nativeExc", int.class, Object.class, Object.class, Object.class)
+                    .invoke(null, 22, this, orphan, 991);
+            if (!Integer.valueOf(START_NOT_STICKY).equals(policy))
+                throw new IllegalStateException("stub restart policy changed");
+            new Handler(Looper.getMainLooper()).post(() -> signal("orphan-barrier", null, 0));
         } catch (ReflectiveOperationException | RuntimeException error) {
             Log.e("XrServiceProbe", "reservation test", error);
             signal("reservation-failed", null, 0);

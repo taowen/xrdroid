@@ -217,6 +217,19 @@ The successful paths reach 0x16c57c with a class and start ID. The JNI
 case ignores the submission result and boxes START_NOT_STICKY (2).
 A boxed 2 cannot establish registration or callback completion.
 
+The helper at 0x1969bc obtains the service message codes from 0x1979c4.
+The latter looks up CREATE_SERVICE, SERVICE_ARGS, STOP_SERVICE and RECEIVER
+and uses 114, 115, 116 and 113 as fallbacks. The direct calls checked here
+do not establish how the original would handle malformed XR envelopes.
+
+In XRDroid a worker lease alone cannot authorize START. A live Android
+registration must be resolved before the target is admitted. Local BIND
+can supply an existing registration but cannot start a service through
+operation 22 with that same local request. The dispatcher checks package
+and APK against the configured worker. It cannot reconfigure the worker
+from a service request or from an earlier launch. Only create_for_stub
+can enqueue CREATE after the worker has prepared its guest Application.
+
 The DEX audit checks the local boxing and argument sequence for both
 artifacts. If a compiler changes register moves, inspect the new sequence
 before updating the check. XRDroid keeps a main-thread and teardown guard

@@ -540,6 +540,7 @@ public final class Run extends Instrumentation {
         expect("start",id);
         expect("reservation-connected",id);
         expect("reservation-checked",id);
+        expect("orphan-barrier",id);
         Client remote = new Client();
         remote.bind(i);
         remote.release();
