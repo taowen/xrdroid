@@ -277,13 +277,14 @@ public final class Run extends Instrumentation {
                 && fanout.contains("fanout/" + PKG + ".Probe$FirstMail/true"), "worker fanout " + fanout);
         require(events.poll(200, TimeUnit.MILLISECONDS) == null, "duplicate worker fanout");
         trace.append("worker-fanout ");
-        for (String mode : new String[]{"explicit", "missing", "chain", "noAbort", "abort", "unmatched", "registered"}) {
+        for (String mode : new String[]{"explicit", "missing", "staleOwner", "chain", "noAbort", "abort", "unmatched", "registered"}) {
             boolean missing = mode.equals("missing") || mode.equals("unmatched") || mode.equals("registered");
             guest.sendBroadcast(new Intent(PKG + ".ORDERED_RELAY").setClassName(PKG, PKG + ".Probe$Mail")
                     .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("observer", endpoint())
                     .putExtra("mode", mode));
             String result = events.poll(7, TimeUnit.SECONDS);
-            String expected = missing ? "41/initial/7" : mode.equals("abort") ? "43/first/9" : "42/delivered/8";
+            String expected = missing ? "41/initial/7"
+                    : (mode.equals("abort") || mode.equals("staleOwner")) ? "43/first/9" : "42/delivered/8";
             require(("ordered-relay/" + service + "/" + expected + "/true/true/true").equals(result),
                     "ordered worker relay " + mode + " " + result);
             require(events.poll(200, TimeUnit.MILLISECONDS) == null, "duplicate ordered relay");

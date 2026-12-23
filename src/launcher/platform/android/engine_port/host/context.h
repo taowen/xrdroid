@@ -16,6 +16,7 @@ jobject make_activity_info(JNIEnv* env, jobject archive_ai, const char* pkg,
                            const char* cls, jobject app_info);
 // Return a local reference only after Application.onCreate has completed.
 jobject ready_worker_package(JNIEnv* env);
+jobject ready_worker_application(JNIEnv* env, jobject info);
 // Main-looper only. On success loader is the post-attach class loader.
 jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
                                    jobject& loader, const char* name, jobject archive,

@@ -214,6 +214,12 @@ Parcelable. With FLAG_RECEIVER_NO_ABORT the same call must allow Mail to
 return 42/delivered/8. The runner checks for a duplicate after each send.
 These cases cover two manifest receivers in one process.
 
+The staleOwner case temporarily clears the fixture Application's
+mLoadedApk only during PendingResult.finish and restores it in finally.
+It never calls abortBroadcast. The detached owner must end the chain
+with 43/first/9 exactly once. The immediately following chain must reach
+Mail with 42/delivered/8 in both dedicated and service workers.
+
 A timeout with BadParcelableException in OrderedReply points to the final
 callback loader. Check the device Parcel and XrGame logs for the stack.
 

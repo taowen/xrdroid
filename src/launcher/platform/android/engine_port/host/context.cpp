@@ -321,6 +321,15 @@ jobject create_application_context(JNIEnv* env, jclass impl, jobject loaded, jcl
   return legacy ? env->CallStaticObjectMethod(impl, legacy, thread, loaded) : nullptr;
 }
 
+// A receiver continuation can arrive after goAsync, without a new Context.
+bool owns_worker_application(JNIEnv* env, jobject loaded, jfieldID app_field,
+                             jobject app, jfieldID package_field) {
+  return app && env->IsSameObject(app, worker_application) &&
+         current_worker_application(env) &&
+         ApplicationRegistration::owns(env, loaded, app_field, app) &&
+         ApplicationRegistration::owns(env, app, package_field, loaded);
+}
+
 // Return the validated loader across the JNI frame. The process already
 // holds the Application itself in worker_application on both success paths.
 jobject prepare_application_loader(JNIEnv* env, jobject loaded, jobject context,
@@ -358,9 +367,7 @@ jobject prepare_application_loader(JNIEnv* env, jobject loaded, jobject context,
     jobject attached = call_obj(env, loaded, type, "getClassLoader", "()Ljava/lang/ClassLoader;");
     // getClassLoader can run Java. Revalidate the entire association before
     // changing either field on the incoming context.
-    if (!attached || !current_worker_application(env) ||
-        !ApplicationRegistration::owns(env, loaded, fid, app) ||
-        !ApplicationRegistration::owns(env, app, package_field, loaded) ||
+    if (!attached || !owns_worker_application(env, loaded, fid, app, package_field) ||
         !ApplicationRegistration::owns(env, context, app_field, previous_app) ||
         !ApplicationRegistration::owns(env, context, loader_field, previous_loader) ||
         !set_obj_field(env, context, ctx, "mLoader", loader_sig, attached))
@@ -552,6 +559,22 @@ bool publish_package_manager(JNIEnv* env, jobject app) {
 jobject ready_worker_package(JNIEnv* env) {
   return phase.load(std::memory_order_acquire) == InitPhase::ready && worker_package
              ? env->NewLocalRef(worker_package) : nullptr;
+}
+
+jobject ready_worker_application(JNIEnv* env, jobject info) {
+  auto loaded = ready_worker_package(env);
+  if (!loaded || !info) return nullptr;
+  auto type = env->GetObjectClass(loaded);
+  if (!type) return nullptr;
+  auto actual = call_obj(env, loaded, type, "getApplicationInfo",
+                         "()Landroid/content/pm/ApplicationInfo;");
+  if (env->ExceptionCheck() || !env->IsSameObject(actual, info)) return nullptr;
+  auto app_field = env->GetFieldID(type, "mApplication", "Landroid/app/Application;");
+  auto app_type = app_field ? env->FindClass("android/app/Application") : nullptr;
+  auto owner = app_type ? env->GetFieldID(app_type, "mLoadedApk", "Landroid/app/LoadedApk;") : nullptr;
+  if (!owner || !owns_worker_application(env, loaded, app_field, worker_application, owner))
+    return nullptr;
+  return env->NewLocalRef(worker_application);
 }
 
 jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,

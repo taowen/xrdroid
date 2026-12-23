@@ -80,7 +80,26 @@ public class Probe extends Service {
                 pending.setResult(valid ? 43 : 99, "first", extras);
                 String mode = intent.getStringExtra("mode");
                 if ("abort".equals(mode) || "noAbort".equals(mode)) pending.abortBroadcast();
-                pending.finish();
+                if (!"staleOwner".equals(mode)) {
+                    pending.finish();
+                    return;
+                }
+                // Only detach the fixture for the synchronous finish callback.
+                Context app = context.getApplicationContext();
+                try {
+                    java.lang.reflect.Field field = android.app.Application.class.getDeclaredField("mLoadedApk");
+                    field.setAccessible(true);
+                    Object loaded = field.get(app);
+                    if (loaded == null) throw new AssertionError("missing fixture owner");
+                    field.set(app, null);
+                    try {
+                        pending.finish();
+                    } finally {
+                        field.set(app, loaded);
+                    }
+                } catch (ReflectiveOperationException failure) {
+                    throw new AssertionError(failure);
+                }
             });
         }
     }
@@ -212,9 +231,9 @@ public class Probe extends Service {
                 thread.start();
                 Intent original = new Intent(intent).putExtra("origin", android.os.Process.myPid());
                 String mode = intent.getStringExtra("mode");
-                boolean abort = "abort".equals(mode);
+                boolean stopAfterFirst = "abort".equals(mode) || "staleOwner".equals(mode);
                 boolean miss = !"explicit".equals(mode) && !"chain".equals(mode)
-                        && !abort && !"noAbort".equals(mode);
+                        && !stopAfterFirst && !"noAbort".equals(mode);
                 if ("noAbort".equals(mode)) original.addFlags(Intent.FLAG_RECEIVER_NO_ABORT);
                 if ("missing".equals(mode)) {
                     original.setClassName("com.xrdroid.fixture", "com.xrdroid.fixture.Absent");
@@ -231,13 +250,13 @@ public class Probe extends Service {
                 Intent expected = new Intent(original);
                 app.sendOrderedBroadcast(original, null, new BroadcastReceiver() {
                     @Override public void onReceive(Context owner, Intent result) {
-                        boolean valid = payload(result.getExtras(), 40) && payload(getResultExtras(false), miss ? 41 : abort ? 43 : 42)
+                        boolean valid = payload(result.getExtras(), 40) && payload(getResultExtras(false), miss ? 41 : stopAfterFirst ? 43 : 42)
                                 && expected.filterEquals(result) && !result.hasExtra("firstOnly")
                                 && !result.hasExtra("TARGET_SESSION")
                                 && result.getIntExtra("origin", 0) == android.os.Process.myPid();
                         state.putString("event", "ordered-relay/" + (app == boundApplication)
                                 + "/" + getResultCode() + "/" + getResultData() + "/"
-                                + getResultExtras(true).getInt(miss || abort ? "seed" : "reply") + "/" + valid
+                                + getResultExtras(true).getInt(miss || stopAfterFirst ? "seed" : "reply") + "/" + valid
                                 + "/" + (owner == app) + "/" + (Thread.currentThread() == thread));
                         if (miss) {
                             observer.send(0, state);

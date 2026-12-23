@@ -161,7 +161,12 @@ bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_in
       "Landroid/content/pm/ApplicationInfo;Ljava/lang/String;"
       "Landroid/content/Intent;[Ljava/lang/String;)Landroid/content/pm/ActivityInfo;") : nullptr;
   if (!prepare) return false;
-  auto activity = env->CallStaticObjectMethod(runtime, prepare, thread, app, app_info, name, intent,
+  auto owner = ready_worker_application(env, app_info);
+  if (!owner || (app && !env->IsSameObject(app, owner))) {
+    host_log("receiver: stale worker application");
+    return false;
+  }
+  auto activity = env->CallStaticObjectMethod(runtime, prepare, thread, owner, app_info, name, intent,
                                               chain ? remaining : nullptr);
   if (!activity || env->ExceptionCheck()) return false;
   auto at_ref = env->NewGlobalRef(thread);
@@ -398,7 +403,7 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
   intent_get_string_extra(env, envelope, "TARGET_GUEST_PROCESS", process, sizeof(process));
   if (!process[0]) snprintf(process, sizeof(process), "%s", pkg);
   jobject app_info = nullptr;
-  jobject archive = nullptr;
+  jobject app = nullptr;
   if (loaded_apk) {
     // Rebuilding from the archive resets processName to the package and
     // loses worker-specific data paths. Use the active LoadedApk's metadata.
@@ -417,34 +422,37 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
       host_log("receiver: worker metadata mismatch for %s", cls);
       return false;
     }
-  } else if (!load_receiver_package(env, host_context, pkg, apk, native_dir, process,
-                                    app_class, app_info, archive, loaded_apk)) {
-    return false;
+  } else {
+    jobject archive = nullptr;
+    if (!load_receiver_package(env, host_context, pkg, apk, native_dir, process,
+                               app_class, app_info, archive, loaded_apk)) {
+      return false;
+    }
+    jclass loaded_cls = env->GetObjectClass(loaded_apk);
+    jobject loader = call_obj(env, loaded_apk, loaded_cls, "getClassLoader",
+                              "()Ljava/lang/ClassLoader;");
+    jobject resources = call_obj(env, loaded_apk, loaded_cls, "getResources",
+                                 "()Landroid/content/res/Resources;");
+    if (!loader || !resources) {
+      host_log("receiver: loader/resources missing");
+      return false;
+    }
+    // The stub's ReceiverRestrictedContext is valid only for onReceive.
+    // Retaining it under the guest Application would also restrict providers
+    // and later service bindings after the broadcast has finished.
+    auto context_type = env->FindClass("android/content/Context");
+    auto host_app = context_type ? call_obj(env, host_context, context_type,
+        "getApplicationContext", "()Landroid/content/Context;") : nullptr;
+    if (!host_app || env->ExceptionCheck()) return false;
+    jobject target_ctx = create_target_context(env, host_app, resources,
+                                               loader, app_info, pkg);
+    if (!target_ctx) {
+      host_log("receiver: TargetContext failed");
+      return false;
+    }
+    app = prepare_target_application(env, loaded_apk, target_ctx, loader, app_class, archive, envelope);
+    if (!app) return false;
   }
-  jclass loaded_cls = env->GetObjectClass(loaded_apk);
-  jobject loader = call_obj(env, loaded_apk, loaded_cls, "getClassLoader",
-                            "()Ljava/lang/ClassLoader;");
-  jobject resources = call_obj(env, loaded_apk, loaded_cls, "getResources",
-                               "()Landroid/content/res/Resources;");
-  if (!loader || !resources) {
-    host_log("receiver: loader/resources missing");
-    return false;
-  }
-  // The stub's ReceiverRestrictedContext is valid only for onReceive.
-  // Retaining it under the guest Application would also restrict providers
-  // and later service bindings after the broadcast has finished.
-  auto context_type = env->FindClass("android/content/Context");
-  auto host_app = context_type ? call_obj(env, host_context, context_type,
-      "getApplicationContext", "()Landroid/content/Context;") : nullptr;
-  if (!host_app || env->ExceptionCheck()) return false;
-  jobject target_ctx = create_target_context(env, host_app, resources,
-                                             loader, app_info, pkg);
-  if (!target_ctx) {
-    host_log("receiver: TargetContext failed");
-    return false;
-  }
-  auto app = prepare_target_application(env, loaded_apk, target_ctx, loader, app_class, archive, envelope);
-  if (!app) return false;
   auto base = env->FindClass("android/content/BroadcastReceiver");
   auto field = base ? env->GetFieldID(base, "mPendingResult",
       "Landroid/content/BroadcastReceiver$PendingResult;") : nullptr;
@@ -470,7 +478,7 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrStubRuntime_scheduleNextReceiver(
     JNIEnv* env, jclass, jobject pending, jobject app, jobject info, jstring name,
     jobject intent, jobjectArray remaining) {
-  return desk::schedule_receiver(env, pending, app, info, name, intent, remaining);
+  return app && desk::schedule_receiver(env, pending, app, info, name, intent, remaining);
 }
 
 static jobject receiver_dispatcher(JNIEnv* env, jobject context, jobject receiver,

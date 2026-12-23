@@ -209,6 +209,20 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     first = elf.get_section_by_name(".plt")["sh_addr"] + 32
     imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    # Both paths resolve ActivityInfo through the same JNI cache.
+    verify(0x193F4C, sizes[0x193F4C], [0x190308])
+    verify(0x190308, sizes[0x190308], [0x18E57C, 0x193EB4])
+    # Ghidra omits x2/x3 on the ActivityInfo field lookup. Check the
+    # ADRP/ADD pair for "flags", its cache store and both SetIntField calls.
+    for pc, words in (
+            (0x2676E, "666c61677300"),
+            (0x848F4, "02fdffd0 42b81d91 e23700f9 a3fcfff0 638c0d91 e34b00f9 "
+                      "0e070094 e11b40f9 e34b40f9 e85b42f9 008d09f9"),
+            (0x190670, "08b541f9 a0035ff8 a1835bf8 a2835af8 a9035ab8 23010332 00013fd6"),
+            (0x190730, "08b541f9 a0035ff8 a18359f8 89a900d0 222547f9 03408052 00013fd6")):
+        if not data.startswith(bytes.fromhex(words), next(elf.address_offsets(pc))):
+            raise ValueError(f"review receiver metadata at {pc:#x}")
+    print("  Receiver writes ApplicationInfo.flags |= 0x20000000 and ActivityInfo.flags = 0x200")
     # Only a constructor miss falls through to the scheduleReceiver helper.
     # The reference zeroes a 0x40-byte ScheduleArgs then stores Intent and
     # ActivityInfo. XRDroid additionally preserves live ordered result data.

@@ -95,6 +95,27 @@ descriptors from ELF 0x2552d0 through 0x2552e8 and checks the branch at
 a trailing sender package String. None of those four descriptors matches.
 The exact branch taken by Sanbuff on that device has not been observed.
 
+Both arms call ELF 0x193f4c -> 0x190308. Follow the JNI cache copy at
+0x18e57c back to the registrations at 0x82460. The helper reads the current
+ActivityThread's Application, tries PackageManager.getApplicationInfo
+with the string from 0x193eb4 and zero flags, then falls back to the
+Application's own info. It ORs 0x20000000 into ApplicationInfo.flags
+when the field is available. It sets the new ActivityInfo.flags to
+0x200 when resolved. Ghidra omits the field name for that lookup.
+The audit checks ELF 0x848f4 loading "flags" at 0x2676e, the cache
+store and both JNI writes at 0x190688 and 0x190748. The cache mapping
+comes from the Ghidra exports.
+
+XRDroid keeps the active LoadedApk's ApplicationInfo and copies the
+matching manifest receiver in XrStubRoutes. It does not apply that mask
+to shared process metadata. Only a cold worker prepares the Application
+and its context. Before each enqueue, including an ordered continuation,
+native code verifies the published ApplicationInfo, the Application and
+LoadedApk links in both directions, and currentApplication (the retained
+host for OpenXR). Java checks the base context and class loader. Rejecting
+a detached owner is an XRDroid invariant. The reference's behavior under
+this fault has not been observed.
+
 The fallback zeroes a 64-byte ScheduleArgs and writes only the Intent and
 ActivityInfo before calling the shared dispatcher. XRDroid intentionally
 carries the existing Android ordered result and sender metadata through
