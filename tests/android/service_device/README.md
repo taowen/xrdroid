@@ -305,7 +305,7 @@ read value 40 from the Intent and 41 from initial result extras. FirstMail
 returns 43 asynchronously. Mail returns 42, and a miss preserves 41.
 Registered receivers read 51 and return 52 through goAsync. The final
 callback checks both parcels in the guest before sending a primitive
-summary to the runner. Expect 52/52/41/52/41 for each dynamic sequence.
+summary to the runner. Expect 52/52/41/52/52/53/41 for each dynamic sequence.
 FirstMail checks its component, clears it and adds a private firstOnly
 extra. Mail must see its own component without that extra. The final
 callback must retain the original filter without the mutation.
@@ -363,12 +363,15 @@ any guest call to registerReceiver.
 In each worker role a guest listener registers on a HandlerThread. A
 matching host listener must remain silent. The guest checks its Context,
 Intent, categories and registered-only bit, then completes asynchronously.
-The expected sequence is 52/52/41/52/41. The listener unregisters itself
+The expected sequence is 52/52/41/52/52/53/41. The listener unregisters itself
 between goAsync and finish on the second send. That result must still
 arrive. The third send keeps the initial 41. Registering the same listener
-again restores delivery, then unregistering after completion restores 41.
-A separate
-observer Binder and the final result can arrive in either order for Mail.
+again restores delivery. Sends five and six target both a registered
+receiver and a manifest receiver. The listener aborts asynchronously.
+The fifth send keeps 52 and the sixth uses FLAG_RECEIVER_NO_ABORT so
+Mail advances the code to 53. Both retain the result text and Parcelable.
+Unregistering after completion restores 41. A separate observer Binder
+and the final result can arrive in either order for Mail.
 The suite checks both payloads and rejects duplicate callbacks.
 
 Look for dynamic scheduleReceiver calls and the ActivityThread handler

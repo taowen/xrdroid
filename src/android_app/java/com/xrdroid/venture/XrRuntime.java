@@ -49,7 +49,8 @@ final class XrRuntime {
             android.os.Handler handler);
     static native boolean scopeReceiver(Object endpoint, String guest, String scope, String host);
     static native void receiveRegistered(android.content.Context context,
-            android.content.BroadcastReceiver bridge, android.content.BroadcastReceiver target, Intent intent);
+            android.content.BroadcastReceiver bridge, android.content.BroadcastReceiver target,
+            Intent intent, XrStubRuntime.OrderedToken continuation);
     static native Object orderedDispatcher(Object endpoint, Intent original);
     static native boolean receiverFinishMatches(android.content.BroadcastReceiver stub, android.os.IBinder token);
     static native Intent claimReceiver(android.content.BroadcastReceiver stub);

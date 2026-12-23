@@ -260,7 +260,23 @@ directly to the final callback.
 
 This is an XRDroid adaptation for separate system sends. The 1.6
 finishReceiver parcel evidence does not establish that it uses such a
-marker. The registered-to-manifest boundary still loses abort state.
+marker. For an ordered package broadcast from a worker with both registered
+and manifest targets, the registered hop now carries a session-scoped extra
+with a fresh nonce. RegisteredReply removes it before the guest callback.
+Native delivery attaches the same OrderedToken mechanism to the actual
+PendingResult before onReceive, including when the listener uses goAsync.
+Android retains ownership of completion. The relay restores result data
+before deciding whether to dispatch the manifest targets. Registered-only
+and NO_ABORT sends need no nonce.
+
+B3110 r235pre2 returned 53 for both asynchronous abort and NO_ABORT,
+showing that the manifest target ran twice. With r235 (installed APK
+SHA-256 `5724049995b2c4b02821105464bfafa74258a1ba1733bfc63cb89129ff27ea5f`),
+both dedicated and service workers returned 52/52/41/52/52/53/41.
+The fifth send retained the registered receiver's 52 and the sixth reached
+the manifest receiver's 53. Both preserved dynamic:result and a guest
+Parcelable. This checks the boundary between two Android sends. It does
+not establish global priority ordering across registered and manifest lists.
 
 ### NC1 process receivers
 
@@ -1616,7 +1632,7 @@ The following comparison concerns the Android engine only.
 | stopServiceToken 0x1c0c14 and unbindService 0x1bdf48 | Local token stop crosses JNI. Unbind uses XrServiceConnection. |
 | serviceDoneExecuting 0x1c3510 and publishService 0x1c2f20 | Java observes Framework callbacks and C++ consumes matching service receipts. |
 | setServiceForeground 0x1c468c | C++ resolves the owner component and system token together for foreground changes and type queries. |
-| finishReceiver 0x1c4124 | API 36 manifest workers consume the published stub at finish and handle intermediate same-worker completions. The native worker claims, copies, resolves and queues in separate calls. Manifest abort crosses private workers. Dynamic abort and exact original result handling remain open. |
+| finishReceiver 0x1c4124 | API 36 manifest workers consume the published stub at finish and handle intermediate same-worker completions. The native worker claims, copies, resolves and queues in separate calls. Manifest abort crosses private workers. Registered abort stops subsequent manifest delivery in the worker chain. Exact original result handling remains open. |
 | publishContentProviders 0x1c3c80 | Both paths use ContentProviderHolder entries. XRDroid forwards them in a private Framework parcel slice. |
 | getContentProvider 0x1be290 | The candidate guards private authority misses after ActivityThread lookup. |
 

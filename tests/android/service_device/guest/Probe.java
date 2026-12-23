@@ -180,6 +180,7 @@ public class Probe extends Service {
             thread.start();
             Handler handler = new Handler(thread.getLooper());
             String action = "com.xrdroid.fixture.DYNAMIC";
+            String chainAction = action + "_CHAIN";
             Intent message = new Intent(action).setPackage(app.getPackageName()).addCategory("fixture")
                     .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("seed", 7)
                     .putExtra("payload", new Payload(51));
@@ -200,11 +201,16 @@ public class Probe extends Service {
                     handler.post(() -> {
                         result.getResultExtras(true).putParcelable("payload", new Payload(52));
                         result.setResultCode(valid ? 52 : 99);
+                        if (chainAction.equals(received.getAction())) {
+                            result.setResultData("dynamic:result");
+                            result.abortBroadcast();
+                        }
                         result.finish();
                     });
                 }
             };
             IntentFilter filter = new IntentFilter(action);
+            filter.addAction(chainAction);
             filter.addCategory("fixture");
             if (Build.VERSION.SDK_INT >= 33)
                 app.registerReceiver(listener, filter, null, handler, Context.RECEIVER_NOT_EXPORTED);
@@ -216,6 +222,8 @@ public class Probe extends Service {
                 @Override public void onReceive(Context owner, Intent received) {
                     boolean valid = payload(received.getExtras(), 51)
                             && (getResultCode() != 52 || payload(getResultExtras(false), 52));
+                    if (chainAction.equals(received.getAction()))
+                        valid &= "dynamic:result".equals(getResultData()) && payload(getResultExtras(false), 52);
                     codes += "/" + (valid ? getResultCode() : 98);
                     if (++phase == 1) message.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
                     else if (phase == 2) {
@@ -226,8 +234,15 @@ public class Probe extends Service {
                         if (Build.VERSION.SDK_INT >= 33)
                             app.registerReceiver(listener, filter, null, handler, Context.RECEIVER_NOT_EXPORTED);
                         else app.registerReceiver(listener, filter, null, handler);
-                    } else if (phase == 4) app.unregisterReceiver(listener);
-                    else {
+                    } else if (phase == 4) {
+                        message.setAction(chainAction);
+                        message.removeFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+                    } else if (phase == 5) {
+                        message.addFlags(Intent.FLAG_RECEIVER_NO_ABORT);
+                    } else if (phase == 6) {
+                        app.unregisterReceiver(listener);
+                        message.setAction(action).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+                    } else {
                         Bundle state = new Bundle();
                         state.putString("event", "dynamic/" + (app == boundApplication) + codes);
                         observer.send(0, state);
@@ -241,6 +256,10 @@ public class Probe extends Service {
         }
 
         @Override public void onReceive(Context context, Intent intent) {
+            if ("com.xrdroid.fixture.DYNAMIC_CHAIN".equals(intent.getAction())) {
+                setResultCode(getResultCode() == 52 && "dynamic:result".equals(getResultData()) ? 53 : 99);
+                return;
+            }
             if (intent.getBooleanExtra("lookup", false)) {
                 setResultCode(new ComponentName(context, Mail.class).equals(intent.getComponent()) ? 61 : 99);
                 return;

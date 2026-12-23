@@ -333,7 +333,7 @@ public final class Run extends Instrumentation {
             guest.sendBroadcast(new Intent(PKG + ".DYNAMIC_PROBE").setClassName(PKG, PKG + ".Probe$Mail")
                     .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("observer", endpoint()));
             String dynamic = events.poll(7, TimeUnit.SECONDS);
-            require(("dynamic/" + service + "/52/52/41/52/41").equals(dynamic), "dynamic receiver " + dynamic);
+            require(("dynamic/" + service + "/52/52/41/52/52/53/41").equals(dynamic), "dynamic receiver " + dynamic);
             trace.append(dynamic).append(' ');
             require(events.poll(200, TimeUnit.MILLISECONDS) == null, "unexpected dynamic delivery");
         } finally {
@@ -460,8 +460,8 @@ public final class Run extends Instrumentation {
             String[][] rows = (String[][]) call(routes, "processReceivers",
                     new Class[]{Context.class, String.class}, host, PKG + ":worker");
             // Android can enumerate a filter's actions in ArraySet order.
-            // Slots 0 and 1 contain class and permission, then 17 actions.
-            require(rows.length == 2 && rows[0].length == 19 && rows[0][0].equals(PKG + ".Probe$Mail")
+            // Slots 0 and 1 contain class and permission, then 18 actions.
+            require(rows.length == 2 && rows[0].length == 20 && rows[0][0].equals(PKG + ".Probe$Mail")
                     && rows[1][0].equals(PKG + ".Probe$FirstMail"), "unexpected NC1 rows");
             String last = rows[0][17], overflow = rows[0][18];
             require(last.startsWith(PKG + ".SLOT") && overflow.startsWith(PKG + ".SLOT")

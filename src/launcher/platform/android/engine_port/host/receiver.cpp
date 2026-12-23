@@ -40,7 +40,8 @@ bool prepare_receiver_extras(JNIEnv* env, jobject receiver, jobject intent, jobj
 // PendingResult. Transfer the actual object for the duration of onReceive.
 // A null field on return means goAsync() handed completion to the guest.
 bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject context,
-                       jobject intent, const char*& completion, bool propagate = false) {
+                       jobject intent, const char*& completion, bool propagate = false,
+                       jobject continuation = nullptr) {
   auto type = env->FindClass("android/content/BroadcastReceiver");
   if (!type || !stub || !receiver || !context || !intent ||
       env->IsSameObject(stub, receiver)) return false;
@@ -54,6 +55,14 @@ bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject cont
   auto pending = env->GetObjectField(stub, field);
   if (env->ExceptionCheck() || !prepare_receiver_extras(env, receiver, intent, pending)) return false;
   if (pending) {
+    // An ordered registered receiver can transfer this result to another
+    // thread via goAsync(). Bind the continuation before invoking guest code.
+    if (continuation) {
+      auto attach = env->GetMethodID(env->GetObjectClass(continuation), "attach", "(Ljava/lang/Object;)V");
+      if (!attach) return false;
+      env->CallVoidMethod(continuation, attach, pending);
+      if (env->ExceptionCheck()) return false;
+    }
     env->SetObjectField(receiver, field, pending);
     if (env->ExceptionCheck()) return false;
     env->SetObjectField(stub, field, nullptr);
@@ -556,9 +565,10 @@ Java_com_xrdroid_venture_XrRuntime_scopeReceiver(
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_xrdroid_venture_XrRuntime_receiveRegistered(
-    JNIEnv* env, jclass, jobject context, jobject bridge, jobject target, jobject source) {
+    JNIEnv* env, jclass, jobject context, jobject bridge, jobject target, jobject source,
+    jobject continuation) {
   const char* completion = "none";
-  desk::deliver_broadcast(env, bridge, target, context, source, completion, true);
+  desk::deliver_broadcast(env, bridge, target, context, source, completion, true, continuation);
 }
 
 // ContextImpl creates an unregistered ReceiverDispatcher for the final

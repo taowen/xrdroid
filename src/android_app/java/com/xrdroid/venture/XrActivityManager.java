@@ -186,15 +186,24 @@ final class XrActivityManager implements InvocationHandler {
         }
 
         @Override public void onReceive(Context context, Intent intent) {
+            XrStubRuntime.OrderedToken continuation = null;
             if (host.equals(intent.getPackage()) && intent.hasCategory(scope)) {
                 intent = new Intent(intent).setPackage(guest);
                 intent.removeCategory(scope);
                 if (intent.hasCategory(scope + ".added")) {
                     intent.removeCategory(scope + ".added");
                     intent.removeFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+                    if (isOrderedBroadcast() && (intent.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) == 0) {
+                        intent.setExtrasClassLoader(target.getClass().getClassLoader());
+                        String key = intent.getStringExtra(scope + ".abort");
+                        if (key != null) {
+                            intent.removeExtra(scope + ".abort");
+                            continuation = new XrStubRuntime.OrderedToken(null, intent, null, key);
+                        }
+                    }
                 }
             }
-            XrRuntime.receiveRegistered(context, this, target, intent);
+            XrRuntime.receiveRegistered(context, this, target, intent, continuation);
         }
     }
 
@@ -221,14 +230,17 @@ final class XrActivityManager implements InvocationHandler {
         private final int index;
         private final List<Intent> targets;
         private final Object completion;
+        private final String registeredAbort;
         private int next;
 
-        WorkerChain(Context worker, Method method, Object[] args, int index, List<Intent> targets) {
+        WorkerChain(Context worker, Method method, Object[] args, int index, List<Intent> targets,
+                String registeredAbort) {
             this.worker = worker;
             this.method = method;
             this.args = args;
             this.index = index;
             this.targets = targets;
+            this.registeredAbort = registeredAbort;
             completion = args[index + 2];
         }
 
@@ -246,7 +258,10 @@ final class XrActivityManager implements InvocationHandler {
         }
 
         @Override public void onReceive(Context context, Intent ignored) {
-            boolean aborted = XrStubRoutes.restoreAbort(targets.get(next - 1), this);
+            Intent sent = targets.get(next - 1);
+            boolean aborted = sent.getComponent() == null
+                    ? XrStubRoutes.restoreAbort(registeredAbort, this)
+                    : XrStubRoutes.restoreAbort(sent, this);
             args[index + 3] = getResultCode();
             args[index + 4] = getResultData();
             args[index + 5] = getResultExtras(false);
@@ -283,9 +298,14 @@ final class XrActivityManager implements InvocationHandler {
         List<Intent> targets = (source.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0
                 ? XrStubRoutes.broadcastTargets(worker, source, ordered) : Collections.emptyList();
         String scope = receiverScope(guest);
+        String registeredAbort = null;
         if (scope != null && source.getComponent() == null && guest.equals(source.getPackage())
                 && source.getAction() != null && source.getSelector() == null) {
             Intent registered = new Intent(source).setPackage(host).addCategory(scope);
+            if (ordered && !targets.isEmpty() && (source.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) == 0) {
+                registeredAbort = java.util.UUID.randomUUID().toString();
+                registered.putExtra(scope + ".abort", registeredAbort);
+            }
             if ((source.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0)
                 registered.addCategory(scope + ".added").addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
             targets = new java.util.ArrayList<>(targets);
@@ -306,7 +326,7 @@ final class XrActivityManager implements InvocationHandler {
             return method.invoke(system, routed);
         }
         if (ordered && targets.size() > 1)
-            return new WorkerChain(worker, method, routed, index, targets).send();
+            return new WorkerChain(worker, method, routed, index, targets, registeredAbort).send();
         Object result = 0;
         for (Intent target : targets) {
             routed[index] = target;

@@ -675,12 +675,15 @@ final class XrStubRoutes {
     }
 
     // Android's final result dispatcher carries code, data and extras but
-    // drops the abort bit. Only intermediate private manifest hops get
+    // drops the abort bit. Only intermediate private hops get
     // a nonce. Keep guest Parcelable extras opaque across the relay.
     static final String ABORT_KEY = "XR_ORDERED_ABORT";
     static boolean restoreAbort(Intent sent, android.content.BroadcastReceiver relay) {
         if (sent.getComponent() == null) return false;
-        String key = sent.getStringExtra(ABORT_KEY);
+        return restoreAbort(sent.getStringExtra(ABORT_KEY), relay);
+    }
+
+    static boolean restoreAbort(String key, android.content.BroadcastReceiver relay) {
         String data = relay.getResultData();
         if (key == null || data == null || !data.startsWith(key)) return false;
         // The bare nonce represents null. A separator preserves empty strings.
