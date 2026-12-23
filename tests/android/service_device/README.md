@@ -7,6 +7,13 @@ VENTURE_APK_KEY_ALIAS, SDK platform 36, build tools 36.0.0 and adb.
 
     ./tests/android/service_device/run.ps1 -Device <adb-serial>
 
+Use `-Suite diagnostics` after one minute of device uptime. It runs in a
+fresh fixture host, forwards a synthetic crash to a test delegate and
+blocks only the fixture main looper for 12.5 seconds with no Activity.
+It checks both private reports before fixture removal. `-Suite dex` checks
+that the :dex process publishes the Application and skips directory setup,
+crash handler installation and watchdog startup.
+
 PowerShell packages an uninstalled fixture APK inside an instrumentation APK. The runner
 executes all lifecycle assertions on Android, using XrStubRoutes and the real worker process.
 The default service suite installs only the runner and removes it after the run.

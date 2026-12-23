@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","provider","activity")][string]$Suite="service",
+param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","provider","activity","diagnostics","dex")][string]$Suite="service",
     [string]$HostApk)
 $ErrorActionPreference = 'Stop'
 $tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
@@ -20,14 +20,19 @@ function Build-ProbeApk([string]$Name) {
         $manifest = "$stage/AndroidManifest.xml"
         [IO.File]::WriteAllText($manifest, $xml)
     }
+    $process = switch ($Suite) {
+        'dex' { ':dex' }
+        { $_ -in 'fallback','rollback','provider' } { ':stub1' }
+        default { ':venture' }
+    }
     if ($Name -eq 'runner' -and $Suite -ne 'service') {
         $xml = (Get-Content -Raw $manifest).Replace("com.xrdroid.venture","com.xrdroid.fixturehost")
-        if ($Suite -in 'fallback','rollback','provider') { $xml = $xml.Replace(':venture', ':stub1') }
+        $xml = $xml.Replace(':venture', $process)
         $manifest = "$stage/AndroidManifest.xml"
         [IO.File]::WriteAllText($manifest, $xml)
     }
-    if ($Name -eq 'host' -and $Suite -in 'fallback','rollback','provider') {
-        $xml = (Get-Content -Raw $manifest).Replace(':venture', ':stub1')
+    if ($Name -eq 'host' -and $process -ne ':venture') {
+        $xml = (Get-Content -Raw $manifest).Replace(':venture', $process)
         $manifest = "$stage/AndroidManifest.xml"
         [IO.File]::WriteAllText($manifest, $xml)
     }

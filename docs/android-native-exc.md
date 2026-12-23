@@ -933,13 +933,24 @@ distributed Binder handles are outside these assertions.
 ### NC1 and the Framework interface registry
 
 The reference and candidate each have ten direct nativeExc calls. In
-VApp.onCreate both pass (1, this, null, null). Before that call the 1.6
-DEX checks isDexHelperProcessName and can return early. It calls
-nativePrepareDirs, attempts DiagCrash.install and DiagWatchdog.start, and
-conditionally invokes onHostMainProcess on directory setup success.
-The candidate checks sNativeInitialized and attempts nativePrepareDirs
-without those helper, diagnostic or host calls in this method. The audit
-prints these DEX sites in file order, including conditional paths.
+VApp.onCreate both pass (1, this, null, null). Both publish the application
+before returning early for :dex. XRDroid uses Application.getProcessName()
+for the suffix check. The reference reads the command line. The normal
+path calls nativePrepareDirs, installs crash diagnostics and starts the
+watchdog. The boolean from nativePrepareDirs selects the main-process
+hook. Both ELF helpers (libnative 0x14f314 and libvhost 0xae904) compare
+the process name with com.vdesk after preparing cap and out. XRDroid
+uses its host process identity for this check. XRDroid leaves the
+base hook empty and keeps its own XR launcher. No production :dex service
+is added. The audit checks the order and the sole protected call group.
+Directory and NC1 failures propagate instead of leaving a Java success flag.
+
+Crash and stall reports use the private files/out directory selected before
+guest startup. They contain exception details and thread stacks. Only the
+newest twenty .txt files per report prefix are retained. A files/watchdog_off
+marker disables the watchdog at startup. The main looper is checked each
+second, with a 10 second threshold and 60 second minimum report interval.
+A stall report is a local diagnostic, not a system ANR verdict.
 
 This command inventory cannot establish Framework coverage. In the
 reference libnative, ELF 0x1bd80c searches eleven descriptor and registrar

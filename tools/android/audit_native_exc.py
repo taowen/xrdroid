@@ -747,14 +747,31 @@ def direct_command(previous, invoke):
     raise ValueError(f"review command register {register} at {invoke.get_output()}")
 
 
-def app_init_prefix(method):
-    """Inventory DEX call sites before NC1 in file order, including guarded calls."""
+def app_init_prefix(method, strict):
+    """Check the diagnostic exception boundary independently of register allocation."""
+    if strict and "final" not in method.get_access_flags_string().split():
+        raise ValueError("VApp.onCreate must be final")
+    regions = method.get_code().get_tries()
+    if strict and len(regions) != 1:
+        raise ValueError("review VApp.onCreate exception regions")
+    # DEX try_item offsets are in 16-bit code units, Androguard indices in bytes.
+    start = end = 0
+    if strict:
+        start = 2 * regions[0].get_start_addr()
+        end = start + 2 * regions[0].get_insn_count()
+    protected = []
     prefix = []
-    for ins in method.get_instructions():
+    for offset, ins in method.get_instructions_idx():
         if not ins.get_name().startswith("invoke-"):
             continue
         target = ins.get_output().split(", ")[-1].split("(")[0]
+        if start <= offset < end:
+            protected.append(target)
         if target == "Lcom/sanbuff/virtual/VApp;->nativeExc":
+            context = "Lcom/sanbuff/virtual/VApp;->getApplicationContext"
+            if strict and protected != [context, "Lcom/sanbuff/virtual/DiagCrash;->install",
+                             context, "Lcom/sanbuff/virtual/DiagWatchdog;->start"]:
+                raise ValueError(f"unexpected protected startup calls: {protected}")
             return prefix
         if target.startswith("Lcom/"):
             prefix.append(target)
@@ -784,7 +801,7 @@ def receiver_publication(method, reference):
 
 
 
-def show_calls(path, reference=False):
+def show_calls(path, reference=False, strict=False):
     from loguru import logger
     logger.disable("androguard")
     from androguard.core.dex import DEX
@@ -809,7 +826,7 @@ def show_calls(path, reference=False):
                             raise ValueError(f"{path} ambiguous StubReceiverBase.onReceive")
                         publication = receiver_publication(method, reference)
                     if edge == ("Lcom/sanbuff/virtual/VApp;", "onCreate"):
-                        prefix = app_init_prefix(method)
+                        prefix = app_init_prefix(method, strict)
                     if edge in ACTIVITY_EDGES:
                         if edge in activity:
                             raise ValueError(f"ambiguous Activity entry {edge}")
@@ -867,9 +884,11 @@ def main():
         if args.candidate:
             check_engine_exports(args.candidate)
     if args.calls or args.candidate:
-        reference, original, ref_profiles, ref_prefix = show_calls(args.reference, reference=True)
+        reference, original, ref_profiles, ref_prefix = show_calls(
+            args.reference, reference=True, strict=args.check_dispatch)
     if args.candidate:
-        candidate, current, profiles, prefix = show_calls(args.candidate)
+        candidate, current, profiles, prefix = show_calls(
+            args.candidate, strict=args.check_dispatch)
         for label, sites in (("reference-only", Counter(ref_prefix) - Counter(prefix)),
                              ("candidate-only", Counter(prefix) - Counter(ref_prefix))):
             for site, count in sites.items():
@@ -879,6 +898,8 @@ def main():
             for (owner, method), count in sorted(difference.items()):
                 print(f"  {label} {count}x {owner} {method}")
         if args.check_dispatch:
+            if ref_prefix != prefix:
+                raise ValueError(f"VApp calls before NC1 differ: {ref_prefix} vs {prefix}")
             if original != current:
                 raise ValueError("direct nativeExc caller inventory differs")
             for edge, expected in PROFILE_EDGES.items():

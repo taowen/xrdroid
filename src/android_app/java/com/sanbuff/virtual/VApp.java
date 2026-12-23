@@ -28,7 +28,6 @@ public class VApp extends Application {
     public static final int NC_CHROMIUM_LOCATE = 23;
 
     private static Context sAppContext;
-    private static boolean sNativeInitialized;
 
     static {
         // SDL and the XR launcher stay separate from the process engine.
@@ -44,23 +43,25 @@ public class VApp extends Application {
         return sAppContext;
     }
 
-    @Override public void onCreate() {
+    public static boolean isDexHelperProcessName() {
+        return Application.getProcessName().endsWith(":dex");
+    }
+
+    protected void onHostMainProcess(Context context) {}
+
+    @Override public final void onCreate() {
         super.onCreate();
         sAppContext = this;
-        if (sNativeInitialized) return;
-        sNativeInitialized = true;
+        if (isDexHelperProcessName()) return;
+        boolean main = nativePrepareDirs(getFilesDir().getAbsolutePath());
         try {
-            boolean dirs = nativePrepareDirs(getFilesDir().getAbsolutePath());
-            Log.i("VApp", "nativePrepareDirs=" + dirs + " process="
-                    + Application.getProcessName());
+            DiagCrash.install(getApplicationContext());
+            DiagWatchdog.start(getApplicationContext());
         } catch (Throwable error) {
-            Log.w("VApp", "nativePrepareDirs failed", error);
+            Log.w("VApp", "Cannot install diagnostics", error);
         }
-        try {
-            nativeExc(NC_APP_INIT, this, null, null);
-        } catch (Throwable error) {
-            Log.w("VApp", "nativeExc(NC_APP_INIT) failed", error);
-        }
+        if (main) onHostMainProcess(getApplicationContext());
+        nativeExc(NC_APP_INIT, this, null, null);
     }
 
     public static native void nativeAgentCapture(Intent intent);

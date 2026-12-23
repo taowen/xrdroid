@@ -20,9 +20,12 @@ public final class Run extends Instrumentation {
         }
     };
     private final StringBuilder trace = new StringBuilder();
+    private boolean diagnostics, dexHelper;
     private boolean activityProbe, orderedProbe, fallbackProbe, rollbackProbe, providerProbe;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        diagnostics = args != null && "diagnostics".equals(args.getString("suite"));
+        dexHelper = args != null && "dex".equals(args.getString("suite"));
         rollbackProbe = args != null && "rollback".equals(args.getString("suite"));
         providerProbe = args != null && "provider".equals(args.getString("suite"));
         fallbackProbe = providerProbe || rollbackProbe || (args != null && "fallback".equals(args.getString("suite")));
@@ -1806,6 +1809,52 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private void checkStartup() throws Exception {
+        Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
+        require(app.getMethod("getAppContext").invoke(null) == host, "application not published");
+        require((boolean) app.getMethod("isDexHelperProcessName").invoke(null) == dexHelper,
+                "helper role mismatch");
+        File output = new File(host.getFilesDir(), "out");
+        Class<?> crash = host.getClassLoader().loadClass("com.sanbuff.virtual.DiagCrash");
+        boolean installed = crash.isInstance(Thread.getDefaultUncaughtExceptionHandler());
+        int monitors = 0;
+        for (Thread thread : Thread.getAllStackTraces().keySet())
+            if ("vdesk-watchdog".equals(thread.getName()) && thread.isDaemon()) monitors++;
+        if (dexHelper) {
+            require(!installed && monitors == 0 && !output.exists(), "helper initialized host state");
+            trace.append("dex-early-return ");
+            return;
+        }
+        require(installed && monitors == 1 && output.isDirectory(), "missing startup diagnostics");
+        java.lang.reflect.Constructor<?> ctor =
+                crash.getDeclaredConstructor(File.class, Thread.UncaughtExceptionHandler.class);
+        ctor.setAccessible(true);
+        Throwable failure = new IllegalStateException("fixture-crash");
+        int[] forwarded = {0};
+        Thread.UncaughtExceptionHandler previous = (thread, error) -> {
+            if (thread == Thread.currentThread() && error == failure) forwarded[0]++;
+        };
+        Thread.UncaughtExceptionHandler probe =
+                (Thread.UncaughtExceptionHandler) ctor.newInstance(output, previous);
+        probe.uncaughtException(Thread.currentThread(), failure);
+        require(forwarded[0] == 1, "uncaught exception not forwarded once");
+        checkReport(output, "jcrash_", "fixture-crash");
+        trace.append("crash-forwarded ");
+        // Instrumentation only. No foreground Activity or input target.
+        require(SystemClock.uptimeMillis() > 60000, "watchdog in boot cooldown");
+        runOnMainSync(() -> SystemClock.sleep(12500));
+        checkReport(output, "anr_", "SystemClock.sleep");
+        trace.append("watchdog-stall ");
+    }
+
+    private void checkReport(File output, String prefix, String marker) throws IOException {
+        File[] reports = output.listFiles(file -> file.getName().startsWith(prefix));
+        require(reports != null && reports.length == 1, "expected one " + prefix + " report");
+        String text = new String(java.nio.file.Files.readAllBytes(reports[0].toPath()),
+                java.nio.charset.StandardCharsets.UTF_8);
+        require(text.contains(marker) && text.contains("--- all threads ---"), "missing " + marker);
+    }
+
     private void checkHostDispatch() throws Exception {
         Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
         Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
@@ -1829,7 +1878,15 @@ public final class Run extends Instrumentation {
         int result = 0;
         File apk = null;
         try {
+            // Instrumentation starts before Application.onCreate on the same bind message.
+            runOnMainSync(() -> {});
             host = getTargetContext().getApplicationContext();
+            if (diagnostics || dexHelper) {
+                checkStartup();
+                report.putString("status", "PASS");
+                result = -1;
+                return;
+            }
             if (fallbackProbe) checkFallbackDispatch();
             else checkHostDispatch();
             routes = host.getClassLoader().loadClass("com.xrdroid.venture.XrStubRoutes");
