@@ -4,7 +4,7 @@
 #include "session.h"
 #include "transaction.h"
 
-#include <string>
+#include "result_payload.h"
 
 namespace desk {
 
@@ -64,132 +64,6 @@ void pending_entry_clear(JNIEnv* env, PendingResultDelivery& entry) {
   memset(&entry, 0, sizeof(entry));
 }
 
-std::string pending_jstring_value(JNIEnv* env, jstring value) {
-  if (!env || !value)
-    return {};
-  char buf[16384] = {};
-  if (!jni_copy_string(env, value, buf, sizeof(buf)))
-    return {};
-  return std::string(buf);
-}
-
-// Recoverable content key for a pending result payload.  Android result data
-// is an Intent; its URI form includes extras and survives parceling into a
-// freshly constructed Intent object, so matching by this key does not depend
-// on JNI object identity.  Strings and other objects fall back to their text
-// form, which also keeps the pending table testable without a real Android
-// runtime.
-std::string pending_result_data_key(JNIEnv* env, jobject data) {
-  if (!env || !data)
-    return {};
-  jclass intent_cls = env->FindClass("android/content/Intent");
-  if (intent_cls) {
-    bool is_intent = env->IsInstanceOf(data, intent_cls) == JNI_TRUE;
-    if (env->ExceptionCheck()) {
-      env->ExceptionClear();
-      is_intent = false;
-    }
-    if (is_intent) {
-      jmethodID to_uri =
-          env->GetMethodID(intent_cls, "toUri", "(I)Ljava/lang/String;");
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        to_uri = nullptr;
-      }
-
-      if (to_uri) {
-        jstring uri = static_cast<jstring>(
-            env->CallObjectMethod(data, to_uri, jint(1)));
-        if (env->ExceptionCheck()) {
-          env->ExceptionClear();
-          uri = nullptr;
-        }
-        if (uri) {
-          std::string key = pending_jstring_value(env, uri);
-          env->DeleteLocalRef(uri);
-          if (!key.empty()) {
-            env->DeleteLocalRef(intent_cls);
-            return std::string("I:") + key;
-          }
-        }
-      }
-      jmethodID to_string = env->GetMethodID(
-          intent_cls, "toString", "()Ljava/lang/String;");
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        to_string = nullptr;
-      }
-
-      if (to_string) {
-        jstring text = static_cast<jstring>(
-            env->CallObjectMethod(data, to_string));
-        if (env->ExceptionCheck()) {
-          env->ExceptionClear();
-          text = nullptr;
-        }
-        if (text) {
-          std::string key = pending_jstring_value(env, text);
-          env->DeleteLocalRef(text);
-          if (!key.empty()) {
-            env->DeleteLocalRef(intent_cls);
-            return std::string("I:") + key;
-          }
-        }
-      }
-    }
-    env->DeleteLocalRef(intent_cls);
-  } else if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-  }
-  jclass str_cls = env->FindClass("java/lang/String");
-  if (str_cls) {
-    bool is_string = env->IsInstanceOf(data, str_cls) == JNI_TRUE;
-    if (env->ExceptionCheck()) {
-      env->ExceptionClear();
-      is_string = false;
-    }
-    env->DeleteLocalRef(str_cls);
-    if (is_string) {
-      std::string key =
-          pending_jstring_value(env, static_cast<jstring>(data));
-      if (!key.empty())
-        return std::string("S:") + key;
-    }
-  } else if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-  }
-  jclass cls = env->GetObjectClass(data);
-  if (cls) {
-    jmethodID to_string =
-        env->GetMethodID(cls, "toString", "()Ljava/lang/String;");
-    if (env->ExceptionCheck()) {
-      env->ExceptionClear();
-      to_string = nullptr;
-    }
-
-    if (to_string) {
-      jstring text = static_cast<jstring>(
-          env->CallObjectMethod(data, to_string));
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        text = nullptr;
-      }
-      if (text) {
-        std::string key = pending_jstring_value(env, text);
-        env->DeleteLocalRef(text);
-        if (!key.empty()) {
-          env->DeleteLocalRef(cls);
-          return std::string("T:") + key;
-        }
-      }
-    }
-    env->DeleteLocalRef(cls);
-  } else if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-  }
-  return {};
-}
-
 // Append a pending result transaction.  Every call owns an independent
 // record with a unique id (even for the same host/requestCode/resultCode) so
 // duplicate or out-of-order completions are delivered one by one instead of
@@ -199,7 +73,8 @@ unsigned long long pending_result_store_slot(JNIEnv* env, jobject host, jobject 
                               int result_code, jobject data) {
   if (!env || !host)
     return 0;
-  std::string key = pending_result_data_key(env, data);
+  std::string key = result_uri(env, data);
+  if (env->ExceptionCheck()) return 0;
   char* key_copy = nullptr;
   if (!key.empty()) {
     key_copy = strdup(key.c_str());
@@ -295,20 +170,17 @@ bool still_attached(JNIEnv* env, HostState* st, jobject target) {
 // or a failed guest callback must never fall through to a new request.
 bool consume_result(JNIEnv* env, jobject owner, int code, int result, jobject data) {
   if (!env) return false;
-  std::string key = pending_result_data_key(env, data);
-  jobject host = nullptr, recipient = nullptr, payload = nullptr;
+  std::string key = result_uri(env, data);
+  if (env->ExceptionCheck()) return false;
+  jobject host = nullptr, recipient = nullptr;
   pthread_mutex_lock(&g_pending_result_mutex);
   int selected = -1, best = -1;
   for (int i = 0; i < g_pending_capacity; ++i) {
     const auto& entry = g_pending_results[i];
     if (!entry.used || entry.request_code != code || entry.result_code != result ||
         (owner && !env->IsSameObject(owner, entry.host))) continue;
-    int rank = 0;
-    if (env->IsSameObject(data, entry.data)) rank = 2;
-    else if (!key.empty() && entry.data_key) {
-      if (key != entry.data_key) continue;
-      rank = 1;
-    }
+    int rank = result_rank(env, data, key, entry.data, entry.data_key);
+    if (rank < 0) continue;
     if (selected < 0 || rank > best || (rank == best && entry.order < g_pending_results[selected].order)) {
       selected = i;
       best = rank;
@@ -318,7 +190,6 @@ bool consume_result(JNIEnv* env, jobject owner, int code, int result, jobject da
     auto& entry = g_pending_results[selected];
     host = env->NewLocalRef(entry.host);
     if (host) recipient = env->NewLocalRef(entry.recipient);
-    if (recipient && !data && entry.data) payload = env->NewLocalRef(entry.data);
     pending_entry_clear(env, entry);
   }
   pthread_mutex_unlock(&g_pending_result_mutex);
@@ -326,9 +197,8 @@ bool consume_result(JNIEnv* env, jobject owner, int code, int result, jobject da
   if (host && recipient && !env->ExceptionCheck() &&
       still_attached(env, host_state_for(env, host), recipient)) {
     invoke_activity_int_method(env, recipient, "onActivityResult",
-                               "(IILandroid/content/Intent;)V", code, result, data ? data : payload);
+                               "(IILandroid/content/Intent;)V", code, result, data);
   }
-  if (payload) env->DeleteLocalRef(payload);
   if (recipient) env->DeleteLocalRef(recipient);
   if (host) env->DeleteLocalRef(host);
   return true;
