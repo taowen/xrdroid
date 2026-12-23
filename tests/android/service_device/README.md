@@ -717,6 +717,14 @@ integer both ways. `package-oneway` checks notifyPackageUse flags and
 arguments. These last two use a private test delegate, never the
 device package service.
 
+`archive-query-lists` checks service and receiver results through the
+process and context Binder endpoints. Duplicate action filters yield one
+row per component. An explicit component narrows the set, a conflicting
+action empties it, and a later class-only request receives fresh metadata.
+`archive-uid` checks that the package resolves to the actual process UID
+and that both reverse queries report the selected package. The forwarding
+probe covers other users, packages and the Android system UID.
+
 The probe uses the device IActivityTaskManager interface with a controlled
 delegate and real Activity tokens. It checks startActivity, startActivityAsUser,
 foreign tokens, unchanged arguments, negative status and a permission result

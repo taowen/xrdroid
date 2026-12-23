@@ -24,7 +24,10 @@
         android:process=":worker" android:enabled="false" android:exported="false"/>
     <receiver android:name=".Entry$PanelMail" android:exported="false"/>
     <service android:name=".Entry$PanelWorker" android:exported="false"/>
-    <service android:name=".Probe$Primary" android:exported="false"/>
+    <service android:name=".Probe$Primary" android:exported="false">
+      <intent-filter><action android:name="com.xrdroid.fixture.SERVICE_QUERY"/></intent-filter>
+      <intent-filter><action android:name="com.xrdroid.fixture.SERVICE_QUERY"/></intent-filter>
+    </service>
     <service android:name=".Probe$Direct1" android:exported="false"/>
     <service android:name=".Probe$Direct2" android:exported="false"/>
     <service android:name=".Probe$Direct3" android:exported="false"/>
@@ -36,7 +39,9 @@
     <service android:name=".Probe$Direct9" android:exported="false"/>
     <service android:name=".Probe" android:foregroundServiceType="dataSync" android:process=":worker" android:exported="false"/>
     <service android:name=".Probe$EarlyStop" android:process=":worker" android:exported="false"/>
-    <service android:name=".Probe$Sibling" android:process=":worker" android:exported="false"/>
+    <service android:name=".Probe$Sibling" android:process=":worker" android:exported="false">
+      <intent-filter><action android:name="com.xrdroid.fixture.SERVICE_QUERY"/></intent-filter>
+    </service>
     <receiver android:name=".Probe$Mail" android:process=":worker" android:exported="false">
       <intent-filter><action android:name="com.xrdroid.fixture.MAIL"/></intent-filter>
       <intent-filter>

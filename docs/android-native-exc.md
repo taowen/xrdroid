@@ -3076,3 +3076,60 @@ Local evidence in recover/nativeexc-direct-audit includes the original
 API 36 client instructions in r284-pm.txt, r285-audit.txt, r285b suite
 logs, r285-apps.txt, r285-decoder.txt and r285-view snapshots. The
 temporary snapshot instrumentation was uninstalled after the run.
+
+### Package queries after NC1 (B3110 r287)
+
+A callback registered at 0x146e94 is not proof of a call through the
+package endpoint. NC1 calls 0x7f4ac before 0x1e0a5c. On the first path,
+0x13caf8 consults 0x13ccc8 and 0x1de834 before inserting an entry.
+The package descriptor at 0x256180 has bytes 01 01 00 at +0x30.
+The bit at +0x31 skips that descriptor in the exclusion scan.
+On the later path 0x1deb70 constructs endpoints and invokes their
+registration slot. The package vtable at 0x24dac8 leads to 0x1ddb48,
+0x1bd80c and the interface registrar at 0x1cfca8. The transaction
+slot at +0x18 leads through 0x1ddbc4 to 0x1dacb8. It looks up an
+interface and code, handles a local reply, forwards a rewritten request
+or forwards the original. Registration does not imply both callbacks
+run for every query. The XRDroid package endpoint currently uses one
+table of 16 operations and supports local replies and delegation.
+It does not implement the general request rewrite path.
+
+The original queryIntentServices and queryIntentReceivers callbacks
+select mode 0 and 1 at 0x1cf420 and 0x1cfc94. Both call 0x1cf434,
+which walks the manifest array in order, checks component and action,
+builds ResolveInfo rows and writes a ParceledListSlice. The original
+0x18041c limits its action index to 512 components. XRDroid reuses
+the existing manifest filter maps. Each selected or context-local
+PackageInfo retains its own filter references, with no manifest parsing
+or route lock on the Binder thread. C++ owns Parcel parsing, iteration
+and list serialization. Java provides the Framework filter check and
+typed row construction. Explicit archive scope is required. Unscoped
+queries stay with Android. Matching here uses class and action, with
+no priority sorting or full MIME, category and data matching.
+
+The original callbacks 0x1cd478, 0x1cd664 and 0x1cd8a8 use getuid().
+The endpoint now returns the real process UID for the current archive
+and maps that UID back to the archive name or one-element package list.
+This view does not alter Linux credentials or system permission checks.
+Other users, packages and UIDs are delegated. The getPackageUidAsUser
+alias was not tested on this ROM. The original getInstallerPackageName
+callback at 0x1cd284 replies with a constant com.android.vending name.
+XRDroid keeps Android's installer metadata and session handling.
+
+The previous APK returned zero rows for the two matching fixture services
+in r286pre3-fallback.txt. The new probe covers both manager endpoints,
+two services, two receivers, duplicate filters, class plus action,
+unmatched actions, class alone, mutable replies and the three UID calls.
+The private forwarding probe also checks foreign packages, other users
+and the system UID. Installed SHA256
+`9a51fdb493a26056e023ec59ec3fede81b1559ee94edd0d1b15bdb4c8965e3c1`.
+
+r287 passed fallback, provider, rollback, service, ordered and immersive on
+B3110 API 36. The first two recorded both archive-query-lists and
+archive-uid. Bilibili HD showed the feed, opened a detail page, created
+c2.qti.hevc.decoder.low_latency in PID 29891 at 07:57:37 and returned
+to the feed with Back. Five processes reported NC1 package manager
+verified=1. No ANR or fatal crash appeared in r287-bili.txt during
+the check. The snapshot probe was removed. Douyin was not retested
+after the previous login prompt. Evidence is in the local
+recover/nativeexc-direct-audit/r287-* logs.

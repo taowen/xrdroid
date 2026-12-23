@@ -5,6 +5,7 @@
 #include <android/binder_parcel_jni.h>
 #include <dlfcn.h>
 #include <string>
+#include <unistd.h>
 
 namespace desk::host {
 namespace {
@@ -13,8 +14,10 @@ namespace {
 struct Methods {
   jmethodID enforce, available, read_int, read_long, read_string, write_int, write_object;
   jmethodID equals, component_package, component, action, package;
-  jmethodID read_component, read_intent, find, resolve, service_reply;
-  jfieldID owner, enabled;
+  jmethodID read_component, read_intent, find, resolve, resolve_reply;
+  jfieldID info, owner, enabled;
+  jmethodID write_string, accepts, list_constructor, add, slice_constructor;
+  jclass list, slice;
   AParcel* (*from_java)(JNIEnv*, jobject);
 } ids{};
 
@@ -41,7 +44,7 @@ struct Parcel {
 struct Request {
   JNIEnv* env;
   jclass type;
-  jobject archive, owner;
+  jobject snapshot, archive, owner;
   const Parcel& in;
   const Parcel& out;
   jint user;
@@ -135,22 +138,79 @@ bool provider(Request& r, jfieldID member) {
   return r.typed(r.disabled || r.env->GetBooleanField(match, ids.enabled) ? match : nullptr);
 }
 
-// 0x149ce8. Check both package sources before reading the service array.
+// The archive runs under the process UID. Do not translate another UID
+// or a request for another user, and never change permission checks.
+bool package_uid(Request& r, jfieldID) {
+  auto key = r.env->CallObjectMethod(r.in.object, ids.read_string);
+  return !r.env->ExceptionCheck() && r.own(key) && r.flags_and_user()
+      && r.out.write(0) && r.out.write(static_cast<jint>(getuid()));
+}
+
+template<bool array>
+bool uid_owner(Request& r, jfieldID) {
+  jint uid;
+  if (!r.in.read(uid) || uid != static_cast<jint>(getuid())) return false;
+  if (!r.out.write(0) || (array && !r.out.write(1))) return false;
+  r.env->CallVoidMethod(r.out.object, ids.write_string, r.owner);
+  return true;
+}
+
+// Both resolveService and the two list queries use the same AIDL input.
 // Leave unscoped Android intents with the real package manager.
-bool service(Request& r, jfieldID member) {
+bool read_intent(Request& r, jobject& intent, jobject& key) {
   auto env = r.env;
-  auto intent = env->CallStaticObjectMethod(r.type, ids.read_intent, r.in.object);
+  intent = env->CallStaticObjectMethod(r.type, ids.read_intent, r.in.object);
   if (!intent || env->ExceptionCheck()) return false;
   auto pkg = env->CallObjectMethod(intent, ids.package);
   if (env->ExceptionCheck() || (pkg && !r.own(pkg))) return false;
-  auto key = env->CallObjectMethod(intent, ids.component);
+  key = env->CallObjectMethod(intent, ids.component);
   if (env->ExceptionCheck() || (!pkg && !key)) return false;
   if (key) {
     auto owner = env->CallObjectMethod(key, ids.component_package);
     if (env->ExceptionCheck() || !r.own(owner)) return false;
   }
   env->CallObjectMethod(r.in.object, ids.read_string);  // resolvedType
-  if (env->ExceptionCheck() || !r.flags_and_user()) return false;
+  return !env->ExceptionCheck() && r.flags_and_user();
+}
+
+// 0x1cf434 visits each declared component once, even with duplicate filters.
+// Bound JNI locals per row for large manifests.
+bool query_intent(Request& r, jfieldID member) {
+  auto env = r.env;
+  jobject intent, key;
+  if (!read_intent(r, intent, key)) return false;
+  auto entries = static_cast<jobjectArray>(env->GetObjectField(r.archive, member));
+  if (env->ExceptionCheck()) return false;
+  auto action = env->CallObjectMethod(intent, ids.action);
+  if (env->ExceptionCheck()) return false;
+  auto results = env->NewObject(ids.list, ids.list_constructor);
+  if (!results) return false;
+  const auto count = entries ? env->GetArrayLength(entries) : 0;
+  for (jsize i = 0; i < count; ++i) {
+    auto entry = env->GetObjectArrayElement(entries, i);
+    if (env->ExceptionCheck()) return false;
+    if (!entry) continue;
+    auto accepted = env->CallBooleanMethod(r.snapshot, ids.accepts, entry, key, action);
+    if (env->ExceptionCheck()) return false;
+    if (accepted) {
+      auto row = env->CallStaticObjectMethod(r.type, ids.resolve_reply, entry, r.disabled);
+      if (env->ExceptionCheck()) return false;
+      if (row) {
+        env->CallBooleanMethod(results, ids.add, row);
+        env->DeleteLocalRef(row);
+        if (env->ExceptionCheck()) return false;
+      }
+    }
+    env->DeleteLocalRef(entry);
+  }
+  return r.typed(env->NewObject(ids.slice, ids.slice_constructor, results));
+}
+
+// 0x149ce8 and 0x1cef00 use the first service for a nonempty action on a miss.
+bool service(Request& r, jfieldID member) {
+  auto env = r.env;
+  jobject intent, key;
+  if (!read_intent(r, intent, key)) return false;
   auto entries = static_cast<jobjectArray>(env->GetObjectField(r.archive, member));
   if (env->ExceptionCheck()) return false;
   if (!entries || !env->GetArrayLength(entries)) return r.typed(nullptr);
@@ -163,7 +223,7 @@ bool service(Request& r, jfieldID member) {
     match = env->GetObjectArrayElement(entries, 0);
     if (!match || env->ExceptionCheck()) return r.typed(nullptr);
   }
-  return r.typed(env->CallStaticObjectMethod(r.type, ids.service_reply, match, r.disabled));
+  return r.typed(env->CallStaticObjectMethod(r.type, ids.resolve_reply, match, r.disabled));
 }
 
 // 0x146e94. The device Stub owns the transaction numbers.
@@ -171,6 +231,11 @@ Query queries[] = {
     {"getComponentEnabledSetting", get_setting},
     {"setComponentEnabledSetting", set_setting},
     {"isInstantApp", instant},
+    {"getPackageUid", package_uid},
+    {"getPackagesForUid", uid_owner<true>},
+    {"getNameForUid", uid_owner<false>},
+    {"queryIntentServices", query_intent, "services", "[Landroid/content/pm/ServiceInfo;"},
+    {"queryIntentReceivers", query_intent, "receivers", "[Landroid/content/pm/ActivityInfo;"},
     {"getPackageInfo", metadata},
     {"getApplicationInfo", metadata, "applicationInfo", "Landroid/content/pm/ApplicationInfo;"},
     {"getActivityInfo", component, "activities", "[Landroid/content/pm/ActivityInfo;"},
@@ -192,7 +257,16 @@ Java_com_xrdroid_venture_XrArchivePackages_registerQueries(JNIEnv* env, jclass t
   auto key = parcel ? env->FindClass("android/content/ComponentName") : nullptr;
   auto intent = key ? env->FindClass("android/content/Intent") : nullptr;
   auto string = intent ? env->FindClass("java/lang/String") : nullptr;
-  if (!string) return;
+  auto snapshot = string ? env->FindClass("com/xrdroid/venture/XrArchivePackages$Snapshot") : nullptr;
+  auto list = snapshot ? env->FindClass("java/util/ArrayList") : nullptr;
+  auto slice = list ? env->FindClass("android/content/pm/ParceledListSlice") : nullptr;
+  if (!slice) return;
+  ids.list = static_cast<jclass>(env->NewGlobalRef(list));
+  if (!ids.list) return;
+  ids.slice = static_cast<jclass>(env->NewGlobalRef(slice));
+  if (!ids.slice) return;
+  ids.info = env->GetFieldID(snapshot, "info", "Landroid/content/pm/PackageInfo;");
+  if (!ids.info) return;
   ids.from_java = reinterpret_cast<decltype(ids.from_java)>(dlsym(RTLD_DEFAULT, "AParcel_fromJavaParcel"));
   ids.owner = env->GetFieldID(info, "packageName", "Ljava/lang/String;");
   if (!ids.owner) return;
@@ -202,6 +276,12 @@ Java_com_xrdroid_venture_XrArchivePackages_registerQueries(JNIEnv* env, jclass t
     if (env->ExceptionCheck()) return jmethodID{};
     return cls == type ? env->GetStaticMethodID(cls, name, sig) : env->GetMethodID(cls, name, sig);
   };
+  ids.accepts = method(snapshot, "accepts",
+      "(Landroid/content/pm/ComponentInfo;Landroid/content/ComponentName;Ljava/lang/String;)Z");
+  ids.list_constructor = method(list, "<init>", "()V");
+  ids.add = method(list, "add", "(Ljava/lang/Object;)Z");
+  ids.slice_constructor = method(slice, "<init>", "(Ljava/util/List;)V");
+  ids.write_string = method(parcel, "writeString", "(Ljava/lang/String;)V");
   ids.enforce = method(parcel, "enforceInterface", "(Ljava/lang/String;)V");
   ids.available = method(parcel, "dataAvail", "()I");
   ids.read_int = method(parcel, "readInt", "()I");
@@ -220,8 +300,8 @@ Java_com_xrdroid_venture_XrArchivePackages_registerQueries(JNIEnv* env, jclass t
       "([Landroid/content/pm/ComponentInfo;Landroid/content/ComponentName;Z)Landroid/content/pm/ComponentInfo;");
   ids.resolve = method(type, "resolve",
       "([Landroid/content/pm/ProviderInfo;Ljava/lang/String;)Landroid/content/pm/ProviderInfo;");
-  ids.service_reply = method(type, "serviceReply",
-      "(Landroid/content/pm/ServiceInfo;Z)Landroid/content/pm/ResolveInfo;");
+  ids.resolve_reply = method(type, "resolveReply",
+      "(Landroid/content/pm/ComponentInfo;Z)Landroid/content/pm/ResolveInfo;");
   if (env->ExceptionCheck()) return;
   if (!init_package_endpoint(env, type, stub, parcel)) return;
   int count = 0;
@@ -246,7 +326,7 @@ Java_com_xrdroid_venture_XrArchivePackages_registerQueries(JNIEnv* env, jclass t
 }
 
 bool dispatch_package_query(JNIEnv* env, jclass type, jint code,
-    jobject archive, jobject data, jobject reply, jint user) {
+    jobject snapshot, jobject data, jobject reply, jint user) {
   if (code <= 0) return false;
   for (const auto& query : queries) {
     if (query.code != code) continue;
@@ -254,10 +334,12 @@ bool dispatch_package_query(JNIEnv* env, jclass type, jint code,
     if (!descriptor) return false;
     env->CallVoidMethod(data, ids.enforce, descriptor);
     if (env->ExceptionCheck()) return false;
+    auto archive = env->GetObjectField(snapshot, ids.info);
+    if (!archive || env->ExceptionCheck()) return false;
     auto owner = env->GetObjectField(archive, ids.owner);
     if (!owner || env->ExceptionCheck()) return false;
     Parcel in(env, data), out(env, reply);
-    Request request{env, type, archive, owner, in, out, user};
+    Request request{env, type, snapshot, archive, owner, in, out, user};
     return query.callback(request, query.member);
   }
   return false;

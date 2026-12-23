@@ -5,6 +5,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.*;
 import android.os.Binder;
 import android.os.IBinder;
@@ -15,12 +16,42 @@ import android.util.Log;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.List;
+import java.util.Map;
 
 /** Local endpoint for the Framework's generated IPackageManager client. */
 final class XrArchivePackages extends Binder {
     private static final String DESCRIPTOR = "android.content.pm.IPackageManager";
     private final IInterface system;
-    private final PackageInfo local;
+    private final Snapshot local;
+
+    // XrStubRoutes replaces both maps before parsing a new manifest. Retain
+    // the maps with their PackageInfo so a Binder request never mixes owners.
+    static final class Snapshot {
+        final PackageInfo info;
+        final Map<String, List<IntentFilter>> services, receivers;
+
+        Snapshot(PackageInfo info, Map<String, List<IntentFilter>> services,
+                 Map<String, List<IntentFilter>> receivers) {
+            this.info = info;
+            this.services = services;
+            this.receivers = receivers;
+        }
+
+        private boolean accepts(ComponentInfo entry, ComponentName key, String action) {
+            if (key != null) {
+                String name = key.getClassName();
+                if (name.startsWith(".")) name = key.getPackageName() + name;
+                if (!name.equals(entry.name)) return false;
+            }
+            Map<String, List<IntentFilter>> index = entry instanceof ServiceInfo ? services : receivers;
+            if (action == null || action.isEmpty()) return true;
+            List<IntentFilter> filters = index.get(entry.name);
+            if (filters != null)
+                for (IntentFilter filter : filters) if (filter.hasAction(action)) return true;
+            return false;
+        }
+    }
     private final int user;
 
     private static native void registerQueries();
@@ -28,7 +59,7 @@ final class XrArchivePackages extends Binder {
     private static native XrArchivePackages owner(IBinder binder);
     static { registerQueries(); }
 
-    private XrArchivePackages(IInterface previous, PackageInfo local) throws ReflectiveOperationException {
+    private XrArchivePackages(IInterface previous, Snapshot local) throws ReflectiveOperationException {
         attachInterface(null, DESCRIPTOR);
         IBinder binder = previous.asBinder();
         XrArchivePackages parent = binder instanceof XrArchivePackages
@@ -89,7 +120,8 @@ final class XrArchivePackages extends Binder {
             Field field = type.getDeclaredField("mPM");
             field.setAccessible(true);
             Class<?> api = field.getType();
-            Object adapter = new XrArchivePackages((IInterface) field.get(pm), info).client();
+            Snapshot snapshot = XrStubRoutes.packageSnapshot(base, info, app.sourceDir);
+            Object adapter = new XrArchivePackages((IInterface) field.get(pm), snapshot).client();
             Context context = base;
             while (context instanceof ContextWrapper)
                 context = ((ContextWrapper) context).getBaseContext();
@@ -97,7 +129,7 @@ final class XrArchivePackages extends Binder {
                     Class.forName("android.app.ContextImpl"), api);
             constructor.setAccessible(true);
             PackageManager result = (PackageManager) constructor.newInstance(context, adapter);
-            if (publish) bindApplication(info);
+            if (publish) bindApplication(snapshot);
             return result;
         } catch (ReflectiveOperationException | RuntimeException error) {
             Log.e("XrGame", "Cannot prepare archive metadata for " + app.packageName, error);
@@ -105,28 +137,28 @@ final class XrArchivePackages extends Binder {
         }
     }
 
-    // NC1 owns the proxy for the lifetime of the process. A cold slot can
+    // NC1 owns the endpoint for the lifetime of the process. A cold slot can
     // precede selection. Until verified metadata exists every call delegates.
-    private static volatile PackageInfo selected;
+    private static volatile Snapshot selected;
     private static boolean bound;
 
     // A later component envelope can repeat NC1's archive selection. Keep
     // the storage owner established by LoadedApk until that Application retires.
-    static synchronized boolean selectArchive(PackageInfo info, String apk) {
-        if (bound) return info.packageName.equals(selected.packageName)
-                && apk.equals(selected.applicationInfo.sourceDir);
-        replace(info);
+    static synchronized boolean selectArchive(Snapshot snapshot, String apk) {
+        if (bound) return snapshot.info.packageName.equals(selected.info.packageName)
+                && apk.equals(selected.info.applicationInfo.sourceDir);
+        replace(snapshot);
         return true;
     }
 
-    static synchronized void bindApplication(PackageInfo info) {
-        bound = info != null;
-        replace(info);
+    static synchronized void bindApplication(Snapshot snapshot) {
+        bound = snapshot != null;
+        replace(snapshot);
     }
 
-    private static void replace(PackageInfo info) {
-        if (selected == info) return;
-        selected = info;
+    private static void replace(Snapshot next) {
+        if (selected == next || (selected != null && next != null && selected.info == next.info)) return;
+        selected = next;
         clearLocalMetadata();
     }
 
@@ -159,11 +191,12 @@ final class XrArchivePackages extends Binder {
         return null;
     }
 
-    private static ResolveInfo serviceReply(ServiceInfo service, boolean includeDisabled) {
-        if (!service.enabled && !includeDisabled) return null;
+    private static ResolveInfo resolveReply(ComponentInfo entry, boolean includeDisabled) {
+        if (!entry.enabled && !includeDisabled) return null;
         ResolveInfo result = new ResolveInfo();
-        result.serviceInfo = service;
-        result.resolvePackageName = service.packageName;
+        if (entry instanceof ServiceInfo) result.serviceInfo = (ServiceInfo) entry;
+        else result.activityInfo = (ActivityInfo) entry;
+        result.resolvePackageName = entry.packageName;
         return result;
     }
 

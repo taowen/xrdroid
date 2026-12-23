@@ -382,7 +382,15 @@ final class XrStubRoutes {
     static synchronized boolean selectArchive(Context host, String pkg, String apk) {
         ensureArchive(host, apk);
         if (archive == null || !pkg.equals(archive.packageName)) return false;
-        return XrArchivePackages.selectArchive(archive, apk);
+        return XrArchivePackages.selectArchive(new XrArchivePackages.Snapshot(
+                archive, serviceFilters, receiverFilters), apk);
+    }
+
+    static synchronized XrArchivePackages.Snapshot packageSnapshot(Context host, PackageInfo info, String apk) {
+        ensureArchive(host, apk);
+        if (archive == null || !archive.packageName.equals(info.packageName))
+            throw new IllegalStateException("Missing manifest for " + info.packageName);
+        return new XrArchivePackages.Snapshot(info, serviceFilters, receiverFilters);
     }
 
     // NC1 precedes the component Intent. A worker owns its reservation

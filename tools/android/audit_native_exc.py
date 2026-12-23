@@ -103,6 +103,14 @@ def inspect_interface_tables(elf, data, sizes):
     pm = "android.content.pm.IPackageManager"
     if interfaces.get(pm) != 0x1CFCA8:
         raise ValueError("unexpected IPackageManager registrar")
+    # 0x13caf8 excludes descriptors owned exclusively by the endpoint
+    # table. package has byte +0x31 set, so it skips that exclusion.
+    if (reloc[0x256180] != 0x1704450 or string(reloc[0x256188]) != "package"
+            or data[at(0x2561B0):at(0x2561B0) + 3] != bytes((1, 1, 0))
+            or not data.startswith(bytes.fromhex("08c54039 68000036 01000014 25000014"), at(0x1DE8CC))):
+        raise ValueError("unexpected package endpoint registration flags")
+    if reloc[0x24DAD8] != 0x1DDB48 or reloc[0x24DAE0] != 0x1DDBC4:
+        raise ValueError("unexpected package endpoint vtable")
     for pc, code in ((0x1CFCB8, "c09d3e10 41018052"), (0x1CFCCC, "a0ae3e10 a1008052")):
         if not data.startswith(bytes.fromhex(code), at(pc)):
             raise ValueError(f"unexpected package table selection at {pc:#x}")
@@ -209,6 +217,145 @@ def check_bootstrap(archive, directory, library):
     if calls(SYMBOL):
         raise ValueError(f"{library} nativeExc directly calls bootstrap helpers")
     print(f"  {library} {build_id(elf)} JNI_OnLoad sites {sites}, nativeExc bootstrap sites []")
+
+
+def verify_callback(elf, data, pc, reg, handler):
+    insn, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
+    imm = (insn >> 5 & 0x7FFFF) << 2 | (insn >> 29 & 3)
+    if insn & 0x9F00001F != 0x10000000 | reg or pc + (imm ^ 0x100000) - 0x100000 != handler:
+        raise ValueError(f"unexpected callback at {pc:#x}")
+    print(f"  ELF {pc:#x} selects callback {handler:#x} in x{reg}")
+
+
+def verify_string_load(elf, data, pc, reg, value):
+    page, add = struct.unpack_from("<II", data, next(elf.address_offsets(pc)))
+    if (page & 0x9F00001F != 0x90000000 | reg or
+            add & 0xFFC003FF != 0x91000000 | reg << 5 | reg):
+        raise ValueError(f"unexpected Framework string load at {pc:#x}")
+    imm = ((page >> 5 & 0x7FFFF) << 2) | (page >> 29 & 3)
+    address = (pc & ~4095) + (((imm ^ 0x100000) - 0x100000) << 12) + (add >> 10 & 4095)
+    pos = next(elf.address_offsets(address))
+    if not data.startswith(value + b"\0", pos):
+        raise ValueError(f"unexpected Framework string at {address:#x}")
+    print(f"  ELF {pc:#x} loads {value.decode()}")
+
+
+def inspect_package_queries(elf, data, sizes, imports):
+    """Check both ARM64 package registration paths and their request and reply handlers."""
+    def verify(start, length, expected):
+        verify_calls(elf, data, start, length, expected)
+
+    package_queries = (
+        (0x146EB0, b"getComponentEnabledSetting", 0x1474DC),
+        (0x146EF4, b"setComponentEnabledSetting", 0x147578),
+        (0x146F38, b"notifyDexLoad", 0x14763C),
+        (0x146F7C, b"getActivityInfo", 0x147670),
+        (0x146FC0, b"getPackageInfo", 0x1479A0),
+        (0x147004, b"checkUidPermission", 0x147C14),
+        (0x147048, b"checkPermission", 0x147C9C),
+        (0x14708C, b"checkSignatures", 0x147D44),
+        (0x1470D0, b"getApplicationInfo", 0x147DC8),
+        (0x147114, b"getServiceInfo", 0x147FE0),
+        (0x147158, b"getProviderInfo", 0x148020),
+        (0x14719C, b"resolveContentProvider", 0x148060),
+        (0x1471E0, b"getInstallerPackageName", 0x1483F0),
+        (0x147224, b"getPackagesForUid", 0x1484A0),
+        (0x1472D8, b"getNameForUid", 0x148648),
+        (0x14731C, b"isInstantApp", 0x148730),
+        (0x147360, b"queryIntentServices", 0x1487C0),
+        (0x1473A4, b"queryIntentReceivers", 0x148EE8),
+        (0x1473E8, b"resolveIntent", 0x149610),
+        (0x14742C, b"resolveService", 0x149CE8),
+    )
+    # Each registration resolves the transaction field in x1, then loads
+    # its callback in x2 at +0x34 before calling the registrar.
+    for pc, name, handler in package_queries:
+        verify_string_load(elf, data, pc, 1, b"TRANSACTION_" + name)
+        verify_callback(elf, data, pc + 0x34, 2, handler)
+        verify(pc + 8, 0x34, [0x14C30C, 0x13CAF8])
+    # Two exceptional layouts. The UID aliases share one callback and
+    # the final registration belongs to the separate installer interface.
+    verify_string_load(elf, data, 0x147268, 1, b"TRANSACTION_getPackageUid")
+    verify_string_load(elf, data, 0x147290, 1, b"TRANSACTION_getPackageUidAsUser")
+    verify_callback(elf, data, 0x1472C8, 2, 0x148570)
+    verify_string_load(elf, data, 0x14747C, 1, b"TRANSACTION_createSession")
+    verify_callback(elf, data, 0x1474C8, 2, 0x14A21C)
+    verify(0x147270, 0x60, [0x14C30C, 0x14C30C, 0x13CAF8])
+    verify(0x147484, 0x4C, [0x14C30C, 0x13CAF8])
+    registrations = sum(addr == 0x13CAF8 for addr in direct_calls(
+        elf, data, 0x146E94, sizes[0x146E94]))
+    if registrations != len(package_queries) + 2:
+        raise ValueError(f"unexpected package registrar count {registrations}")
+    print(f"  0x146e94 IPackageManager callbacks {registrations - 1}, IPackageInstaller 1")
+    verify(0x1CFCA8, sizes[0x1CFCA8], [0x1BD3BC, 0x1BD3BC, 0x1D0480])
+    verify(0x13CAF8, sizes[0x13CAF8], [0x13CCC8])
+    verify(0x13CCC8, sizes[0x13CCC8], [0x1DE834])
+    verify(0x1DDB48, sizes[0x1DDB48], [0x1DA63C, 0x1DA570, 0x1BD80C])
+    verify(0x1DDBC4, sizes[0x1DDBC4], [0x1DACB8])
+    verify(0x1DACB8, sizes[0x1DACB8], [0x1B0970, imports["AIBinder_transact"]])
+    for pc, instruction in ((0x1DAF14, "00013fd6"), (0x1DAF20, "08050071"),
+                            (0x1DAF44, "08090071")):
+        if not data.startswith(bytes.fromhex(instruction), next(elf.address_offsets(pc))):
+            raise ValueError(f"review endpoint callback return modes at {pc:#x}")
+    verify(0x1CD478, sizes[0x1CD478], [imports["AParcel_readString"], 0x14BF50,
+                                      imports["getuid"], 0x1CD5C8])
+    for handler, writer in ((0x1CD664, 0x1CD79C), (0x1CD8A8, 0x1CD394)):
+        verify(handler, sizes[handler], [imports["AParcel_readInt32"], imports["getuid"],
+                                        0x14BF44, writer])
+    verify(0x1CD79C, sizes[0x1CD79C], [imports["AParcel_setDataPosition"],
+           imports["AParcel_writeInt32"], imports["AParcel_writeInt32"],
+           imports["AParcel_writeString"], imports["AParcel_setDataPosition"]])
+    for pc, code in ((0x1CF420, "e2031f2a 04000094"), (0x1CFC94, "22008052 e7fdff97")):
+        if not data.startswith(bytes.fromhex(code), next(elf.address_offsets(pc))):
+            raise ValueError(f"unexpected intent list selector at {pc:#x}")
+    verify(0x1CF434, sizes[0x1CF434], [0x1CEAD8, 0x1CED5C, 0x1CEBEC, 0x14BF50,
+           0x14BF50, 0x17FBB0, 0x17F1F4, 0x1CECA4, 0x1CEDA4, 0x17AA54,
+           imports["strcmp"], imports["strcmp"], 0x1CEDEC, 0x156558, 0x1CC2F0])
+    verify(0x1CEF00, sizes[0x1CEF00], [0x1CEAD8, 0x1CED5C, 0x1CEBEC,
+           0x14BF50, 0x14BF50, 0x17FBB0, 0x17F1F4, 0x1CECA4, 0x183D18,
+           0x1CEDA4, 0x17AA54, 0x1CEDEC, 0x1CC2F0])
+    # NC1 reaches the IPackageManager registrar through 0x7f4ac / 0x13d118.
+    verify(0x13D118, sizes[0x13D118], [0x146E94])
+    # The package and application queries share a typed reply writer.
+    for handler in (0x1479A0, 0x147DC8):
+        verify(handler, sizes[handler], [imports["AParcel_readString"],
+               imports["AParcel_readInt32"], imports["AParcel_readInt32"],
+               0x14BF50, 0x17FBB0, 0x14A844])
+    verify(0x14A844, sizes[0x14A844], [imports["AParcel_writeInt32"], 0x14C538,
+                                      imports["AParcel_setDataPosition"]])
+    # Both component-name readers expand a relative class name before
+    # lookup. Service and provider share a reader with different selectors.
+    for handler in (0x147670, 0x14A8AC):
+        verify(handler, sizes[handler], [imports["AParcel_readString"]] * 2
+               + [0x14BF50, 0x17FBB0, 0x183D18, 0x17F138, 0x17F370, 0x14A844])
+    for pc, encoded in ((0x147814, "08b90071"), (0x14AAB8, "08b90071"),
+                        (0x14800C, "e4031f2a 270a0094"), (0x14804C, "24008052 170a0094")):
+        if not data.startswith(bytes.fromhex(encoded), next(elf.address_offsets(pc))):
+            raise ValueError(f"review component query at {pc:#x}")
+    verify(0x148060, sizes[0x148060], [imports["AParcel_readString"], 0x17FBB0,
+           0x17FAB0, imports["strstr"], 0x17F138, 0x17F370, 0x14A844])
+    # Single-component overrides are acknowledged but never persisted.
+    for handler, writer, count in ((0x1474DC, 0x14A79C, 2), (0x147578, 0x14A7F8, 1)):
+        verify(handler, sizes[handler], [imports["AParcel_readString"]] * 2 + [writer])
+        verify(writer, sizes[writer], [imports["AParcel_writeInt32"]] * count
+               + [imports["AParcel_setDataPosition"]])
+    verify(0x148730, sizes[0x148730], [imports["AParcel_readString"],
+           imports["AParcel_readInt32"], 0x14A79C])
+    verify(0x149CE8, sizes[0x149CE8], [0x14ACCC, imports["AParcel_readString"],
+           imports["AParcel_readInt32"], imports["AParcel_readInt32"],
+           0x14AD08, 0x14AE48, 0x14BF50, 0x14BF50, 0x17FBB0, 0x17F1F4,
+           0x14A79C, 0x14B018, 0x183D18, 0x14B1E8, 0x14A79C, 0x17F370,
+           0x14BF44, 0x17F370, 0x14A844])
+    # GetObjectArrayElement(services, 0) after checking the action and length.
+    if not data.startswith(bytes.fromhex("08b542f9 a0035df8 e12f41f9 e2031f2a 00013fd6"),
+                           next(elf.address_offsets(0x14A03C))):
+        raise ValueError("review resolveService action fallback")
+    for pc, encoded in ((0x1487A4, "e1031f2a fd070094 20008052"),
+                        (0x14755C, "e1031f2a 8f0c0094 20008052"),
+                        (0x147624, "750c0094 20008052"),
+                        (0x14A7C8, "e1031f2a"), (0x14A820, "e1031f2a")):
+        if not data.startswith(bytes.fromhex(encoded), next(elf.address_offsets(pc))):
+            raise ValueError(f"review component setting response at {pc:#x}")
 
 
 def inspect_framework_calls(root, elf, data, delta, cases):
@@ -634,103 +781,13 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x1C468C, sizes[0x1C468C], [0x1A66B4, 0x1A66B4, 0x17E684,
             0x1A66B4, 0x9313C, 0x9313C, 0x14D24C, 0x14D24C])
     verify(0x17E684, sizes[0x17E684], [0x243210])
-    package_queries = (
-        (0x146EB0, b"getComponentEnabledSetting", 0x1474DC),
-        (0x146EF4, b"setComponentEnabledSetting", 0x147578),
-        (0x146F38, b"notifyDexLoad", 0x14763C),
-        (0x146F7C, b"getActivityInfo", 0x147670),
-        (0x146FC0, b"getPackageInfo", 0x1479A0),
-        (0x147004, b"checkUidPermission", 0x147C14),
-        (0x147048, b"checkPermission", 0x147C9C),
-        (0x14708C, b"checkSignatures", 0x147D44),
-        (0x1470D0, b"getApplicationInfo", 0x147DC8),
-        (0x147114, b"getServiceInfo", 0x147FE0),
-        (0x147158, b"getProviderInfo", 0x148020),
-        (0x14719C, b"resolveContentProvider", 0x148060),
-        (0x1471E0, b"getInstallerPackageName", 0x1483F0),
-        (0x147224, b"getPackagesForUid", 0x1484A0),
-        (0x1472D8, b"getNameForUid", 0x148648),
-        (0x14731C, b"isInstantApp", 0x148730),
-        (0x147360, b"queryIntentServices", 0x1487C0),
-        (0x1473A4, b"queryIntentReceivers", 0x148EE8),
-        (0x1473E8, b"resolveIntent", 0x149610),
-        (0x14742C, b"resolveService", 0x149CE8),
-    )
-    # Each registration resolves the transaction field in x1, then loads
-    # its callback in x2 at +0x34 before calling the registrar.
-    for pc, _, _ in package_queries:
-        verify(pc + 8, 0x34, [0x14C30C, 0x13CAF8])
-    # Two exceptional layouts. The UID aliases share one callback and
-    # the final registration belongs to the separate installer interface.
-    verify(0x147270, 0x60, [0x14C30C, 0x14C30C, 0x13CAF8])
-    verify(0x147484, 0x4C, [0x14C30C, 0x13CAF8])
-    registrations = sum(addr == 0x13CAF8 for addr in direct_calls(
-        elf, data, 0x146E94, sizes[0x146E94]))
-    if registrations != len(package_queries) + 2:
-        raise ValueError(f"unexpected package registrar count {registrations}")
-    print(f"  0x146e94 IPackageManager callbacks {registrations - 1}, IPackageInstaller 1")
-    verify(0x1CFCA8, sizes[0x1CFCA8], [0x1BD3BC, 0x1BD3BC, 0x1D0480])
-    verify(0x1CEF00, sizes[0x1CEF00], [0x1CEAD8, 0x1CED5C, 0x1CEBEC,
-           0x14BF50, 0x14BF50, 0x17FBB0, 0x17F1F4, 0x1CECA4, 0x183D18,
-           0x1CEDA4, 0x17AA54, 0x1CEDEC, 0x1CC2F0])
-    # NC1 reaches the IPackageManager registrar through 0x7f4ac / 0x13d118.
-    verify(0x13D118, sizes[0x13D118], [0x146E94])
-    # The package and application queries share a typed reply writer.
-    for handler in (0x1479A0, 0x147DC8):
-        verify(handler, sizes[handler], [imports["AParcel_readString"],
-               imports["AParcel_readInt32"], imports["AParcel_readInt32"],
-               0x14BF50, 0x17FBB0, 0x14A844])
-    verify(0x14A844, sizes[0x14A844], [imports["AParcel_writeInt32"], 0x14C538,
-                                      imports["AParcel_setDataPosition"]])
-    # Both component-name readers expand a relative class name before
-    # lookup. Service and provider share a reader with different selectors.
-    for handler in (0x147670, 0x14A8AC):
-        verify(handler, sizes[handler], [imports["AParcel_readString"]] * 2
-               + [0x14BF50, 0x17FBB0, 0x183D18, 0x17F138, 0x17F370, 0x14A844])
-    for pc, encoded in ((0x147814, "08b90071"), (0x14AAB8, "08b90071"),
-                        (0x14800C, "e4031f2a 270a0094"), (0x14804C, "24008052 170a0094")):
-        if not data.startswith(bytes.fromhex(encoded), next(elf.address_offsets(pc))):
-            raise ValueError(f"review component query at {pc:#x}")
-    verify(0x148060, sizes[0x148060], [imports["AParcel_readString"], 0x17FBB0,
-           0x17FAB0, imports["strstr"], 0x17F138, 0x17F370, 0x14A844])
-    # Single-component overrides are acknowledged but never persisted.
-    for handler, writer, count in ((0x1474DC, 0x14A79C, 2), (0x147578, 0x14A7F8, 1)):
-        verify(handler, sizes[handler], [imports["AParcel_readString"]] * 2 + [writer])
-        verify(writer, sizes[writer], [imports["AParcel_writeInt32"]] * count
-               + [imports["AParcel_setDataPosition"]])
-    verify(0x148730, sizes[0x148730], [imports["AParcel_readString"],
-           imports["AParcel_readInt32"], 0x14A79C])
-    verify(0x149CE8, sizes[0x149CE8], [0x14ACCC, imports["AParcel_readString"],
-           imports["AParcel_readInt32"], imports["AParcel_readInt32"],
-           0x14AD08, 0x14AE48, 0x14BF50, 0x14BF50, 0x17FBB0, 0x17F1F4,
-           0x14A79C, 0x14B018, 0x183D18, 0x14B1E8, 0x14A79C, 0x17F370,
-           0x14BF44, 0x17F370, 0x14A844])
-    # GetObjectArrayElement(services, 0) after checking the action and length.
-    if not data.startswith(bytes.fromhex("08b542f9 a0035df8 e12f41f9 e2031f2a 00013fd6"),
-                           next(elf.address_offsets(0x14A03C))):
-        raise ValueError("review resolveService action fallback")
-    for pc, encoded in ((0x1487A4, "e1031f2a fd070094 20008052"),
-                        (0x14755C, "e1031f2a 8f0c0094 20008052"),
-                        (0x147624, "750c0094 20008052"),
-                        (0x14A7C8, "e1031f2a"), (0x14A820, "e1031f2a")):
-        if not data.startswith(bytes.fromhex(encoded), next(elf.address_offsets(pc))):
-            raise ValueError(f"review component setting response at {pc:#x}")
+    inspect_package_queries(elf, data, sizes, imports)
     for pc, reg, handler in (
-            *((pc + 0x34, 2, handler) for pc, _, handler in package_queries),
-            (0x1472C8, 2, 0x148570), (0x1474C8, 2, 0x14A21C),
             (0x1DA6A4, 3, 0x1DA1CC),
             (0x1C54B4, 2, 0x1BE290), (0x1C41D4, 0, 0x1C4640),
             (0x13CE54, 2, 0x13CF78)):
-        insn, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
-        imm = (insn >> 5 & 0x7FFFF) << 2 | (insn >> 29 & 3)
-        if insn & 0x9F00001F != 0x10000000 | reg or pc + (imm ^ 0x100000) - 0x100000 != handler:
-            raise ValueError(f"unexpected callback at {pc:#x}")
-        print(f"  ELF {pc:#x} selects callback {handler:#x} in x{reg}")
+        verify_callback(elf, data, pc, reg, handler)
     for pc, reg, value in (
-            *((pc, 1, b"TRANSACTION_" + name) for pc, name, _ in package_queries),
-            (0x147268, 1, b"TRANSACTION_getPackageUid"),
-            (0x147290, 1, b"TRANSACTION_getPackageUidAsUser"),
-            (0x14747C, 1, b"TRANSACTION_createSession"),
             (0x83484, 2, b"writeTypedObject"),
             (0x8348C, 3, b"(Landroid/os/Parcelable;I)V"),
             (0x194924, 1, b"scheduleReceiver"),
@@ -794,16 +851,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x141000, 1, b"TRANSACTION_enqueueToast"),
             (0x141014, 1, b"TRANSACTION_cancelAllNotifications"),
             (0x1412D4, 1, b"com.vdesk")):
-        page, add = struct.unpack_from("<II", data, next(elf.address_offsets(pc)))
-        if (page & 0x9F00001F != 0x90000000 | reg or
-                add & 0xFFC003FF != 0x91000000 | reg << 5 | reg):
-            raise ValueError(f"unexpected Framework string load at {pc:#x}")
-        imm = ((page >> 5 & 0x7FFFF) << 2) | (page >> 29 & 3)
-        address = (pc & ~4095) + (((imm ^ 0x100000) - 0x100000) << 12) + (add >> 10 & 4095)
-        pos = next(elf.address_offsets(address))
-        if not data.startswith(value + b"\0", pos):
-            raise ValueError(f"unexpected Framework string at {address:#x}")
-        print(f"  ELF {pc:#x} loads {value.decode()}")
+        verify_string_load(elf, data, pc, reg, value)
     # sLastIntent gets stored through x8. A non-null value branches to
     # 0x17cbb8, otherwise the function returns zero via 0x17d198.
     for pc, words in (

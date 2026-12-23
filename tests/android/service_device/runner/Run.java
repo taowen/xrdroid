@@ -2599,9 +2599,44 @@ public final class Run extends Instrumentation {
         trace.append("isolated-package-replies ");
         for (Object endpoint : new Object[]{process, local}) {
             checkComponentReplies(api, endpoint, live, user);
+            checkPrivateLists(api, endpoint, user);
         }
+        trace.append("archive-query-lists archive-uid ");
         trace.append("component-replies ");
         checkPackageTransactions(api, process, user);
+    }
+
+    private void checkPrivateLists(Class<?> api, Object endpoint, int user) throws Exception {
+        for (boolean services : new boolean[]{true, false}) {
+            String name = services ? "queryIntentServices" : "queryIntentReceivers";
+            Method query = api.getMethod(name, Intent.class, String.class, long.class, int.class);
+            Intent request = new Intent(PKG + (services ? ".SERVICE_QUERY" : ".CHAIN")).setPackage(PKG);
+            String[] expected = services ? new String[]{"Primary", "Sibling"} : new String[]{"Mail", "FirstMail"};
+            for (int pass = 0; pass < 4; ++pass) {
+                if (pass == 1) request.setClassName(PKG, PKG + ".Probe$" + expected[1]);
+                if (pass == 2) request.setAction(PKG + ".NO_MATCH");
+                if (pass == 3) request.setAction(null);
+                Object slice = query.invoke(endpoint, request, null, 0L, user);
+                require(slice != null, name + " missing slice");
+                java.util.List<?> list = (java.util.List<?>) slice.getClass().getMethod("getList").invoke(slice);
+                require(list.size() == (pass == 0 ? 2 : pass == 2 ? 0 : 1),
+                        name + " pass=" + pass + " count=" + list.size());
+                for (int i = 0; i < list.size(); ++i) {
+                    android.content.pm.ResolveInfo result = (android.content.pm.ResolveInfo) list.get(i);
+                    android.content.pm.ComponentInfo entry = services ? result.serviceInfo : result.activityInfo;
+                    require(PKG.equals(result.resolvePackageName) && entry != null
+                            && (PKG + ".Probe$" + expected[pass == 0 ? i : 1]).equals(entry.name),
+                            "wrong archive query row " + result);
+                    entry.name = "changed";
+                }
+            }
+        }
+        int uid = android.os.Process.myUid();
+        require((Integer) api.getMethod("getPackageUid", String.class, long.class, int.class)
+                .invoke(endpoint, PKG, 0L, user) == uid, "archive package UID");
+        require(PKG.equals(api.getMethod("getNameForUid", int.class).invoke(endpoint, uid)), "UID name");
+        String[] packages = (String[]) api.getMethod("getPackagesForUid", int.class).invoke(endpoint, uid);
+        require(packages != null && packages.length == 1 && PKG.equals(packages[0]), "UID packages");
     }
 
     private void checkPackageTransactions(Class<?> api, Object process, int user) throws Exception {
@@ -2672,6 +2707,17 @@ public final class Run extends Instrumentation {
         resolve.invoke(endpoint, new Intent("system.action"), null, 0L, user);
         resolve.invoke(endpoint, new Intent(request).setPackage("android"), null, 0L, user);
         require(forwards[0] == 6, "service resolution escaped scope");
+        for (String query : new String[]{"queryIntentServices", "queryIntentReceivers"}) {
+            Method lookup = api.getMethod(query, Intent.class, String.class, long.class, int.class);
+            lookup.invoke(endpoint, new Intent("system.action"), null, 0L, user);
+            lookup.invoke(endpoint, action, null, 0L, user + 1);
+        }
+        Method byName = api.getMethod("getPackageUid", String.class, long.class, int.class);
+        byName.invoke(endpoint, PKG, 0L, user + 1);
+        byName.invoke(endpoint, "android", 0L, user);
+        api.getMethod("getPackagesForUid", int.class).invoke(endpoint, android.os.Process.SYSTEM_UID);
+        api.getMethod("getNameForUid", int.class).invoke(endpoint, android.os.Process.SYSTEM_UID);
+        require(forwards[0] == 14, "foreign list or UID query intercepted " + forwards[0]);
         android.os.IBinder binder = ((android.os.IInterface) endpoint).asBinder();
         android.os.Parcel in = android.os.Parcel.obtain(), out = android.os.Parcel.obtain();
         try {

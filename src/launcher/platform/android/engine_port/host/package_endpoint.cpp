@@ -119,7 +119,7 @@ bool init_package_endpoint(JNIEnv* env, jclass type, jclass stub, jclass parcel)
   auto iface = env->FindClass("android/os/IInterface");
   auto binder = iface ? env->FindClass("android/os/IBinder") : nullptr;
   if (!binder) return false;
-  constexpr auto sig = "Landroid/content/pm/PackageInfo;";
+  constexpr auto sig = "Lcom/xrdroid/venture/XrArchivePackages$Snapshot;";
   api.local = env->GetFieldID(type, "local", sig);
   if (!api.local) return false;
   api.selected = env->GetStaticFieldID(type, "selected", sig);
