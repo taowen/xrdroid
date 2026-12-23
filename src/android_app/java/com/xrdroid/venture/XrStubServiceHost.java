@@ -23,16 +23,6 @@ public final class XrStubServiceHost {
     private final Application application;
     private final ClassLoader loader;
 
-    // Keep the same LoadedApk as the Framework uses for provider factories,
-    // including any class loader installed by the application on attach.
-    private static Object loadPackage(ApplicationInfo info) throws ReflectiveOperationException {
-        Class<?> at = Class.forName("android.app.ActivityThread");
-        Class<?> compat = Class.forName("android.content.res.CompatibilityInfo");
-        Object thread = at.getMethod("currentActivityThread").invoke(null);
-        return at.getMethod("getPackageInfoNoCheck", ApplicationInfo.class, compat)
-                .invoke(thread, info, compat.getField("DEFAULT_COMPATIBILITY_INFO").get(null));
-    }
-
     private static String extra(Intent intent, String key) {
         if (intent == null) return null;
         try { return intent.getStringExtra(key); }
@@ -78,19 +68,25 @@ public final class XrStubServiceHost {
         }
         appInfo = info;
         appInfo.processName = XrStubRoutes.processName();
-        loadedApk = loadPackage(appInfo);
-        Class<?> type = loadedApk.getClass();
-        ClassLoader initialLoader = (ClassLoader) type.getMethod("getClassLoader").invoke(loadedApk);
-        appContext = new XrStubContext(host.getApplicationContext());
-        appContext.mPkg = appInfo.packageName;
-        appContext.mLoader = initialLoader;
-        appContext.mRes = (android.content.res.Resources) type.getMethod("getResources").invoke(loadedApk);
-        appContext.mAppInfo = appInfo;
+        XrLoadedPackage entry = new XrLoadedPackage(appInfo);
+        loadedApk = entry.loaded;
+        try {
+            Class<?> type = loadedApk.getClass();
+            ClassLoader initialLoader = (ClassLoader) type.getMethod("getClassLoader").invoke(loadedApk);
+            appContext = new XrStubContext(host.getApplicationContext());
+            appContext.mPkg = appInfo.packageName;
+            appContext.mLoader = initialLoader;
+            appContext.mRes = (android.content.res.Resources) type.getMethod("getResources").invoke(loadedApk);
+            appContext.mAppInfo = appInfo;
 
-        application = prepareApplication(loadedApk, appContext, initialLoader,
-                appInfo.className, archive, envelope);
-        if (application == null) throw new IllegalStateException("Service Application initialization failed");
-        loader = appContext.mLoader;
+            application = prepareApplication(loadedApk, appContext, initialLoader,
+                    appInfo.className, archive, envelope);
+            if (application == null) throw new IllegalStateException("Service Application initialization failed");
+            loader = appContext.mLoader;
+        } catch (Throwable failure) {
+            entry.rollback();
+            throw failure;
+        }
     }
 
     private static native Application prepareApplication(Object loadedApk, XrStubContext context,

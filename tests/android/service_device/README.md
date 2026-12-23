@@ -599,3 +599,11 @@ using the kernel's Seccomp_filters field in each thread's status. The
 worker also requires NoNewPrivs and at least 19 filters. Compare against
 the renderer on the same build to account for inherited Android filters.
 These assertions require a kernel exposing Seccomp_filters as on B3110.
+
+### LoadedApk ownership
+
+The rollback suite snapshots the guest key in ActivityThread.mPackages
+before starting the fixture. After the controlled onCreate exception,
+rollback-loaded-apk requires the same referent as before launch. The
+fallback and provider suites require ready-loaded-apk after navigation,
+matching the live guest Application to the cached LoadedApk by identity.

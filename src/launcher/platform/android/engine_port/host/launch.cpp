@@ -128,7 +128,8 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   jobject target_ai = nullptr;
   jclass at_cls = nullptr;
   jobject at = nullptr;
-  jobject compat = nullptr;
+  jclass entry_type = nullptr;
+  jobject entry = nullptr;
   jobject loaded_apk = nullptr;
   jobject target_resources = nullptr;
   jobject target_ctx = nullptr;
@@ -327,35 +328,15 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
     goto done;
   }
   if (!loaded_apk) {
-    jclass compat_cls =
-        env->FindClass("android/content/res/CompatibilityInfo");
-    if (compat_cls) {
-      jfieldID def = env->GetStaticFieldID(
-          compat_cls, "DEFAULT_COMPATIBILITY_INFO",
-          "Landroid/content/res/CompatibilityInfo;");
-      if (def) {
-        compat = env->GetStaticObjectField(compat_cls, def);
-        if (env->ExceptionCheck()) {
-          clear_exception(env, "DEFAULT_COMPATIBILITY_INFO");
-          compat = nullptr;
-        }
-      } else {
-        clear_exception(env, "DEFAULT_COMPATIBILITY_INFO lookup");
-      }
-      env->DeleteLocalRef(compat_cls);
-    }
-    jmethodID get_pkg = env->GetMethodID(
-        at_cls, "getPackageInfoNoCheck",
-        "(Landroid/content/pm/ApplicationInfo;Landroid/content/res/CompatibilityInfo;)Landroid/app/LoadedApk;");
-    if (!get_pkg) {
-      clear_exception(env, "getPackageInfoNoCheck lookup");
-      goto done;
-    }
-    loaded_apk = env->CallObjectMethod(at, get_pkg, app_info, compat);
+    entry_type = env->FindClass("com/xrdroid/venture/XrLoadedPackage");
+    auto ctor = entry_type ? env->GetMethodID(entry_type, "<init>",
+        "(Landroid/content/pm/ApplicationInfo;)V") : nullptr;
+    entry = ctor ? env->NewObject(entry_type, ctor, app_info) : nullptr;
     if (env->ExceptionCheck()) {
       clear_exception(env, "getPackageInfoNoCheck");
-      loaded_apk = nullptr;
+      goto done;
     }
+    if (entry) loaded_apk = get_obj_field(env, entry, entry_type, "loaded", "Ljava/lang/Object;");
   }
   if (!loaded_apk) {
     host_log("launch: getPackageInfoNoCheck failed");
@@ -639,6 +620,18 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   ok = true;
 
 done:
+  // A ready Application owns the cache even when a later Activity fails.
+  // Warm launches have no entry and cannot undo a previous registration.
+  if (entry && !target_app) {
+    auto pending = env->ExceptionOccurred();
+    if (pending) env->ExceptionClear();
+    call_void(env, entry, entry_type, "rollback", "()V");
+    if (env->ExceptionCheck()) clear_exception(env, "restore package cache");
+    if (pending) {
+      env->Throw(pending);
+      env->DeleteLocalRef(pending);
+    }
+  }
   if (decor)
     env->DeleteLocalRef(decor);
   if (label)
@@ -659,8 +652,10 @@ done:
     env->DeleteLocalRef(target_ctx);
   if (loaded_apk)
     env->DeleteLocalRef(loaded_apk);
-  if (compat)
-    env->DeleteLocalRef(compat);
+  if (entry)
+    env->DeleteLocalRef(entry);
+  if (entry_type)
+    env->DeleteLocalRef(entry_type);
   if (at)
     env->DeleteLocalRef(at);
   if (at_cls)

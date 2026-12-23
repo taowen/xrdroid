@@ -1863,6 +1863,23 @@ public final class Run extends Instrumentation {
         trace.append("bound-target/12 ");
     }
 
+    private Object packageOwner() throws Exception {
+        FutureTask<Object> task = new FutureTask<>(() -> {
+            Class<?> type = Class.forName("android.app.ActivityThread");
+            Object thread = call(type, "currentActivityThread", new Class<?>[0]);
+            java.lang.reflect.Field field = type.getDeclaredField("mPackages");
+            field.setAccessible(true);
+            java.lang.reflect.Field lock = type.getDeclaredField("mResourcesManager");
+            lock.setAccessible(true);
+            synchronized (lock.get(thread)) {
+                Object ref = ((java.util.Map<?, ?>) field.get(thread)).get(PKG);
+                return ref == null ? null : ((java.lang.ref.Reference<?>) ref).get();
+            }
+        });
+        runOnMainSync(task);
+        return task.get();
+    }
+
     private void launchFallback(File apk) throws Exception {
         publishFixture();
         String base = "com.sanbuff.stub.StubActivity";
@@ -1871,6 +1888,7 @@ public final class Run extends Instrumentation {
         System.clearProperty("com.xrdroid.fixture.cross");
         Thread main = Looper.getMainLooper().getThread();
         ClassLoader before = main.getContextClassLoader();
+        Object initialPackage = packageOwner();
         Class<?> at = Class.forName("android.app.ActivityThread");
         Object initialManager = call(at, "getPackageManager", new Class<?>[0]);
         require(java.lang.reflect.Proxy.isProxyClass(initialManager.getClass()),
@@ -1913,6 +1931,8 @@ public final class Run extends Instrumentation {
                         throw new AssertionError("failed guest retained in package cache");
                     } catch (android.content.pm.PackageManager.NameNotFoundException expected) {}
                     require(primaryProvider() == null, "failed guest retained in mLocalProvidersByName");
+                    require(packageOwner() == initialPackage, "failed LoadedApk retained in mPackages");
+                    trace.append("rollback-loaded-apk ");
                     require(!guestPublished(), "failed guest still published to ActivityManager");
                     checkBoundTarget(apk);
                     trace.append("rollback-loader rollback-app rollback-packages rollback-provider rollback-manager ");
@@ -1923,6 +1943,12 @@ public final class Run extends Instrumentation {
                 require(ownerState != null && ownerState.startsWith("shared/"),
                         "Activity metadata owner mismatch " + ownerState);
                 trace.append("activity-app-info ");
+                Object current = call(at, "currentApplication", new Class<?>[0]);
+                java.lang.reflect.Field owner = android.app.Application.class.getDeclaredField("mLoadedApk");
+                owner.setAccessible(true);
+                Object cached = packageOwner();
+                require(cached != null && cached == owner.get(current), "mPackages lost ready Application");
+                trace.append("ready-loaded-apk ");
                 require(call(at, "getPackageManager", new Class<?>[0]) == initialManager,
                         "Application creation replaced the NC1 manager");
                 try (ContentProviderClient client = host.getContentResolver()

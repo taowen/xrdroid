@@ -708,6 +708,28 @@ service suites with SHA256
 The fallback and provider runs checked the shared metadata and both
 storage directories. These fixtures do not cover immersive applications.
 
+### LoadedApk cache rollback
+
+The reference lookup at ELF 0x195b34 reads ActivityThread.mPackages
+through the field cached by 0x82460. It dereferences a package entry
+when earlier lookups miss. This establishes why a retained entry matters.
+It does not establish the reference failure cleanup policy.
+
+PICO B3110 API 36 framework.jar classes.dex shows getPackageInfo taking
+the mResourcesManager monitor before accessing mPackages. On the previous
+build a throwing Application.onCreate restored currentApplication, provider
+indices and package queries but left the failed LoadedApk reachable by key.
+
+Activity and service cold loads now capture the prior and installed weak
+references under that monitor. No monitor spans guest attach, providers or
+onCreate. Rollback compares both the installed reference and its referent
+before restoring the previous entry or removing a fresh one. A live
+Application retains its package even if the next Activity fails. A failed
+worker still cannot change targets or retry arbitrary guest code in place.
+The device fixtures check the failure against the prior package and
+successful reuse against Application.mLoadedApk. A concurrent replacement
+and other Android releases remain untested.
+
 Native startup finalizes the thread loader while Application, receiver
 and provider registration can still roll back. Only then does it discard
 the pending provider batch. The JNI frame returns the validated LoadedApk
