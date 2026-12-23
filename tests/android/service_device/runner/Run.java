@@ -211,6 +211,17 @@ public final class Run extends Instrumentation {
         require(("receive/" + service + "/true/true").equals(reply), "worker relay " + reply);
         require(events.poll(200, TimeUnit.MILLISECONDS) == null, "duplicate worker relay");
         trace.append("relay-").append(service ? "service " : "dedicated ");
+        for (boolean missing : new boolean[]{false, true}) {
+            guest.sendBroadcast(new Intent(PKG + ".ORDERED_RELAY").setClassName(PKG, PKG + ".Probe$Mail")
+                    .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("observer", endpoint())
+                    .putExtra("missing", missing));
+            String result = events.poll(7, TimeUnit.SECONDS);
+            String expected = missing ? "41/initial/7" : "42/delivered/8";
+            require(("ordered-relay/" + service + "/" + expected + "/true/true/true").equals(result),
+                    "ordered worker relay " + result);
+            require(events.poll(200, TimeUnit.MILLISECONDS) == null, "duplicate ordered relay");
+            trace.append(result).append(' ');
+        }
     }
 
     private void failedMail(boolean worker) throws Exception {

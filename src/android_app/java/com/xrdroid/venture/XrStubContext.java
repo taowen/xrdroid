@@ -341,8 +341,8 @@ public final class XrStubContext extends ContextWrapper {
         void send(Intent target, BroadcastReceiver completion, int code, String data, Bundle extras);
     }
 
-    private native void deliverOrderedResult(BroadcastReceiver bridge, BroadcastReceiver target,
-            Intent source);
+    static native void deliverOrderedResult(Context context, BroadcastReceiver bridge,
+            BroadcastReceiver target, Intent source);
 
     private void ordered(Intent source, BroadcastReceiver result, int code, String data,
             Bundle extras, OrderedSender sender) {
@@ -362,7 +362,7 @@ public final class XrStubContext extends ContextWrapper {
                 if (next < targets.size() && !getAbortBroadcast()) {
                     sender.send(targets.get(next++), this, getResultCode(), getResultData(), updated);
                 } else if (result != null) {
-                    deliverOrderedResult(this, result, original);
+                    deliverOrderedResult(XrStubContext.this, this, result, original);
                 }
             }
         }

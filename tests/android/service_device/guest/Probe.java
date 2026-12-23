@@ -28,6 +28,52 @@ public class Probe extends Service {
         @Override public void onReceive(Context context, Intent intent) {
             ResultReceiver observer = intent.getParcelableExtra("observer");
             Bundle state = new Bundle();
+            if ("com.xrdroid.fixture.ORDERED_RELAY".equals(intent.getAction())) {
+                Context app = context.getApplicationContext();
+                if (intent.hasExtra("origin")) {
+                    boolean valid = isOrderedBroadcast() && getResultCode() == 41
+                            && "initial".equals(getResultData()) && getResultExtras(true).getInt("seed") == 7
+                            && intent.getIntExtra("origin", 0) == android.os.Process.myPid()
+                            && !intent.hasExtra("TARGET_SESSION") && Bootstrap.owns(app);
+                    PendingResult pending = goAsync();
+                    new Handler(Looper.getMainLooper()).post(() -> {
+                        Bundle extras = new Bundle();
+                        extras.putInt("reply", 8);
+                        pending.setResult(valid ? 42 : 99, "delivered", extras);
+                        pending.finish();
+                    });
+                    return;
+                }
+                HandlerThread thread = new HandlerThread("private-result");
+                thread.start();
+                Intent original = new Intent(intent).putExtra("origin", android.os.Process.myPid());
+                boolean miss = intent.getBooleanExtra("missing", false);
+                if (miss) original.setClassName("com.xrdroid.fixture", "com.xrdroid.fixture.Absent");
+                Bundle seed = new Bundle();
+                seed.putInt("seed", 7);
+                app.sendOrderedBroadcast(original, null, new BroadcastReceiver() {
+                    @Override public void onReceive(Context owner, Intent result) {
+                        boolean valid = original.filterEquals(result) && !result.hasExtra("TARGET_SESSION")
+                                && result.getIntExtra("origin", 0) == android.os.Process.myPid();
+                        state.putString("event", "ordered-relay/" + (app == boundApplication)
+                                + "/" + getResultCode() + "/" + getResultData() + "/"
+                                + getResultExtras(true).getInt(miss ? "seed" : "reply") + "/" + valid
+                                + "/" + (owner == app) + "/" + (Thread.currentThread() == thread));
+                        if (miss) {
+                            observer.send(0, state);
+                            thread.quitSafely();
+                        } else {
+                            PendingResult resultToken = goAsync();
+                            new Handler(thread.getLooper()).post(() -> {
+                                resultToken.finish();
+                                observer.send(0, state);
+                                thread.quitSafely();
+                            });
+                        }
+                    }
+                }, new Handler(thread.getLooper()), 41, "initial", seed);
+                return;
+            }
             if ("com.xrdroid.fixture.RELAY".equals(intent.getAction())) {
                 Context app = context.getApplicationContext();
                 boolean service = app == boundApplication;

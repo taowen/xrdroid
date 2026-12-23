@@ -115,6 +115,12 @@ PID and main looper with the expected Application, component and foreground
 flag. The received Intent must contain no private routing keys. The runner
 rejects duplicate callbacks and records relay-dedicated and relay-service.
 
+In each role the worker also originates an explicit ordered broadcast.
+The target finishes asynchronously with 42/delivered/8. The final callback
+uses a dedicated HandlerThread and takes its result with goAsync. A second
+send to an absent component must return 41/initial/7 exactly once. Both
+callbacks verify the original filter, payload, Application and thread.
+
 Look for dynamic scheduleReceiver calls and the ActivityThread handler
 stack without any StubReceiverBase callback. The sync failure, finish before
 throw and goAsync without finish all return code 36 exactly once. Errors

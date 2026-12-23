@@ -346,11 +346,52 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
 
 }  // namespace desk
 
+// ContextImpl creates an unregistered ReceiverDispatcher for the final
+// callback. Keep its Context, Handler and Instrumentation, without changing
+// the original dispatcher or any registered receiver.
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_xrdroid_venture_XrRuntime_orderedDispatcher(
+    JNIEnv* env, jclass, jobject endpoint, jobject original) {
+  using namespace desk::host;
+  auto inner = env->FindClass("android/app/LoadedApk$ReceiverDispatcher$InnerReceiver");
+  if (!inner || !env->IsInstanceOf(endpoint, inner)) return nullptr;
+  auto dispatcher = get_obj_field(env, endpoint, inner, "mStrongRef",
+      "Landroid/app/LoadedApk$ReceiverDispatcher;");
+  if (!dispatcher) return nullptr;
+  auto type = env->GetObjectClass(dispatcher);
+  if (!type) return nullptr;
+  auto target = get_obj_field(env, dispatcher, type, "mReceiver", "Landroid/content/BroadcastReceiver;");
+  auto context = get_obj_field(env, dispatcher, type, "mContext", "Landroid/content/Context;");
+  auto handler = get_obj_field(env, dispatcher, type, "mActivityThread", "Landroid/os/Handler;");
+  auto instr = get_obj_field(env, dispatcher, type, "mInstrumentation", "Landroid/app/Instrumentation;");
+  if (!target || !context || !handler || env->ExceptionCheck()) return nullptr;
+  auto ctx = env->FindClass("android/content/Context");
+  auto app = ctx ? call_obj(env, context, ctx, "getApplicationContext", "()Landroid/content/Context;") : nullptr;
+  auto app_type = app ? env->FindClass("android/app/Application") : nullptr;
+  if (!app_type || !env->IsInstanceOf(app, app_type)) return nullptr;
+  auto loaded = get_obj_field(env, app, app_type, "mLoadedApk", "Landroid/app/LoadedApk;");
+  if (!loaded) return nullptr;
+  auto reply = env->FindClass("com/xrdroid/venture/XrExitHistory$OrderedReply");
+  auto ctor = reply ? env->GetMethodID(reply, "<init>",
+      "(Landroid/content/BroadcastReceiver;Landroid/content/Intent;)V") : nullptr;
+  jvalue args[5]{};
+  args[0].l = ctor ? env->NewObject(reply, ctor, target, original) : nullptr;
+  args[1].l = context;
+  args[2].l = handler;
+  args[3].l = instr;
+  args[4].z = JNI_FALSE;
+  if (!args[0].l || env->ExceptionCheck()) return nullptr;
+  auto apk = env->GetObjectClass(loaded);
+  return apk ? call_obj(env, loaded, apk, "getReceiverDispatcher",
+      "(Landroid/content/BroadcastReceiver;Landroid/content/Context;Landroid/os/Handler;"
+      "Landroid/app/Instrumentation;Z)Landroid/content/IIntentReceiver;", args) : nullptr;
+}
+
 // Preserve the system result and the caller's original Intent. A final
 // receiver may itself call goAsync(), in which case it owns completion.
 extern "C" JNIEXPORT void JNICALL
 Java_com_xrdroid_venture_XrStubContext_deliverOrderedResult(
-    JNIEnv* env, jobject context, jobject bridge, jobject target, jobject source) {
+    JNIEnv* env, jclass, jobject context, jobject bridge, jobject target, jobject source) {
   const char* completion = "none";
   bool delivered = desk::deliver_broadcast(env, bridge, target, context, source, completion);
   __android_log_print(ANDROID_LOG_INFO, "XrGame", "Receiver result delivered=%d completion=%s",

@@ -207,7 +207,8 @@ def check_dispatch(branches):
 
 def check_engine_exports(path):
     """Verify the APK itself, including the ordered reply used by the host."""
-    reply = "Java_com_xrdroid_venture_XrStubContext_deliverOrderedResult"
+    replies = {"Java_com_xrdroid_venture_XrStubContext_deliverOrderedResult",
+               "Java_com_xrdroid_venture_XrRuntime_orderedDispatcher"}
     binding = "Java_com_sanbuff_stub_StubService_beginBinding"
     with ZipFile(path) as archive:
         # Earlier APKs also carried a DEX array inside the native engines.
@@ -232,10 +233,10 @@ def check_engine_exports(path):
             elf = ELFFile(io.BytesIO(data))
             names = {s.name for s in elf.get_section_by_name(".dynsym").iter_symbols()
                      if s["st_shndx"] != "SHN_UNDEF"}
-            required = {"SDL_main"} if lib == "venture" else {SYMBOL, reply}
+            required = {"SDL_main"} if lib == "venture" else {SYMBOL, *replies}
             if lib == "native":
                 required.add(binding)
-            forbidden = {SYMBOL, reply} if lib == "venture" else {"SDL_main"}
+            forbidden = {SYMBOL, *replies} if lib == "venture" else {"SDL_main"}
             if lib != "native":
                 forbidden.update(n for n in names if n.startswith("Java_com_sanbuff_stub_"))
             if required - names or forbidden & names:

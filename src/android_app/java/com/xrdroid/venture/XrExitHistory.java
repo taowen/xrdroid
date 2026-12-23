@@ -2,6 +2,8 @@
 package com.xrdroid.venture;
 
 import android.app.ActivityManager;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Build;
 import android.os.IBinder;
@@ -120,6 +122,22 @@ final class XrExitHistory implements InvocationHandler {
     private static native void createReturned(IBinder token);
     private static native void serviceReturned(IBinder token, int startId);
 
+    // The system result is for the routed component. The caller must see
+    // the original Intent on the Handler chosen by ContextImpl.
+    private static final class OrderedReply extends BroadcastReceiver {
+        private final BroadcastReceiver target;
+        private final Intent original;
+
+        OrderedReply(BroadcastReceiver target, Intent original) {
+            this.target = target;
+            this.original = original;
+        }
+
+        @Override public void onReceive(Context context, Intent ignored) {
+            XrStubContext.deliverOrderedResult(context, this, target, original);
+        }
+    }
+
     // Worker applications own a Framework ContextImpl. Explicit sends
     // therefore reach ActivityManager without passing XrStubContext.
     private static Object[] routeWorkerBroadcast(android.content.Context worker,
@@ -127,16 +145,30 @@ final class XrExitHistory implements InvocationHandler {
         int index = "broadcastIntentWithFeature".equals(method.getName()) ? 2 : 1;
         int end = args.length;
         if (end < index + 12 || method.getReturnType() != int.class
-                || !(args[index] instanceof Intent) || args[index + 2] != null
-                || !Boolean.FALSE.equals(args[end - 3]) || !Boolean.FALSE.equals(args[end - 2])
+                || !(args[index] instanceof Intent) || !(args[end - 3] instanceof Boolean)
+                || !Boolean.FALSE.equals(args[end - 2])
                 || !(args[end - 1] instanceof Integer)) return args;
         Intent source = (Intent) args[index];
         if (source.getComponent() == null || !XrStubRoutes.isGuestTarget(source)) return args;
         List<Intent> targets = XrStubRoutes.broadcastTargets(worker, source);
-        if (targets.size() != 1) return null;
-        // Preserve the caller, type, permissions, options and user exactly.
+        Object endpoint = args[index + 2];
         Object[] routed = args.clone();
-        routed[index] = targets.get(0);
+        if (endpoint != null) {
+            if (!Boolean.TRUE.equals(args[end - 3])) return args;
+            routed[index + 2] = XrRuntime.orderedDispatcher(endpoint, new Intent(source));
+            if (routed[index + 2] == null)
+                throw new IllegalStateException("No private ordered broadcast dispatcher");
+        }
+        if (targets.size() != 1) {
+            if (endpoint == null) return null;
+            // Let Android finish the ordered send unchanged without resolving
+            // an installed copy of the guest or starting a manifest receiver.
+            routed[index] = new Intent(source).setPackage(null)
+                    .setComponent(new android.content.ComponentName(worker, OrderedReply.class))
+                    .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+        } else {
+            routed[index] = targets.get(0);
+        }
         return routed;
     }
 

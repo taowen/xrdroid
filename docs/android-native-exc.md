@@ -108,13 +108,21 @@ system dispatcher retains its executor. Activity and immersive launch
 policies remain separate.
 
 Worker ContextImpl also calls ActivityManager directly for broadcasts.
-For an explicit component in the guest package, an unordered, non-sticky
-send without a result callback uses the existing manifest and slot resolver.
-Only the Intent argument changes. Permissions, user, options, attribution
-and resolved type stay on the original system call. A private component
-miss does not fall through to the installed package. The incoming receiver
-still goes through scheduleReceiver. Package-only, implicit and ordered
-worker sends are outside this adapter. Preferences and package lookups in
+For an explicit private component, both ordered and unordered non-sticky
+sends use the manifest and slot resolver. Permissions, user, options,
+attribution and resolved type stay on the original system call. The
+incoming receiver still goes through scheduleReceiver.
+
+For an ordered final callback, native code reads the strong reference of
+the caller's one-shot ReceiverDispatcher. LoadedApk creates a fresh dispatcher
+with the original Context, Handler and Instrumentation. The final receiver
+gets the caller's Intent and the live PendingResult, including goAsync
+ownership. The original dispatcher and registered receivers stay untouched.
+A private component miss with a final callback uses a registered-only
+send addressed to a host class with no manifest entry. Android returns
+the initial result without resolving a separately installed guest.
+The adapter requires the local Framework endpoint shape. Package-only,
+implicit and sticky worker sends remain outside it. Preferences and package lookups in
 worker ContextImpl still need parity checks. PICO uses the 12-argument form of
 scheduleReceiver. The older 9-argument signature remains unverified.
 These ownership rules are based on Framework code and device observations.
