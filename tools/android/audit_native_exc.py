@@ -606,7 +606,15 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x1C468C, sizes[0x1C468C], [0x1A66B4, 0x1A66B4, 0x17E684,
             0x1A66B4, 0x9313C, 0x9313C, 0x14D24C, 0x14D24C])
     verify(0x17E684, sizes[0x17E684], [0x243210])
-    for pc, reg, handler in ((0x1C54B4, 2, 0x1BE290), (0x1C41D4, 0, 0x1C4640),
+    # The package and application queries share a typed reply writer.
+    for handler in (0x1479A0, 0x147DC8):
+        verify(handler, sizes[handler], [imports["AParcel_readString"],
+               imports["AParcel_readInt32"], imports["AParcel_readInt32"],
+               0x14BF50, 0x17FBB0, 0x14A844])
+    verify(0x14A844, sizes[0x14A844], [imports["AParcel_writeInt32"], 0x14C538,
+                                      imports["AParcel_setDataPosition"]])
+    for pc, reg, handler in ((0x146FF4, 2, 0x1479A0), (0x147104, 2, 0x147DC8),
+                             (0x1C54B4, 2, 0x1BE290), (0x1C41D4, 0, 0x1C4640),
                              (0x13CE54, 2, 0x13CF78)):
         insn, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
         imm = (insn >> 5 & 0x7FFFF) << 2 | (insn >> 29 & 3)
@@ -614,6 +622,10 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             raise ValueError(f"unexpected callback at {pc:#x}")
         print(f"  ELF {pc:#x} selects callback {handler:#x} in x{reg}")
     for pc, reg, value in (
+            (0x146FC0, 1, b"TRANSACTION_getPackageInfo"),
+            (0x1470D0, 1, b"TRANSACTION_getApplicationInfo"),
+            (0x83484, 2, b"writeTypedObject"),
+            (0x8348C, 3, b"(Landroid/os/Parcelable;I)V"),
             (0x194924, 1, b"scheduleReceiver"),
             (0x818A4, 1, b"android/os/BinderProxy"),
             (0x8254C, 2, b"mNativeData"),

@@ -633,6 +633,7 @@ public class Probe extends Service {
             if (retained == null || Entry.checkServiceNetwork(this, retained).getActiveNetwork()
                     .getNetworkHandle() != expected)
                 throw new AssertionError("wrong network in bound worker");
+            StreamProbe.start(getApplication());
         }
         if ("com.xrdroid.fixture.BROADCAST".equals(i.getAction())) boundApplication = getApplication();
         if ("com.xrdroid.fixture.ACTION".equals(i.getAction())) {

@@ -190,6 +190,7 @@ public final class Entry extends android.app.Activity {
         }
 
         private void observeNetwork() {
+            StreamProbe.start(getApplication());
             panelNetwork = checkNetwork(getApplication());
             checkNetwork(this);
             ConnectivityManager app = getApplication().getSystemService(ConnectivityManager.class);

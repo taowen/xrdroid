@@ -382,8 +382,7 @@ final class XrStubRoutes {
     static synchronized boolean selectArchive(Context host, String pkg, String apk) {
         ensureArchive(host, apk);
         if (archive == null || !pkg.equals(archive.packageName)) return false;
-        XrArchivePackages.select(archive);
-        return true;
+        return XrArchivePackages.selectArchive(archive, apk);
     }
 
     // NC1 precedes the component Intent. A worker owns its reservation

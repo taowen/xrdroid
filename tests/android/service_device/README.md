@@ -154,8 +154,8 @@ authority, process and owning ApplicationInfo against the original
 provider's reply. The target Service must not receive the routing extra.
 
 Use `-Suite connectivity -HostApk <apk>` on a device with a stable default
-network and INTERNET capability. Only this suite adds ACCESS_NETWORK_STATE
-to the fixture host and guest. It checks getActiveNetworkInfo,
+network and INTERNET capability. This suite adds ACCESS_NETWORK_STATE
+and INTERNET to the fixture host and guest. It checks getActiveNetworkInfo,
 getAllNetworkInfo and getNetworkCapabilities from the Application, Activity,
 started panel Service, receiver and a separately bound Service. A default
 network callback must match the host network handle. Look for network-host
@@ -163,7 +163,15 @@ and network-bind with a different PID from actstub1. Both Services query
 the network in onCreate and must retain the same manager through the
 first start or bind. The installed Application in each process must keep
 its separate manager. Look for XrServiceProbe's service network created
-and retained messages in each PID. No server is contacted.
+and retained messages in each PID. No external server is contacted.
+
+The Activity and bound worker independently transfer four length-prefixed
+frames over loopback TCP. The reader consumes the first hexadecimal digit
+before the writer sends the rest of the header. Both check the delimiter,
+every payload byte (including a 4097-byte frame) and EOF. Require
+`stream-panel` and `stream-worker` with the corresponding process IDs.
+This checks socket I/O and framing only. It does not exercise a remote
+service, TLS, HTTP decoding or a guest's network library.
 
 After the runner binds the remote Service, it asks the panel's registered
 receiver to query First, Last and Last's secondary authority directly.
@@ -683,6 +691,12 @@ miss before provider installation. The main thread joins the background
 query with a 350 ms test deadline to catch a circular dependency. Look
 for `nonblocking-attach`. After successful startup the runner checks
 Primary's local records and original Framework holder.
+
+After a child launch, the fallback and provider suites query both
+IPackageManager endpoints below the public client cache. Both results
+must retain the live UID and data directory. The runner edits a returned
+service name and ApplicationInfo path and repeats each query through
+both endpoints. Look for `isolated-package-replies`.
 
 The probe uses the device IActivityTaskManager interface with a controlled
 delegate and real Activity tokens. It checks startActivity, startActivityAsUser,

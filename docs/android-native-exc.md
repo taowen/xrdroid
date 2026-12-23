@@ -2894,3 +2894,65 @@ Framework accepted both widget broadcasts at 06:51:58.847. A subsequent
 swipe changed videos with the same PID at 06:52:21. No ANR, fatal crash
 or watchdog stall appeared in this window. This does not establish
 receiver completion or resolve the earlier runBlocking and SIGBUS cases.
+
+### NC1 package reply ownership after component reentry (r279)
+
+In 1.6 the getPackageInfo and getApplicationInfo registrars load their
+transaction names at ELF 0x146fc0 and 0x1470d0. The callbacks selected at
+0x146ff4 and 0x147104 both read a string and two integers, check the
+package, obtain the stored package object at 0x17fbb0 and use 0x14a844
+for a handled reply. That helper writes a status and calls 0x14c538.
+The JNI cache resolves Parcel.writeTypedObject at 0x83484. The APK
+audit verifies the names, descriptors, callback addresses and calls.
+This does not establish which flags the reference honors.
+
+On 00be1d3 a fixture edited a service name and application data directory
+in one IPackageManager response. A later lookup saw mutable archive
+state. Isolating answers via Parcelable exposed a second difference
+on r278. After navigating to Detail, the process returned
+/data/user/0/com.xrdroid.fixture while the Application returned its
+fixturehost/app_xrdroid directory. A new component envelope could
+publish the archive parser's uninstalled PackageInfo over the snapshot
+bound to LoadedApk. Reentry now checks the package and source path and
+retains the bound snapshot. Failed startup still clears the selection.
+Both endpoints use the same package reply helper. Individual component
+replies also use Parcelable to detach nested mutable data. Public
+PackageManager client caches are outside this isolation check.
+
+### Douyin 410101 comment request diagnostics
+
+The installed base APK and the private image match the examined APK
+SHA-256 `436dad7062161ffd6f8637f80c046a29e90045d58fc445bab1fc97f008814b39`.
+No ttnet_config.json asset exists in that APK. A failed open alone does
+not establish resource loss. In r260, r264, r267, r268 and r276 the
+comment request stack includes CommentListPageNetRequest, ChunkDataStream
+and an IOException reporting a non-hexadecimal chunk header. At 06:51:01
+on r276 the cause was X.17fc.LIZIZ. In classes33.dex the method reads
+an InputStream and tests hexadecimal digits before CRLF. EOF and missing
+LF have separate errors. This identifies the parsing failure, not the
+server status, response contents or where the format changed.
+
+A device fixture exercises loopback TCP with split length headers,
+a payload spanning a page and an explicit end of stream. The guest and
+worker check bytes independently. The fixture uses no third-party
+requests or account data. It does not model the remote service or TTNet.
+
+B3110 r279 installed SHA-256
+`039a4af1c4d572d308a00d133f349cb74e1877c6417887e6ebbe4047bfb60f16`.
+Fallback and provider verified isolated replies after navigation.
+The panel (22995) and Service worker (28106) passed the stream and
+network checks. Rollback, activity, lateprovider and immersive passed.
+
+Douyin 410101 on r279 completed Application bootstrap in 410 ms
+(previous r260, r264, r267, r271 and r276 observations 399–424 ms).
+Panel PID 29233 entered search, returned to recommendations and
+switched video after Framework accepted both widget receiver requests.
+It remained alive until the test stopped it at 07:06:55. Neither
+comment panel loaded. The captured logs did not show the earlier
+hexadecimal header exception, a watchdog stall, ANR or fatal crash.
+The UI message alone cannot attribute these two failures to the parser.
+
+Bilibili HD panel 29611 completed attach in 220 ms and Application
+bootstrap in 601 ms. The xpref and StorageProvider lookups still
+preceded installation. Both download holders arrived at 07:07:31.787.
+Player 32627 allocated QTI HEVC output and Back returned to the feed.

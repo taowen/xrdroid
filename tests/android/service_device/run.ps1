@@ -22,7 +22,7 @@ function Build-ProbeApk([string]$Name) {
     $manifest = "$src/AndroidManifest.xml"
     if ($Suite -eq 'connectivity' -and $Name -in 'host','guest') {
         $xml = (Get-Content -Raw $manifest).Replace('<application ',
-            '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/><application ')
+            '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/><uses-permission android:name="android.permission.INTERNET"/><application ')
         $manifest = "$stage/AndroidManifest.xml"
         [IO.File]::WriteAllText($manifest, $xml)
     }

@@ -2121,9 +2121,12 @@ public final class Run extends Instrumentation {
         BlockingQueue<Integer> panelMail = new LinkedBlockingQueue<>();
         BlockingQueue<String> panelSeries = new LinkedBlockingQueue<>();
         BlockingQueue<Long> networks = new LinkedBlockingQueue<>();
+        BlockingQueue<Integer> streams = new LinkedBlockingQueue<>();
         BroadcastReceiver listener = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent message) {
-                if (message.hasExtra("network"))
+                if (message.hasExtra("stream"))
+                    streams.offer(message.getIntExtra("stream", -1));
+                else if (message.hasExtra("network"))
                     networks.offer(message.getLongExtra("network", 0));
                 else if (message.hasExtra("child"))
                     child.offer(message.getIntExtra("child", -1));
@@ -2247,6 +2250,8 @@ public final class Run extends Instrumentation {
                 require(active != null && observed != null && observed == active.getNetworkHandle(),
                         "guest/host default network mismatch");
                 trace.append("network-legacy network-callback network-host ");
+                require(Integer.valueOf(pid).equals(streams.poll(6, TimeUnit.SECONDS)), "panel stream");
+                trace.append("stream-panel/").append(pid).append(' ');
                 Client remote = new Client();
                 remote.bind(new Intent(PKG + ".NETWORK").setClassName(PKG, PKG + ".Probe")
                         .putExtra("expectedNetwork", observed.longValue()).putExtra("receiver", endpoint()));
@@ -2264,6 +2269,8 @@ public final class Run extends Instrumentation {
                     String owner = reverse.poll(6, TimeUnit.SECONDS);
                     require((pid + "/" + lastBindWorker).equals(owner), "worker publication " + owner);
                     trace.append("worker-publication/").append(owner).append(' ');
+                    require(Integer.valueOf(lastBindWorker).equals(streams.poll(6, TimeUnit.SECONDS)), "worker stream");
+                    trace.append("stream-worker/").append(lastBindWorker).append(' ');
                 } finally {
                     remote.release();
                 }
@@ -2563,6 +2570,35 @@ public final class Run extends Instrumentation {
         trace.append("rollback-panel-mail ");
     }
 
+    // Query the actual IPackageManager endpoints, below PackageManager's client cache.
+    private void checkPackageReplies(Object process, Object local, android.content.pm.ApplicationInfo live) throws Exception {
+        Class<?> api = Class.forName("android.content.pm.IPackageManager");
+        Method lookup = api.getMethod("getPackageInfo", String.class, long.class, int.class);
+        int user = (Integer) call(android.os.UserHandle.class, "myUserId", new Class<?>[0]);
+        for (Object source : new Object[]{process, local}) {
+            long flags = android.content.pm.PackageManager.GET_SERVICES;
+            android.content.pm.PackageInfo first = (android.content.pm.PackageInfo)
+                    lookup.invoke(source, PKG, flags, user);
+            String service = first.services[0].name;
+            String data = first.applicationInfo.dataDir;
+            require(live.dataDir.equals(data) && live.uid == first.applicationInfo.uid
+                    && live.dataDir.equals(first.services[0].applicationInfo.dataDir),
+                    "package reply lost live owner " + data);
+            first.services[0].name = "changed";
+            first.applicationInfo.dataDir = "changed";
+            for (Object target : new Object[]{process, local}) {
+                android.content.pm.PackageInfo next = (android.content.pm.PackageInfo)
+                        lookup.invoke(target, PKG, flags, user);
+                require(first != next && service.equals(next.services[0].name)
+                        && data.equals(next.applicationInfo.dataDir), "mutable archive reply "
+                        + (source == process ? "process" : "local") + " -> " + (target == process ? "process" : "local")
+                        + " shared=" + (first == next) + " service=" + service + "/" + next.services[0].name
+                        + " data=" + data + "/" + next.applicationInfo.dataDir);
+            }
+        }
+        trace.append("isolated-package-replies ");
+    }
+
     private void launchFallback(File apk) throws Exception {
         if (panelRollback) {
             Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
@@ -2677,6 +2713,8 @@ public final class Run extends Instrumentation {
                 Object cached = packageOwner();
                 require(cached != null && cached == owner.get(current), "mPackages lost ready Application");
                 trace.append("ready-loaded-apk ");
+                android.app.Application application = (android.app.Application) current;
+                checkPackageReplies(initialManager, member.get(application.getPackageManager()), application.getApplicationInfo());
                 require(call(at, "getPackageManager", new Class<?>[0]) == initialManager,
                         "Application creation replaced the NC1 manager");
                 try (ContentProviderClient client = host.getContentResolver()

@@ -189,7 +189,7 @@ public final class XrStubContext extends ContextWrapper {
         } finally {
             priorLoader = bootstrapLoader = null;
             loaderCaptured = false;
-            XrArchivePackages.select(null);
+            XrArchivePackages.bindApplication(null);
         }
     }
 

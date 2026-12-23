@@ -5,6 +5,8 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.pm.*;
+import android.os.Parcel;
+import android.os.Parcelable;
 import android.util.Log;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -18,12 +20,31 @@ import java.lang.reflect.Proxy;
 final class XrArchivePackages implements InvocationHandler {
     private final Object system;
     private final PackageInfo archive;
-    private final ApplicationInfo application;
 
-    private XrArchivePackages(Object system, PackageInfo archive, ApplicationInfo application) {
+    private XrArchivePackages(Object system, PackageInfo archive) {
         this.system = system;
         this.archive = archive;
-        this.application = application;
+    }
+
+    // The in-process proxy skips Binder's normal reply serialization. Restore
+    // that boundary for mutable arrays, component metadata and nested Bundles.
+    private static <T extends Parcelable> T reply(T value, Parcelable.Creator<T> creator) {
+        Parcel parcel = Parcel.obtain();
+        try {
+            value.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            return creator.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    private static Object packageReply(PackageInfo info, String method) {
+        switch (method) {
+            case "getPackageInfo": return reply(info, PackageInfo.CREATOR);
+            case "getApplicationInfo": return reply(info.applicationInfo, ApplicationInfo.CREATOR);
+            default: return null;
+        }
     }
 
     // getPackageArchiveInfo describes an uninstalled file. Give the private
@@ -56,7 +77,7 @@ final class XrArchivePackages implements InvocationHandler {
             field.setAccessible(true);
             Class<?> api = field.getType();
             Object adapter = Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api},
-                    new XrArchivePackages(field.get(pm), info, info.applicationInfo));
+                    new XrArchivePackages(field.get(pm), info));
             Context context = base;
             while (context instanceof ContextWrapper)
                 context = ((ContextWrapper) context).getBaseContext();
@@ -64,7 +85,7 @@ final class XrArchivePackages implements InvocationHandler {
                     Class.forName("android.app.ContextImpl"), api);
             constructor.setAccessible(true);
             PackageManager result = (PackageManager) constructor.newInstance(context, adapter);
-            if (publish) select(info);
+            if (publish) bindApplication(info);
             return result;
         } catch (ReflectiveOperationException | RuntimeException error) {
             Log.e("XrGame", "Cannot prepare archive metadata for " + app.packageName, error);
@@ -75,8 +96,23 @@ final class XrArchivePackages implements InvocationHandler {
     // NC1 owns the proxy for the lifetime of the process. A cold slot can
     // precede selection. Until verified metadata exists every call delegates.
     private static volatile PackageInfo selected;
+    private static boolean bound;
 
-    static void select(PackageInfo info) {
+    // A later component envelope can repeat NC1's archive selection. Keep
+    // the storage owner established by LoadedApk until that Application retires.
+    static synchronized boolean selectArchive(PackageInfo info, String apk) {
+        if (bound) return info.packageName.equals(selected.packageName)
+                && apk.equals(selected.applicationInfo.sourceDir);
+        replace(info);
+        return true;
+    }
+
+    static synchronized void bindApplication(PackageInfo info) {
+        bound = info != null;
+        replace(info);
+    }
+
+    private static void replace(PackageInfo info) {
         if (selected == info) return;
         selected = info;
         clearLocalMetadata();
@@ -92,9 +128,8 @@ final class XrArchivePackages implements InvocationHandler {
                     PackageInfo info = selected;
                     if (info != null && args != null && args.length == 3 && user.equals(args[2])
                             && info.packageName.equals(args[0])) {
-                        if ("getPackageInfo".equals(method.getName())) return info;
-                        if ("getApplicationInfo".equals(method.getName()))
-                            return new ApplicationInfo(info.applicationInfo);
+                        Object result = packageReply(info, method.getName());
+                        if (result != null) return result;
                     }
                     try { return method.invoke(previous, args); }
                     catch (InvocationTargetException failure) { throw failure.getCause(); }
@@ -114,16 +149,13 @@ final class XrArchivePackages implements InvocationHandler {
         }
     }
 
-    private ComponentInfo find(ComponentInfo[] entries, ComponentName name) {
+    private static ComponentInfo find(ComponentInfo[] entries, ComponentName name) {
         if (entries == null) return null;
         for (ComponentInfo entry : entries) {
             if (!name.getClassName().equals(entry.name)) continue;
-            ComponentInfo result;
-            if (entry instanceof ActivityInfo) result = new ActivityInfo((ActivityInfo) entry);
-            else if (entry instanceof ServiceInfo) result = new ServiceInfo((ServiceInfo) entry);
-            else result = new ProviderInfo((ProviderInfo) entry);
-            result.applicationInfo = new ApplicationInfo(application);
-            return result;
+            if (entry instanceof ActivityInfo) return reply((ActivityInfo) entry, ActivityInfo.CREATOR);
+            if (entry instanceof ServiceInfo) return reply((ServiceInfo) entry, ServiceInfo.CREATOR);
+            return reply((ProviderInfo) entry, ProviderInfo.CREATOR);
         }
         return null;
     }
@@ -132,8 +164,8 @@ final class XrArchivePackages implements InvocationHandler {
         Object key = args != null && args.length > 0 ? args[0] : null;
         String name = method.getName();
         if (archive.packageName.equals(key)) {
-            if ("getApplicationInfo".equals(name)) return new ApplicationInfo(application);
-            if ("getPackageInfo".equals(name)) return archive;
+            Object result = packageReply(archive, name);
+            if (result != null) return result;
         }
         if (key instanceof ComponentName) {
             ComponentName component = (ComponentName) key;
