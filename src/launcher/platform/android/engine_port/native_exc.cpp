@@ -258,14 +258,20 @@ Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
     case 19: return invoke<dispatch_profile_websummary>(env, a, b, c);
     case 21: return invoke<dispatch_prop>(env, a, b, c);
     case 23: return invoke<dispatch_chromium_locate>(env, a, b, c);
+    default: break;
+  }
 #ifndef XRDROID_VHOST
+  // Isolated inspection uses the worker installer but retains host dispatch.
+  if (strcmp(stub_role_from_cmdline(), "host") == 0) return nullptr;
+  switch (code) {
     case 13: return invoke<dispatch_stub_activity_result>(env, a, b, c);
     case 14: return invoke<dispatch_stub_lifecycle>(env, a, b, c);
     case 15: return invoke<dispatch_renderer_init>(env, a, b, c);
     case 16: return invoke<dispatch_renderer_bind>(env, a, b, c);
     case 20: return invoke<dispatch_stub_permission_result>(env, a, b, c);
     case 22: return invoke<dispatch_stub_svc_args>(env, a, b, c);
-#endif
-    default: return nullptr;
+    default: break;
   }
+#endif
+  return nullptr;
 }

@@ -31,6 +31,10 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   const char* label = inspector ? "inspector" : role.data();
   __android_log_print(ANDROID_LOG_INFO, "XrGame", "JNI_OnLoad engine role=%s slot=%d",
                       label, desk::parse_stub_pid_from_cmdline());
+#ifdef XRDROID_VHOST
+  // A misrouted worker must never continue with an unfiltered host engine.
+  if (worker || inspector || role == "wvr") return JNI_ERR;
+#else
   if (worker || inspector) {
     char diag[512] = {};
     const bool armed = desk::init_seccomp_arm_with_diag(diag, sizeof(diag));
@@ -38,6 +42,7 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
                         "JNI_OnLoad seccomp role=%s %s", label, diag);
     if (!armed) return JNI_ERR;
   }
+#endif
   desk::init_property_bridge(env);
   return JNI_VERSION_1_6;
 }

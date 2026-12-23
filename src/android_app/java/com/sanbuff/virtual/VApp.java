@@ -36,7 +36,9 @@ public class VApp extends Application {
         int colon = name.indexOf(':');
         String suffix = colon < 0 ? "" : name.substring(colon);
         boolean stub = suffix.equals(":stub1") || suffix.matches(":(act|svc|rcv)stub([1-9]|10)|:wvr[0-3]");
-        System.loadLibrary(stub ? "native" : "vhost");
+        // The isolated archive inspector needs the worker filter but no guest commands.
+        boolean inspector = suffix.equals(":xr_inspector") || suffix.startsWith(":xr_inspector:");
+        System.loadLibrary(stub || inspector ? "native" : "vhost");
     }
 
     public static Context getAppContext() {

@@ -529,6 +529,7 @@ void sc_sigsys_handler(int, siginfo_t*, void* uctx) {
   // The extracted library alias is for reads and metadata only. Mutating
   // operations must never target a real file through a synthetic APK entry.
   const bool read_library = nr == SYS_newfstatat || nr == SYS_statx ||
+      nr == SYS_getxattr || nr == SYS_statfs ||
       (nr == SYS_faccessat && !(a[2] & W_OK)) ||
       (nr == SYS_openat && !(a[2] & (O_ACCMODE | O_CREAT | O_TRUNC | O_APPEND)));
   auto rewrite_path = [&](int idx, char* buf) {
@@ -840,15 +841,25 @@ static int init_seccomp_arm() {
   }
 
   int layers = 1 + g_sc_paths_done + (g_sc_fds_done ? 1 : 0);
-  static const uint32_t kPathSyscalls[17] = {
-      0x38, 0x4f, 0x50, 0x30, 0x35, 0x36, 0x22, 0x23, 0x26,
-      0x114, 0x4e, 0x58, 0x08, 0x2b, 0x2c, 0xb3, 0x123};
-  static const char* const kPathNames[17] = {
-      "openat", "newfstatat", "fstat", "faccessat", "fchmodat", "fchownat",
-      "mkdirat", "unlinkat", "renameat", "renameat2", "readlinkat",
-      "utimensat", "getxattr", "statfs", "fstatfs", "syscall", "statx"};
-  for (int pi = g_sc_paths_done; pi < 17; ++pi) {
-    uint32_t nr = kPathSyscalls[pi];
+  // libnative 0x24e8d8 pairs each ARM64 syscall number with its diagnostic name.
+  struct PathCall {
+    uint32_t nr;
+    const char* name;
+  };
+  static constexpr PathCall calls[] = {
+      {SYS_openat, "openat"},       {SYS_newfstatat, "newfstatat"},
+      {SYS_fstat, "fstat"},         {SYS_faccessat, "faccessat"},
+      {SYS_fchmodat, "fchmodat"},   {SYS_fchownat, "fchownat"},
+      {SYS_mkdirat, "mkdirat"},     {SYS_unlinkat, "unlinkat"},
+      {SYS_renameat, "renameat"},   {SYS_renameat2, "renameat2"},
+      {SYS_readlinkat, "readlinkat"}, {SYS_utimensat, "utimensat"},
+      {SYS_getxattr, "getxattr"},   {SYS_statfs, "statfs"},
+      {SYS_fstatfs, "fstatfs"},     {SYS_sysinfo, "sysinfo"},
+      {SYS_statx, "statx"},
+  };
+  constexpr int count = sizeof(calls) / sizeof(calls[0]);
+  for (int pi = g_sc_paths_done; pi < count; ++pi) {
+    const auto [nr, name] = calls[pi];
     ScRule rule{nr, -1, 0, kScRetTrap};
     sock_filter layer[kScMaxInstructions];
     int llen = sc_compile_range_rules(&rule, 1, split, nsp, layer,
@@ -861,7 +872,7 @@ static int init_seccomp_arm() {
     int rc = sc_install_program(layer, llen);
     if (rc != 0) {
       sc_diag_log("arm FAIL: %s rc=%d errno=%d (layers=%d added=%d)\n",
-                  kPathNames[pi], rc, rc < 0 ? errno : 0, layers, added);
+                  name, rc, rc < 0 ? errno : 0, layers, added);
       return rc;
     }
     g_sc_paths_done = pi + 1;

@@ -20,6 +20,16 @@ function Build-ProbeApk([string]$Name) {
     $assets = @()
     if ($Name -eq 'runner') { $assets = @('-A', "$work/assets") }
     $manifest = "$src/AndroidManifest.xml"
+    if ($Name -eq 'guest' -and $Suite -eq 'diagnostics') {
+        $manifest = "$stage/AndroidManifest.xml"
+        $xml = (Get-Content -Raw "$src/AndroidManifest.xml").Replace(
+            '<activity android:name=".Entry" android:exported="false"/>',
+            '<activity android:name=".Entry" android:exported="true"><intent-filter>
+             <action android:name="android.intent.action.MAIN"/>
+             <category android:name="android.intent.category.LAUNCHER"/>
+             </intent-filter></activity>')
+        [IO.File]::WriteAllText($manifest, $xml)
+    }
     if ($Name -eq 'guest' -and $Suite -eq 'immersive') { $manifest = "$src/immersive/AndroidManifest.xml" }
     if ($Name -eq 'guest' -and $Suite -eq 'quest') {
         $manifest = "$stage/AndroidManifest.xml"

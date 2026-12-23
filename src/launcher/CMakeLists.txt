@@ -102,7 +102,8 @@ elseif(ANDROID)
   # Compile the shared implementation once. Each role links its own JNI
   # dispatcher and private state. The SDL launcher contains neither engine.
   set(engine_dir "${CMAKE_CURRENT_SOURCE_DIR}/platform/android/engine_port")
-  list(REMOVE_ITEM VENTURE_ENGINE_PORT_SOURCES "${engine_dir}/native_exc.cpp")
+  set(engine_role_sources "${engine_dir}/native_exc.cpp" "${engine_dir}/engine_hooks.cpp")
+  list(REMOVE_ITEM VENTURE_ENGINE_PORT_SOURCES ${engine_role_sources})
   add_library(venture_engine_port STATIC ${VENTURE_ENGINE_PORT_SOURCES})
   # Empty arm64 shared object packaged as a substitute for blocked guest
   # Frida gadget libraries (see XrPrivateLibrary::prepare).
@@ -115,7 +116,7 @@ elseif(ANDROID)
   target_link_libraries(venture_engine_port PUBLIC binder_ndk android z dl log)
   foreach(role IN ITEMS native vhost)
     set(engine "xrdroid_${role}")
-    add_library(${engine} SHARED "${engine_dir}/native_exc.cpp")
+    add_library(${engine} SHARED ${engine_role_sources})
     set_target_properties(${engine} PROPERTIES OUTPUT_NAME "${role}")
     target_include_directories(${engine} PRIVATE "${engine_dir}" "${PROJECT_SOURCE_DIR}/src")
     target_link_libraries(${engine} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,venture_engine_port>" venture_common)

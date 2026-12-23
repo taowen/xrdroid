@@ -661,11 +661,13 @@ def check_dispatch(branches):
     src = Path(__file__).resolve().parents[2] / "src"
     cpp = (src / "launcher/platform/android/engine_port/native_exc.cpp").read_text(encoding="utf8")
     java = (src / "android_app/java/com/sanbuff/virtual/VApp.java").read_text(encoding="utf8")
-    switch = cpp.split("switch (code) {", 1)[1].split("default:", 1)[0]
-    shared, guarded = switch.split("#ifndef XRDROID_VHOST")
-    stub, tail = guarded.split("#endif")
-    if tail.strip():
-        raise ValueError("unexpected nativeExc cases after the worker guard")
+    dispatch = cpp.split("Java_com_sanbuff_virtual_VApp_nativeExc(", 1)[1]
+    common, conditional = dispatch.split("#ifndef XRDROID_VHOST")
+    worker, tail = conditional.split("#endif")
+    if "case " in tail or "case " in worker.split("switch (code) {")[0]:
+        raise ValueError("unexpected nativeExc cases outside the worker switch")
+    shared, stub = (body.split("switch (code) {", 1)[1].split("default:", 1)[0]
+                    for body in (common, worker))
     actual = []
     for scope, block in (("shared", shared), ("stub", stub)):
         for line in block.strip().splitlines():
@@ -684,6 +686,50 @@ def check_dispatch(branches):
     if sorted(actual) != sorted(expected):
         raise ValueError(f"dispatch mismatch: expected {sorted(expected)}, got {sorted(actual)}")
     print(f"dispatch inventory matches: {len(native)} native, {len(host)} shared")
+
+
+def compare_path_calls(reference, candidate):
+    """Read ARM64 number/name pairs in both APKs, including RELR in-place addends."""
+    def read(path):
+        with ZipFile(path) as archive:
+            return ELFFile(io.BytesIO(archive.read("lib/arm64-v8a/libnative.so")))
+
+    def rows(elf, start):
+        reloc = {r["r_offset"]: r["r_addend"]
+                 for r in elf.get_section_by_name(".rela.dyn").iter_relocations()
+                 if r["r_info_type"] == 1027}
+        result = []
+        elf.stream.seek(next(elf.address_offsets(start)))
+        table = elf.stream.read(17 * 16)
+        for i in range(0, len(table), 16):
+            nr, pointer = struct.unpack_from("<I4xQ", table, i)
+            address = reloc.get(start + i + 8, pointer)
+            elf.stream.seek(next(elf.address_offsets(address)))
+            name = elf.stream.read(64).split(bytes(1), 1)[0].decode("ascii")
+            result.append((nr, name))
+        return result
+
+    expected = rows(read(reference), 0x24E8D8)
+    elf = read(candidate)
+    def matching_tables(image):
+        section = image.get_section_by_name(".data.rel.ro")
+        data = section.data()
+        return [section["sh_addr"] + i for i in range(0, len(data) - 16 * len(expected) + 1, 8)
+                if all(struct.unpack_from("<I", data, i + 16 * j)[0] == nr
+                       for j, (nr, _) in enumerate(expected))]
+
+    for path in (reference, candidate):
+        with ZipFile(path) as archive:
+            host = ELFFile(io.BytesIO(archive.read("lib/arm64-v8a/libvhost.so")))
+        if matching_tables(host):
+            raise ValueError(f"worker syscall table present in {path.name} libvhost")
+    offsets = matching_tables(elf)
+    if len(offsets) != 1:
+        raise ValueError(f"expected one matching ARM64 syscall table, got {len(offsets)}")
+    actual = rows(elf, offsets[0])
+    if actual != expected:
+        raise ValueError(f"syscall name mismatch: {actual} vs {expected}")
+    print("ARM64 path/stat table matches:", " ".join(f"{nr}/{name}" for nr, name in actual))
 
 
 def check_engine_exports(path):
@@ -965,6 +1011,7 @@ def main():
         check_dispatch(branches)
         if args.candidate:
             check_engine_exports(args.candidate)
+            compare_path_calls(args.reference, args.candidate)
     if args.calls or args.candidate:
         reference, original, ref_commands, ref_prefix = show_calls(
             args.reference, reference=True, strict=args.check_dispatch)

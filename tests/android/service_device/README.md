@@ -581,6 +581,17 @@ the inode and bytes via the selected ARM64 entry. The bare APK stays intact.
 Unrelated images, malformed names, other ABIs, traversal, deletion and
 append must never resolve to the extracted file through this alias.
 
+The library-metadata event requires reading a user attribute through
+the alias and comparing statvfs filesystem ID, block size and block
+count with the extracted file.
+
+### Isolated inspector
+
+The diagnostics suite adds a launcher filter to the test guest APK.
+It passes a read-only descriptor over Messenger to the isolated service
+and verifies the component, implementation, category and panel result.
+The inspector never starts the guest Activity.
+
 ### Kernel thread scope
 
 The selection and renderer suites report kernel-filters/main/runner/child

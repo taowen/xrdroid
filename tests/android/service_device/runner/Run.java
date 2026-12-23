@@ -2169,6 +2169,17 @@ public final class Run extends Instrumentation {
         require(android.system.Os.stat(image).st_size == 0, "APK file identity");
         require(android.system.Os.stat(image + relative).st_ino ==
                 android.system.Os.stat(entry.getPath()).st_ino, "library entry inode");
+        String attr = "user.xrdroid.fixture";
+        android.system.Os.setxattr(entry.getPath(), attr, new byte[]{73}, 0);
+        require(java.util.Arrays.equals(new byte[]{73}, android.system.Os.getxattr(entry.getPath(), attr)),
+                "fixture attribute");
+        require(java.util.Arrays.equals(new byte[]{73}, android.system.Os.getxattr(image + relative, attr)),
+                "entry attribute");
+        android.system.StructStatVfs direct = android.system.Os.statvfs(entry.getPath());
+        android.system.StructStatVfs alias = android.system.Os.statvfs(image + relative);
+        require(alias.f_fsid == direct.f_fsid && alias.f_bsize == direct.f_bsize &&
+                alias.f_blocks == direct.f_blocks, "library filesystem metadata");
+        trace.append("library-metadata ");
         try (FileInputStream input = new FileInputStream(image + relative)) {
             require(input.read() == 73 && input.read() == -1, "library entry bytes");
         }
@@ -2522,6 +2533,29 @@ public final class Run extends Instrumentation {
             require("android.os.IMessenger".equals(inspector.binder.getInterfaceDescriptor()),
                     "isolated inspector endpoint");
             trace.append("inspector-bound ");
+            File archive = File.createTempFile("inspect-", ".apk", host.getCacheDir());
+            try (InputStream input = getContext().getAssets().open("guest.apk")) {
+                java.nio.file.Files.copy(input, archive.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                CompletableFuture<Bundle> reply = new CompletableFuture<>();
+                Message requestInfo = Message.obtain();
+                requestInfo.replyTo = new Messenger(new Handler(Looper.getMainLooper(), message -> {
+                    reply.complete(message.getData());
+                    return true;
+                }));
+                try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(archive, ParcelFileDescriptor.MODE_READ_ONLY)) {
+                    requestInfo.getData().putParcelable("apk", fd);
+                    requestInfo.getData().putParcelable("configuration", host.getResources().getConfiguration());
+                    new Messenger(inspector.binder).send(requestInfo);
+                    Bundle info = reply.get(5, TimeUnit.SECONDS);
+                    require(!info.containsKey("error") && (PKG + ".Entry").equals(info.getString("component")) &&
+                            (PKG + ".Entry").equals(info.getString("implementation")) &&
+                            Intent.CATEGORY_LAUNCHER.equals(info.getString("matchedCategory")) &&
+                            info.getBoolean("panel"), "inspection failed " + info);
+                    trace.append("inspector-archive ");
+                }
+            } finally {
+                archive.delete();
+            }
         } finally {
             host.unbindService(inspector);
         }

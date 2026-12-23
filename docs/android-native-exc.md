@@ -776,11 +776,30 @@ The original EngineSoLoader skips the dex helper, loads vhost in the main
 process and tries a versioned engine before falling back to native elsewhere.
 XRDroid ships two independently linked engines built from local sources.
 VApp loads libnative.so for :stub1, numbered Activity, Service and Receiver
-workers and WebView renderers. Launcher processes such as :venture and
+workers, WebView renderers and the isolated archive inspector. Launcher
+processes such as :venture and
 :library use libvhost.so. The host build excludes guest-only nativeExc cases
 at compile time. Both engines need the ordered broadcast completion callback.
 libventure.so supplies SDL, the XR launcher and session management only.
 The base :stub1 component does not own a numbered Activity lease.
+
+### Filter ownership and ARM64 syscall inventory
+
+The reference libnative at 0x24e8d8 stores 17 pairs of syscall numbers
+and diagnostic names. The original libvhost lacks this table. The
+candidate now keeps both fields together and uses sysinfo for number
+179. The audit reads the ordered pairs from both APKs, resolving the
+original RELA addends and the local RELR in-place pointers. It rejects a
+copy of the ordered table in either host library. This checks table data,
+not the generated per-process filters.
+
+JNI_OnLoad is compiled once per role. The host build rejects a worker,
+renderer or inspector routed to it by mistake. The isolated inspector is
+an XRDroid extension. It loads libnative for the BPF installer but keeps
+the six shared nativeExc commands because its logical role remains host.
+The launcher continues to load libvhost. On PICO the diagnostics suite
+sends a fixture archive to the isolated process and checks the returned
+launcher component, implementation, category and panel flag.
 
 ## Load and startup boundaries
 
@@ -876,6 +895,12 @@ PICO B3110 reproduced ENOENT before the change. The paths, selection,
 immersive, quest, service and ordered suites passed with host APK SHA256
 68ca750f273db755e494674d58b09c363601fdc4afc5bf5dd359f94e51b1eabc.
 The fixture checks file identity and contents, not dynamic loading.
+
+The selected library alias also supports getxattr and statfs metadata
+reads. The PICO fixture writes a user attribute on the direct file,
+then reads it through the APK entry. The old alias returned ENOENT.
+The test compares filesystem ID, block size and block count on both
+paths. Neither operation adds write access through the alias.
 
 ### Guest image and storage publication
 
