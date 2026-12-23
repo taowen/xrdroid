@@ -7,101 +7,54 @@
 
 namespace desk::host {
 
-struct ProcessIdentityBackup {
-  jobject bound = nullptr;
-  jobject old_bound_process = nullptr;
-  jclass at_cls = nullptr;
-  jclass bound_cls = nullptr;
-  bool patched_bound = false;
-  bool patched_thread = false;
+namespace {
+// ActivityThread.currentProcessName reads AppBindData throughout the life
+// of the process. A panel's Application owns that name after bootstrap.
+// Immersive sessions keep the host Application and its process identity.
+class ActivityProcessName {
+ public:
+  explicit ActivityProcessName(JNIEnv* env) : env_(env) {}
+  ActivityProcessName(const ActivityProcessName&) = delete;
+  ActivityProcessName& operator=(const ActivityProcessName&) = delete;
+
+  bool enter(jclass thread_class, jobject thread, const char* name) {
+    bound_ = get_obj_field(env_, thread, thread_class, "mBoundApplication",
+                           "Landroid/app/ActivityThread$AppBindData;");
+    if (!bound_) return false;
+    auto type = env_->GetObjectClass(bound_);
+    if (!type) return false;
+    field_ = env_->GetFieldID(type, "processName", "Ljava/lang/String;");
+    env_->DeleteLocalRef(type);
+    if (!field_) return false;
+    previous_ = env_->GetObjectField(bound_, field_);
+    if (env_->ExceptionCheck()) return false;
+    auto value = env_->NewStringUTF(name);
+    if (!value) return false;
+    env_->SetObjectField(bound_, field_, value);
+    env_->DeleteLocalRef(value);
+    restore_ = !env_->ExceptionCheck();
+    return restore_;
+  }
+
+  void commit() { restore_ = false; }
+
+  ~ActivityProcessName() {
+    if (restore_) {
+      env_->SetObjectField(bound_, field_, previous_);
+      if (env_->ExceptionCheck()) clear_exception(env_, "restore bound process name");
+    }
+    if (previous_) env_->DeleteLocalRef(previous_);
+    if (bound_) env_->DeleteLocalRef(bound_);
+  }
+
+ private:
+  JNIEnv* env_;
+  jobject bound_ = nullptr;
+  jobject previous_ = nullptr;
+  jfieldID field_ = nullptr;
+  bool restore_ = false;
 };
-
-void apply_process_identity(JNIEnv* env, jclass at_cls, jobject at,
-                            const char* pkg, ProcessIdentityBackup* backup) {
-  if (!env || !at_cls || !at || !pkg || !backup)
-    return;
-  backup->at_cls = static_cast<jclass>(env->NewLocalRef(at_cls));
-  jfieldID bound_fid = framework_get_field(
-      env, "android/app/ActivityThread", "mBoundApplication",
-      "Landroid/app/ActivityThread$AppBindData;", false);
-  if (env->ExceptionCheck())
-    env->ExceptionClear();
-  jobject bound = bound_fid ? env->GetObjectField(at, bound_fid)
-                            : get_obj_field(env, at, at_cls,
-                                            "mBoundApplication",
-                                            "Landroid/app/ActivityThread$AppBindData;");
-  if (bound) {
-    backup->bound = bound;
-    jclass bound_cls = env->GetObjectClass(bound);
-    backup->bound_cls = bound_cls;
-    jfieldID proc_fid = framework_get_field(
-        env, "android/app/ActivityThread$AppBindData", "processName",
-        "Ljava/lang/String;", false);
-    if (env->ExceptionCheck())
-      env->ExceptionClear();
-    if (!proc_fid && bound_cls) {
-      proc_fid = env->GetFieldID(bound_cls, "processName", "Ljava/lang/String;");
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        proc_fid = nullptr;
-      }
-    }
-    if (proc_fid) {
-      backup->old_bound_process =
-          env->GetObjectField(bound, proc_fid);
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        backup->old_bound_process = nullptr;
-      }
-      jstring jpkg = static_cast<jstring>(new_jstring(env, pkg));
-      if (jpkg) {
-        env->SetObjectField(bound, proc_fid, jpkg);
-        env->DeleteLocalRef(jpkg);
-        if (env->ExceptionCheck()) {
-          env->ExceptionClear();
-        } else {
-          backup->patched_bound = true;
-        }
-      }
-    }
-  }
-}
-
-void restore_process_identity(JNIEnv* env,
-                              ProcessIdentityBackup* backup) {
-  if (!env || !backup)
-    return;
-  if (backup->patched_bound && backup->bound && backup->bound_cls) {
-    jfieldID proc_fid = framework_get_field(
-        env, "android/app/ActivityThread$AppBindData", "processName",
-        "Ljava/lang/String;", false);
-    if (env->ExceptionCheck())
-      env->ExceptionClear();
-    if (!proc_fid && backup->bound_cls) {
-      proc_fid = env->GetFieldID(backup->bound_cls, "processName",
-                                 "Ljava/lang/String;");
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        proc_fid = nullptr;
-      }
-    }
-    if (proc_fid) {
-      env->SetObjectField(backup->bound, proc_fid,
-                          backup->old_bound_process);
-      if (env->ExceptionCheck())
-        env->ExceptionClear();
-    }
-  }
-  if (backup->old_bound_process)
-    env->DeleteLocalRef(backup->old_bound_process);
-  if (backup->bound)
-    env->DeleteLocalRef(backup->bound);
-  if (backup->bound_cls)
-    env->DeleteLocalRef(backup->bound_cls);
-  if (backup->at_cls)
-    env->DeleteLocalRef(backup->at_cls);
-  *backup = ProcessIdentityBackup{};
-}
+}  // namespace
 
 bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
                    jclass activity_cls, HostState* state) {
@@ -142,7 +95,6 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   jobject label = nullptr;
   jobject decor = nullptr;
   jint ident = 0;
-  ProcessIdentityBackup backup;
 
   intent_get_string_extra(env, stub_intent, "TARGET_PACKAGE", launch_pkg,
                           sizeof(launch_pkg));
@@ -360,19 +312,23 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
     host_log("launch: TargetContext creation failed");
     goto done;
   }
-  apply_process_identity(env, at_cls, at, launch_pkg, &backup);
   {
     jclass xr = env->FindClass("com/xrdroid/venture/XrImmersiveActivity");
     if (xr) {
       bool immersive = env->IsInstanceOf(host, xr);
       env->DeleteLocalRef(xr);
+      ActivityProcessName process(env);
+      if (!process.enter(at_cls, at, launch_pkg)) {
+        clear_exception(env, "set bound process name");
+        goto done;
+      }
       target_app = prepare_target_application(env, loaded_apk, target_ctx, loader,
                                                app_class, archive, cold.entry(), nullptr, immersive);
+      if (target_app && !immersive) process.commit();
     } else {
       clear_exception(env, "resolve immersive host");
     }
   }
-  restore_process_identity(env, &backup);
   if (!target_app) goto done;
   cold.commit();
   instr = get_obj_field(env, host, activity_cls, "mInstrumentation",

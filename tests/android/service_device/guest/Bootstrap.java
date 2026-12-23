@@ -15,6 +15,7 @@ import android.os.Looper;
 import android.util.Log;
 
 public final class Bootstrap extends Application {
+    static String initialProcess;
     private static Bootstrap instance;
     private static String lookup;
     private static boolean managerCalled, fallbackCalled;
@@ -116,6 +117,8 @@ public final class Bootstrap extends Application {
     }
 
     @Override public void onCreate() {
+        initialProcess = android.app.Application.getProcessName();
+        Log.i("XrServiceProbe", "Application process=" + initialProcess);
         super.onCreate();
         verifyLoader(this, "create");
         sequence += "app";

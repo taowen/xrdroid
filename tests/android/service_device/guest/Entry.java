@@ -59,6 +59,11 @@ public final class Entry extends android.app.Activity {
         }
         @Override protected void onResume() {
             super.onResume();
+            android.util.Log.i("XrServiceProbe", "Inbox process=" + android.app.Application.getProcessName()
+                    + " expected=" + getApplicationInfo().processName);
+            if (!getPackageName().equals(Bootstrap.initialProcess)
+                    || !Bootstrap.initialProcess.equals(android.app.Application.getProcessName()))
+                throw new AssertionError("process name changed between Application and Activity");
             current = this;
             owner = getApplication();
             android.app.NotificationManager notifications =
