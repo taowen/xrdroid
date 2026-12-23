@@ -15,12 +15,27 @@ public final class Entry extends android.app.Activity {
             browser = new android.webkit.WebView(this);
             setContentView(browser);
             browser.setWebViewClient(new android.webkit.WebViewClient() {
+                private boolean requested;
                 @Override public void onPageFinished(android.webkit.WebView view, String url) {
-                    if (!"fixture-ready".equals(view.getTitle())) return;
+                    android.util.Log.i("XrWebProbe", "finished title=" + view.getTitle()
+                            + " height=" + view.getContentHeight() + " attached=" + view.isAttachedToWindow());
+                    requestVisual(view, android.os.SystemClock.elapsedRealtime() + 8000);
+                }
+                private void requestVisual(android.webkit.WebView view, long deadline) {
+                    if (view != browser || requested || android.os.SystemClock.elapsedRealtime() >= deadline) return;
+                    if (!"fixture-ready".equals(view.getTitle()) || !view.isAttachedToWindow()
+                            || view.getContentHeight() <= 0) {
+                        view.postDelayed(() -> requestVisual(view, deadline), 30);
+                        return;
+                    }
+                    requested = true;
+                    android.util.Log.i("XrWebProbe", "requesting visual state height=" + view.getContentHeight());
                     view.postVisualStateCallback(17, new android.webkit.WebView.VisualStateCallback() {
                         @Override public void onComplete(long id) {
                             if (id != 17 || !view.isAttachedToWindow() ||
-                                    view.getContentHeight() <= 0 || view != browser) return;
+                                    view.getContentHeight() <= 0 || view != browser ||
+                                    !"fixture-ready".equals(view.getTitle())) return;
+                            android.util.Log.i("XrWebProbe", "visual state complete");
                             sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
                                     .setPackage("com.xrdroid.fixturehost")
                                     .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)

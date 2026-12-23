@@ -22,7 +22,7 @@ public final class Run extends Instrumentation {
     private final StringBuilder trace = new StringBuilder();
     private boolean leaseSeed, lease;
     private boolean diagnostics, dexHelper, renderer, paths, selection;
-    private boolean webProbe, questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, displaced, providerProbe;
+    private boolean webProbe, routeProbe, questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, displaced, providerProbe;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         leaseSeed = args != null && "leaseSeed".equals(args.getString("suite"));
@@ -38,7 +38,8 @@ public final class Run extends Instrumentation {
         fallbackProbe = providerProbe || rollbackProbe || (args != null && "fallback".equals(args.getString("suite")));
         questProbe = args != null && "quest".equals(args.getString("suite"));
         immersiveProbe = questProbe || (args != null && "immersive".equals(args.getString("suite")));
-        webProbe = args != null && "webview".equals(args.getString("suite"));
+        routeProbe = args != null && "webroute".equals(args.getString("suite"));
+        webProbe = routeProbe || (args != null && "webview".equals(args.getString("suite")));
         activityProbe = webProbe || (args != null && "activity".equals(args.getString("suite")));
         orderedProbe = args != null && "ordered".equals(args.getString("suite"));
         start();
@@ -2081,7 +2082,7 @@ public final class Run extends Instrumentation {
         }
     }
 
-    private void selectProfile(File apk, String from, int index) throws Exception {
+    private void selectProfile(File apk, String from, int index, boolean route) throws Exception {
         Intent intent = new Intent().setClassName(host, "com.vdesk.DeviceProfileEditActivity")
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("id", from)
                 .putExtra("apk", apk.getPath());
@@ -2091,12 +2092,25 @@ public final class Run extends Instrumentation {
             android.widget.Spinner spinner = root.findViewWithTag("profile-choices");
             android.view.View save = root.findViewWithTag("profile-save");
             require(spinner != null && spinner.getCount() == 10 && save != null, "profile picker missing");
-            runOnMainSync(() -> spinner.setSelection(index));
-            waitForIdleSync();
+            android.widget.CheckBox renderer = root.findViewWithTag("webview-route");
+            require(renderer != null && !renderer.isChecked(), "unexpected default renderer");
             runOnMainSync(() -> {
-                if (save.isEnabled()) save.performClick();
+                spinner.setSelection(index);
+                renderer.setChecked(route);
             });
+            // Spinner selection is delivered on a later layout pass. An idle
+            // message queue alone does not imply the button has been enabled.
+            boolean[] clicked = {false};
             long end = SystemClock.elapsedRealtime() + 5000;
+            do {
+                runOnMainSync(() -> {
+                    if (spinner.getSelectedItemPosition() == index && renderer.isChecked() == route
+                            && save.isEnabled()) clicked[0] = save.performClick();
+                });
+                if (!clicked[0]) SystemClock.sleep(30);
+            } while (!clicked[0] && SystemClock.elapsedRealtime() < end);
+            require(clicked[0], "profile picker did not enable save " + index);
+            end = SystemClock.elapsedRealtime() + 5000;
             while (!activity.isFinishing() && SystemClock.elapsedRealtime() < end) SystemClock.sleep(30);
             require(activity.isFinishing(), "profile save failed " + index);
         } finally {
@@ -2121,7 +2135,7 @@ public final class Run extends Instrumentation {
             java.nio.file.Files.write(config.toPath(), "{\"quotaDataMb\":81}".getBytes("UTF-8"));
             String previous = "default";
             for (int i : new int[]{1, 2, 3, 4, 5, 6, 7, 8, 9, 0}) {
-                selectProfile(apk, previous, i);
+                selectProfile(apk, previous, i, false);
                 previous = i == 0 ? "default" : "p" + i;
                 require(previous.equals(reader.invoke(null, folder)), "launch profile mismatch");
                 String raw = new String(java.nio.file.Files.readAllBytes(config.toPath()), "UTF-8");
@@ -2129,8 +2143,8 @@ public final class Run extends Instrumentation {
             }
             java.nio.file.Files.write(config.toPath(), new byte[]{123});
             try {
-                factory.getMethod("saveDeviceProfile", Context.class, String.class, String.class)
-                        .invoke(null, host, apk.getPath(), "p3");
+                factory.getMethod("saveDeviceProfile", Context.class, String.class, String.class, boolean.class)
+                        .invoke(null, host, apk.getPath(), "p3", false);
                 throw new AssertionError("invalid config overwritten");
             } catch (java.lang.reflect.InvocationTargetException expected) {
                 require(expected.getCause() instanceof java.io.IOException && config.length() == 1,
@@ -2551,7 +2565,13 @@ public final class Run extends Instrumentation {
                         (prefix + ":" + lib).equals(android.system.Os.getenv(key)),
                         "NC16 invalid child published renderer state");
             }
-            trace.append("renderer-invalid-bind-clean ");
+            Class<?> slotRuntime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
+            String prefixName = "org.chromium.content.app.SandboxedProcessService";
+            for (int n : new int[]{0, 1, 2, 3, 4, 99}) {
+                require(Integer.valueOf(Math.min(3, n)).equals(call(slotRuntime, "rendererSlot",
+                        new Class[]{String.class}, prefixName + n)), "bad renderer slot " + n);
+            }
+            trace.append("renderer-slots renderer-invalid-bind-clean ");
             android.app.Service owner = (android.app.Service) stub;
             rejected.putExtra("TARGET_WV_SERVICE",
                     "org.chromium.content.app.SandboxedProcessService999999");
@@ -2773,6 +2793,12 @@ public final class Run extends Instrumentation {
                 for (int n; (n = in.read(chunk)) > 0;) stream.write(chunk,0,n);
             }
             if (activityProbe || immersiveProbe) {
+                if (routeProbe) {
+                    File source = new File(folder, "base.apk");
+                    java.nio.file.Files.copy(apk.toPath(), source.toPath());
+                    selectProfile(source, "default", 0, true);
+                    trace.append("webview-route-saved ");
+                }
                 if (immersiveProbe) immersiveActivity(apk);
                 else activityMail(apk);
                 report.putString("status","PASS");

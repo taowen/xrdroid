@@ -5,6 +5,7 @@ import android.app.Activity;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
@@ -66,6 +67,12 @@ public final class DeviceProfileEditActivity extends Activity {
         choices.setAdapter(adapter);
         choices.setSelection(state == null ? Math.max(0, current) : state.getInt("selection"));
         body.addView(choices);
+        boolean routed = getIntent().getBooleanExtra("webViewRenderer", false);
+        CheckBox renderer = new CheckBox(this);
+        renderer.setTag("webview-route");
+        renderer.setText("通过 XRDroid 转发 WebView 渲染服务（实验性）");
+        renderer.setChecked(state == null ? routed : state.getBoolean("renderer"));
+        body.addView(renderer);
         TextView preview = line(body, "", 17);
         TextView script = line(body, "", 15);
         line(body, "启动时按档案分配进程槽位，应用存档仍共享。此页仅预览 WebView 摘要。", 15);
@@ -74,21 +81,28 @@ public final class DeviceProfileEditActivity extends Activity {
         save.setTag("profile-save");
         save.setEnabled(false);
         body.addView(save);
+        Runnable updateSave = () -> {
+            int i = choices.getSelectedItemPosition();
+            save.setEnabled(i >= 0 && summaries[i] != null && (i != current || renderer.isChecked() != routed));
+        };
+        renderer.setOnCheckedChangeListener((button, checked) -> updateSave.run());
         choices.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
             @Override public void onItemSelected(AdapterView<?> parent, android.view.View view, int i, long row) {
                 preview.setText(summaries[i] == null ? "未识别的档案 p" + i : summaries[i]);
                 script.setText(WebFpInjector.hasScript("p" + i) ? "档案包含网页脚本，预览不会执行" : "无网页脚本");
-                save.setEnabled(i != current && summaries[i] != null);
+                updateSave.run();
             }
             @Override public void onNothingSelected(AdapterView<?> parent) { save.setEnabled(false); }
         });
         save.setOnClickListener(v -> {
             String selected = "p" + choices.getSelectedItemPosition();
+            boolean enabled = renderer.isChecked();
+            renderer.setEnabled(false);
             choices.setEnabled(false);
             save.setEnabled(false);
             new Thread(() -> {
                 try {
-                    XrComponentFactory.saveDeviceProfile(this, apk, selected);
+                    XrComponentFactory.saveDeviceProfile(this, apk, selected, enabled);
                     runOnUiThread(() -> {
                         Toast.makeText(this, "已保存，下次冷启动生效", Toast.LENGTH_SHORT).show();
                         finish();
@@ -96,6 +110,7 @@ public final class DeviceProfileEditActivity extends Activity {
                 } catch (java.io.IOException | RuntimeException error) {
                     runOnUiThread(() -> {
                         choices.setEnabled(true);
+                        renderer.setEnabled(true);
                         save.setEnabled(true);
                         Toast.makeText(this, error.getMessage(), Toast.LENGTH_LONG).show();
                     });
@@ -118,6 +133,8 @@ public final class DeviceProfileEditActivity extends Activity {
     @Override protected void onSaveInstanceState(Bundle state) {
         Spinner choices = getWindow().getDecorView().findViewWithTag("profile-choices");
         state.putInt("selection", choices.getSelectedItemPosition());
+        CheckBox renderer = getWindow().getDecorView().findViewWithTag("webview-route");
+        state.putBoolean("renderer", renderer.isChecked());
         super.onSaveInstanceState(state);
     }
 }

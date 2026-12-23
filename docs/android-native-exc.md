@@ -1218,8 +1218,37 @@ logs show that process binding Chromium SandboxedProcessService0 directly.
 The guest loaded local HTML, observed its title, positive content height
 and a visual state callback on an attached view. Both ordered deliveries
 returned 54. This verifies page readiness with the default system route.
-It does not establish displayed pixels or parity with the optional
-per-package route, which XRDroid does not implement.
+It does not establish displayed pixels.
+
+XRDroid exposes the renderer route separately from the profile ID. The
+private profile editor saves webViewRenderer in xr-config.json. It defaults
+to false. This setting controls binding only and does not enable WebView
+script injection. The profile key remains independent. In the guest
+ActivityManager adapter the route requires an explicit external bind to
+the active provider. Native code checks the Chromium class and clamps
+the decimal suffix to slots 0 through 3. Malformed suffixes are rejected.
+The Framework adapter copies the request, removes bit 31, clears the
+isolated instance name and passes the original connection to Android.
+The stub receives TARGET_PACKAGE, TARGET_PROFILE and TARGET_WV_SERVICE.
+The reference uses a native Binder transaction here. XRDroid uses the
+Java Framework proxy and Android's external child binding inside NC16.
+
+PICO r229 saved the route through the profile screen on the default
+profile. Guest PID 10412 requested slot 0, PID 13085 returned the
+SandboxedProcessService0 Binder through NC16 and the guest reported
+the visual callback. Both ordered deliveries returned 54. The fixture
+uses the same four renderer declarations as the production app. An
+earlier single-slot fixture could silently retry on service 1, so the
+test now requires the first service. Multi-tab reuse and provider changes
+while a connection is active remain unverified.
+
+The route was retested after a visual timeout with an already connected
+child. In the instrumented repeat, PID 13174 reported the expected title
+and an attached view but zero content height at page finish. Height was
+768 after 30 ms, followed by the visual callback. The fixture now waits
+for title, attachment and layout before requesting visual state and checks
+all three again at completion. The earlier timeout did not log those
+individual conditions, so its exact cause remains unconfirmed.
 
 ## Dispatch boundaries
 

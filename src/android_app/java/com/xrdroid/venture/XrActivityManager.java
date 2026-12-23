@@ -344,11 +344,25 @@ final class XrActivityManager implements InvocationHandler {
                 if ("unbindService".equals(operation) && args.length == 1
                         && XrServiceConnection.releaseFramework(worker, args[0])) return true;
                 if (("bindServiceInstance".equals(operation) || "bindService".equals(operation))
-                        && args.length >= 8 && args[2] instanceof Intent && args[5] instanceof Number
-                        && XrStubRoutes.isGuestTarget((Intent) args[2])) {
-                    if (args.length == 9 && args[6] != null) return 0;
-                    return XrServiceConnection.bindFramework(worker, (Intent) args[2], args[4],
-                            ((Number) args[5]).longValue()) ? 1 : 0;
+                        && args.length >= 8 && args[2] instanceof Intent && args[5] instanceof Number) {
+                    Intent source = (Intent) args[2];
+                    long flags = ((Number) args[5]).longValue();
+                    if (XrStubRoutes.isGuestTarget(source)) {
+                        if (args.length == 9 && args[6] != null) return 0;
+                        return XrServiceConnection.bindFramework(worker, source, args[4], flags) ? 1 : 0;
+                    }
+                    Intent renderer = args.length <= 9 ? XrStubRoutes.rendererTarget(source, flags) : null;
+                    if (renderer != null) {
+                        Object[] request = args.clone();
+                        request[2] = renderer;
+                        // The manifest stub is a regular service. NC16 binds the isolated child.
+                        flags &= ~0x80000000L;
+                        if (args[5] instanceof Long) request[5] = flags;
+                        else request[5] = (int) flags;
+                        if (args.length == 9) request[6] = null;
+                        request[args.length - 2] = host;
+                        return method.invoke(system, request);
+                    }
                 }
                 if (args.length >= 4 && args[1] instanceof Intent
                         && XrStubRoutes.isGuestTarget((Intent) args[1])) {

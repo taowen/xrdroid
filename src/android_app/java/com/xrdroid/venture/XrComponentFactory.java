@@ -278,22 +278,29 @@ public final class XrComponentFactory extends AppComponentFactory {
         }
     }
 
-    static synchronized String deviceProfileId(File packageFolder) {
-        if (packageFolder == null) return DEFAULT_DEVICE_PROFILE_ID;
+    static synchronized JSONObject guestConfig(File packageFolder) {
+        if (packageFolder == null) return new JSONObject();
         File file = new File(packageFolder, "xr-config.json");
-        if (!file.isFile()) return DEFAULT_DEVICE_PROFILE_ID;
+        if (!file.isFile()) return new JSONObject();
         try {
-            if (file.length() > 64 * 1024) return DEFAULT_DEVICE_PROFILE_ID;
-            JSONObject config = new JSONObject(readText(file));
-            String id = config.optString("deviceProfileId", "").trim();
-            return id.isEmpty() ? DEFAULT_DEVICE_PROFILE_ID : id;
+            if (file.length() > 64 * 1024) throw new IOException("Private config too large");
+            return new JSONObject(readText(file));
         } catch (Exception error) {
             Log.w(TAG, "Ignoring invalid private config: " + file, error);
-            return DEFAULT_DEVICE_PROFILE_ID;
+            return new JSONObject();
         }
     }
 
-    public static synchronized void saveDeviceProfile(Context context, String apk, String id)
+    static String deviceProfileId(File folder) {
+        return profileKey(guestConfig(folder));
+    }
+
+    static String profileKey(JSONObject config) {
+        String id = config.optString("deviceProfileId", "").trim();
+        return id.isEmpty() ? DEFAULT_DEVICE_PROFILE_ID : id;
+    }
+
+    public static synchronized void saveDeviceProfile(Context context, String apk, String id, boolean renderer)
             throws IOException {
         if (id == null || !id.matches("p[0-9]") || apk == null) throw new IOException("无效档案");
         File source = new File(apk).getCanonicalFile();
@@ -310,6 +317,8 @@ public final class XrComponentFactory extends AppComponentFactory {
             // Preserve the existing native slot identity when restoring the default.
             if ("p0".equals(id)) config.remove("deviceProfileId");
             else config.put("deviceProfileId", id);
+            if (renderer) config.put("webViewRenderer", true);
+            else config.remove("webViewRenderer");
             bytes = config.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8);
         } catch (org.json.JSONException invalid) {
             throw new IOException("配置文件损坏，已保留原文件", invalid);
@@ -325,7 +334,9 @@ public final class XrComponentFactory extends AppComponentFactory {
             throw error;
         }
         String expected = "p0".equals(id) ? DEFAULT_DEVICE_PROFILE_ID : id;
-        if (!expected.equals(deviceProfileId(folder))) throw new IOException("未能保存档案");
+        JSONObject saved = guestConfig(folder);
+        if (!expected.equals(profileKey(saved)) || renderer != saved.optBoolean("webViewRenderer"))
+            throw new IOException("未能保存档案");
     }
 
     private static String readText(File file) throws IOException {
@@ -415,16 +426,10 @@ public final class XrComponentFactory extends AppComponentFactory {
     // override.  deviceProfileId is an optional virtual device configuration
     // identity used for root Activity slot separation.
     static void applyGuestConfig(File folder) {
-        File file = new File(folder, "xr-config.json");
-        if (!file.isFile()) return;
-        try {
-            if (file.length() > 64 * 1024) throw new IOException("Private config too large");
-            JSONObject config = new JSONObject(readText(file));
+        JSONObject config = guestConfig(folder);
+        XrStubRoutes.enableRendererRoute(config.optBoolean("webViewRenderer", false));
+        if (config.length() != 0)
             XrRuntime.configureQuota(config.optInt("quotaDataMb", 0),
                     config.optInt("quotaSystemMb", 0), config.optInt("quotaMemoryMb", 0));
-            Log.i(TAG, "Applied private config for " + folder.getName());
-        } catch (Exception e) {
-            Log.w(TAG, "Ignoring invalid private config: " + file, e);
-        }
     }
 }

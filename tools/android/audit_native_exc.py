@@ -299,6 +299,13 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x1C1A78, sizes[0x1C1A78], [0x1BB5E0])
     verify(0x1BB5E0, sizes[0x1BB5E0], [0x1BBED0, 0x1BBEE8])
     verify(0x1BBED0, sizes[0x1BBED0], [0x1884FC])
+    # Prefix length, clear BIND_EXTERNAL_SERVICE (bit 31), skip prefix,
+    # compare parsed suffix with 3 and clamp to the last manifest slot.
+    for pc, opcode in ((0x1BB6D8, "020680d2"), (0x1BBB8C, "08f96092"),
+                       (0x1BBEF4, "08c10091"), (0x1BBFC0, "080d0071"), (0x1BBFD0, "68008052")):
+        if not data.startswith(bytes.fromhex(opcode), next(elf.address_offsets(pc))):
+            raise ValueError(f"unexpected renderer routing instruction at {pc:#x}")
+    print("  ELF renderer prefix length 48, external flag removal and slot clamp verified")
     verify(0x1887E8, sizes[0x1887E8], [0x188950, 0x1889A4, 0x188A74])
     for pc, opcode in ((0x188D2C, "280901b9"), (0x1BBEDC, "000841b9")):
         if not data.startswith(bytes.fromhex(opcode), next(elf.address_offsets(pc))):

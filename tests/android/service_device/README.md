@@ -71,6 +71,14 @@ ordered delivery. It waits for the same Activity process to report an
 attached WebView with the expected title, positive content height and a
 visual state callback before sending the second delivery. It does not
 invoke the renderer stub directly or require a network connection.
+The runner also checks that the default guest did not route through NC16.
+
+`-Suite webroute` saves the per-app renderer checkbox through the profile
+editor without changing the default device profile. It runs the same local
+page and ordered callbacks, checks the guest PID against slot 0 routing
+and requires an NC16 SandboxedProcessService0 binding in the test interval.
+All four renderer services must be in the fixture manifest. The standalone
+renderer suite also checks slot selection for suffixes 0, 1, 2, 3, 4 and 99.
 
 `-Suite paths` checks APK-relative
 and explicit library paths in :stub1, rejects oversized or multi-component

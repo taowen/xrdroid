@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","displaced","provider","activity","webview","diagnostics","dex","renderer","paths","selection","lease","immersive","quest")][string]$Suite="service",
+param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","displaced","provider","activity","webview","webroute","diagnostics","dex","renderer","paths","selection","lease","immersive","quest")][string]$Suite="service",
     [string]$HostApk)
 $ErrorActionPreference = 'Stop'
 $tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
@@ -152,11 +152,29 @@ try {
     $runner = $true
     $phases = if ($Suite -eq 'lease') { 'leaseSeed','lease' } else { $Suite }
     foreach ($phase in $phases) {
+        if ($Suite -in 'webview','webroute') {
+            $since = (adb -s $Device shell date +%s.000).Trim()
+        }
         $report = adb -s $Device shell am instrument -w -r -e suite $phase "$package/.Run"
         $report
         Assert-ProbeCommand 'instrumentation'
         if (-not ($report -match 'INSTRUMENTATION_RESULT: status=PASS') -or
             -not ($report -match 'INSTRUMENTATION_CODE: -1')) { throw 'device lifecycle check failed' }
+        if ($Suite -in 'webview','webroute') {
+            $worker = [regex]::Match(($report -join ' '), 'guest-webview-visual/([0-9]+)').Groups[1].Value
+            if (!$worker) { throw 'missing guest WebView visual callback' }
+            $logs = adb -s $Device logcat -d -T $since -v threadtime -s XrGame XrWebProbe
+            Assert-ProbeCommand 'WebView logs'
+            $route = $logs -match "\s$worker\s+\d+\s+I XrGame\s*: WebView route slot=\d package=com\.xrdroid\.fixture$"
+            $bound = $logs -match 'NC16 bound package=com\.xrdroid\.fixture service='
+            $route
+            $bound
+            $logs -match "\s$worker\s+\d+\s+I XrWebProbe"
+            if ($Suite -eq 'webroute' -and (!$route -or !$bound)) { throw 'missing renderer route or NC16 binding' }
+            if ($Suite -eq 'webroute' -and (!($route -match 'slot=0 ') -or
+                    !($bound -match 'SandboxedProcessService0$'))) { throw 'first Chromium service did not bind' }
+            if ($Suite -eq 'webview' -and ($route -or $bound)) { throw 'default route unexpectedly used NC16' }
+        }
         if ($Suite -in 'immersive','quest') {
             $worker = [regex]::Match(($report -join ' '), 'immersive-created/([0-9]+)').Groups[1].Value
             if (!$worker) { throw 'missing immersive PID' }

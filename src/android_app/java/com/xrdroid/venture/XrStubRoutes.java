@@ -56,6 +56,24 @@ final class XrStubRoutes {
     }
 
     private static final Config config = new Config();
+    private static volatile boolean routeWebView;
+
+    static void enableRendererRoute(boolean enabled) { routeWebView = enabled; }
+
+    static Intent rendererTarget(Intent source, long flags) {
+        if (!routeWebView || !config.valid() || (flags & 0x80000000L) == 0) return null;
+        ComponentName child = source.getComponent();
+        if (child == null) return null;
+        int slot = XrRuntime.rendererSlot(child.getClassName());
+        if (slot < 0) return null;
+        PackageInfo provider = android.webkit.WebView.getCurrentWebViewPackage();
+        if (provider == null || !child.getPackageName().equals(provider.packageName)) return null;
+        Log.i("XrGame", "WebView route slot=" + slot + " package=" + config.pkg);
+        return new Intent(source).setPackage(config.hostPkg)
+                .setClassName(config.hostPkg, "com.sanbuff.stub.WebViewRendererStub" + slot)
+                .putExtra("TARGET_PACKAGE", config.pkg).putExtra("TARGET_PROFILE", config.profile)
+                .putExtra("TARGET_WV_SERVICE", child.getClassName());
+    }
     private static PackageInfo archive;
     private static String archivePath;
 
@@ -72,6 +90,7 @@ final class XrStubRoutes {
 
     static void setConfig(String pkg, String apk, String appClass, String libDir,
                           String profile, String hostPkg, String process, String session) {
+        routeWebView = false;
         config.pkg = nonNull(pkg);
         config.apk = nonNull(apk);
         config.appClass = nonNull(appClass);

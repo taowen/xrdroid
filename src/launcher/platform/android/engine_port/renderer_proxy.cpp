@@ -4,6 +4,8 @@
 
 #include "engine_internal.h"
 #include "library_path.h"
+#include <algorithm>
+#include <android/log.h>
 #include <cstdio>
 #include <cerrno>
 #include <mutex>
@@ -16,6 +18,20 @@ namespace desk {
 namespace {
 std::mutex renderer_mutex;
 constexpr size_t kBindProfileSize = 64;  // NC16 at 0x1bbff4
+
+// 0x1bbee8 maps numbered Chromium services onto four manifest slots.
+int renderer_slot(std::string_view name) {
+  constexpr std::string_view prefix = "org.chromium.content.app.SandboxedProcessService";
+  if (name.size() >= 256 || !name.starts_with(prefix)) return -1;
+  name.remove_prefix(prefix.size());
+  if (name.empty()) return -1;
+  int slot = 0;
+  for (char c : name) {
+    if (c < '0' || c > '9') return -1;
+    slot = std::min(3, slot * 10 + (c - '0'));
+  }
+  return slot;
+}
 
 // 0x1bca38 resolves the provider ApplicationInfo. Use the system-selected
 // package on PICO, where com.google.android.webview is not installed.
@@ -150,11 +166,7 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
     snprintf(wv_service, sizeof(wv_service),
              "org.chromium.content.app.SandboxedProcessService0");
   // Validate the entire request before NC16 publishes the NC15 image.
-  constexpr std::string_view prefix = "org.chromium.content.app.SandboxedProcessService";
-  std::string_view child(wv_service);
-  if (child.size() >= 256 || !child.starts_with(prefix)) return nullptr;
-  child.remove_prefix(prefix.size());
-  if (child.empty() || child.find_first_not_of("0123456789") != child.npos) return nullptr;
+  if (renderer_slot(wv_service) < 0) return nullptr;
   auto name = env->NewStringUTF(wv_service);
   if (!name) return nullptr;
   char process_name[512];
@@ -168,9 +180,22 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
   // renderer lock across the bind or publish a failed request to NC1.
   auto binder = env->CallObjectMethod(service, bind, provider, name, intent);
   if (env->ExceptionCheck() || !binder) return nullptr;
-  if (image.publish(package, profile, process_name)) return binder;
+  if (image.publish(package, profile, process_name)) {
+    __android_log_print(ANDROID_LOG_INFO, "XrGame", "NC16 bound package=%s service=%s", package, wv_service);
+    return binder;
+  }
   env->CallVoidMethod(service, release);
   return nullptr;
 }
 
 }  // namespace desk
+
+extern "C" JNIEXPORT jint JNICALL Java_com_xrdroid_venture_XrRuntime_rendererSlot(
+    JNIEnv* env, jclass, jstring service) {
+  if (!service) return -1;
+  const char* name = env->GetStringUTFChars(service, nullptr);
+  if (!name) return -1;
+  int slot = desk::renderer_slot(name);
+  env->ReleaseStringUTFChars(service, name);
+  return slot;
+}

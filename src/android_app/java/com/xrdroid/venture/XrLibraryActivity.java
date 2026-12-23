@@ -241,11 +241,13 @@ public final class XrLibraryActivity extends Activity {
                     .setNeutralButton("设备档案", (d, which) -> {
                         File apk = new File(game.applicationInfo.sourceDir);
                         worker.execute(() -> {
-                            String id = XrComponentFactory.deviceProfileId(apk.getParentFile());
+                            org.json.JSONObject config = XrComponentFactory.guestConfig(apk.getParentFile());
+                            String id = XrComponentFactory.profileKey(config);
                             runOnUiThread(() -> {
                                 if (isFinishing() || isDestroyed()) return;
                                 startActivity(new Intent(this, com.vdesk.DeviceProfileEditActivity.class)
                                         .putExtra("id", id).putExtra("apk", apk.getPath())
+                                        .putExtra("webViewRenderer", config.optBoolean("webViewRenderer"))
                                         .putExtra("label", name));
                             });
                         });
