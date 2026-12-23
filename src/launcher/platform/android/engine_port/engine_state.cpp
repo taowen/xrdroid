@@ -209,6 +209,13 @@ bool configure_guest_target(GuestTarget target) {
   return true;
 }
 
+const venture::xr_guest_dirs::Layout* selected_layout_for(const char* package, const char* apk) {
+  std::lock_guard lock(target_mutex);
+  if (!selected_target || !package || !apk || selected_target->layout.package != package ||
+      selected_target->apk != apk) return nullptr;
+  return &selected_target->layout;
+}
+
 // Publish the APK and its library directory together. 0x7eab4 resolves
 // an absent directory beside the selected image, even for a private APK.
 static bool select_image(const char* package, const char* apk, const char* directory,

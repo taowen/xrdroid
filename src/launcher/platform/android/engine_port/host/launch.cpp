@@ -287,11 +287,18 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
     snprintf(app_class, sizeof(app_class), "%s",
              g_app_class[0] ? g_app_class : "android.app.Application");
 
-  app_info = make_application_info(env, host, archive_app, launch_pkg, apk,
-                                   native_dir, app_class);
+  loaded_apk = ready_worker_package(env);
+  if (env->ExceptionCheck()) goto done;
+  app_info = loaded_apk
+      ? worker_application_info(env, loaded_apk, launch_pkg, apk, launch_pkg)
+      : make_application_info(env, archive_app, launch_pkg, apk, native_dir, app_class);
+  if (!app_info) {
+    host_log("launch: missing or conflicting ApplicationInfo");
+    goto done;
+  }
   target_ai =
       make_activity_info(env, matched_ai, launch_pkg, launch_cls, app_info);
-  if (!app_info || !target_ai) {
+  if (!target_ai) {
     host_log("launch: info objects failed");
     goto done;
   }
@@ -319,7 +326,7 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
     host_log("launch: no ActivityThread");
     goto done;
   }
-  {
+  if (!loaded_apk) {
     jclass compat_cls =
         env->FindClass("android/content/res/CompatibilityInfo");
     if (compat_cls) {
@@ -337,8 +344,6 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
       }
       env->DeleteLocalRef(compat_cls);
     }
-  }
-  {
     jmethodID get_pkg = env->GetMethodID(
         at_cls, "getPackageInfoNoCheck",
         "(Landroid/content/pm/ApplicationInfo;Landroid/content/res/CompatibilityInfo;)Landroid/app/LoadedApk;");

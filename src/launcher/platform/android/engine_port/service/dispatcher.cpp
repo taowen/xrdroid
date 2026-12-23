@@ -427,7 +427,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     jobject host_app = zygote_current_application(env);
     Admission route = Admission::remote;
     jobject archive = read_service_archive(env, host_app);
-    jobject service_info = archive ? make_target_service_info(env, host_app, archive, cls, route)
+    jobject service_info = archive ? make_target_service_info(env, archive, cls, route)
                                    : nullptr;
     if (host_app) env->DeleteLocalRef(host_app);
     if (!service_info) {

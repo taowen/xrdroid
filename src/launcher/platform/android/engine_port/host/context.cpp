@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include "engine_internal.h"
+#include "../xr_guest_dirs.h"
 #include "jni_support.h"
 
 namespace desk::host {
@@ -52,9 +53,11 @@ bool bind_input_target(JNIEnv* env, jobject host, jobject target) {
   return ok;
 }
 
-jobject make_application_info(JNIEnv* env, jobject host, jobject archive_app,
+jobject make_application_info(JNIEnv* env, jobject archive_app,
                               const char* pkg, const char* apk,
                               const char* native_dir, const char* app_class) {
+  const auto* layout = selected_layout_for(pkg, apk);
+  if (!layout) return nullptr;
   jclass ai_cls = env->FindClass("android/content/pm/ApplicationInfo");
   if (!ai_cls)
     return nullptr;
@@ -72,56 +75,12 @@ jobject make_application_info(JNIEnv* env, jobject host, jobject archive_app,
     set_string_field(env, info, ai_cls, "packageName", pkg);
     set_string_field(env, info, ai_cls, "sourceDir", apk);
     set_string_field(env, info, ai_cls, "publicSourceDir", apk);
-    char data_dir[512] = {};
-    char device_dir[512] = {};
-    jobject host_app = jni_call_object(env, host, "getApplication",
-                                       "()Landroid/app/Application;");
-    if (host_app && env->ExceptionCheck()) {
-      clear_exception(env, "getApplication");
-      host_app = nullptr;
-    }
-    if (!host_app)
-      host_app = call_obj(env, host, env->FindClass("android/content/Context"),
-                          "getApplicationContext",
-                          "()Landroid/content/Context;");
-    jobject owner = host_app ? host_app : host;
-    jobject app_info = jni_call_object(
-        env, owner, "getApplicationInfo",
-        "()Landroid/content/pm/ApplicationInfo;");
-    if (app_info) {
-      jclass ha_cls = env->GetObjectClass(app_info);
-      if (ha_cls) {
-        read_string_field(env, app_info, ha_cls, "dataDir", data_dir,
-                          sizeof(data_dir));
-        read_string_field(env, app_info, ha_cls, "deviceProtectedDataDir",
-                          device_dir, sizeof(device_dir));
-      }
-      if (ha_cls)
-        env->DeleteLocalRef(ha_cls);
-      env->DeleteLocalRef(app_info);
-    }
-    if (host_app)
-      env->DeleteLocalRef(host_app);
-    if (data_dir[0]) {
-      // Guest data lives under <hostData>/app_xrdroid/<pkg> (the same roots
-      // XrGuestLayout/XrStubContext expose and the seccomp path table maps).
-      char guest_data[900] = {};
-      char guest_device[900] = {};
-      if (pkg && pkg[0])
-        snprintf(guest_data, sizeof(guest_data), "%s/app_xrdroid/%s",
-                 data_dir, pkg);
-      else
-        snprintf(guest_data, sizeof(guest_data), "%s", data_dir);
-      const char* device_base = device_dir[0] ? device_dir : data_dir;
-      if (pkg && pkg[0])
-        snprintf(guest_device, sizeof(guest_device), "%s/app_xrdroid/%s",
-                 device_base, pkg);
-      else
-        snprintf(guest_device, sizeof(guest_device), "%s", device_base);
-      set_string_field(env, info, ai_cls, "dataDir", guest_data);
-      set_string_field(env, info, ai_cls, "deviceProtectedDataDir", guest_device);
-      set_string_field(env, info, ai_cls, "credentialProtectedDataDir", guest_data);
-    }
+    // Context.getApplicationContext() can already point at the guest.
+    // Deriving another package root from that context nests the data path.
+    const auto& device = layout->device_root.empty() ? layout->data_root : layout->device_root;
+    set_string_field(env, info, ai_cls, "dataDir", layout->data_root.c_str());
+    set_string_field(env, info, ai_cls, "deviceProtectedDataDir", device.c_str());
+    set_string_field(env, info, ai_cls, "credentialProtectedDataDir", layout->data_root.c_str());
     if (native_dir && native_dir[0])
       set_string_field(env, info, ai_cls, "nativeLibraryDir", native_dir);
     if (app_class && app_class[0])
@@ -519,6 +478,29 @@ jobject prepare_application_loader(JNIEnv* env, jobject loaded, jobject context,
 jobject ready_worker_package(JNIEnv* env) {
   return phase.load(std::memory_order_acquire) == InitPhase::ready && worker_package
              ? env->NewLocalRef(worker_package) : nullptr;
+}
+
+// Never reparse a live worker into a second ApplicationInfo. Compare
+// complete strings, including the image path, before sharing metadata.
+jobject worker_application_info(JNIEnv* env, jobject loaded, const char* package,
+                                const char* apk, const char* process) {
+  if (!loaded || !selected_layout_for(package, apk) || env->PushLocalFrame(8) < 0)
+    return nullptr;
+  auto info = jni_call_object(env, loaded, "getApplicationInfo",
+                              "()Landroid/content/pm/ApplicationInfo;");
+  auto type = info ? env->GetObjectClass(info) : nullptr;
+  auto matches = [&](const char* field, const char* expected) {
+    auto value = static_cast<jstring>(get_obj_field(env, info, type, field, "Ljava/lang/String;"));
+    if (!value) return false;
+    auto chars = env->GetStringUTFChars(value, nullptr);
+    if (!chars) return false;
+    const bool same = strcmp(chars, expected) == 0;
+    env->ReleaseStringUTFChars(value, chars);
+    return same;
+  };
+  const bool valid = type && matches("packageName", package) && matches("sourceDir", apk) &&
+                     (!process || matches("processName", process));
+  return env->PopLocalFrame(valid ? info : nullptr);
 }
 
 jobject ready_worker_application(JNIEnv* env, jobject info) {

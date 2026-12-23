@@ -394,6 +394,15 @@ public final class Entry extends android.app.Activity {
     private static android.os.IBinder previousToken;
 
     private static void checkTokenSlot(android.app.Activity activity) {
+        android.content.pm.ApplicationInfo info = activity.getApplicationInfo();
+        android.content.pm.ApplicationInfo owner = activity.getApplication().getApplicationInfo();
+        String key = "com.xrdroid.fixture.activityOwner";
+        String state = info != owner ? "copy" :
+                !activity.getDataDir().getPath().equals(owner.dataDir) ? "credential" :
+                !activity.createDeviceProtectedStorageContext().getDataDir().getPath()
+                        .equals(owner.deviceProtectedDataDir) ? "device" : "shared";
+        if (!"shared".equals(state) || System.getProperty(key) == null)
+            System.setProperty(key, state + "/" + activity.getClass().getSimpleName());
         try {
             Class<?> launch = hostLoader.loadClass("com.xrdroid.venture.XrActivityLaunch");
             java.lang.reflect.Method lookup = launch.getDeclaredMethod("slotForToken", android.os.IBinder.class);

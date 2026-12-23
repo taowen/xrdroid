@@ -1861,6 +1861,10 @@ public final class Run extends Instrumentation {
                     return;
                 }
                 require("ready".equals(state), "Activity round trip failed " + state);
+                String ownerState = System.clearProperty(PKG + ".activityOwner");
+                require(ownerState != null && ownerState.startsWith("shared/"),
+                        "Activity metadata owner mismatch " + ownerState);
+                trace.append("activity-app-info ");
                 require(call(at, "getPackageManager", new Class<?>[0]) == initialManager,
                         "Application creation replaced the NC1 manager");
                 try (ContentProviderClient client = host.getContentResolver()

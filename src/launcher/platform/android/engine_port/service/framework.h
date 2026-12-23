@@ -16,7 +16,7 @@ jobject find_service_registration(JNIEnv* env, jobject at, jclass at_cls, jobjec
 jfieldID find_field(JNIEnv* env, jclass cls, const char* name, const char* sig);
 enum class Admission;
 jobject read_service_archive(JNIEnv* env, jobject host_app);
-jobject make_target_service_info(JNIEnv* env, jobject host_app, jobject archive,
+jobject make_target_service_info(JNIEnv* env, jobject archive,
                                  const char* name, Admission& route);
 bool enqueue_service_args(JNIEnv* env, jobject at, jclass at_cls,
                           jobject token, jobject intent, int start_id);

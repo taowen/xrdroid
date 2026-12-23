@@ -686,6 +686,28 @@ loader even when onCreate replaced it. Reuse does not rebind the thread.
 Shared-UID and custom application process cases retain the existing
 thread policy on entry. Immersive startup skips this binding.
 
+On PICO B3110 the d728f78 fallback probe reported a second ApplicationInfo
+on the Instant Activity. Returning the right package name did not preserve
+object ownership. Subsequent Activities now reuse the ready LoadedApk and
+its ApplicationInfo, while each Activity retains its own ActivityInfo.
+An existing worker with conflicting package, APK or expected process is
+rejected. The initial Activity still uses getPackageInfoNoCheck. Service
+and Receiver initialization also check the selected image before reading
+live worker metadata. Per-delivery Receiver copies remain independent.
+
+The cold ApplicationInfo builder uses the selected immutable data and
+device roots instead of appending the package to a Context-derived path.
+The reference helper at ELF 0x17ea08 writes the three storage fields.
+That observation alone does not establish Java object identity in 1.6.
+The ownership check is a Framework compatibility requirement for XRDroid,
+where the worker Application, provider and class loader survive page changes.
+
+PICO B3110 passed the fallback, activity, ordered, provider, rollback and
+service suites with SHA256
+39cd7b2bc7268f7bd2f17fb0a8fd4628e5fbd9c20894b411422292195c63eb60.
+The fallback and provider runs checked the shared metadata and both
+storage directories. These fixtures do not cover immersive applications.
+
 Native startup finalizes the thread loader while Application, receiver
 and provider registration can still roll back. Only then does it discard
 the pending provider batch. The JNI frame returns the validated LoadedApk

@@ -296,8 +296,7 @@ bool load_receiver_package(JNIEnv* env, jobject host_context, const char* pkg, c
     snprintf(app_class, sizeof(app_class), "%s",
              g_app_class[0] ? g_app_class : "android.app.Application");
 
-  app_info = make_application_info(env, host_context, archive_app,
-                                           pkg, apk, native_dir, app_class);
+  app_info = make_application_info(env, archive_app, pkg, apk, native_dir, app_class);
   if (!app_info) {
     host_log("receiver: ApplicationInfo failed");
     return false;
@@ -467,20 +466,8 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
   jobject app_info = nullptr;
   jobject app = nullptr;
   if (loaded_apk) {
-    // Rebuilding from the archive resets processName to the package and
-    // loses worker-specific data paths. Use the active LoadedApk's metadata.
-    auto type = env->GetObjectClass(loaded_apk);
-    if (!type) return false;
-    app_info = call_obj(env, loaded_apk, type, "getApplicationInfo",
-                        "()Landroid/content/pm/ApplicationInfo;");
-    if (!app_info || env->ExceptionCheck()) return false;
-    auto info_type = env->GetObjectClass(app_info);
-    char actual_pkg[256], actual_process[256], actual_apk[1024];
-    if (!info_type ||
-        !read_string_field(env, app_info, info_type, "packageName", actual_pkg, sizeof(actual_pkg)) ||
-        !read_string_field(env, app_info, info_type, "processName", actual_process, sizeof(actual_process)) ||
-        !read_string_field(env, app_info, info_type, "sourceDir", actual_apk, sizeof(actual_apk)) ||
-        strcmp(actual_pkg, pkg) || strcmp(actual_process, process) || strcmp(actual_apk, apk)) {
+    app_info = worker_application_info(env, loaded_apk, pkg, apk, process);
+    if (!app_info) {
       host_log("receiver: worker metadata mismatch for %s", cls);
       return false;
     }

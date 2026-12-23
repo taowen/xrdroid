@@ -390,6 +390,10 @@ a separate fixture package in :stub1. Verify nativeExc(22) returns the
 boxed non-sticky result for a null Intent, reject non-Integer arguments,
 and launch the unnumbered StubActivity. A final guest Activity records
 onResume only after validating its Application and Provider order.
+The Detail and Instant Activities check that the ApplicationInfo object
+belongs to their live Application and both storage contexts resolve to its
+declared directories. A later successful launch cannot erase an earlier
+failure in the round trip.
 It launches a final detail Activity for result. The detail finishes again
 from onPause while Android closes its own ActivityRecord. The probe checks the returned request, code
 and Intent, one detail destruction and survival of the resumed root.

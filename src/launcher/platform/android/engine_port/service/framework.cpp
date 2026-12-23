@@ -174,7 +174,7 @@ jobject read_archive(JNIEnv* env, jobject host_app) {
                                get_services | get_meta_data | get_providers | get_receivers);
 }
 
-jobject archive_service(JNIEnv* env, jobject host_app, jobject pkg, const char* name, Admission& route) {
+jobject archive_service(JNIEnv* env, jobject pkg, const char* name, Admission& route) {
   if (!name || !*name || !pkg) return nullptr;
   auto pkg_cls = env->GetObjectClass(pkg);
   if (!pkg_cls) return nullptr;
@@ -234,8 +234,8 @@ jobject archive_service(JNIEnv* env, jobject host_app, jobject pkg, const char* 
     auto loaded = host::ready_worker_package(env);
     if (env->ExceptionCheck()) return nullptr;
     auto app_info = loaded
-        ? jni_call_object(env, loaded, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;")
-        : host::make_application_info(env, host_app, app, g_target_package, g_target_apk,
+        ? host::worker_application_info(env, loaded, g_target_package, g_target_apk)
+        : host::make_application_info(env, app, g_target_package, g_target_apk,
                                       g_target_lib, g_app_class);
     if (env->ExceptionCheck() || !app_info) return nullptr;
     env->SetObjectField(result, info, app_info);
@@ -251,10 +251,10 @@ jobject read_service_archive(JNIEnv* env, jobject host_app) {
   return env->PopLocalFrame(env->ExceptionCheck() ? nullptr : archive);
 }
 
-jobject make_target_service_info(JNIEnv* env, jobject host_app, jobject archive,
+jobject make_target_service_info(JNIEnv* env, jobject archive,
                                  const char* name, Admission& route) {
   if (env->PushLocalFrame(32) < 0) return nullptr;
-  auto result = archive_service(env, host_app, archive, name, route);
+  auto result = archive_service(env, archive, name, route);
   if (env->ExceptionCheck()) result = nullptr;
   return env->PopLocalFrame(result);
 }
