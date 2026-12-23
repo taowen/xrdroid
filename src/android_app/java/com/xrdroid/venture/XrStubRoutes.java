@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.xrdroid.venture;
 
+import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -34,7 +35,8 @@ final class XrStubRoutes {
     private static final String TAG = "XrGame";
     private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
     private static final String STUB_SERVICE = "com.sanbuff.stub.StubServiceSvc";
-    private static final String STUB_RECEIVER = "com.sanbuff.stub.StubReceiverRcv";
+    static final String SERVICE_RECEIVER = "com.sanbuff.stub.StubReceiverSvc";
+    static final String STUB_RECEIVER = "com.sanbuff.stub.StubReceiverRcv";
     private static final int SLOTS = 10;
 
     private static final class Config {
@@ -57,7 +59,6 @@ final class XrStubRoutes {
     private static final Config config = new Config();
     private static PackageInfo archive;
     private static String archivePath;
-    private static final Map<String, Integer> receiverSlots = new LinkedHashMap<>();
 
     static String sessionId() { return config.session; }
     static String processName() { return config.process; }
@@ -102,7 +103,6 @@ final class XrStubRoutes {
 
     private static synchronized void ensureArchive(Context host) {
         if (archive != null && config.apk.equals(archivePath)) return;
-        receiverSlots.clear();
         archivePath = config.apk;
         archive = null;
         services = new LinkedHashMap<>();
@@ -125,10 +125,11 @@ final class XrStubRoutes {
         }
         if (archive.receivers != null) for (android.content.pm.ActivityInfo info : archive.receivers) {
             if (info == null || info.name == null || !info.enabled) continue;
-            receivers.put(info.name, new Component(info.name, info.processName));
+            String process = info.processName;
+            if (process == null || process.isEmpty()) process = archive.applicationInfo.processName;
+            receivers.put(info.name, new Component(info.name,
+                    process == null || process.isEmpty() ? config.pkg : process));
         }
-        for (Component receiver : receivers.values())
-            receiverSlots.putIfAbsent(receiver.process, receiverSlots.size() + 1);
         parseFilters(host);
     }
 
@@ -274,20 +275,31 @@ final class XrStubRoutes {
         return services.containsKey(found) ? found : null;
     }
 
-    private static String stubFor(String prefix, Map<String, Integer> slots, String process) {
-        Integer slot = slots.get(process);
-        if (slot == null || slot > SLOTS) {
-            Log.e(TAG, "No " + prefix + " slot for process " + process);
+    private static String reserveReceiver(Context host, Component receiver) {
+        int slot = XrRuntime.receiverSlot(host.getNoBackupFilesDir().getPath(),
+                config.session, config.pkg, config.profile, receiver.process, receiver.name, 0);
+        if (slot <= 0 || slot > SLOTS) {
+            Log.e(TAG, "No receiver slot for process " + receiver.process);
             return null;
         }
-        return prefix + slot;
+        Log.i(TAG, "Receiver selected dedicated slot=" + slot);
+        return STUB_RECEIVER + slot;
     }
 
-    private static String serviceStub(Context host, String process, boolean reserve) {
+    static String registeredServiceForWorker(String hostPackage, String worker) {
+        String prefix = hostPackage + ":svcstub";
+        if (worker == null || !worker.startsWith(prefix)) return null;
+        for (int index = 1; index <= SLOTS; ++index) {
+            if (worker.equals(prefix + index)) return STUB_SERVICE + index;
+        }
+        return null;
+    }
+
+    private static String serviceStub(Context host, String service, boolean reserve) {
         int index = XrRuntime.serviceSlot(host.getNoBackupFilesDir().getPath(),
-                config.session, process, SLOTS, reserve);
+                config.session, config.pkg, config.profile, guestProcess(service), service, SLOTS, reserve);
         if (index <= 0) {
-            if (reserve) Log.e(TAG, "No available service process for " + process);
+            if (reserve) Log.e(TAG, "No available service process for " + service);
             return null;
         }
         return STUB_SERVICE + index;
@@ -309,7 +321,9 @@ final class XrStubRoutes {
             routed.setDataAndType(source.getData(), source.getType());
             if (source.getCategories() != null)
                 for (String category : source.getCategories()) routed.addCategory(category);
-            routed.addFlags(source.getFlags() & ~Intent.FLAG_ACTIVITY_NEW_TASK);
+            // FLAG_RECEIVER_FOREGROUND shares its bit with FLAG_ACTIVITY_NEW_TASK.
+            routed.addFlags("TARGET_RECEIVER_CLASS".equals(action) ? source.getFlags()
+                    : source.getFlags() & ~Intent.FLAG_ACTIVITY_NEW_TASK);
         }
         routed.putExtra("TARGET_PACKAGE", config.pkg);
         routed.putExtra("TARGET_APK", config.apk);
@@ -318,7 +332,8 @@ final class XrStubRoutes {
         routed.putExtra("TARGET_PROFILE", config.profile);
         routed.putExtra("TARGET_SESSION", config.session);
         routed.putExtra(action, targetClass);
-        if (stubClass.startsWith(STUB_SERVICE))
+        if (stubClass.startsWith(STUB_SERVICE) || stubClass.startsWith(STUB_RECEIVER)
+                || stubClass.startsWith(SERVICE_RECEIVER))
             XrProcessProviders.attach(routed, config.session);
         if (processName != null && !processName.isEmpty())
             routed.putExtra("TARGET_GUEST_PROCESS", processName);
@@ -330,14 +345,16 @@ final class XrStubRoutes {
         String service = resolveServiceClass(host, source);
         if (service == null) return null;
         String processName = guestProcess(service);
-        String stub = serviceStub(host, guestProcess(service), true);
+        String stub = serviceStub(host, service, true);
         if (stub == null) return null;
         Intent routed = buildStubIntent(stub, source, "TARGET_SERVICE_CLASS", service, processName);
         try {
-            if (foreground && android.os.Build.VERSION.SDK_INT >= 26)
-                host.startForegroundService(routed);
-            else
-                host.startService(routed);
+            ComponentName accepted = foreground && android.os.Build.VERSION.SDK_INT >= 26
+                    ? host.startForegroundService(routed) : host.startService(routed);
+            if (accepted == null) {
+                Log.w(TAG, "Stub startService returned null for " + service);
+                return null;
+            }
             Log.i(TAG, "Stub startService " + service + " -> " + stub + " process=" + processName);
         } catch (RuntimeException error) {
             Log.w(TAG, "Stub startService failed for " + service, error);
@@ -350,8 +367,11 @@ final class XrStubRoutes {
     static boolean stopService(Context host, Intent source) {
         String service = resolveServiceClass(host, source);
         if (service == null) return false;
-        String stub = serviceStub(host, guestProcess(service), false);
-        if (stub == null) return false;
+        int slot = XrRuntime.requestServiceStop(host.getNoBackupFilesDir().getPath(),
+                config.session, config.pkg, config.profile, guestProcess(service), service, SLOTS);
+        if (slot == -1) return true;
+        if (slot <= 0 || slot > SLOTS) return false;
+        String stub = STUB_SERVICE + slot;
         Intent routed = buildStubIntent(stub, source, "TARGET_SERVICE_CLASS", service, guestProcess(service));
         try {
             // Stopping the Android stub would also stop every sibling.
@@ -380,45 +400,106 @@ final class XrStubRoutes {
         return doBind(host, source, connection, 0, executor, flags);
     }
 
+    // A connection can be delivered long after bindService returns. A shallow
+    // copy still shares nested Bundles and parcelables with the caller.
+    private static Intent snapshotBind(Intent source) {
+        android.os.Parcel parcel = android.os.Parcel.obtain();
+        try {
+            source.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            return Intent.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
     private static boolean doBind(Context host, Intent source, android.content.ServiceConnection
             connection, int flags, java.util.concurrent.Executor executor,
             Context.BindServiceFlags bindFlags) {
         String service = resolveServiceClass(host, source);
         if (service == null) return false;
-        String stub = serviceStub(host, guestProcess(service), true);
-        if (stub == null) return false;
-        Intent routed = buildStubIntent(stub, source, "TARGET_SERVICE_CLASS",
-                service, guestProcess(service));
-        // Android caches onBind results by Intent.filterEquals, ignoring extras.
-        // A sibling can keep the stub alive after this target is destroyed.
-        // Do not let Android return the previous instance's cached Binder.
-        routed.setIdentifier(service + ":" + java.util.UUID.randomUUID());
+        Intent snapshot = snapshotBind(source);
+        String process = guestProcess(service);
+        XrServiceConnection registration = new XrServiceConnection(host, connection, config.pkg, service);
+        boolean accepted = false;
         try {
+            // Keep opaque BindServiceFlags and OS scheduling flags intact.
+            if (process.equals(config.process) && bindFlags == null &&
+                    (flags & ~Context.BIND_AUTO_CREATE) == 0) {
+                Intent local = new Intent().putExtra("TARGET_SERVICE_CLASS", service)
+                        .putExtra("TARGET_PACKAGE", config.pkg).putExtra("TARGET_APK", config.apk)
+                        .putExtra("VDSK_ORIG_INTENT", snapshot);
+                boolean create = (flags & Context.BIND_AUTO_CREATE) != 0;
+                if (registration.bindLocal(local, executor, create)) {
+                    accepted = true;
+                    return true;
+                }
+                // A running stub is not proof that this guest class exists.
+                if (!create && android.app.Application.getProcessName().startsWith(
+                        config.hostPkg + ":svcstub")) return false;
+            }
+            String stub = serviceStub(host, service, true);
+            if (stub == null) return false;
+            Intent routed = buildStubIntent(stub, snapshot, "TARGET_SERVICE_CLASS", service, process);
+            // Android caches the published result by filter, ignoring extras.
+            routed.setIdentifier(service + ":" + java.util.UUID.randomUUID());
             if (bindFlags != null && executor != null)
-                return host.bindService(routed, bindFlags, executor, connection);
-            if (bindFlags != null)
-                return host.bindService(routed, connection, bindFlags);
-            if (executor != null)
-                return host.bindService(routed, flags, executor, connection);
-            return host.bindService(routed, connection, flags);
+                accepted = host.bindService(routed, bindFlags, executor, registration);
+            else if (bindFlags != null)
+                accepted = host.bindService(routed, registration, bindFlags);
+            else if (executor != null)
+                accepted = host.bindService(routed, flags, executor, registration);
+            else
+                accepted = host.bindService(routed, registration, flags);
+            return accepted;
         } catch (RuntimeException error) {
             Log.w(TAG, "Stub bindService failed for " + service, error);
             return false;
+        } finally {
+            registration.complete(accepted);
         }
     }
 
-    static int broadcast(Context host, Intent source) {
-        if (source == null || !config.valid()) return 0;
+    // A live service lease is insufficient on systems that defer a cached
+    // process's entire broadcast queue. Choose one destination before send.
+    private static long activeReceiverWorker(Context host, String process) {
+        long worker = XrRuntime.receiverWorker(host.getNoBackupFilesDir().getPath(),
+                config.session, config.pkg, config.profile, process);
+        if (worker == 0) return 0;
+        try {
+            ActivityManager manager = host.getSystemService(ActivityManager.class);
+            List<ActivityManager.RunningAppProcessInfo> running =
+                    manager == null ? null : manager.getRunningAppProcesses();
+            if (running == null) return 0;
+            String name = config.hostPkg + ":svcstub" + (int) worker;
+            for (ActivityManager.RunningAppProcessInfo info : running) {
+                if (info.pid != (int) (worker >>> 32) || info.uid != android.os.Process.myUid()
+                        || !name.equals(info.processName)) continue;
+                // A bound worker may be ranked as a foreground service (125).
+                // Keep its Application and process-local broadcast state.
+                if (info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)
+                    return worker;
+                Log.i(TAG, "Receiver using dedicated slot for worker importance=" + info.importance);
+                break;
+            }
+        } catch (RuntimeException error) {
+            Log.w(TAG, "Cannot check receiver worker state");
+        }
+        return 0;
+    }
+
+    static List<Intent> broadcastTargets(Context host, Intent source) {
+        if (source == null || !config.valid()) return java.util.Collections.emptyList();
         ensureArchive(host);
         List<Component> matched = new ArrayList<>();
         ComponentName component = source.getComponent();
         if (component != null) {
-            if (!isGuestPackage(component.getPackageName())) return 0;
+            if (!isGuestPackage(component.getPackageName())) return java.util.Collections.emptyList();
             String name = qualify(config.pkg, component.getClassName());
             Component receiver = receivers.get(name);
             if (receiver != null) matched.add(receiver);
         } else if (source.getPackage() != null && !isGuestPackage(source.getPackage())) {
-            return 0;
+            return java.util.Collections.emptyList();
         } else if (!receiverFilters.isEmpty()) {
             for (Map.Entry<String, List<IntentFilter>> entry : receiverFilters.entrySet()) {
                 for (IntentFilter filter : entry.getValue()) {
@@ -430,21 +511,20 @@ final class XrStubRoutes {
                 }
             }
         }
-        int count = 0;
+        List<Intent> targets = new ArrayList<>();
         for (Component receiver : matched) {
-            String stub = stubFor(STUB_RECEIVER, receiverSlots, receiver.process);
+            long worker = activeReceiverWorker(host, receiver.process);
+            String stub = worker != 0 ? SERVICE_RECEIVER + (int) worker
+                    : reserveReceiver(host, receiver);
             if (stub == null) continue;
             Intent routed = buildStubIntent(stub, source, "TARGET_RECEIVER_CLASS",
                     receiver.name, receiver.process);
-            try {
-                host.sendBroadcast(routed);
-                count++;
-            } catch (RuntimeException error) {
-                Log.w(TAG, "Stub broadcast failed for " + receiver.name, error);
+            if (worker != 0) {
+                routed.putExtra("XR_RECEIVER_WORKER", worker);
+                Log.i(TAG, "Receiver selected service worker slot=" + (int) worker);
             }
+            targets.add(routed);
         }
-        if (count > 0)
-            Log.i(TAG, "Stub broadcast action=" + source.getAction() + " receivers=" + count);
-        return count;
+        return targets;
     }
 }

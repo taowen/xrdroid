@@ -15,6 +15,13 @@ jobject make_application_info(JNIEnv* env, jobject host, jobject archive_app,
                               const char* native_dir, const char* app_class);
 jobject make_activity_info(JNIEnv* env, jobject archive_ai, const char* pkg,
                            const char* cls, jobject app_info);
-bool install_target_providers(JNIEnv* env, jobject context, jobjectArray providers);
+// Return a local reference only after Application.onCreate has completed.
+jobject ready_worker_package(JNIEnv* env);
+// Main-looper only. On success loader is the post-attach class loader.
+jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
+                                   jobject& loader, const char* name, jobjectArray providers,
+                                   jobject envelope = nullptr, bool immersive = false);
+jobject instantiate_component(JNIEnv* env, jobject loaded, jobject loader, const char* name,
+                              jobject intent, bool receiver);
 
 }  // namespace desk::host

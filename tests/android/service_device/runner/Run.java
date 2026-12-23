@@ -1,0 +1,710 @@
+package com.xrdroid.serviceprobe;
+
+import android.app.Instrumentation;
+import android.content.*;
+import android.os.*;
+import java.io.*;
+import java.lang.reflect.Method;
+import java.util.concurrent.*;
+
+public final class Run extends Instrumentation {
+    private static final String PKG = "com.xrdroid.fixture";
+    private Context host;
+    private Class<?> routes;
+    private final BlockingQueue<String> events = new LinkedBlockingQueue<>();
+    private final BlockingQueue<ResultReceiver> gates = new LinkedBlockingQueue<>();
+    private final ResultReceiver receiver = new ResultReceiver(null) {
+        protected void onReceiveResult(int code, Bundle data) {
+            if (code == 1) gates.offer(data.getParcelable("resume"));
+            else events.offer(data.getString("event"));
+        }
+    };
+    private final StringBuilder trace = new StringBuilder();
+    private boolean orderedProbe;
+    @Override public void onCreate(Bundle args) {
+        super.onCreate(args);
+        orderedProbe = args != null && "ordered".equals(args.getString("suite"));
+        start();
+    }
+
+    private Object call(Class<?> type, String name, Class<?>[] params, Object... args) throws Exception {
+        Method m = type.getDeclaredMethod(name, params);
+        m.setAccessible(true);
+        return m.invoke(null, args);
+    }
+    private static void require(boolean ok, String msg) {
+        if (!ok) throw new AssertionError(msg);
+    }
+    // Read the wire offsets directly, independently of the native Record.
+    private int serviceSlot;
+    private void expectReceipt(int worker, int startId) throws Exception {
+        File pool = new File(host.getNoBackupFilesDir(), "pool.ipc");
+        try (RandomAccessFile f = new RandomAccessFile(pool, "r")) {
+            for (int i = 0; i < 10; i++) {
+                long row = 0x50L + (10 + i) * 0xdc0L;
+                f.seek(row + 12);
+                if (Integer.reverseBytes(f.readInt()) != worker) continue;
+                f.seek(row + 0xcb4);
+                int stored = Integer.reverseBytes(f.readInt());
+                require(stored == startId, "slot startId " + stored + " expected " + startId);
+                serviceSlot = i + 1;
+                trace.append("slot").append(i + 1).append("=").append(stored).append(" ");
+                return;
+            }
+        }
+        throw new AssertionError("no slot for fixture process " + worker);
+    }
+    private int lastStart;
+    private String expect(String name, String id) throws Exception {
+        return expect(name, id, true);
+    }
+    private String expect(String name, String id, boolean checkSlot) throws Exception {
+        String event = events.poll(12, TimeUnit.SECONDS);
+        trace.append(event).append(' ');
+        require(event != null, "timeout " + name);
+        String[] f = event.split("/");
+        require(f[0].equals(name) && (id == null || f[1].equals(id)) && f[2].equals("1")
+                && f[5].equals("true") && f[6].equals("true") && f[7].equals("true"), "wrong event " + event);
+        require(f.length >= 10 && f[9].equals("true"), "CREATE bypassed ActivityThread$H " + event);
+        if (name.equals("bind") || name.equals("rebind") || name.equals("unbind") || name.startsWith("release"))
+            require(f.length >= 11 && f[10].equals("true"), "binding bypassed ActivityThread$H " + event);
+        if (name.equals("bind") || name.equals("rebind"))
+            require(f[3].equals("handleBindService"), "missing Framework BIND " + event);
+        if (name.equals("unbind") || name.startsWith("release"))
+            require(f[3].equals("handleUnbindService"), "missing Framework UNBIND " + event);
+        if (name.equals("start") || name.equals("self")) require(f[3].equals("handleServiceArgs") &&
+                Integer.parseInt(f[4]) > 0, "not framework ARGS");
+        if (name.equals("start") || name.equals("self")) {
+            lastStart = Integer.parseInt(f[4]);
+            if (checkSlot) expectReceipt(Integer.parseInt(f[8]), lastStart);
+        }
+        if (name.equals("destroy")) require(f[3].equals("handleStopService"), "not framework STOP");
+        return f[1];
+    }
+    private void expectStub(boolean started) {
+        android.app.ActivityManager am = host.getSystemService(android.app.ActivityManager.class);
+        ComponentName stub = new ComponentName(host.getPackageName(),
+                "com.sanbuff.stub.StubServiceSvc" + serviceSlot);
+        long deadline = SystemClock.elapsedRealtime() + 2500;
+        do {
+            boolean present = false;
+            for (android.app.ActivityManager.RunningServiceInfo r : am.getRunningServices(256)) {
+                if (!stub.equals(r.service)) continue;
+                present = true;
+                if (started && r.started) {
+                    trace.append("stub-started ");
+                    return;
+                }
+            }
+            if (!started && !present) {
+                trace.append("stub-gone ");
+                return;
+            }
+            SystemClock.sleep(40);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new AssertionError("expected stub " + stub + (started ? " started" : " gone"));
+    }
+    private void launch(Intent i) throws Exception {
+        require(call(routes,"startService",new Class[]{Context.class,Intent.class,boolean.class},
+                host,i,false) != null, "start rejected");
+    }
+    private ResultReceiver endpoint() {
+        Parcel p = Parcel.obtain();
+        try {
+            receiver.writeToParcel(p, 0);
+            p.setDataPosition(0);
+            return ResultReceiver.CREATOR.createFromParcel(p);
+        } finally { p.recycle(); }
+    }
+    private String publishFixture() throws Exception {
+        require("com.xrdroid.fixturehost".equals(host.getPackageName()),
+                "refusing to change a real library selection");
+        // Ask Android to create this fresh UID's scoped external directory
+        // before native guest layout initialization in the child process.
+        File external = host.getExternalFilesDir(null);
+        require(external != null && external.isDirectory(), "no fixture external directory");
+        Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
+        Class<?> s = String.class, list = String[].class;
+        Object selected = call(runtime, "select", new Class[]{s,s,s,s,s,s,s,boolean.class,
+                int.class,s,list,list,list,s,s,s}, host.getFilesDir().getPath(), PKG,
+                PKG+".Entry", PKG+".Entry", "android.app.Application", Intent.CATEGORY_LAUNCHER,
+                "fixture", true, 0, PKG, new String[0], new String[]{PKG+":worker"},
+                new String[0], "", "default", "");
+        java.lang.reflect.Field field = selected.getClass().getDeclaredField("id");
+        field.setAccessible(true);
+        String id = (String) field.get(selected);
+        require(id != null && !id.isEmpty(), "empty published fixture session");
+        trace.append("fixture-session ");
+        return id;
+    }
+    private void orderedWorker() throws Exception {
+        trace.append("ordered-worker ");
+        Client client = new Client();
+        client.bind(new Intent("com.xrdroid.fixture.BROADCAST").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver", endpoint()));
+        String id;
+        try {
+            id = expect("bind", null);
+            orderedMail(false);
+            orderedMail(true);
+        } finally {
+            client.release();
+        }
+        expect("unbind", id);
+        expect("destroy", id);
+        expectStub(false);
+    }
+    private void orderedMail(boolean async) throws Exception {
+        Context guest = (Context) host.getClassLoader().loadClass("com.xrdroid.venture.XrStubContext")
+                .getConstructor(Context.class).newInstance(host);
+        Intent request = new Intent("com.xrdroid.fixture.MAIL").addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+                .setClassName(PKG, PKG+".Probe$Mail").putExtra("async", async)
+                .putExtra("observer", endpoint());
+        Bundle seed = new Bundle();
+        seed.putInt("seed", 7);
+        BroadcastReceiver result = new BroadcastReceiver() {
+            public void onReceive(Context context, Intent intent) {
+                Bundle extras = getResultExtras(false);
+                events.offer("final/" + getResultCode() + "/" + getResultData() + "/"
+                        + (extras == null ? -1 : extras.getInt("reply")) + "/"
+                        + request.filterEquals(intent) + "/" + (Looper.myLooper() == Looper.getMainLooper()));
+            }
+        };
+        guest.sendOrderedBroadcast(request, null, result, new Handler(Looper.getMainLooper()),
+                32, "initial", seed);
+        String event = events.poll(10, TimeUnit.SECONDS);
+        trace.append(event).append(' ');
+        if (event != null && event.startsWith("final/32/")) {
+            android.util.Log.w("XrServiceProbe","early result, waiting for late receiver");
+            trace.append("late=").append(events.poll(8,TimeUnit.SECONDS));
+        }
+        require(("mail/true/true/" + async).equals(event), "lost ordered input " + event);
+        String reply = events.poll(10, TimeUnit.SECONDS);
+        trace.append(reply).append(' ');
+        require((async ? "final/34/async/8/true/true" : "final/33/sync/8/true/true").equals(reply),
+                "lost ordered result " + reply);
+        require(events.poll(200,TimeUnit.MILLISECONDS) == null, "duplicate broadcast callback");
+    }
+    private String scenario(boolean bindFirst) throws Exception {
+        trace.append(bindFirst ? "bind-first " : "start-first ");
+        Intent i = new Intent("com.xrdroid.fixture.ACTION").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver",endpoint());
+        CountDownLatch connected = new CountDownLatch(1);
+        ServiceConnection client = new ServiceConnection() {
+            public void onServiceConnected(ComponentName n, IBinder b) {
+                if (b != null && b.isBinderAlive()) connected.countDown();
+            }
+            public void onServiceDisconnected(ComponentName n) {}
+        };
+        String id = null;
+        if (!bindFirst) { launch(i); id = expect("start", null); }
+        Bundle nested = new Bundle();
+        nested.putInt("seed", 91);
+        nested.putBinder("peer", new Binder());
+        i.putExtra("snapshot", nested);
+        require(Boolean.TRUE.equals(call(routes,"bindService",
+                new Class[]{Context.class, Intent.class,ServiceConnection.class,int.class,Executor.class},
+                host,i,client,Context.BIND_AUTO_CREATE,null)), "bind rejected");
+        nested.putInt("seed", 92);
+        nested.remove("peer");
+        try {
+            id = expect("bind",id);
+            require(connected.await(8,TimeUnit.SECONDS), "no binder");
+            launch(i);
+            expect("start",id);
+            launch(i);
+            expect("start",id);
+            expectStub(true);
+            require(Boolean.TRUE.equals(call(routes,"stopService",new Class[]{Context.class,Intent.class},
+                    host,i)), "stop rejected");
+            require(events.poll(600,TimeUnit.MILLISECONDS) == null, "destroy while bound");
+        } finally {
+            Class<?> c = host.getClassLoader().loadClass("com.xrdroid.venture.XrServiceConnection");
+            call(c,"release",new Class[]{Context.class,ServiceConnection.class},host,client);
+        }
+        expect("unbind",id);
+        expect("destroy",id);
+        expectStub(false);
+        return id;
+    }
+    private final class Client implements ServiceConnection {
+        final CountDownLatch ready = new CountDownLatch(1);
+        IBinder binder;
+        public void onServiceConnected(ComponentName n, IBinder b) { binder = b; ready.countDown(); }
+        public void onNullBinding(ComponentName n) { ready.countDown(); }
+        public void onServiceDisconnected(ComponentName n) {}
+        void bind(Intent i) throws Exception {
+            request(i);
+            awaitBinder();
+        }
+        void request(Intent i) throws Exception {
+            require(Boolean.TRUE.equals(call(routes,"bindService",
+                    new Class[]{Context.class,Intent.class,ServiceConnection.class,int.class,Executor.class},
+                    host,i,this,Context.BIND_AUTO_CREATE,null)), "second bind rejected");
+        }
+        void awaitBinder() throws Exception {
+            require(ready.await(8,TimeUnit.SECONDS) && binder != null && binder.isBinderAlive(),
+                    "client has no live binder");
+        }
+        void release() throws Exception {
+            Class<?> c = host.getClassLoader().loadClass("com.xrdroid.venture.XrServiceConnection");
+            require(Boolean.TRUE.equals(call(c,"release",new Class[]{Context.class,ServiceConnection.class},
+                    host,this)), "release not found");
+        }
+    }
+    private void cancelDuringBind() throws Exception {
+        trace.append("cancel-during-bind ");
+        Intent i = new Intent("com.xrdroid.fixture.CANCEL").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver", endpoint()).putExtra("cancelDuringBind", true);
+        Client client = new Client();
+        client.request(i);
+        String id = expect("bind", null);
+        ResultReceiver gate = gates.poll(2, TimeUnit.SECONDS);
+        require(gate != null, "no release gate");
+        try { client.release(); }
+        finally { gate.send(0, null); }
+        expect("resumed", id);
+        expect("unbind", id);
+        expect("destroy", id);
+        expectStub(false);
+        require(!client.ready.await(200,TimeUnit.MILLISECONDS), "late connection after release");
+    }
+    private void overlappingClients() throws Exception {
+        trace.append("overlapping-clients ");
+        Intent i = new Intent("com.xrdroid.fixture.OVERLAP").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver", endpoint());
+        Client a = new Client(), cancelled = new Client(), b = new Client();
+        a.request(i);
+        cancelled.request(i);
+        b.request(i);
+        cancelled.release();
+        String id = expect("bind", null);
+        a.awaitBinder();
+        b.awaitBinder();
+        require(a.binder == b.binder, "overlapping clients received different binders");
+        a.release();
+        require(events.poll(250, TimeUnit.MILLISECONDS) == null, "survivor lost binding");
+        b.release();
+        expect("unbind", id);
+        expect("destroy", id);
+        expectStub(false);
+    }
+    private void twoClients() throws Exception {
+        trace.append("two-clients ");
+        Intent i = new Intent("com.xrdroid.fixture.TWO").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver", endpoint());
+        Client a = new Client(), b = new Client();
+        a.bind(i);
+        String id = expect("bind",null);
+        b.bind(i);
+        require(a.binder == b.binder,"different binder for same filter");
+        a.release();
+        require(events.poll(400, TimeUnit.MILLISECONDS) == null,"premature unbind");
+        b.release();
+        expect("unbind",id);
+        expect("destroy",id);
+    }
+    private void nullBinding() throws Exception {
+        trace.append("null-binding ");
+        Intent i = new Intent("com.xrdroid.fixture.NULL").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver",endpoint()).putExtra("nullBinding",true);
+        BlockingQueue<String> replies = new LinkedBlockingQueue<>();
+        ServiceConnection client = new ServiceConnection() {
+            public void onServiceConnected(ComponentName n, IBinder b) { replies.offer("binder"); }
+            public void onServiceDisconnected(ComponentName n) { replies.offer("disconnected"); }
+            public void onNullBinding(ComponentName n) {
+                replies.offer(i.getComponent().equals(n) ? "null" : "wrong component");
+            }
+        };
+        require(Boolean.TRUE.equals(call(routes,"bindService",
+                new Class[]{Context.class,Intent.class,ServiceConnection.class,int.class,Executor.class},
+                host,i,client,Context.BIND_AUTO_CREATE,null)), "null bind rejected");
+        String id;
+        try {
+            id = expect("bind",null);
+            String reply = replies.poll(8,TimeUnit.SECONDS);
+            require("null".equals(reply), "expected null binding, got " + reply);
+        } finally {
+            Class<?> c = host.getClassLoader().loadClass("com.xrdroid.venture.XrServiceConnection");
+            call(c,"release",new Class[]{Context.class,ServiceConnection.class},host,client);
+        }
+        expect("unbind",id);
+        expect("destroy",id);
+        expectStub(false);
+    }
+    private void rebindFilters() throws Exception {
+        trace.append("rebind-filters ");
+        Intent a = new Intent("com.xrdroid.fixture.FIRST").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver",endpoint()).putExtra("round",1);
+        Intent b = new Intent(a).setAction("com.xrdroid.fixture.SECOND").putExtra("round",3);
+        launch(a);
+        String id = expect("start",null);
+        Client first = new Client(), other = new Client(), again = new Client();
+        first.bind(a);
+        expect("bind",id);
+        other.bind(b);
+        expect("bind",id);
+        require(first.binder != other.binder, "different filters shared a binder");
+        first.release();
+        expect("release1",id);
+        again.bind(new Intent(a).putExtra("round",2));
+        expect("rebind",id);
+        require(again.binder == first.binder,"rebind lost original binder");
+        again.release();
+        expect("release2",id);
+        require(Boolean.TRUE.equals(call(routes,"stopService",new Class[]{Context.class,Intent.class},
+                host,a)), "rebind stop rejected");
+        require(events.poll(300,TimeUnit.MILLISECONDS) == null,"other filter lost binding");
+        other.release();
+        expect("release3",id);
+        expect("destroy",id);
+        expectStub(false);
+    }
+    private void boundOnlyStop(int mode) throws Exception {
+        trace.append("bound-only-stop ");
+        Intent i = new Intent("com.xrdroid.fixture.BOUND_ONLY").setClassName(PKG, PKG+".Probe")
+                .putExtra("receiver",endpoint());
+        Client previous = new Client(), next = new Client();
+        previous.bind(new Intent(i).putExtra("stopAfterBind",true));
+        String old = expect("bind",null);
+        ResultReceiver stop = gates.poll(2,TimeUnit.SECONDS);
+        require(stop != null,"no bound stop gate");
+        stop.send(mode,null);
+        expect("bound-stop",old);
+        expect("destroy",old);
+        next.bind(i);
+        String current = expect("bind",null);
+        require(!old.equals(current) && previous.binder != next.binder, "old bound instance survived");
+        previous.release();
+        require(events.poll(250,TimeUnit.MILLISECONDS) == null, "old release affected replacement");
+        next.release();
+        expect("unbind",current);
+        expect("destroy",current);
+        expectStub(false);
+    }
+    private void directCapacity() throws Exception {
+        trace.append("direct-capacity ");
+        Client[] clients = new Client[9];
+        Intent[] intents = new Intent[9];
+        String[] ids = new String[9];
+        for (int i = 0; i < clients.length; ++i) {
+            intents[i] = new Intent("com.xrdroid.fixture.DIRECT"+i)
+                    .setClassName(PKG,PKG+".Probe$Direct"+(i+1)).putExtra("receiver",endpoint());
+            clients[i] = new Client();
+            if (i == 8) intents[i].putExtra("stopAfterBind",true);
+            clients[i].bind(intents[i]);
+            ids[i] = expect("bind",null);
+            for (int j = 0; j < i; ++j)
+                require(!ids[i].equals(ids[j]), "direct services shared an instance");
+        }
+        ResultReceiver ninth = gates.poll(2,TimeUnit.SECONDS);
+        require(ninth != null,"missing ninth stop gate");
+        ninth.send(1,null);
+        expect("bound-rejected",ids[8]);
+        clients[0].release();
+        expect("unbind",ids[0]);
+        expect("destroy",ids[0]);
+        Client replacement = new Client();
+        replacement.bind(new Intent(intents[0]).putExtra("stopAfterBind",true));
+        String id = expect("bind",null);
+        require(!id.equals(ids[0]), "direct service survived destroy");
+        ResultReceiver stop = gates.poll(2,TimeUnit.SECONDS);
+        require(stop != null,"no direct stop gate");
+        stop.send(1,null);
+        expect("bound-stop",id);
+        expect("destroy",id);
+        replacement.release();
+        Client extra = new Client();
+        extra.bind(intents[8]);
+        require(extra.binder == clients[8].binder, "ninth binder changed");
+        extra.release();
+        for (int i = 1; i < clients.length; ++i) {
+            clients[i].release();
+            expect("unbind",ids[i]);
+            expect("destroy",ids[i]);
+        }
+        expectStub(false);
+    }
+    private void primaryProcess() throws Exception {
+        trace.append("primary-process ");
+        Intent i = new Intent("com.xrdroid.fixture.PRIMARY").setClassName(PKG,PKG+".Probe$Primary")
+                .putExtra("receiver",endpoint());
+        launch(i);
+        String id = expect("start",null);
+        Client client = new Client();
+        client.bind(i);
+        expect("bind",id);
+        client.release();
+        expect("unbind",id);
+        require(Boolean.TRUE.equals(call(routes,"stopService",new Class[]{Context.class,Intent.class},
+                host,i)), "primary stop rejected");
+        expect("destroy",id);
+        expectStub(false);
+    }
+    private void coldSiblingBinding() throws Exception {
+        trace.append("cold-sibling ");
+        Intent i = new Intent("com.xrdroid.fixture.COLD").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver",endpoint()).putExtra("sibling",true);
+        launch(new Intent(i).putExtra("localBind",true));
+        String parent = expect("start",null);
+        expect("cold-skipped",parent);
+        String sibling = expect("bind",null);
+        require(!parent.equals(sibling), "cold sibling reused caller");
+        expect("sibling-connected",parent);
+        launch(new Intent(i).putExtra("localBind",false));
+        expect("start",parent);
+        expect("unbind",sibling);
+        expect("destroy",sibling);
+        expectStub(true);
+        require(Boolean.TRUE.equals(call(routes,"stopService",new Class[]{Context.class,Intent.class},
+                host,i)), "cold sibling parent stop rejected");
+        expect("destroy",parent);
+        expectStub(false);
+    }
+    private void mixedBinding() throws Exception {
+        trace.append("mixed-binding ");
+        Intent i = new Intent("com.xrdroid.fixture.MIXED").setClassName(PKG, PKG+".Probe")
+                .putExtra("receiver",endpoint());
+        launch(new Intent(i).putExtra("localBind",true));
+        String id = expect("start",null);
+        expect("bind",id);
+        expect("local-connected",id);
+        Client remote = new Client();
+        remote.bind(i);
+        remote.release();
+        require(events.poll(250,TimeUnit.MILLISECONDS) == null,"remote release broke local binding");
+        launch(new Intent(i).putExtra("localBind",false));
+        expect("start",id);
+        expect("unbind",id);
+        require(Boolean.TRUE.equals(call(routes,"stopService",new Class[]{Context.class,Intent.class},
+                host,i)), "mixed stop rejected");
+        expect("destroy",id);
+        expectStub(false);
+    }
+    private void stopAfterSibling() throws Exception {
+        trace.append("stop-after-sibling ");
+        Intent a = new Intent("com.xrdroid.fixture.A").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver",endpoint()).putExtra("stopAfterSibling",true);
+        Intent b = new Intent("com.xrdroid.fixture.B").setClassName(PKG,PKG+".Probe$Sibling")
+                .putExtra("receiver",endpoint()).putExtra("self",true);
+        launch(a);
+        String first = expect("start",null);
+        int earlier = lastStart;
+        ResultReceiver stop = gates.poll(2,TimeUnit.SECONDS);
+        require(stop != null, "missing last-service gate");
+        launch(b);
+        String second = expect("self",null);
+        require(lastStart > earlier && !first.equals(second), "missing sibling start");
+        expect("destroy",second);
+        expectStub(true);
+        stop.send(0,null);
+        expect("last-stop",first);
+        expect("destroy",first);
+        expectStub(false);
+    }
+    private void stopDuringRestart() throws Exception {
+        trace.append("stop-during-restart ");
+        Intent i = new Intent("com.xrdroid.fixture.RESTART").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver",endpoint());
+        launch(new Intent(i).putExtra("stopDuringRestart",true));
+        String id = expect("start",null);
+        int previous = lastStart;
+        ResultReceiver gate = gates.poll(2,TimeUnit.SECONDS);
+        require(gate != null, "no restart gate");
+        try { launch(i); }
+        finally { gate.send(0,null); }
+        expect("stale-rejected",id);
+        expect("start",id);
+        require(lastStart > previous, "restart did not advance startId");
+        require(events.poll(250,TimeUnit.MILLISECONDS) == null, "old stop retired newer start");
+        expectStub(true);
+        require(Boolean.TRUE.equals(call(routes,"stopService",new Class[]{Context.class,Intent.class},
+                host,i)), "restart stop rejected");
+        expect("destroy",id);
+        expectStub(false);
+    }
+    private void stopWhileBound() throws Exception {
+        trace.append("stop-while-bound ");
+        Intent i = new Intent("com.xrdroid.fixture.BOUND_STOP").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver",endpoint());
+        Client first = new Client(), last = new Client();
+        first.bind(i);
+        String id = expect("bind",null);
+        last.bind(i);
+        require(first.binder == last.binder, "bound stop did not share a binder");
+        launch(new Intent(i).putExtra("self",true));
+        expect("self",id);
+        first.release();
+        require(events.poll(250,TimeUnit.MILLISECONDS) == null, "stop retired a bound client");
+        require(last.binder.isBinderAlive(), "surviving client lost its binder");
+        int previous = lastStart;
+        launch(new Intent(i).putExtra("self",true));
+        expect("self",id);
+        require(lastStart > previous, "bound restart did not rearm stopSelfResult");
+        last.release();
+        expect("unbind",id);
+        expect("destroy",id);
+        expectStub(false);
+    }
+    private void earlyStop() throws Exception {
+        trace.append("early-stop ");
+        Intent i = new Intent("com.xrdroid.fixture.EARLY").setClassName(PKG, PKG+".Probe$EarlyStop")
+                .putExtra("receiver", endpoint());
+        launch(i);
+        expect("destroy", expect("start", null));
+        expectStub(false);
+    }
+    private void selfStop() throws Exception {
+        trace.append("self-stop ");
+        Intent i = new Intent("com.xrdroid.fixture.SELF").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver", endpoint()).putExtra("self", true);
+        launch(i);
+        expect("destroy",expect("self",null));
+        expectStub(false);
+    }
+    private void delayedConnection() throws Exception {
+        trace.append("delayed-connection ");
+        Intent i = new Intent("com.xrdroid.fixture.DELAY").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver",endpoint());
+        Client client = new Client();
+        BlockingQueue<Runnable> tasks = new LinkedBlockingQueue<>();
+        Executor held = tasks::add;
+        require(Boolean.TRUE.equals(call(routes,"bindService",
+                new Class[]{Context.class,Intent.class,ServiceConnection.class,int.class,Executor.class},
+                host,i,client,Context.BIND_AUTO_CREATE,held)), "delayed bind rejected");
+        String id;
+        try {
+            Runnable connect = tasks.poll(5,TimeUnit.SECONDS);
+            require(connect != null, "missing connection task");
+            // Android already holds the guest Binder. Delaying the client's
+            // executor must not delay Framework BIND or create a second instance.
+            id = expect("bind",null);
+            launch(i);
+            expect("start",id);
+            connect.run();
+            while (client.ready.getCount() != 0) {
+                Runnable task = tasks.poll(4,TimeUnit.SECONDS);
+                require(task != null, "no delayed reply");
+                task.run();
+            }
+            require(client.binder != null && client.binder.isBinderAlive(), "dead delayed Binder");
+            require(Boolean.TRUE.equals(call(routes,"stopService",new Class[]{Context.class,Intent.class},
+                    host,i)), "delayed stop rejected");
+        } finally {
+            client.release();
+        }
+        expect("unbind",id);
+        expect("destroy",id);
+    }
+    private void burst() throws Exception {
+        trace.append("burst ");
+        Intent i = new Intent("com.xrdroid.fixture.BURST").setClassName(PKG,PKG+".Probe")
+                .putExtra("receiver",endpoint());
+        for (int n=0; n<6; n++) launch(new Intent(i).putExtra("pauseOnce", n==0));
+        String id = null;
+        int previous = 0;
+        for (int n=0; n<6; n++) {
+            // The shared record contains the latest host receipt. During a
+            // burst this can be newer than the ARGS currently being handled.
+            id = expect("start",id,n==5);
+            require(lastStart > previous,"out-of-order start");
+            previous = lastStart;
+        }
+        require(Boolean.TRUE.equals(call(routes,"stopService",new Class[]{Context.class,Intent.class},
+                host,i)), "burst stop rejected");
+        expect("destroy",id);
+    }
+    private void siblings() throws Exception {
+        trace.append("siblings ");
+        Intent a = new Intent("com.xrdroid.fixture.A").setClassName(PKG, PKG+".Probe")
+                .putExtra("receiver", endpoint());
+        Intent b = new Intent("com.xrdroid.fixture.B").setClassName(PKG, PKG+".Probe$Sibling")
+                .putExtra("receiver", endpoint());
+        launch(a);
+        String first = expect("start", null);
+        int slot = serviceSlot;
+        launch(b);
+        String second = expect("start", null);
+        require(slot == serviceSlot && !first.equals(second), "missing sibling");
+        // A target STOP must not retire its live sibling.
+        require(Boolean.TRUE.equals(call(routes, "stopService", new Class[]{Context.class,Intent.class},
+                host,a)), "target stop rejected");
+        expect("destroy",first);
+        expectStub(true);
+        launch(b);
+        expect("start",second);
+        launch(a);
+        String replacement = expect("start",null);
+        require(!replacement.equals(first) && serviceSlot == slot, "replacement mismatch");
+        // Stop only the stub belonging to this fixture. Both classes
+        // have an accepted START and share this Android registration.
+        Intent stub = new Intent().setClassName(host.getPackageName(),
+                "com.sanbuff.stub.StubServiceSvc" + slot);
+        require(host.stopService(stub), "registration stop rejected");
+        String one = expect("destroy",null);
+        String two = expect("destroy",null);
+        require((one.equals(second) && two.equals(replacement)) ||
+                (two.equals(second) && one.equals(replacement)), "wrong retired pair");
+    }
+    @Override public void onStart() {
+        Bundle report = new Bundle();
+        int result = 0;
+        File apk = null;
+        try {
+            host = getTargetContext().getApplicationContext();
+            routes = host.getClassLoader().loadClass("com.xrdroid.venture.XrStubRoutes");
+            File folder = new File(host.getFilesDir(), "xrdroid/" + PKG);
+            require(folder.isDirectory() || folder.mkdirs(), "fixture folder");
+            apk = File.createTempFile("xr-service-fixture-", ".apk", host.getCacheDir());
+            try (InputStream in = getContext().getAssets().open("guest.apk");
+                 FileOutputStream stream = new FileOutputStream(apk)) {
+                require(apk.setReadOnly(), "read-only fixture");
+                byte[] chunk = new byte[16384];
+                for (int n; (n = in.read(chunk)) > 0;) stream.write(chunk,0,n);
+            }
+            Class<?> s = String.class;
+            call(routes,"setConfig",new Class[]{s,s,s,s,s,s,s,s},PKG,apk.getPath(),
+                    "android.app.Application","","default",host.getPackageName(),PKG,
+                    orderedProbe ? publishFixture() : java.util.UUID.randomUUID().toString());
+            if (orderedProbe) {
+                orderedWorker();
+            } else {
+                String first = scenario(true);
+                String second = scenario(false);
+                require(!first.equals(second), "old instance reused after STOP");
+                twoClients();
+                overlappingClients();
+                cancelDuringBind();
+                rebindFilters();
+                nullBinding();
+                selfStop();
+                earlyStop();
+                stopWhileBound();
+                for (int attempt = 0; attempt < 5; ++attempt) {
+                    stopDuringRestart();
+                    stopAfterSibling();
+                }
+                delayedConnection();
+                expectStub(false);
+                burst();
+                expectStub(false);
+                siblings();
+                mixedBinding();
+                coldSiblingBinding();
+                boundOnlyStop(0);
+                boundOnlyStop(1);
+                primaryProcess();
+                directCapacity();
+            }
+            require(events.poll(500,TimeUnit.MILLISECONDS)==null, "unexpected callback");
+            report.putString("status","PASS");
+            result = -1;
+        } catch (Throwable t) {
+            report.putString("failure",android.util.Log.getStackTraceString(t));
+        } finally {
+            if (apk != null) apk.delete();
+            report.putString("events",trace.toString());
+            finish(result,report);
+        }
+    }
+}

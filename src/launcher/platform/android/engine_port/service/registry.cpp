@@ -1,107 +1,232 @@
 #include "registry.h"
+#include "bindings.h"
+#include <array>
+#include <new>
+#include "process_slots.h"
 
 namespace desk::service {
 
-// Original registry appends to a dynamically growing container (capacity is
-// doubled when full) instead of evicting older services at a fixed limit.
-ServiceSlot* g_service_slots = nullptr;
-int g_service_capacity = 0;
-unsigned long long g_service_sequence = 0;
 pthread_mutex_t g_service_mutex = PTHREAD_MUTEX_INITIALIZER;
+std::list<StartRecord> service_starts;
 
-bool service_slot_reserve_locked(int needed) {
-  if (needed <= g_service_capacity)
-    return true;
-  if (needed < 0)
-    return false;
-  int capacity = g_service_capacity > 0 ? g_service_capacity : 1;
-  while (capacity < needed) {
-    if (capacity > 0x3fffffff) {
-      capacity = needed;
-      break;
+// 0x15c89c appends connections independently of the eight stop keys
+// written by 0x17b364 after scheduleBindService succeeds.
+static std::list<BindingState*> direct_clients;
+static std::array<BindingKey, 8> direct_tokens{};
+
+bool remember_direct_token_locked(const Registration* target) {
+  BindingKey* free = nullptr;
+  for (auto& key : direct_tokens) {
+    if (key.token && !strcmp(key.cls, target->cls)) {
+      key.token = target->token;
+      return true;
     }
-    capacity *= 2;
+    if (!key.token && !free) free = &key;
   }
-  size_t bytes = sizeof(ServiceSlot) * static_cast<size_t>(capacity);
-  ServiceSlot* grown = static_cast<ServiceSlot*>(realloc(g_service_slots, bytes));
-  if (!grown)
-    return false;
-  memset(grown + g_service_capacity, 0,
-         sizeof(ServiceSlot) *
-             static_cast<size_t>(capacity - g_service_capacity));
-  g_service_slots = grown;
-  g_service_capacity = capacity;
+  if (!free) return false;
+  snprintf(free->cls, sizeof(free->cls), "%s", target->cls);
+  free->token = target->token;  // Borrowed until release_locked.
   return true;
 }
 
-int service_slot_find_locked(const char* cls) {
-  if (!cls)
-    return -1;
-  for (int i = 0; i < g_service_capacity; i++) {
-    if (g_service_slots[i].used && strcmp(g_service_slots[i].cls, cls) == 0)
-      return i;
-  }
-  return -1;
-}
+// Connection state exists before publication and survives consumption of
+// the stop token. 0x166c74 installs the latter only on the remote reply.
+static std::list<BindingState*> remote_clients;
+static std::list<BindingKey> remote_tokens;
 
-void service_slot_touch_locked(int index) {
-  if (index < 0 || index >= g_service_capacity || !g_service_slots ||
-      !g_service_slots[index].used)
-    return;
-  g_service_slots[index].last_used = ++g_service_sequence;
-}
-
-int service_slot_alloc_locked() {
-  for (int i = 0; i < g_service_capacity; i++) {
-    if (!g_service_slots[i].used) {
-      memset(&g_service_slots[i], 0, sizeof(g_service_slots[i]));
-      return i;
+void remember_remote_token_locked(const Registration* target) {
+  for (auto& key : remote_tokens) {
+    if (!strcmp(key.cls, target->cls)) {
+      key.token = target->token;
+      return;
     }
   }
-  int index = g_service_capacity;
-  if (!service_slot_reserve_locked(index + 1))
-    return -1;
-  memset(&g_service_slots[index], 0, sizeof(g_service_slots[index]));
-  return index;
+  auto& key = remote_tokens.emplace_back();
+  snprintf(key.cls, sizeof(key.cls), "%s", target->cls);
+  key.token = target->token;
 }
 
-void service_slot_store_locked(JNIEnv* env, int index, const char* cls,
-                               jobject token_global, int start_id) {
-  if (index < 0 || index >= g_service_capacity || !g_service_slots)
-    return;
-  ServiceSlot& slot = g_service_slots[index];
-  if (slot.used) {
-    if (slot.filters) env->DeleteGlobalRef(slot.filters);
-    if (slot.target)
-      env->DeleteGlobalRef(slot.target);
-    if (slot.token && slot.token != token_global)
-      env->DeleteGlobalRef(slot.token);
-    if (slot.completion)
-      env->DeleteGlobalRef(slot.completion);
+bool take_binding_token_locked(const Registration* target) {
+  if (target->bind_route == Admission::direct) {
+    for (auto& key : direct_tokens) {
+      if (key.token && key.token == target->token) {
+        key = {};
+        return true;
+      }
+    }
+  } else {
+    for (auto it = remote_tokens.begin(); it != remote_tokens.end(); ++it) {
+      if (it->token == target->token) {
+        remote_tokens.erase(it);
+        return true;
+      }
+    }
   }
-  memset(&slot, 0, sizeof(slot));
-  slot.used = true;
-  snprintf(slot.cls, sizeof(slot.cls), "%s", cls ? cls : "");
-  slot.token = token_global;
-  slot.start_id = start_id;
-  slot.running = 1;
-  slot.last_used = ++g_service_sequence;
+  return false;
 }
 
-void service_slot_release_locked(JNIEnv* env, int index) {
-  if (index < 0 || index >= g_service_capacity || !g_service_slots)
-    return;
-  ServiceSlot& slot = g_service_slots[index];
-  if (!slot.used)
-    return;
-  if (env && slot.filters) env->DeleteGlobalRef(slot.filters);
-  if (env && slot.target)
-    env->DeleteGlobalRef(slot.target);
-  if (env && slot.token)
-    env->DeleteGlobalRef(slot.token);
-  if (env && slot.completion)
-    env->DeleteGlobalRef(slot.completion);
-  memset(&slot, 0, sizeof(slot));
+StartRecord* start_locked(const char* cls) {
+  for (auto& row : service_starts)
+    if (!strcmp(row.cls, cls)) return &row;
+  return nullptr;
+}
+
+static BindingState* direct_locked(const char* cls) {
+  for (auto* bound : direct_clients)
+    if (!strcmp(bound->registration->cls, cls)) return bound;
+  return nullptr;
+}
+
+static BindingState* remote_locked(const char* cls) {
+  for (auto* bound : remote_clients)
+    if (!strcmp(bound->registration->cls, cls)) return bound;
+  return nullptr;
+}
+
+BindingState* bindings_locked(const char* cls) {
+  auto* local = direct_locked(cls);
+  return local ? local : remote_locked(cls);
+}
+
+BindingState* bindings_locked(JNIEnv* env, jobject token) {
+  if (!token) return nullptr;
+  for (auto* bound : direct_clients)
+    if (env->IsSameObject(bound->registration->token, token)) return bound;
+  for (auto* bound : remote_clients)
+    if (env->IsSameObject(bound->registration->token, token)) return bound;
+  return nullptr;
+}
+
+Registration* registration_locked(const char* cls) {
+  if (auto* start = start_locked(cls)) return start->registration;
+  auto* bound = bindings_locked(cls);
+  return bound ? bound->registration : nullptr;
+}
+
+Registration* registration_locked(JNIEnv* env, jobject token) {
+  if (auto* bound = bindings_locked(env, token)) return bound->registration;
+  for (auto& row : service_starts)
+    if (env->IsSameObject(row.token, token)) return row.registration;
+  return nullptr;
+}
+
+void visit_registrations_locked(void (*visit)(Registration&, void*), void* data) {
+  for (auto& row : service_starts) visit(*row.registration, data);
+  for (auto* bound : direct_clients)
+    if (bound && !start_locked(bound->registration->cls)) visit(*bound->registration, data);
+  for (auto* bound : remote_clients)
+    if (!start_locked(bound->registration->cls)) visit(*bound->registration, data);
+}
+
+bool admit_locked(Registration* target, Admission kind) {
+  const auto* cls = target->cls;
+  if (kind == Admission::start) {
+    if (auto* start = start_locked(cls)) return start->registration == target;
+    auto& row = service_starts.emplace_back();
+    snprintf(row.cls, sizeof(row.cls), "%s", cls);
+    row.token = target->token;
+    row.registration = target;
+    return true;
+  }
+  if (kind != target->bind_route) return false;
+  const bool direct = kind == Admission::direct;
+  if (auto* clients = bindings_locked(cls)) return clients->registration == target;
+  auto* clients = new (std::nothrow) BindingState{};
+  if (!clients) return false;
+  clients->registration = target;
+  (direct ? direct_clients : remote_clients).push_back(clients);
+  return true;
+}
+
+bool can_destroy_locked(const Registration* target) {
+  auto* start = start_locked(target->cls);
+  auto* bound = bindings_locked(target->cls);
+  return !target->creating && (!start || (!start->running && !start->starts.barriers)) &&
+         (!bound || !bound->busy());
+}
+
+static PendingServiceStart* first_receipt = nullptr;
+static PendingServiceStart* last_receipt = nullptr;
+
+void enqueue_receipt_locked(PendingServiceStart* request) {
+  request->older = last_receipt;
+  if (last_receipt) last_receipt->newer = request;
+  else first_receipt = request;
+  last_receipt = request;
+}
+
+static void unlink_receipt_locked(PendingServiceStart* request) {
+  if (request->older) request->older->newer = request->newer;
+  else if (first_receipt == request) first_receipt = request->newer;
+  else return;  // already consumed or never registered
+  if (request->newer) request->newer->older = request->older;
+  else last_receipt = request->older;
+  request->older = request->newer = nullptr;
+}
+
+// 0x16c6b4 checks the head, 0x16c754 scans forward on a mismatch.
+// Android may reuse an ID on a different registration. Keep the actual
+// stub token as a generation guard before removing the matching key.
+PendingServiceStart* take_receipt_locked(JNIEnv* env, jobject owner, jint start_id,
+                                         StartRecord*& record) {
+  for (auto* item = first_receipt; item; item = item->newer) {
+    if (item->key.start_id != start_id) continue;
+    auto* entry = start_locked(item->key.cls);
+    if (!entry || !env->IsSameObject(entry->registration->owner_token, owner)) continue;
+    unlink_receipt_locked(item);
+    record = entry;
+    return item;
+  }
+  return nullptr;
+}
+
+// Start, bind, unbind and stop must resolve the same registry key. Read
+// one extra byte so truncated identifiers can never alias another service.
+bool service_class_key(JNIEnv* env, jobject envelope, char (&out)[sizeof(Registration::cls)]) {
+  char name[sizeof(out) + 1] = {};
+  if (!intent_get_string_extra(env, envelope, "TARGET_SERVICE_CLASS", name, sizeof(name)) ||
+      !name[0] || strlen(name) >= sizeof(out))
+    return false;
+  if (name[0] != '.') {
+    memcpy(out, name, strlen(name) + 1);
+    return true;
+  }
+  char package[sizeof(out)] = {};
+  if (!intent_get_string_extra(env, envelope, "TARGET_PACKAGE", package, sizeof(package)))
+    snprintf(package, sizeof(package), "%s", g_target_package);
+  if (!package[0] || !name[1] || strlen(package) + strlen(name) >= sizeof(out)) return false;
+  snprintf(out, sizeof(out), "%s%s", package, name);
+  return true;
+}
+
+void release_locked(JNIEnv* env, Registration* target) {
+  pool_membership(target->cls, false);
+  for (auto it = service_starts.begin(); it != service_starts.end(); ++it) {
+    if (it->registration != target) continue;
+    while (it->starts.head) {
+      auto* item = it->starts.head;
+      it->starts.head = item->next;
+      unlink_receipt_locked(item);
+      delete item;
+    }
+    if (it->completion) env->DeleteGlobalRef(it->completion);
+    service_starts.erase(it);
+    break;
+  }
+  auto* bound = bindings_locked(target->cls);
+  if (bound && bound->registration == target) {
+    (target->bind_route == Admission::direct ? direct_clients : remote_clients).remove(bound);
+    take_binding_token_locked(target);
+    if (bound->filters) {
+      bound->filters->clear(env);
+      delete bound->filters;
+    }
+    delete bound;
+  }
+  if (target->owner) env->DeleteGlobalRef(target->owner);
+  if (target->owner_token) env->DeleteGlobalRef(target->owner_token);
+  env->DeleteGlobalRef(target->token);
+  delete target;
 }
 
 }  // namespace desk::service

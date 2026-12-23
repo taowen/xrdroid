@@ -8,10 +8,11 @@
 // device_profile.cpp.  This adapter only:
 //   * provides the process globals that jni_onload.cpp used to define;
 //   * runs the safe initialization stages once per private process;
-//   * exposes the ported JNI entry points under com.xrdroid.venture.XrEngine.
+//   * provides process initialization for the VApp JNI entry points.
 // PLT-shield mode is deliberately not started (seccomp-BPF only).
 #include "engine_internal.h"
 #include "vapp_native.h"
+#include "pending_stub.h"
 
 #include "xr_art.h"
 #include "xr_guest_dirs.h"
@@ -167,8 +168,21 @@ Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_xrdroid_venture_XrRuntime_stubLaunchOk(JNIEnv*, jclass) {
-  return desk::target_host_last_launch_ok() ? JNI_TRUE : JNI_FALSE;
+Java_com_xrdroid_venture_XrRuntime_dispatchActivity(
+    JNIEnv* env, jclass, jobject stub) {
+  auto type = env->FindClass("com/sanbuff/stub/StubActivity");
+  jobject intent = desk::claim_stub(env, type, stub, false, desk::g_vapp);
+  if (!intent || !desk::engine_register_stub(env, stub)) return JNI_FALSE;
+  if (desk::target_host_launch(env, stub, intent)) return JNI_TRUE;
+  desk::engine_unregister_stub(env, stub);
+  return JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_xrdroid_venture_XrRuntime_claimReceiver(
+    JNIEnv* env, jclass, jobject stub) {
+  auto type = env->FindClass("com/sanbuff/stub/StubReceiverBase");
+  return desk::claim_stub(env, type, stub, true, desk::g_vapp);
 }
 
 extern "C" JNIEXPORT void JNICALL
@@ -180,9 +194,9 @@ Java_com_xrdroid_venture_XrRuntime_exemptHiddenApi(JNIEnv* env, jclass) {
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrRuntime_dispatchStubReceiver(
     JNIEnv* env, jclass, jobject context, jstring receiver, jobject original,
-    jobject envelope) {
+    jobject envelope, jobject stub) {
   return desk::target_host_dispatch_receiver(env, context, receiver, original,
-                                             envelope)
+                                             envelope, stub)
              ? JNI_TRUE
              : JNI_FALSE;
 }

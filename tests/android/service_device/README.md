@@ -1,0 +1,143 @@
+# Service lifecycle on a headset
+
+Install a development build of com.xrdroid.venture signed with the same keystore as the probe.
+Use an idle device. Android instrumentation starts a new target process and ends it after testing.
+The script requires ANDROID_HOME, JAVA_HOME, VENTURE_APK_KEYSTORE, VENTURE_APK_KEYSTORE_PASS,
+VENTURE_APK_KEY_ALIAS, SDK platform 36, build tools 36.0.0 and adb.
+
+    ./tests/android/service_device/run.ps1 -Device <adb-serial>
+
+PowerShell packages an uninstalled fixture APK inside an instrumentation APK. The runner
+executes all lifecycle assertions on Android, using XrStubRoutes and the real worker process.
+The default service suite installs only the runner and removes it after the run.
+It never selects an application from the private library.
+
+The fixture records a fresh UUID per instance and checks the main looper, dynamic receiver
+registration and the ActivityThread stack for CREATE, ARGS and STOP. The runner exercises
+bind-first and start-first reuse, stopping while bound, two connections with the same filter,
+and rejection of an incorrect stopSelfResult ID followed by a valid self-stop.
+The two-client scenario expects the same Binder object and a single final unbind.
+A passing instrumentation run prints status=PASS and INSTRUMENTATION_CODE: -1.
+
+For transaction diagnostics, correlate Framework start, Framework stub receipt,
+Framework target receipt and Framework publication by ticket in the worker log.
+Publication state 1 means both the instance and its available creation metadata matched.
+A receipt records a returned call to serviceDoneExecuting. The queue barrier by itself
+does not establish this. Neither event proves a particular system-server implementation.
+
+The sibling scenario starts two classes in one worker, stops only the first,
+restarts both, then stops their shared test stub. The surviving sibling must
+keep its original UUID and the recreated class must receive a new one.
+Check for two Framework retirement lines with source=transaction in the
+worker log. The onDestroy fallback runs one main-looper turn later.
+
+The delayed-connection case holds the client executor until the guest START
+arrives. It checks the start ID in the worker slot before resuming the client.
+The burst case issues six starts without waiting between calls. It checks the
+instance ID and increasing start IDs on every callback, and the shared slot
+only on the last callback because earlier ARGS may trail later host receipts.
+
+The runner checks its own Android service registration through ActivityManager.
+The stub must be started before stopping a started guest, disappear after
+the final guest releases it, and remain started while a sibling still runs.
+The query uses a deprecated API restricted to the caller's own services.
+
+The rebind-filters case deliberately changes the delivered Intent action and
+removes an extra inside the guest callback. It checks distinct binders for
+different filters, reuse with updated extras on rebind, release ordering,
+and destruction only after the last filter is released.
+
+The null-binding case requires onNullBinding with the guest component and
+then unbind and destroy for the same instance. For publication diagnostics
+check "Framework published target binder=false" in XrGame. Android publishes
+the guest result through the original system registration.
+
+The guest records the first ActivityThread handler on the callback stack.
+The runner requires handleBindService for bind and rebind, and
+handleUnbindService for unbind and every filter release. The final two
+fields mark ActivityThread$H.handleMessage on the onCreate stack and the
+current callback stack respectively. Binds and releases require both flags.
+The runner requires queued creation even on bind-first creation.
+overlapping-clients submits three requests before awaiting any callback,
+releases the middle client, then verifies a shared Binder and one lifecycle
+for the surviving pair. The point of cancellation in the worker is not fixed.
+
+cancel-during-bind uses a two-way ResultReceiver handshake. The guest
+pauses inside onBind for at most two seconds. The client unregisters before
+allowing the callback to return. Require one release and destroy and check
+for late Binder and null-binding callbacks after the stub is gone.
+
+Run the independent ordered broadcast diagnostic with `-Suite ordered`. Pass
+`-HostApk <path>` to choose a different host APK. The script copies the host DEX,
+assets and native libraries into a temporary package with a minimal manifest.
+Its separate UID publishes the fixture session through XrRuntime.select and runs
+the real service and receiver workers. The script removes both test packages
+after the run. It never changes the selected session of com.xrdroid.venture.
+
+The service suite checks simultaneous direct and remote binding to one started
+service. The direct client must receive the same Binder object as the service.
+The remote release must leave that client active. The bound-only scenario stops
+a published target without a START, creates a replacement and releases the old
+registration while the new client is still connected. Inspect "Framework bind
+admission" in the worker log for route and START record presence.
+
+## Native START receipt ordering
+
+Build from the repository root with the Android NDK. Run the binary only on the headset.
+B is the looper barrier, O the host receipt and T the target receipt. This checks the
+production record container independently of the normal Android callback ordering.
+
+```powershell
+$cc = "$env:VENTURE_ANDROID_NDK/toolchains/llvm/prebuilt/windows-x86_64/bin/clang++.exe"
+$bin = Join-Path $env:TEMP ("xr-records-" + [guid]::NewGuid().ToString("N"))
+$remote = "/data/local/tmp/" + (Split-Path -Leaf $bin)
+& $cc --target=aarch64-linux-android29 -std=c++17 -static-libstdc++ -Wall -Werror -Isrc/launcher/platform/android/engine_port/service tests/android/service_device/start_records_test.cpp -o $bin
+if ($LASTEXITCODE) { throw "Native build failed" }
+adb -s $Device push $bin $remote
+if ($LASTEXITCODE) { throw "Push failed" }
+try {
+    adb -s $Device shell "chmod 700 $remote && $remote"
+    if ($LASTEXITCODE) { throw "Device test failed" }
+} finally {
+    adb -s $Device shell rm $remote
+    Remove-Item -LiteralPath $bin
+}
+```
+
+The bind-first and start-first cases mutate a nested Bundle immediately after binding.
+The worker checks the original integer and live Binder in onBind. The delayed
+executor case requires the guest BIND to have completed before the client's
+first callback runs. No request or reply protocol is used by the client.
+
+The service suite also calls stopSelf during onCreate, checks that two bindings
+survive stopSelfResult until final release, and queues a newer start while the
+first onStartCommand waits for the runner. The older stopSelfResult must return false
+without destroying the newer start or creating a second instance. A complementary
+case starts A, then B, stops B locally and asks A to stop using its own earlier
+ID. A must succeed and release the stub using the latest acknowledged host ID.
+Both orderings run five times on the device.
+
+Binding table selection follows the service declaration. Both clients of the
+mixed-binding case use the remote table for Probe in :worker. Probe$Primary
+uses the direct table even though Android delivers its Binder across processes.
+Verify the class and route fields together in the admission log.
+
+The direct-capacity case keeps nine different default-process services bound.
+The ninth must publish a live Binder despite the eight-entry stop index.
+After releasing the first service, its replacement must support bound-only
+stopSelf. A second client of the ninth must still get the same Binder.
+
+Each self-stop checks a future ID, the current ID and the same ID again in
+one onStartCommand. Only the middle call may succeed. The bound service
+is started again before final unbind to verify a fresh ID can stop once
+on the same instance while the original Binder stays alive.
+
+The mixed-binding case requires the existing service to receive its own
+Binder locally. The cold-sibling case tries a second service in the same
+worker without AUTO_CREATE before requesting it with AUTO_CREATE. Verify
+"Framework in-process bind cold=false" and "cold=true" for these two paths
+in Venture logs. No second Android bind is required for the local clients.
+For cross-process clients Android publishes the actual target Binder or
+null through publishService. Test both positive-ID and no-ID stops on
+bound-only services. A positive ID must consume an eligible token once,
+and cannot stop the ninth service outside the direct stop index.

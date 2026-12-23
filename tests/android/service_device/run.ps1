@@ -1,0 +1,102 @@
+param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered")][string]$Suite="service",
+    [string]$HostApk)
+$ErrorActionPreference = 'Stop'
+$tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
+$jar = Join-Path $env:ANDROID_HOME 'platforms/android-36/android.jar'
+$work = Join-Path $env:TEMP ("xr-service-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory $work | Out-Null
+$env:PATH = "$env:JAVA_HOME/bin;$env:PATH"
+function Assert-ProbeCommand([string]$Step) { if ($LASTEXITCODE) { throw "$Step failed ($LASTEXITCODE)" } }
+function Build-ProbeApk([string]$Name) {
+    $stage = Join-Path $work $Name
+    New-Item -ItemType Directory $stage | Out-Null
+    $src = Join-Path $PSScriptRoot $Name
+    $assets = @()
+    if ($Name -eq 'runner') { $assets = @('-A', "$work/assets") }
+    $manifest = "$src/AndroidManifest.xml"
+    if ($Name -eq 'runner' -and $Suite -eq 'ordered') {
+        $xml = (Get-Content -Raw $manifest).Replace("com.xrdroid.venture","com.xrdroid.fixturehost")
+        $manifest = "$stage/AndroidManifest.xml"
+        [IO.File]::WriteAllText($manifest, $xml)
+    }
+    & "$tools/aapt.exe" package -f -M $manifest -I $jar @assets -F "$stage/base.apk"
+    Assert-ProbeCommand 'manifest'
+    if ($Name -eq 'host') {
+        if (!$HostApk) {
+            $build = "$PSScriptRoot/../../../build/windows-android-arm64"
+            $version = (Select-String -Path "$build/CMakeCache.txt" -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches.Groups[1].Value
+            if (!$version) { throw 'Specify -HostApk or configure windows-android-arm64' }
+            $HostApk = "$build/apk/venture-$version-android-arm64.apk"
+        }
+        # Same DEX, assets and native libraries, distinct UID and data directory.
+        $source = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $HostApk).Path)
+        try {
+            $target = [IO.Compression.ZipFile]::Open("$stage/base.apk", [IO.Compression.ZipArchiveMode]::Update)
+            try {
+                foreach ($entry in $source.Entries) {
+                    if ($entry.FullName -notmatch '^(classes[0-9]*[.]dex$|assets/|lib/)') { continue }
+                    $part = $target.CreateEntry($entry.FullName,[IO.Compression.CompressionLevel]::NoCompression)
+                    $inputStream = $entry.Open()
+                    $outputStream = $part.Open()
+                    try { $inputStream.CopyTo($outputStream) }
+                    finally { $outputStream.Dispose(); $inputStream.Dispose() }
+                }
+            } finally { $target.Dispose() }
+        } finally { $source.Dispose() }
+    } else {
+        & "$env:JAVA_HOME/bin/javac.exe" --release 11 -cp $jar -d $stage (Get-ChildItem "$src/*.java").FullName
+        Assert-ProbeCommand 'javac'
+        $classes = (Get-ChildItem $stage -Recurse -Filter '*.class').FullName
+        & "$tools/d8.bat" --lib $jar --min-api 29 --output $stage $classes
+        Assert-ProbeCommand 'd8'
+        Push-Location $stage
+        try { & "$tools/aapt.exe" add base.apk classes.dex; Assert-ProbeCommand 'DEX' }
+        finally { Pop-Location }
+    }
+    & "$tools/zipalign.exe" -P 16 -f 4 "$stage/base.apk" "$stage/aligned.apk"
+    Assert-ProbeCommand 'align'
+    & "$tools/apksigner.bat" sign --ks $env:VENTURE_APK_KEYSTORE --ks-key-alias $env:VENTURE_APK_KEY_ALIAS --ks-pass env:VENTURE_APK_KEYSTORE_PASS --out "$work/$Name.apk" "$stage/aligned.apk"
+    Assert-ProbeCommand 'sign'
+}
+Build-ProbeApk guest
+New-Item -ItemType Directory "$work/assets" | Out-Null
+Copy-Item "$work/guest.apk" "$work/assets/"
+if ($Suite -eq 'ordered') { Build-ProbeApk host }
+Build-ProbeApk runner
+$processes = adb -s $Device shell ps -A
+Assert-ProbeCommand 'ps'
+if ($processes -match 'com.xrdroid.venture:(act|svc|rcv)stub') { throw 'guest active' }
+$package = 'com.xrdroid.serviceprobe'
+$existing = adb -s $Device shell pm path $package
+if ($existing -match '^package:') { throw 'probe package already exists, refusing to replace' }
+$fixture = 'com.xrdroid.fixturehost'
+$installed = $false
+$runner = $false
+try {
+    if ($Suite -eq 'ordered') {
+        if (adb -s $Device shell pm path $fixture | Select-String '^package:') { throw 'fixture host exists' }
+        adb -s $Device install --no-incremental "$work/host.apk"
+        Assert-ProbeCommand 'install isolated fixture host'
+        $installed = $true
+    }
+    adb -s $Device install --no-incremental "$work/runner.apk"
+    Assert-ProbeCommand 'install probe'
+    $runner = $true
+    $report = adb -s $Device shell am instrument -w -r -e suite $Suite "$package/.Run"
+    $report
+    Assert-ProbeCommand 'instrumentation'
+    if (-not ($report -match 'INSTRUMENTATION_RESULT: status=PASS') -or
+        -not ($report -match 'INSTRUMENTATION_CODE: -1')) { throw 'device lifecycle check failed' }
+} finally {
+    try {
+        if ($runner) {
+            adb -s $Device uninstall $package
+            Assert-ProbeCommand 'uninstall probe'
+        }
+    } finally {
+        if ($installed) {
+            adb -s $Device uninstall $fixture
+            Assert-ProbeCommand 'uninstall isolated fixture host'
+        }
+    }
+}

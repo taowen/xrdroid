@@ -438,7 +438,7 @@ const FrameworkMemberSeed kFrameworkMemberSeeds[] = {
      "(Ljava/lang/String;)Landroid/content/IntentFilter;"},
     {kFwMethod, "com/sanbuff/stub/StubReceiverBase", "<init>", "()V"},
     {kFwStaticField, "com/sanbuff/stub/StubActivity", "sLaunchIntent", "Landroid/content/Intent;"},
-    {kFwStaticField, "com/sanbuff/stub/StubActivity", "sInstance", "Landroid/app/Activity;"},
+    {kFwStaticField, "com/sanbuff/stub/StubActivity", "sInstance", "Lcom/sanbuff/stub/StubActivity;"},
     {kFwStaticMethod, "com/sanbuff/stub/StubActivity", "finishHost", "()V"},
     {kFwStaticField, "com/sanbuff/stub/StubReceiverBase", "sLastStub", "Lcom/sanbuff/stub/StubReceiverBase;"},
     {kFwStaticField, "com/sanbuff/stub/StubReceiverBase", "sLastIntent", "Landroid/content/Intent;"},

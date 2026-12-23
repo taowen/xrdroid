@@ -9,51 +9,13 @@ namespace desk {
 
 using namespace host;
 
-static bool g_target_host_last_launch_ok = false;
-
-bool target_host_last_launch_ok() { return g_target_host_last_launch_ok; }
-
-bool target_host_launch(JNIEnv* env) {
-  g_target_host_last_launch_ok = false;
-  if (!env)
-    return false;
+bool target_host_launch(JNIEnv* env, jobject host, jobject stub_intent) {
   patch_hidden_api_checks();
   ensure_java_debuggable();
   engine_exempt_hidden_api(env);
-  jclass stub_cls = env->FindClass("com/sanbuff/stub/StubActivity");
-  if (!stub_cls) {
-    clear_exception(env, "FindClass StubActivity");
-    return false;
-  }
-  jfieldID inst_fid = env->GetStaticFieldID(
-      stub_cls, "sInstance", "Landroid/app/Activity;");
-  jobject host = nullptr;
-  if (inst_fid) {
-    host = env->GetStaticObjectField(stub_cls, inst_fid);
-    if (env->ExceptionCheck()) {
-      clear_exception(env, "sInstance");
-      host = nullptr;
-    }
-  } else {
-    clear_exception(env, "sInstance lookup");
-  }
-  env->DeleteLocalRef(stub_cls);
-  if (!host) {
-    host_log("launch: no StubActivity instance");
-    return false;
-  }
   jclass activity_cls = env->FindClass("android/app/Activity");
   if (!activity_cls) {
     clear_exception(env, "Activity class");
-    env->DeleteLocalRef(host);
-    return false;
-  }
-  jobject stub_intent =
-      call_obj(env, host, activity_cls, "getIntent", "()Landroid/content/Intent;");
-  if (!stub_intent) {
-    host_log("launch: no stub intent");
-    env->DeleteLocalRef(activity_cls);
-    env->DeleteLocalRef(host);
     return false;
   }
   char launch_pkg[256] = {};
@@ -71,9 +33,7 @@ bool target_host_launch(JNIEnv* env) {
     // Original Sanbuff launch contract: StubActivity always carries
     // TARGET_PACKAGE and TARGET_CLASS for the native target host.
     host_log("launch: missing TARGET_PACKAGE/TARGET_CLASS");
-    env->DeleteLocalRef(stub_intent);
     env->DeleteLocalRef(activity_cls);
-    env->DeleteLocalRef(host);
     return false;
   }
   install_activity_client_proxy(env, host);
@@ -83,10 +43,7 @@ bool target_host_launch(JNIEnv* env) {
       strcmp(launch_pkg, existing->pkg) == 0 && launch_cls[0] &&
       strcmp(launch_cls, existing->cls) == 0) {
     host_log("adopted existing target session %s", launch_cls);
-    g_target_host_last_launch_ok = true;
-    env->DeleteLocalRef(stub_intent);
     env->DeleteLocalRef(activity_cls);
-    env->DeleteLocalRef(host);
     return true;
   }
   if (existing)
@@ -95,33 +52,51 @@ bool target_host_launch(JNIEnv* env) {
   // A recreated StubActivity (configuration change) adopts the still-live
   // target session whose previous host is no longer registered.
   prune_closed_sessions(env);
-  HostState* adopt = find_recreated_session(env, launch_pkg, launch_cls);
+  jobject token = engine_stub_token_for_index(env, engine_stub_slot_of_activity(env, host));
+  HostState* adopt = find_recreated_session(env, token, launch_pkg, launch_cls);
+  if (token) env->DeleteLocalRef(token);
   if (adopt) {
-    adopt_target_window(env, adopt, host);
+    if (!adopt_target_window(env, adopt, host)) {
+      env->DeleteLocalRef(activity_cls);
+      return false;
+    }
     host_log("adopted existing target session %s", launch_cls);
-    g_target_host_last_launch_ok = true;
-    env->DeleteLocalRef(stub_intent);
     env->DeleteLocalRef(activity_cls);
-    env->DeleteLocalRef(host);
     return true;
   }
 
   HostState* state = alloc_host_state(env);
   if (!state) {
     host_log("launch: session table full");
-    env->DeleteLocalRef(stub_intent);
     env->DeleteLocalRef(activity_cls);
-    env->DeleteLocalRef(host);
     return false;
   }
   bool ok = launch_target(env, host, stub_intent, activity_cls, state);
   if (!ok)
     clear_host_state(env, state);
-  g_target_host_last_launch_ok = ok;
-  env->DeleteLocalRef(stub_intent);
   env->DeleteLocalRef(activity_cls);
-  env->DeleteLocalRef(host);
   return ok;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_sanbuff_stub_StubActivity_selectRegisteredHost(JNIEnv* env, jobject host) {
+  return engine_select_stub(env, host);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sanbuff_stub_StubActivity_releaseRegisteredHost(JNIEnv* env, jobject host,
+                                                        jboolean changing) {
+  int index = engine_unregister_stub(env, host);
+  if (!index) return;
+  target_host_clear_pending_results(env, host);
+  auto* state = host_state_for(env, host);
+  bool retain = changing && state && state->token && state->created;
+  host_log("retire stub slot=%d retained=%d", index, int(retain));
+  if (!state || retain) return;
+  // Detach first so guest teardown cannot recursively destroy this session.
+  HostState retired = *state;
+  *state = HostState{};
+  destroy_session(env, &retired);
 }
 
 void target_host_on_resume(JNIEnv* env, jobject host) {

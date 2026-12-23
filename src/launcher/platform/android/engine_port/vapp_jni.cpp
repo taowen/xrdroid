@@ -2,8 +2,7 @@
 // Reconstructed from the AArch64 disassembly / Ghidra decompilation of
 // lib/arm64-v8a/libnative.so. Original virtual addresses are given per function.
 
-#include "vapp_native.h"
-#include "service/hosted.h"
+#include "engine_internal.h"
 
 #include <cerrno>
 #include <cstdio>
@@ -20,9 +19,46 @@ namespace desk {
 bool ensure_engine_initialized(JNIEnv* env);
 std::string engine_init_status();
 VAppState g_vapp{};
-// g_engine_armed is defined in engine_runtime.cpp so libvhost.so links too.
 
 namespace {
+
+// DEX VApp constants. Both libraries export nativeExc, but libvhost's
+// switch only implements initialization and the shared query operations.
+enum NativeOperation : jint {
+  NC_APP_INIT = 1,
+  NC_STUB_ACTIVITY_RESULT = 13,
+  NC_STUB_LIFECYCLE = 14,
+  NC_RENDERER_INIT = 15,
+  NC_RENDERER_BIND = 16,
+  NC_PROFILE_SUMMARY = 17,
+  NC_PROFILE_WEBJS = 18,
+  NC_PROFILE_WEBSUMMARY = 19,
+  NC_STUB_PERMISSION_RESULT = 20,
+  NC_PROP = 21,
+  NC_STUB_SVC_ARGS = 22,
+  NC_CHROMIUM_LOCATE = 23,
+};
+
+bool supports_operation(jint code) {
+  switch (code) {
+    case NC_APP_INIT:
+    case NC_PROFILE_SUMMARY:
+    case NC_PROFILE_WEBJS:
+    case NC_PROFILE_WEBSUMMARY:
+    case NC_PROP:
+    case NC_CHROMIUM_LOCATE:
+      return true;
+    case NC_STUB_ACTIVITY_RESULT:
+    case NC_STUB_LIFECYCLE:
+    case NC_RENDERER_INIT:
+    case NC_RENDERER_BIND:
+    case NC_STUB_PERMISSION_RESULT:
+    case NC_STUB_SVC_ARGS:
+      return strcmp(stub_role_from_cmdline(), "host") != 0;
+    default:
+      return false;
+  }
+}
 
 // 0x14f474 - mkdir(dir, 0770) ignoring EEXIST.
 int make_dir_0770(const char* dir) {
@@ -65,16 +101,6 @@ int purge_capture_streams(const char* base_dir) {
 
 }  // namespace
 
-// Engine helpers used before their definitions below.
-extern int engine_lookup_act_idx(const char* group, const char* component,
-                                 int pid, char* out, size_t size);
-extern int is_host_process();
-extern void engine_release_capture_mappings();
-extern void engine_stub_reentry();
-extern int engine_stub_register_current(JNIEnv* env);
-extern void engine_stub_attach_current(JNIEnv* env);
-extern bool engine_prepare_stub_reentry(JNIEnv* env);
-
 // 0x14f314 - called with the UTF-8 path passed to nativePrepareDirs().
 // Creates <base>/cap and <base>/out, then (only in the trusted host main
 // process) clears stale capture state left in the private directory.
@@ -96,68 +122,6 @@ bool prepare_private_dirs(const char* base) {
   }
   return is_main;
 }
-
-// 0x1a4674 - allocate an activity slot index for group/component in this pid.
-int allocate_activity_index(const char* group, const char* component, int pid) {
-  char g[256] = {};
-  char c[256] = {};
-  if (group)
-    snprintf(g, sizeof(g), "%s", group);
-  if (component)
-    snprintf(c, sizeof(c), "%s", component);
-
-  char row[128] = {};
-  int idx = 0;
-  if (g[0] && engine_lookup_act_idx(g, c, pid, row, sizeof(row)) != 0) {
-    // 0x1a4850..0x1a48d4: skip non-digits, then atoi() at the first digit.
-    unsigned char* p = reinterpret_cast<unsigned char*>(row);
-    while (*p != 0 && (*p < '0' || *p > '9'))
-      ++p;
-    idx = atoi(reinterpret_cast<char*>(p));
-  }
-  return idx;
-}
-
-// --- engine helpers used by nativeExc (addresses are original .so vaddrs) -----
-extern int unbox_int(JNIEnv* env, jobject obj);                    // 0x7e0c4
-extern jobject engine_app_init(JNIEnv* env, jobject app);          // 0x1a6728
-extern void engine_stub_activity_result(JNIEnv* env, int request_code,
-                                        int result_code, jobject data,
-                                        int* flags);               // 0x15892c
-extern void engine_stub_permission_result(JNIEnv* env, int request_code,
-                                          jobject permissions,
-                                          jobject grants);         // NC_STUB_PERMISSION_RESULT
-extern int engine_stub_lifecycle_index();                          // 0x18ad70
-extern int engine_stub_permission_index(int request_code);         // 0x18adb0
-extern jobject engine_stub_find_activity(JNIEnv* env, int index);  // 0x158c30
-extern void engine_stub_lifecycle_one(JNIEnv* env, jobject obj);   // 0x19151c
-extern void engine_stub_lifecycle_two(JNIEnv* env, jobject obj);   // 0x191c54
-extern bool target_host_launch(JNIEnv* env);
-extern int engine_renderer_init(JNIEnv* env, jobject view,
-                                const char* package, const char* service,
-                                const char* process_name);         // 0x1bccf4
-extern jobject engine_renderer_bind(JNIEnv* env, jobject view,
-                                    jobject binder);               // 0x1bbff4
-extern int engine_profile_summary(const char* name, char* out,
-                                  size_t size);                    // 0x1946b8
-extern int engine_profile_webjs(const char* name, char* out,
-                                size_t size);                      // 0x194e18
-extern int engine_profile_websummary(const char* name, char* out,
-                                     size_t size);                 // 0x1949a4
-extern void engine_stub_svc_args(JNIEnv* env, jobject args, int code); // 0x1981c8
-extern void engine_stub_service_complete(JNIEnv* env, int start_id,
-                                         jobject completion_obj);
-extern bool engine_stub_stop_service_by_name(JNIEnv* env, const char* cls,
-                                             int start_id);
-extern jclass g_svc_args_class;        // 0x357b48
-extern jmethodID g_svc_args_method;    // 0x3585d8
-extern int engine_locate_symbols(const char* library, uint64_t out[6],
-                                 char* error, size_t error_size);   // 0xd4314
-// 0xd458c - locate the six BoringSSL symbols inside an entry (shared library)
-// stored in an APK/zip container (`entry` is the zip entry name).
-extern int engine_locate_symbols_from_apk(const char* apk, const char* entry,
-                                          uint64_t out[6], char* error,
-                                          size_t error_size);          // 0xd458c
 
 void throw_engine_unavailable(JNIEnv* env) {
   if (!env || env->ExceptionCheck())
@@ -198,8 +162,9 @@ Java_com_sanbuff_virtual_VApp_nativeAllocateActIdx(JNIEnv* env, jclass,
   if (!env || !group)
     return 0;
   const char* g = env->GetStringUTFChars(group, nullptr);
+  if (!g) return 0;
   const char* c = component ? env->GetStringUTFChars(component, nullptr) : nullptr;
-  jint idx = desk::allocate_activity_index(g, c, static_cast<int>(getpid()));
+  jint idx = component && !c ? 0 : desk::allocate_activity_index(env, g, c);
   if (g)
     env->ReleaseStringUTFChars(group, g);
   if (c)
@@ -249,29 +214,28 @@ Java_com_sanbuff_virtual_VApp_nativeStubReentry(JNIEnv* env, jclass) {
   }
   // 0x197fa4 / 0x198838: reading the launch Intent arms the engine
   // (g_engine_armed = 1) when TARGET_PACKAGE / TARGET_APK are present.
+  desk::g_vapp.reentry_active = 0;
   if (!desk::engine_prepare_stub_reentry(env))
     return;
   desk::g_vapp.reentry_flag = 0;    // 0x16ca994
   desk::g_vapp.reentry_active = 1;  // 0x16ca998
   desk::engine_stub_reentry();      // 0x17dadc
-  desk::engine_stub_register_current(env);
-  desk::engine_stub_attach_current(env);
-  desk::target_host_launch(env);
 }
 
 // 0x7d0c0 (4100 bytes) - dispatch for the VApp.NC_* codes.
 JNIEXPORT jobject JNICALL
 Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
                                         jobject a, jobject b, jobject c) {
+  if (!desk::supports_operation(code)) return nullptr;
   if (!desk::ensure_engine_initialized(env)) {
     desk::throw_engine_unavailable(env);
     return nullptr;
   }
   switch (code) {
-    case 1: {  // NC_APP_INIT
+    case desk::NC_APP_INIT: {
       return desk::engine_app_init(env, a);
     }
-    case 13: {  // NC_STUB_ACTIVITY_RESULT
+    case desk::NC_STUB_ACTIVITY_RESULT: {
       int request_code = desk::unbox_int(env, a);
       int result_code = desk::unbox_int(env, b);
       int flags = -1;
@@ -279,7 +243,7 @@ Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
                                         &flags);
       return nullptr;
     }
-    case 14: {  // NC_STUB_LIFECYCLE
+    case desk::NC_STUB_LIFECYCLE: {
       int which = desk::unbox_int(env, a);
       int index = desk::engine_stub_lifecycle_index();
       if (index < 1)
@@ -295,7 +259,7 @@ Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
       env->DeleteLocalRef(activity);
       return nullptr;
     }
-    case 15: {  // NC_RENDERER_INIT
+    case desk::NC_RENDERER_INIT: {
       const char* package =
           b ? env->GetStringUTFChars(static_cast<jstring>(b), nullptr) : nullptr;
       const char* service =
@@ -310,10 +274,10 @@ Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
       env->ExceptionClear();
       return nullptr;
     }
-    case 16: {  // NC_RENDERER_BIND
+    case desk::NC_RENDERER_BIND: {
       return desk::engine_renderer_bind(env, a, b);
     }
-    case 17: {  // NC_PROFILE_SUMMARY
+    case desk::NC_PROFILE_SUMMARY: {
       const char* key =
           a ? env->GetStringUTFChars(static_cast<jstring>(a), nullptr) : nullptr;
       char buf[1024] = {};
@@ -323,7 +287,7 @@ Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
       env->ExceptionClear();
       return rc == 0 ? env->NewStringUTF(buf) : nullptr;
     }
-    case 18: {  // NC_PROFILE_WEBJS
+    case desk::NC_PROFILE_WEBJS: {
       const char* key =
           a ? env->GetStringUTFChars(static_cast<jstring>(a), nullptr) : nullptr;
       void* buf = malloc(0x4000);
@@ -339,7 +303,7 @@ Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
       free(buf);
       return result;
     }
-    case 19: {  // NC_PROFILE_WEBSUMMARY
+    case desk::NC_PROFILE_WEBSUMMARY: {
       const char* key =
           a ? env->GetStringUTFChars(static_cast<jstring>(a), nullptr) : nullptr;
       char buf[1024] = {};
@@ -349,12 +313,12 @@ Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
       env->ExceptionClear();
       return rc == 0 ? env->NewStringUTF(buf) : nullptr;
     }
-    case 20: {  // NC_STUB_PERMISSION_RESULT
+    case desk::NC_STUB_PERMISSION_RESULT: {
       int request_code = desk::unbox_int(env, a);
       desk::engine_stub_permission_result(env, request_code, b, c);
       return nullptr;
     }
-    case 21: {  // NC_PROP
+    case desk::NC_PROP: {
       if (!a)
         return nullptr;
       const char* name =
@@ -391,10 +355,9 @@ Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
       env->ExceptionClear();
       return result;
     }
-    case 22: {  // NC_STUB_SVC_ARGS
+    case desk::NC_STUB_SVC_ARGS: {
       int arg = desk::unbox_int(env, c);
-      if (a)
-        return desk::service::dispatch(env, desk::service::Event::start, a, b, arg);
+      if (env->ExceptionCheck()) return nullptr;
       desk::engine_stub_svc_args(env, b, arg);
       if (env->ExceptionCheck())
         return nullptr;
@@ -405,44 +368,7 @@ Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
       return env->CallStaticObjectMethod(desk::g_svc_args_class,
                                          desk::g_svc_args_method, jint(2));
     }
-    case 24: {  // NC_SERVICE_COMPLETED (ServiceStartAck)
-      int start_id = desk::unbox_int(env, a);
-      desk::engine_stub_service_complete(env, start_id, b);
-      return nullptr;
-    }
-    case 26:
-    case 27:
-    case 28:
-      return desk::service::dispatch(env, static_cast<desk::service::Event>(code),
-                                     a, b, 0);
-    case 25: {  // NC_SERVICE_STOP (stub + envelope, or framework class name)
-      if (!a)
-        return nullptr;
-      jclass string_cls = env->FindClass("java/lang/String");
-      bool is_name = string_cls && env->IsInstanceOf(a, string_cls) == JNI_TRUE;
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        is_name = false;
-      }
-      if (string_cls)
-        env->DeleteLocalRef(string_cls);
-      if (is_name) {
-        const char* cls =
-            env->GetStringUTFChars(static_cast<jstring>(a), nullptr);
-        if (cls) {
-          int start_id = b ? desk::unbox_int(env, b) : -1;
-          desk::engine_stub_stop_service_by_name(env, cls, start_id);
-          env->ReleaseStringUTFChars(static_cast<jstring>(a), cls);
-        } else {
-          env->ExceptionClear();
-        }
-      } else {
-        return desk::service::dispatch(env, desk::service::Event::stop, a, b,
-                                       desk::unbox_int(env, c));
-      }
-      return nullptr;
-    }
-    case 23: {  // NC_CHROMIUM_LOCATE
+    case desk::NC_CHROMIUM_LOCATE: {
       const char* container =
           a ? env->GetStringUTFChars(static_cast<jstring>(a), nullptr) : nullptr;
       const char* entry =

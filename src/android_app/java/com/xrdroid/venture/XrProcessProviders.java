@@ -13,79 +13,117 @@ import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
 
 /** Private provider transports travel only on explicit, non-exported service
  * routes. The receiving worker takes metadata from its own archive. */
 final class XrProcessProviders {
     private static final String EXTRA = "com.xrdroid.venture.PROVIDERS";
-    private static final Bundle published = new Bundle();
+    private static Bundle published = new Bundle();
+    private static XrStubContext owner;
     private static String session;
 
     private XrProcessProviders() {}
 
-    static synchronized void attach(Intent intent, String id) {
-        if (id != null && id.equals(session) && !published.isEmpty())
-            intent.putExtra(EXTRA, new Bundle(published));
-    }
-
-    private static synchronized void publish(String id, String name, IBinder binder) {
-        if (id == null || id.isEmpty()) return;
-        if (!id.equals(session)) {
-            published.clear();
-            session = id;
+    static void attach(Intent intent, String id) {
+        Bundle batch, snapshot;
+        synchronized (XrProcessProviders.class) {
+            if (id == null || !id.equals(session) || published.isEmpty()) return;
+            batch = published;
+            snapshot = new Bundle(batch);
         }
-        published.putBinder(name, binder);
+        // Never hold the publication lock while asking a transport about
+        // its lifetime. A previously forwarded remote owner may have died.
+        Bundle live = new Bundle();
+        for (String key : snapshot.keySet()) {
+            IBinder binder = snapshot.getBinder(key);
+            if (binder != null && binder.isBinderAlive()) live.putBinder(key, binder);
+        }
+        synchronized (XrProcessProviders.class) {
+            if (batch != published) return;
+            // Another sender can prune this same batch while we inspect it.
+            // Keep its live entries, and never resurrect an entry it removed.
+            for (String key : snapshot.keySet()) {
+                if (live.getBinder(key) == null) batch.remove(key);
+                else if (batch.getBinder(key) == null) live.remove(key);
+            }
+            if (!live.isEmpty()) intent.putExtra(EXTRA, live);
+        }
     }
 
-    static void install(XrStubContext context, ProviderInfo[] providers, Intent service)
+    private static synchronized void publish(XrStubContext context, String id, Bundle batch) {
+        if (id == null || id.isEmpty()) return;
+        owner = context;
+        session = id;
+        published = batch;
+    }
+
+    static synchronized void discard(XrStubContext context) {
+        if (owner != context) return;
+        published = new Bundle();
+        session = null;
+        owner = null;
+    }
+
+    static void install(XrStubContext context, ProviderInfo[] providers, Intent envelope)
             throws ReflectiveOperationException {
         if (providers == null || providers.length == 0) return;
         String process = XrStubRoutes.processName();
         String pkg = context.getPackageName();
         if (process == null || process.isEmpty()) process = pkg;
         String sessionId = XrStubRoutes.sessionId();
-        Bundle incoming = service == null ? null : service.getBundleExtra(EXTRA);
+        Bundle incoming = envelope != null && sessionId != null && !sessionId.isEmpty()
+                && sessionId.equals(envelope.getStringExtra("TARGET_SESSION"))
+                ? envelope.getBundleExtra(EXTRA) : null;
         List<ProviderInfo> local = new ArrayList<>();
         List<ProviderInfo> remote = new ArrayList<>();
-        HashSet<String> declared = new HashSet<>();
         for (ProviderInfo info : providers) {
             if (info == null || info.authority == null || !pkg.equals(info.packageName)) continue;
-            for (String name : info.authority.split(";")) declared.add(name);
             if (!info.enabled) continue;
             String owner = info.processName == null ? pkg : info.processName;
-            if (info.multiprocess || process.equals(owner)) local.add(new ProviderInfo(info));
-            else if (incoming != null && incoming.containsKey(info.name)) remote.add(new ProviderInfo(info));
+            // A service worker can share the logical process name with the activity
+            // while running in another PID. Prefer the session's existing owner.
+            IBinder existing = incoming == null ? null : incoming.getBinder(info.name);
+            if (!info.multiprocess && existing != null && existing.isBinderAlive())
+                remote.add(new ProviderInfo(info));
+            else if (info.multiprocess || process.equals(owner))
+                local.add(new ProviderInfo(info));
         }
         if (local.isEmpty() && remote.isEmpty()) return;
-        local.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
+        // ActivityThread installs providers with the attached Application before
+        // Application.onCreate. Provider.getContext() must expose that same object.
+        android.app.Application application = context.mApp;
+        if (application == null) throw new IllegalStateException("Provider installation before Application.attach");
+        Bundle batch = new Bundle();
         Framework framework = new Framework(!remote.isEmpty());
         // A local provider may query another process during its own onCreate.
         int imported = 0;
         for (ProviderInfo info : remote) {
             IBinder binder = incoming.getBinder(info.name);
-            if (binder == null || !binder.isBinderAlive()) continue;
-            framework.install(context, prepare(context, info, declared), binder);
-            publish(sessionId, info.name, binder);
+            if (binder == null || !binder.isBinderAlive()) {
+                if (process.equals(info.processName == null ? pkg : info.processName)) local.add(info);
+                continue;
+            }
+            IBinder registered = framework.install(application, prepare(context, info), binder);
+            batch.putBinder(info.name, registered);
             imported++;
         }
+        // A remote that died between selection and import can now be local.
+        XrLocalObservers.install(local);
+        local.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
         for (ProviderInfo info : local) {
-            IBinder binder = framework.install(context, prepare(context, info, declared), null);
-            publish(sessionId, info.name, binder);
+            IBinder binder = framework.install(application, prepare(context, info), null);
+            batch.putBinder(info.name, binder);
         }
+        publish(context, sessionId, batch);
         Log.i("XrGame", "Provider initialization process=" + process + " count=" + local.size()
                 + " imported=" + imported);
     }
 
-    private static ProviderInfo prepare(XrStubContext context, ProviderInfo info, HashSet<String> declared) {
+    private static ProviderInfo prepare(XrStubContext context, ProviderInfo info) {
+        // attachInfo exposes this metadata to the provider. Synthetic host aliases
+        // become part of guest-built content URIs and break observer registration.
         info.applicationInfo = context.mAppInfo;
-        String host = XrStubRoutes.hostPackage();
-        for (String name : info.authority.split(";")) {
-            if (host.isEmpty() || !name.startsWith(info.packageName + ".")) continue;
-            String alias = host + name.substring(info.packageName.length());
-            if (declared.add(alias)) info.authority += ";" + alias;
-        }
         return info;
     }
 

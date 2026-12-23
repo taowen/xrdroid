@@ -67,7 +67,7 @@ void apply_process_identity(JNIEnv* env, jclass at_cls, jobject at,
   }
 }
 
-void restore_process_identity(JNIEnv* env, jobject at,
+void restore_process_identity(JNIEnv* env,
                               ProcessIdentityBackup* backup) {
   if (!env || !backup)
     return;
@@ -136,6 +136,7 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   jobject loader = nullptr;
   jobject target_app = nullptr;
   jobject target_activity = nullptr;
+  int page_index = 0;
   jobject instr = nullptr;
   jobject token = nullptr;
   jobject target_intent = nullptr;
@@ -391,75 +392,18 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   install_host_support(env, host);
   apply_process_identity(env, at_cls, at, launch_pkg, &backup);
   {
-    jobject app_clazz = class_for_name(env, app_class, loader);
-    if (app_clazz) {
-      target_app = new_instance(env, app_clazz);
-      env->DeleteLocalRef(app_clazz);
-    }
-    if (target_app) {
-      jclass cw_cls = env->FindClass("android/content/ContextWrapper");
-      if (cw_cls) {
-        jvalue a[1];
-        a[0].l = target_ctx;
-        call_void(env, target_app, cw_cls, "attachBaseContext",
-                  "(Landroid/content/Context;)V", a);
-        env->DeleteLocalRef(cw_cls);
-      }
-      {
-        jclass lapk_cls = env->GetObjectClass(loaded_apk);
-        if (lapk_cls) {
-          set_obj_field(env, loaded_apk, lapk_cls, "mApplication",
-                        "Landroid/app/Application;", target_app);
-          env->DeleteLocalRef(lapk_cls);
-        }
-        jclass tc_cls = env->GetObjectClass(target_ctx);
-        if (tc_cls) {
-          set_obj_field(env, target_ctx, tc_cls, "mApp",
-                        "Landroid/app/Application;", target_app);
-          env->DeleteLocalRef(tc_cls);
-        }
-      }
-      if (providers && !install_target_providers(env, target_ctx, providers)) {
-        restore_process_identity(env, at, &backup);
-        goto done;
-      }
-      jclass app_base = env->FindClass("android/app/Application");
-      if (app_base) {
-        call_void(env, target_app, app_base, "onCreate", "()V");
-        env->DeleteLocalRef(app_base);
-      }
-      // The registered process Application stays owned by ActivityThread.
-      // The target belongs to its LoadedApk, Context and attached components.
+    jclass xr = env->FindClass("com/xrdroid/venture/XrImmersiveActivity");
+    if (xr) {
+      bool immersive = env->IsInstanceOf(host, xr);
+      env->DeleteLocalRef(xr);
+      target_app = prepare_target_application(env, loaded_apk, target_ctx, loader,
+                                               app_class, providers, nullptr, immersive);
     } else {
-      host_log("launch: Application init failed for %s", app_class);
+      clear_exception(env, "resolve immersive host");
     }
   }
-  restore_process_identity(env, at, &backup);
-  if (!target_app) {
-    // Fall back to the host Application so the Activity can still be hosted.
-    target_app = call_obj(env, host, activity_cls, "getApplication",
-                          "()Landroid/app/Application;");
-    if (!target_app)
-      goto done;
-    jclass tc_cls = env->GetObjectClass(target_ctx);
-    if (tc_cls) {
-      set_obj_field(env, target_ctx, tc_cls, "mApp",
-                    "Landroid/app/Application;", target_app);
-      env->DeleteLocalRef(tc_cls);
-    }
-  }
-
-  {
-    jobject act_clazz = class_for_name(env, launch_impl, loader);
-    if (act_clazz) {
-      target_activity = new_instance(env, act_clazz);
-      env->DeleteLocalRef(act_clazz);
-    }
-  }
-  if (!target_activity) {
-    host_log("launch: target Activity instantiate failed %s", launch_impl);
-    goto done;
-  }
+  restore_process_identity(env, &backup);
+  if (!target_app) goto done;
   instr = get_obj_field(env, host, activity_cls, "mInstrumentation",
                         "Landroid/app/Instrumentation;");
   if (!instr) {
@@ -479,8 +423,8 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   if (!instr)
     goto done;
   {
-    jint slot = stub_activity_index_from_instance(env, host);
-    jobject facade = create_host_instrumentation(env, host, instr, slot);
+    page_index = allocate_page_index();
+    jobject facade = create_host_instrumentation(env, host, instr, page_index);
     if (facade) {
       env->DeleteLocalRef(instr);
       instr = facade;
@@ -590,6 +534,11 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
       env->DeleteLocalRef(intent_cls);
     }
   }
+  target_activity = instantiate_component(env, loaded_apk, loader, launch_impl, target_intent, false);
+  if (!target_activity) {
+    host_log("launch: target Activity instantiate failed %s", launch_impl);
+    goto done;
+  }
   // Activity label.
   {
     jclass ai_cls2 = env->FindClass("android/content/pm/ActivityInfo");
@@ -695,8 +644,10 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   state->used = true;
   touch_session(state);
   state->host = env->NewGlobalRef(host);
+  state->page_index = page_index;
   state->activity = env->NewGlobalRef(target_activity);
   state->app = env->NewGlobalRef(target_app);
+  state->loaded_apk = env->NewGlobalRef(loaded_apk);
   state->instr = env->NewGlobalRef(instr);
   if (token)
     state->token = env->NewGlobalRef(token);

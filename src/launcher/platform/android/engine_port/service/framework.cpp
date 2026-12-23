@@ -1,4 +1,6 @@
 #include "framework.h"
+#include "../framework/application_thread.h"
+#include "registry.h"
 #include "common/log.h"
 
 namespace desk::service {
@@ -20,41 +22,106 @@ jfieldID activity_thread_services_field(JNIEnv* env, jclass at_cls) {
   return fid;
 }
 
-jobject activity_thread_service_lookup(JNIEnv* env, jobject at, jclass at_cls,
-                                       jobject token) {
-  if (!env || !at || !at_cls || !token)
-    return nullptr;
-  jfieldID services_fid = activity_thread_services_field(env, at_cls);
-  if (!services_fid)
-    return nullptr;
-  jobject services = env->GetObjectField(at, services_fid);
-  if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-    return nullptr;
-  }
-  jobject service = nullptr;
-  if (services) {
-    jclass map_cls = env->GetObjectClass(services);
-    jmethodID get_mid =
-        map_cls ? env->GetMethodID(map_cls, "get",
-                                   "(Ljava/lang/Object;)Ljava/lang/Object;")
-                : nullptr;
-    if (env->ExceptionCheck()) {
-      env->ExceptionClear();
-      get_mid = nullptr;
+namespace {
+bool matches_string(JNIEnv* env, jobject obj, jfieldID field, const char* expected) {
+  auto value = static_cast<jstring>(env->GetObjectField(obj, field));
+  if (!value) return false;
+  const char* chars = env->GetStringUTFChars(value, nullptr);
+  bool equal = chars && !strcmp(chars, expected);
+  if (chars) env->ReleaseStringUTFChars(value, chars);
+  env->DeleteLocalRef(value);
+  return equal;
+}
+
+bool matches_field(JNIEnv* env, jobject object, const char* field, const char* expected) {
+  auto cls = env->GetObjectClass(object);
+  if (!cls) return false;
+  auto id = find_field(env, cls, field, "Ljava/lang/String;");
+  env->DeleteLocalRef(cls);
+  return id && matches_string(env, object, id, expected);
+}
+}  // namespace
+
+// Called on the main looper after the ARGS message. Map access may run
+// Java code, so the caller must revalidate the ticket after this returns.
+FrameworkPublication inspect_service_publication(JNIEnv* env, jobject at, jclass at_cls,
+                                                 jobject token, const char* name) {
+  using State = FrameworkPublication;
+  if (!token || !at || !at_cls) return State::unknown;
+  auto services_field = activity_thread_services_field(env, at_cls);
+  if (!services_field) return State::unknown;
+  auto services = env->GetObjectField(at, services_field);
+  if (env->ExceptionCheck() || !services) return State::unknown;
+  auto map = env->FindClass("java/util/Map");
+  if (!map) return State::unknown;
+  auto get = env->GetMethodID(map, "get", "(Ljava/lang/Object;)Ljava/lang/Object;");
+  if (!get) return State::unknown;
+  auto instance = env->CallObjectMethod(services, get, token);
+  if (env->ExceptionCheck()) return State::unknown;
+
+  // Older releases do not retain CreateServiceData. If the map exists,
+  // a partial registration is not sufficient evidence to recreate a service.
+  auto data_field = find_field(env, at_cls, "mServicesData", "Landroid/util/ArrayMap;");
+  if (data_field) {
+    auto data = env->GetObjectField(at, data_field);
+    if (env->ExceptionCheck() || !data) return State::unknown;
+    auto record = env->CallObjectMethod(data, get, token);
+    if (env->ExceptionCheck()) return State::unknown;
+    if (bool(record) != bool(instance)) return State::inconsistent;
+    if (record) {
+      auto type = env->GetObjectClass(record);
+      if (!type) return State::unknown;
+      auto field = find_field(env, type, "token", "Landroid/os/IBinder;");
+      if (!field) return State::unknown;
+      auto key = env->GetObjectField(record, field);
+      if (env->ExceptionCheck()) return State::unknown;
+      if (!env->IsSameObject(key, token)) return State::inconsistent;
+      auto info = find_field(env, type, "info", "Landroid/content/pm/ServiceInfo;");
+      if (!info) return State::unknown;
+      auto metadata = env->GetObjectField(record, info);
+      if (env->ExceptionCheck()) return State::unknown;
+      if (!metadata || !matches_field(env, metadata, "name", name) ||
+          !matches_field(env, metadata, "packageName", g_target_package))
+        return State::inconsistent;
+      auto si = env->GetObjectClass(metadata);
+      if (!si) return State::unknown;
+      auto ai = find_field(env, si, "applicationInfo", "Landroid/content/pm/ApplicationInfo;");
+      if (!ai) return State::inconsistent;
+      auto app = env->GetObjectField(metadata, ai);
+      if (!app || !matches_field(env, app, "packageName", g_target_package) ||
+          !matches_field(env, app, "sourceDir", g_target_apk))
+        return State::inconsistent;
     }
-    if (get_mid) {
-      service = env->CallObjectMethod(services, get_mid, token);
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        service = nullptr;
-      }
-    }
-    if (map_cls)
-      env->DeleteLocalRef(map_cls);
-    env->DeleteLocalRef(services);
   }
-  return service;
+  if (!instance) return State::absent;
+  auto service = env->FindClass("android/app/Service");
+  if (!service) return State::unknown;
+  if (!env->IsInstanceOf(instance, service)) return State::inconsistent;
+  auto field = find_field(env, service, "mToken", "Landroid/os/IBinder;");
+  if (!field) return State::unknown;
+  auto attached = env->GetObjectField(instance, field);
+  if (env->ExceptionCheck()) return State::unknown;
+  return env->IsSameObject(attached, token) ? State::published : State::inconsistent;
+}
+
+jobject find_service_owner(JNIEnv* env, jobject at, jclass at_cls, jobject envelope,
+                           jobject& owner_token) {
+  owner_token = nullptr;
+  const auto field = activity_thread_services_field(env, at_cls);
+  if (!field) return nullptr;
+  jobject services = env->GetObjectField(at, field);
+  if (!services || env->ExceptionCheck()) return nullptr;
+  jclass stub = env->FindClass("com/sanbuff/stub/StubService");
+  if (!stub) return nullptr;
+  jmethodID find = env->GetStaticMethodID(
+      stub, "findOwner", "(Ljava/util/Map;Landroid/content/Intent;)[Ljava/lang/Object;");
+  if (!find) return nullptr;
+  auto pair = static_cast<jobjectArray>(env->CallStaticObjectMethod(stub, find, services, envelope));
+  if (env->ExceptionCheck() || !pair || env->GetArrayLength(pair) != 2) return nullptr;
+  jobject owner = env->GetObjectArrayElement(pair, 0);
+  if (!owner || env->ExceptionCheck()) return nullptr;
+  owner_token = env->GetObjectArrayElement(pair, 1);
+  return owner_token ? owner : nullptr;
 }
 
 void set_object_field_fw(JNIEnv* env, jclass cls, jobject obj,
@@ -107,15 +174,6 @@ void set_string_field(JNIEnv* env, jclass cls, jobject obj, const char* name,
   }
 }
 
-void set_object_field(JNIEnv* env, jclass cls, jobject obj, const char* name,
-                      const char* sig, jobject value) {
-  if (!env || !obj || !value)
-    return;
-  jfieldID fid = find_field(env, cls, name, sig);
-  if (fid)
-    env->SetObjectField(obj, fid, value);
-}
-
 void set_int_field(JNIEnv* env, jclass cls, jobject obj, const char* name,
                    jint value) {
   if (!env || !obj)
@@ -125,87 +183,81 @@ void set_int_field(JNIEnv* env, jclass cls, jobject obj, const char* name,
     env->SetIntField(obj, fid, value);
 }
 
-void clear_jni_exception(JNIEnv* env, const char* where) {
-  if (!env || !env->ExceptionCheck())
-    return;
-  env->ExceptionClear();
-}
-
-jobject make_target_application_info(JNIEnv* env, jobject host_app) {
-  jobject app_info = nullptr;
-  jclass ai_cls = env->FindClass("android/content/pm/ApplicationInfo");
-  if (!ai_cls) {
-    clear_jni_exception(env, "find ApplicationInfo");
-    return nullptr;
-  }
-  if (host_app && g_target_package[0]) {
-    jobject pm = jni_call_object(env, host_app, "getPackageManager",
-                                 "()Landroid/content/pm/PackageManager;");
-    if (pm) {
-      jclass pm_cls = env->GetObjectClass(pm);
-      // Runtime PackageManager lookup (original 0025b688 -> 0025b8b0).
-      jmethodID runtime = pm_cls ? env->GetMethodID(
-          pm_cls, "getApplicationInfo",
-          "(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;") : nullptr;
-      if (runtime) {
-        jstring jpkg = env->NewStringUTF(g_target_package);
-        app_info = env->CallObjectMethod(pm, runtime, jpkg, jint(0));
-        if (jpkg)
-          env->DeleteLocalRef(jpkg);
-        if (env->ExceptionCheck()) {
-          env->ExceptionClear();
-          app_info = nullptr;
-        }
-      } else if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-      }
-      // Archive fallback when the target package is not installed in the host.
-      if (!app_info && g_target_apk[0]) {
-        jmethodID archive = pm_cls ? env->GetMethodID(
-            pm_cls, "getPackageArchiveInfo",
-            "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;") : nullptr;
-        if (archive) {
-          jstring jpath = env->NewStringUTF(g_target_apk);
-          jobject pkg = env->CallObjectMethod(pm, archive, jpath, jint(0));
-          if (jpath)
-            env->DeleteLocalRef(jpath);
-          if (env->ExceptionCheck()) {
-            env->ExceptionClear();
-            pkg = nullptr;
-          }
-          if (pkg) {
-            jclass pkg_cls = env->GetObjectClass(pkg);
-            jfieldID ai_fid = pkg_cls ? env->GetFieldID(
-                pkg_cls, "applicationInfo",
-                "Landroid/content/pm/ApplicationInfo;") : nullptr;
-            if (env->ExceptionCheck()) {
-              env->ExceptionClear();
-              ai_fid = nullptr;
-            }
-            if (ai_fid)
-              app_info = env->GetObjectField(pkg, ai_fid);
-            if (pkg_cls)
-              env->DeleteLocalRef(pkg_cls);
-            env->DeleteLocalRef(pkg);
-          }
-        } else if (env->ExceptionCheck()) {
-          env->ExceptionClear();
-        }
-      }
-      if (pm_cls)
-        env->DeleteLocalRef(pm_cls);
-      env->DeleteLocalRef(pm);
+namespace {
+// Resolve both objects from the same APK. A system-installed package with
+// the same name may declare a different Application or different services.
+jobject archive_service(JNIEnv* env, jobject host_app, const char* name, Admission& route) {
+  if (!host_app || !name || !*name || !g_target_apk[0] || !g_target_package[0]) return nullptr;
+  auto pm = jni_call_object(env, host_app, "getPackageManager",
+                            "()Landroid/content/pm/PackageManager;");
+  if (!pm || env->ExceptionCheck()) return nullptr;
+  auto pm_cls = env->GetObjectClass(pm);
+  if (!pm_cls) return nullptr;
+  auto archive = env->GetMethodID(pm_cls, "getPackageArchiveInfo",
+                                  "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;");
+  if (!archive) return nullptr;
+  auto path = env->NewStringUTF(g_target_apk);
+  if (!path) return nullptr;
+  constexpr jint get_services = 4, get_meta_data = 128;
+  auto pkg = env->CallObjectMethod(pm, archive, path, get_services | get_meta_data);
+  if (env->ExceptionCheck() || !pkg) return nullptr;
+  auto pkg_cls = env->GetObjectClass(pkg);
+  if (!pkg_cls) return nullptr;
+  auto package = find_field(env, pkg_cls, "packageName", "Ljava/lang/String;");
+  if (!package || !matches_string(env, pkg, package, g_target_package)) return nullptr;
+  auto services = find_field(env, pkg_cls, "services", "[Landroid/content/pm/ServiceInfo;");
+  auto application = find_field(env, pkg_cls, "applicationInfo", "Landroid/content/pm/ApplicationInfo;");
+  if (!services || !application) return nullptr;
+  auto list = static_cast<jobjectArray>(env->GetObjectField(pkg, services));
+  if (!list) return nullptr;
+  auto app = env->GetObjectField(pkg, application);
+  if (!app) return nullptr;
+  auto ai_cls = env->FindClass("android/content/pm/ApplicationInfo");
+  if (!ai_cls) return nullptr;
+  auto si_cls = env->FindClass("android/content/pm/ServiceInfo");
+  if (!si_cls) return nullptr;
+  auto enabled = find_field(env, ai_cls, "enabled", "Z");
+  auto app_package = find_field(env, ai_cls, "packageName", "Ljava/lang/String;");
+  if (!enabled || !env->GetBooleanField(app, enabled) || !app_package ||
+      !matches_string(env, app, app_package, g_target_package)) return nullptr;
+  auto component = find_field(env, si_cls, "name", "Ljava/lang/String;");
+  auto owner = find_field(env, si_cls, "packageName", "Ljava/lang/String;");
+  auto active = find_field(env, si_cls, "enabled", "Z");
+  auto info = find_field(env, si_cls, "applicationInfo", "Landroid/content/pm/ApplicationInfo;");
+  if (!component || !owner || !active || !info) return nullptr;
+  const auto count = env->GetArrayLength(list);
+  for (jsize i = 0; i < count; ++i) {
+    auto item = env->GetObjectArrayElement(list, i);
+    if (env->ExceptionCheck()) return nullptr;
+    if (!item) continue;
+    if (!matches_string(env, item, component, name)) {
+      env->DeleteLocalRef(item);
+      if (env->ExceptionCheck()) return nullptr;
+      continue;
     }
-  }
-  if (!app_info) {
-    jmethodID ctor = env->GetMethodID(ai_cls, "<init>", "()V");
-    if (ctor)
-      app_info = env->NewObject(ai_cls, ctor);
-    else
-      clear_jni_exception(env, "ApplicationInfo.<init>");
-  }
-  if (app_info) {
-    set_string_field(env, ai_cls, app_info, "packageName", g_target_package);
+    if (!env->GetBooleanField(item, active) ||
+        !matches_string(env, item, owner, g_target_package)) return nullptr;
+    // libnative 0x1970b0 compares ServiceInfo.processName to the target
+    // package and checks FLAG_ISOLATED_PROCESS, before creating a channel.
+    auto process_field = find_field(env, si_cls, "processName", "Ljava/lang/String;");
+    auto flags_field = find_field(env, si_cls, "flags", "I");
+    if (!process_field || !flags_field) return nullptr;
+    auto process = static_cast<jstring>(env->GetObjectField(item, process_field));
+    if (env->ExceptionCheck()) return nullptr;
+    const bool other_process = process && env->GetStringLength(process) > 0 &&
+                               !matches_string(env, item, process_field, g_target_package);
+    if (env->ExceptionCheck()) return nullptr;
+    const jint flags = env->GetIntField(item, flags_field);
+    if (env->ExceptionCheck()) return nullptr;
+    route = other_process || (flags & 2) ? Admission::remote : Admission::direct;
+    auto copy_app = env->GetMethodID(ai_cls, "<init>", "(Landroid/content/pm/ApplicationInfo;)V");
+    if (!copy_app) return nullptr;
+    auto copy_service = env->GetMethodID(si_cls, "<init>", "(Landroid/content/pm/ServiceInfo;)V");
+    if (!copy_service) return nullptr;
+    auto app_info = env->NewObject(ai_cls, copy_app, app);
+    if (env->ExceptionCheck() || !app_info) return nullptr;
+    auto result = env->NewObject(si_cls, copy_service, item);
+    if (env->ExceptionCheck() || !result) return nullptr;
     set_string_field(env, ai_cls, app_info, "sourceDir", g_target_apk);
     set_string_field(env, ai_cls, app_info, "publicSourceDir", g_target_apk);
     if (g_data_dir[0]) {
@@ -219,16 +271,22 @@ jobject make_target_application_info(JNIEnv* env, jobject host_app) {
       set_string_field(env, ai_cls, app_info, "nativeLibraryDir", g_target_lib);
     if (g_app_class[0])
       set_string_field(env, ai_cls, app_info, "className", g_app_class);
-    if (g_target_package[0])
-      set_string_field(env, ai_cls, app_info, "processName", g_target_package);
     set_int_field(env, ai_cls, app_info, "uid", static_cast<jint>(getuid()));
-    jfieldID enabled = find_field(env, ai_cls, "enabled", "Z");
-    if (enabled)
-      env->SetBooleanField(app_info, enabled, JNI_TRUE);
+    if (env->ExceptionCheck()) return nullptr;
+    env->SetObjectField(result, info, app_info);
+    return result;
   }
-  env->DeleteLocalRef(ai_cls);
-  return app_info;
+  return nullptr;
 }
+}  // namespace
+
+jobject make_target_service_info(JNIEnv* env, jobject host_app, const char* name, Admission& route) {
+  if (env->PushLocalFrame(32) < 0) return nullptr;
+  auto result = archive_service(env, host_app, name, route);
+  if (env->ExceptionCheck()) result = nullptr;
+  return env->PopLocalFrame(result);
+}
+
 jobject activity_thread_mh(JNIEnv* env, jobject at, jclass at_cls) {
   if (!env || !at || !at_cls)
     return nullptr;
@@ -288,19 +346,34 @@ int h_message_what(JNIEnv* env, jobject mh, const char* name, int fallback) {
     }
   }
   env->DeleteLocalRef(h_cls);
-  return value;
+  return value < 0 ? fallback : value;
 }
 
-// 0027ace4: obtainMessage(what, obj) followed by Message.sendToTarget().
+// 0x1979c4 resolves these values once per process. 0x1969bc passes the
+// three service codes together; RECEIVER has its own slot.
+struct ServiceMessages {
+  int create, args, stop;
+};
+
+const ServiceMessages& service_messages(JNIEnv* env, jobject handler) {
+  static const ServiceMessages messages{
+      h_message_what(env, handler, "CREATE_SERVICE", 0x72),
+      h_message_what(env, handler, "SERVICE_ARGS", 0x73),
+      h_message_what(env, handler, "STOP_SERVICE", 0x74)};
+  return messages;
+}
+
+// Keep the same Handler and message payload as 0x17ace4. Calling
+// Handler.sendMessage directly exposes a rejected post to the registry.
 bool send_activity_thread_message(JNIEnv* env, jobject at, jclass at_cls,
-                                  const char* what_name, int fallback_what,
+                                  int ServiceMessages::*code,
                                   jobject payload) {
   if (!env || !at || !at_cls || !payload)
     return false;
   jobject mh = activity_thread_mh(env, at, at_cls);
   if (!mh)
     return false;
-  int what = h_message_what(env, mh, what_name, fallback_what);
+  int what = service_messages(env, mh).*code;
   jclass h_cls = env->GetObjectClass(mh);
   jmethodID obtain = h_cls
                          ? env->GetMethodID(
@@ -319,22 +392,12 @@ bool send_activity_thread_message(JNIEnv* env, jobject at, jclass at_cls,
   }
   bool sent = false;
   if (msg) {
-    jclass msg_cls = env->GetObjectClass(msg);
-    jmethodID send =
-        msg_cls ? env->GetMethodID(msg_cls, "sendToTarget", "()V") : nullptr;
+    auto send = env->GetMethodID(h_cls, "sendMessage", "(Landroid/os/Message;)Z");
+    if (send) sent = env->CallBooleanMethod(mh, send, msg) == JNI_TRUE;
     if (env->ExceptionCheck()) {
       env->ExceptionClear();
-      send = nullptr;
+      sent = false;
     }
-    if (send) {
-      env->CallVoidMethod(msg, send);
-      if (env->ExceptionCheck())
-        env->ExceptionClear();
-      else
-        sent = true;
-    }
-    if (msg_cls)
-      env->DeleteLocalRef(msg_cls);
     env->DeleteLocalRef(msg);
   }
   if (h_cls)
@@ -343,11 +406,11 @@ bool send_activity_thread_message(JNIEnv* env, jobject at, jclass at_cls,
   return sent;
 }
 
-void set_object_field_compat(JNIEnv* env, jclass cls, jobject obj,
+bool set_object_field_compat(JNIEnv* env, jclass cls, jobject obj,
                              const char* cls_name, const char* name,
                              const char* sig, jobject value) {
   if (!env || !obj || !value)
-    return;
+    return false;
   jfieldID fid = framework_get_field(env, cls_name, name, sig, false);
   if (env->ExceptionCheck()) {
     env->ExceptionClear();
@@ -357,9 +420,10 @@ void set_object_field_compat(JNIEnv* env, jclass cls, jobject obj,
     fid = find_field(env, cls, name, sig);
   if (fid) {
     env->SetObjectField(obj, fid, value);
-    if (env->ExceptionCheck())
-      env->ExceptionClear();
+    if (!env->ExceptionCheck()) return true;
+    env->ExceptionClear();
   }
+  return false;
 }
 
 // 0027b564: build ServiceArgsData(token, args, startId, flags) and post it
@@ -378,25 +442,25 @@ jobject make_service_args_data(JNIEnv* env, jobject token, jobject intent,
     data = nullptr;
   }
   if (data) {
-    set_object_field_compat(env, cls, data,
-                            "android/app/ActivityThread$ServiceArgsData",
-                            "token", "Landroid/os/IBinder;", token);
-    if (intent) {
-      set_object_field_compat(env, cls, data,
-                              "android/app/ActivityThread$ServiceArgsData",
-                              "args", "Landroid/content/Intent;", intent);
-      set_object_field_compat(env, cls, data,
-                              "android/app/ActivityThread$ServiceArgsData",
-                              "intent", "Landroid/content/Intent;", intent);
-    }
-    jfieldID sid = find_field(env, cls, "startId", "I");
-    if (sid)
+    constexpr const char* type = "android/app/ActivityThread$ServiceArgsData";
+    auto sid = find_field(env, cls, "startId", "I");
+    auto flags = find_field(env, cls, "flags", "I");
+    bool valid = sid && flags &&
+        set_object_field_compat(env, cls, data, type, "token", "Landroid/os/IBinder;", token) &&
+        (set_object_field_compat(env, cls, data, type, "args", "Landroid/content/Intent;", intent) ||
+         set_object_field_compat(env, cls, data, type, "intent", "Landroid/content/Intent;", intent));
+    if (valid) {
       env->SetIntField(data, sid, start_id);
-    jfieldID flags = find_field(env, cls, "flags", "I");
-    if (flags)
       env->SetIntField(data, flags, 0);
-    if (env->ExceptionCheck())
+    }
+    if (env->ExceptionCheck()) {
       env->ExceptionClear();
+      valid = false;
+    }
+    if (!valid) {
+      env->DeleteLocalRef(data);
+      data = nullptr;
+    }
   }
   env->DeleteLocalRef(cls);
   return data;
@@ -407,8 +471,7 @@ bool enqueue_service_args(JNIEnv* env, jobject at, jclass at_cls,
   jobject data = make_service_args_data(env, token, intent, start_id);
   if (!data)
     return false;
-  bool sent = send_activity_thread_message(env, at, at_cls, "SERVICE_ARGS",
-                                           0x73, data);
+  bool sent = send_activity_thread_message(env, at, at_cls, &ServiceMessages::args, data);
   env->DeleteLocalRef(data);
   return sent;
 }
@@ -417,11 +480,8 @@ bool enqueue_stop_service(JNIEnv* env, jobject at, jclass at_cls,
                           jobject binder) {
   if (!env || !at || !at_cls || !binder)
     return false;
-  // 0027b9e8 / 0027ace4: Handler.obtainMessage(STOP_SERVICE, binder) ->
-  // sendToTarget().  The message payload is the created service token, not a
-  // ServiceArgsData object.
-  return send_activity_thread_message(env, at, at_cls, "STOP_SERVICE", 0x74,
-                                      binder);
+  // STOP_SERVICE carries the created service token directly.
+  return send_activity_thread_message(env, at, at_cls, &ServiceMessages::stop, binder);
 }
 
 jobject make_create_service_data(JNIEnv* env, jobject token,
@@ -439,23 +499,21 @@ jobject make_create_service_data(JNIEnv* env, jobject token,
     data = nullptr;
   }
   if (data) {
-    set_object_field_compat(env, cls, data,
-                            "android/app/ActivityThread$CreateServiceData",
-                            "token", "Landroid/os/IBinder;", token);
-    set_object_field_compat(env, cls, data,
-                            "android/app/ActivityThread$CreateServiceData",
-                            "info", "Landroid/content/pm/ServiceInfo;",
-                            service_info);
-    if (compat)
-      set_object_field_compat(env, cls, data,
-                              "android/app/ActivityThread$CreateServiceData",
-                              "compatInfo",
-                              "Landroid/content/res/CompatibilityInfo;",
-                              compat);
-    if (intent)
-      set_object_field_compat(env, cls, data,
-                              "android/app/ActivityThread$CreateServiceData",
-                              "intent", "Landroid/content/Intent;", intent);
+    constexpr const char* type = "android/app/ActivityThread$CreateServiceData";
+    bool valid = set_object_field_compat(env, cls, data, type, "token",
+                                         "Landroid/os/IBinder;", token) &&
+                 set_object_field_compat(env, cls, data, type, "info",
+                                         "Landroid/content/pm/ServiceInfo;", service_info);
+    if (!valid) {
+      env->DeleteLocalRef(data);
+      data = nullptr;
+    } else {
+      if (compat)
+        set_object_field_compat(env, cls, data, type, "compatInfo",
+                                "Landroid/content/res/CompatibilityInfo;", compat);
+      if (intent)
+        set_object_field_compat(env, cls, data, type, "intent", "Landroid/content/Intent;", intent);
+    }
   }
   env->DeleteLocalRef(cls);
   return data;
@@ -468,100 +526,27 @@ bool schedule_create_service(JNIEnv* env, jobject at, jclass at_cls,
                              jobject compat, jobject intent) {
   if (!env || !at || !at_cls || !token || !service_info)
     return false;
-  jmethodID get_thread = env->GetMethodID(
-      at_cls, "getApplicationThread",
-      "()Landroid/app/ActivityThread$ApplicationThread;");
-  if (env->ExceptionCheck() || !get_thread) {
-    env->ExceptionClear();
-    get_thread = env->GetMethodID(at_cls, "getApplicationThread",
-                                  "()Landroid/app/IApplicationThread;");
-    if (env->ExceptionCheck()) {
-      env->ExceptionClear();
-      get_thread = nullptr;
-    }
-  }
-  if (!get_thread) {
-    char get_thread_desc[256] = {};
-    get_thread = framework_get_dynamic_method(
-        env, "android/app/ActivityThread", "getApplicationThread", nullptr,
-        get_thread_desc, sizeof(get_thread_desc));
-  }
-  jobject app_thread = get_thread ? env->CallObjectMethod(at, get_thread)
-                                  : nullptr;
-  if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-    app_thread = nullptr;
-  }
-  bool scheduled = false;
-  if (app_thread) {
-    jclass thread_cls = env->GetObjectClass(app_thread);
-    jmethodID mid = thread_cls
-                        ? env->GetMethodID(
-                              thread_cls, "scheduleCreateService",
-                              "(Landroid/os/IBinder;Landroid/content/pm/"
-                              "ServiceInfo;Landroid/content/res/"
-                              "CompatibilityInfo;I)V")
-                        : nullptr;
-    if (env->ExceptionCheck()) {
-      env->ExceptionClear();
-      mid = nullptr;
-    }
-    if (mid) {
-      env->CallVoidMethod(app_thread, mid, token, service_info,
-                          compat ? compat : nullptr, jint(0));
-      if (env->ExceptionCheck())
-        env->ExceptionClear();
-      else
-        scheduled = true;
-    } else if (thread_cls) {
-      mid = env->GetMethodID(
-          thread_cls, "scheduleCreateService",
-          "(Landroid/os/IBinder;Landroid/content/pm/ServiceInfo;"
-          "Landroid/content/res/CompatibilityInfo;)V");
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        mid = nullptr;
-      }
-      if (mid) {
-        env->CallVoidMethod(app_thread, mid, token, service_info,
-                            compat ? compat : nullptr);
-        if (env->ExceptionCheck())
-          env->ExceptionClear();
-        else
-          scheduled = true;
-      }
-    }
-    if (!scheduled) {
-      bool dynamic_static = false;
-      char dynamic_desc[256] = {};
-      jmethodID dynamic_mid = framework_get_dynamic_method(
-          env, "android/app/ActivityThread$ApplicationThread",
-          "scheduleCreateService", &dynamic_static, dynamic_desc,
-          sizeof(dynamic_desc));
-      const char* close = strchr(dynamic_desc, ')');
-      if (dynamic_mid && !dynamic_static && close && close[1] == 'V') {
-        env->CallVoidMethod(app_thread, dynamic_mid, token, service_info,
-                            compat ? compat : nullptr, jint(0));
-        if (env->ExceptionCheck())
-          env->ExceptionClear();
-        else
-          scheduled = true;
-      }
-    }
-    if (thread_cls)
-      env->DeleteLocalRef(thread_cls);
-    env->DeleteLocalRef(app_thread);
-  }
-  if (!scheduled) {
-    jobject data =
-        make_create_service_data(env, token, service_info, compat, intent);
-    if (data) {
-      scheduled = send_activity_thread_message(env, at, at_cls, "CREATE_SERVICE",
-                                               0x72, data);
-      env->DeleteLocalRef(data);
-    }
-  }
+  framework::ScheduleArgs args{};
+  args.token = token;
+  args.service_info = service_info;
+  auto status = framework::schedule(env, at, at_cls, "scheduleCreateService", args, compat);
+  // Once invoked, CREATE could already be posted even if the call threw.
+  if (status != framework::ScheduleResult::unavailable)
+    return status == framework::ScheduleResult::queued;
+  auto data = make_create_service_data(env, token, service_info, compat, intent);
+  if (!data) return false;
+  bool scheduled = send_activity_thread_message(env, at, at_cls, &ServiceMessages::create, data);
+  env->DeleteLocalRef(data);
   return scheduled;
 }
 
+bool schedule_binding(JNIEnv* env, jobject at, jclass type, jobject token,
+                      jobject intent, BindingOp op) {
+  framework::ScheduleArgs args{};
+  args.token = token;
+  args.intent = intent;
+  args.flag = op == BindingOp::rebind;
+  auto name = op == BindingOp::unbind ? "scheduleUnbindService" : "scheduleBindService";
+  return framework::schedule(env, at, type, name, args) == framework::ScheduleResult::queued;
+}
 }  // namespace desk::service

@@ -24,18 +24,11 @@ bool zygote_preload_allowed() {
 }
 
 // 0x19a7e8 / 0x19ca40 - read android:zygotePreloadName from the target
-// APK's AndroidManifest.xml.  Path resolution mirrors engine_app_init:
-// DAT_017caf44 = <dataDir>/files/target_apk/<package>/base.apk; when the
-// package has not been announced yet, scan target_apk/ for the single
-// installed base.apk.
+// APK's AndroidManifest.xml. Only use the process-assigned archive.
 bool zygote_preload_class_name(char* out, size_t size) {
   if (!out || size == 0)
     return false;
   out[0] = 0;
-  if (!g_target_apk[0] || access(g_target_apk, R_OK) != 0) {
-    if (!discover_target_apk_by_scan())
-      return false;
-  }
   if (!g_target_apk[0] || access(g_target_apk, R_OK) != 0)
     return false;
   if (!apex_manifest_application_attr(g_target_apk, "zygotePreloadName", out,

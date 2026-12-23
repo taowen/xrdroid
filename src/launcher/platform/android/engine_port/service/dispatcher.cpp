@@ -1,335 +1,13 @@
-#include "framework.h"
-#include "registry.h"
+#include "dispatch_internal.h"
 #include "common/log.h"
+#include <android/log.h>
+#include "process_slots.h"
+#include <new>
 
 namespace desk {
 using namespace service;
 
-namespace {
-// Pending service start records (0026c00c appends class + startId,
-// 0026c61c consumes the front matching startId when the start completes).
-struct PendingServiceStart {
-  char cls[256];
-  int start_id;
-};
-PendingServiceStart* g_pending_starts = nullptr;
-int g_pending_count = 0;
-int g_pending_capacity = 0;
-
-// Per-class reference counts (0026e0e4 / 0026e258 / 0026dad0).
-struct ServiceRefCount {
-  char cls[256];
-  int count;
-};
-ServiceRefCount* g_service_refs = nullptr;
-int g_service_ref_count = 0;
-int g_service_ref_capacity = 0;
-
-jobject g_last_completion = nullptr;  // DAT_0145f9c0
-int g_last_completion_start = 0;      // DAT_003552c8
-
-// 0027b364 / 0027bae0: per-class created-service token map (8 slots).
-// The token taken from here is the payload delivered to scheduleStopService.
-struct ServiceTokenEntry {
-  char cls[256];
-  jobject binder;
-};
-ServiceTokenEntry g_service_tokens[8] = {};
-pthread_mutex_t g_service_create_mutex = PTHREAD_MUTEX_INITIALIZER;
-
-void service_token_save_locked(JNIEnv* env, const char* cls, jobject binder) {
-  if (!env || !cls || !*cls || !binder)
-    return;
-  for (int i = 0; i < 8; ++i) {
-    if (g_service_tokens[i].binder &&
-        strcmp(g_service_tokens[i].cls, cls) == 0) {
-      env->DeleteGlobalRef(g_service_tokens[i].binder);
-      g_service_tokens[i].binder = nullptr;
-    }
-  }
-  for (int i = 0; i < 8; ++i) {
-    if (!g_service_tokens[i].binder) {
-      jobject global = env->NewGlobalRef(binder);
-      if (!global)
-        return;
-      snprintf(g_service_tokens[i].cls, sizeof(g_service_tokens[i].cls),
-               "%s", cls);
-      g_service_tokens[i].binder = global;
-      return;
-    }
-  }
-}
-
-jobject service_token_peek_locked(const char* cls) {
-  if (!cls || !*cls)
-    return nullptr;
-  for (int i = 0; i < 8; ++i) {
-    if (g_service_tokens[i].binder &&
-        strcmp(g_service_tokens[i].cls, cls) == 0)
-      return g_service_tokens[i].binder;
-  }
-  return nullptr;
-}
-
-void service_token_clear_locked(JNIEnv* env, const char* cls) {
-  if (!env || !cls || !*cls)
-    return;
-  for (int i = 0; i < 8; ++i) {
-    if (g_service_tokens[i].binder &&
-        strcmp(g_service_tokens[i].cls, cls) == 0) {
-      env->DeleteGlobalRef(g_service_tokens[i].binder);
-      g_service_tokens[i].binder = nullptr;
-      g_service_tokens[i].cls[0] = 0;
-      return;
-    }
-  }
-}
-
-// 0026c4fc / 0026c57c: append a pending start record {class, startId}.
-void service_pending_append_locked(const char* cls, int start_id) {
-  if (!cls || !*cls)
-    return;
-  if (g_pending_count >= g_pending_capacity) {
-    int capacity = g_pending_capacity > 0 ? g_pending_capacity : 4;
-    while (capacity <= g_pending_count)
-      capacity *= 2;
-    PendingServiceStart* grown = static_cast<PendingServiceStart*>(
-        realloc(g_pending_starts,
-                sizeof(PendingServiceStart) * static_cast<size_t>(capacity)));
-    if (!grown)
-      return;
-    g_pending_starts = grown;
-    g_pending_capacity = capacity;
-  }
-  PendingServiceStart& entry = g_pending_starts[g_pending_count++];
-  memset(&entry, 0, sizeof(entry));
-  snprintf(entry.cls, sizeof(entry.cls), "%s", cls);
-  entry.start_id = start_id;
-}
-
-// 0026c61c: consume a pending start by startId (front first, then scan),
-// update the service record's completion reference and latest completed id.
-// The pending start is consumed once the record is found (matching the
-// original order before the slot lookup), preventing duplicate completion;
-// NewGlobalRef failure is non-fatal and stores a null completion reference
-// just like the original unchecked allocation.
-bool service_pending_complete_locked(JNIEnv* env, jobject token,
-                                     jobject completion_obj, int start_id,
-                                     char* out_cls, size_t out_size) {
-  if (out_cls && out_size)
-    out_cls[0] = 0;
-  if (!env)
-    return false;
-  // Match a pending start only when its service slot still exists.  Orphan
-  // records (no slot) are discarded instead of shadowing a valid record that
-  // shares the same startId.
-  int found_slot = -1;
-  char matched[256] = {};
-  int w = 0;
-  for (int i = 0; i < g_pending_count; i++) {
-    PendingServiceStart& entry = g_pending_starts[i];
-    int slot_idx = service_slot_find_locked(entry.cls);
-    if (slot_idx < 0)
-      continue;
-    if (found_slot < 0 && entry.start_id == start_id) {
-      snprintf(matched, sizeof(matched), "%s", entry.cls);
-      found_slot = slot_idx;
-      continue;
-    }
-    if (w != i)
-      g_pending_starts[w] = entry;
-    w++;
-  }
-  g_pending_count = w;
-  if (found_slot < 0)
-    return false;
-  if (out_cls && out_size)
-    snprintf(out_cls, out_size, "%s", matched);
-  jobject completion = completion_obj ? completion_obj : token;
-  ServiceSlot& slot = g_service_slots[found_slot];
-  jobject slot_global = completion ? env->NewGlobalRef(completion) : nullptr;
-  jobject last_global = completion ? env->NewGlobalRef(completion) : nullptr;
-  if (slot.completion)
-    env->DeleteGlobalRef(slot.completion);
-  slot.completion = slot_global;
-  if (g_last_completion)
-    env->DeleteGlobalRef(g_last_completion);
-  g_last_completion = last_global;
-  g_last_completion_start = start_id;
-  return true;
-}
-
-void service_pending_remove_class_locked(const char* cls) {
-  if (!cls)
-    return;
-  int w = 0;
-  for (int i = 0; i < g_pending_count; i++) {
-    if (strcmp(g_pending_starts[i].cls, cls) == 0)
-      continue;
-    if (w != i)
-      g_pending_starts[w] = g_pending_starts[i];
-    w++;
-  }
-  g_pending_count = w;
-}
-
-// Remove the pending record for one exact start (used when the completion
-// acknowledgement could not be scheduled and can never arrive).
-void service_pending_remove_start_locked(const char* cls, int start_id) {
-  if (!cls)
-    return;
-  int w = 0;
-  for (int i = 0; i < g_pending_count; i++) {
-    if (strcmp(g_pending_starts[i].cls, cls) == 0 &&
-        g_pending_starts[i].start_id == start_id)
-      continue;
-    if (w != i)
-      g_pending_starts[w] = g_pending_starts[i];
-    w++;
-  }
-  g_pending_count = w;
-}
-
-int service_ref_find_locked(const char* cls) {
-  if (!cls)
-    return -1;
-  for (int i = 0; i < g_service_ref_count; i++) {
-    if (strcmp(g_service_refs[i].cls, cls) == 0)
-      return i;
-  }
-  return -1;
-}
-
-int service_ref_get(const char* cls) {
-  if (!cls || !*cls)
-    return 0;
-  pthread_mutex_lock(&g_service_mutex);
-  int idx = service_ref_find_locked(cls);
-  int count = idx >= 0 ? g_service_refs[idx].count : 0;
-  pthread_mutex_unlock(&g_service_mutex);
-  return count;
-}
-
-// 0026e0e4: increment per-class reference count.
-int service_ref_inc(const char* cls) {
-  if (!cls || !*cls)
-    return 0;
-  pthread_mutex_lock(&g_service_mutex);
-  int idx = service_ref_find_locked(cls);
-  if (idx < 0) {
-    if (g_service_ref_count >= g_service_ref_capacity) {
-      int capacity = g_service_ref_capacity > 0 ? g_service_ref_capacity : 4;
-      while (capacity <= g_service_ref_count)
-        capacity *= 2;
-      ServiceRefCount* grown = static_cast<ServiceRefCount*>(
-          realloc(g_service_refs,
-                  sizeof(ServiceRefCount) * static_cast<size_t>(capacity)));
-      if (!grown) {
-        pthread_mutex_unlock(&g_service_mutex);
-        return 0;
-      }
-      g_service_refs = grown;
-      g_service_ref_capacity = capacity;
-    }
-    idx = g_service_ref_count++;
-    memset(&g_service_refs[idx], 0, sizeof(g_service_refs[idx]));
-    snprintf(g_service_refs[idx].cls, sizeof(g_service_refs[idx].cls), "%s",
-             cls);
-    g_service_refs[idx].count = 0;
-  }
-  int value = ++g_service_refs[idx].count;
-  pthread_mutex_unlock(&g_service_mutex);
-  return value;
-}
-
-// 0026e258: decrement per-class reference count, dropping zero entries.
-int service_ref_dec(const char* cls) {
-  if (!cls || !*cls)
-    return 0;
-  pthread_mutex_lock(&g_service_mutex);
-  int idx = service_ref_find_locked(cls);
-  if (idx < 0) {
-    pthread_mutex_unlock(&g_service_mutex);
-    return 0;
-  }
-  if (g_service_refs[idx].count > 0)
-    g_service_refs[idx].count--;
-  int value = g_service_refs[idx].count;
-  if (value == 0) {
-    for (int j = idx; j + 1 < g_service_ref_count; j++)
-      g_service_refs[j] = g_service_refs[j + 1];
-    g_service_ref_count--;
-  }
-  pthread_mutex_unlock(&g_service_mutex);
-  return value;
-}
-
-bool schedule_service_start_ack(JNIEnv* env, int start_id) {
-  jobject host_app = zygote_current_application(env);
-  if (!host_app)
-    return false;
-  jclass ack_cls =
-      target_load_helper_class(env, host_app, "com.sanbuff.stub.ServiceStartAck");
-  env->DeleteLocalRef(host_app);
-  if (!ack_cls)
-    return false;
-  jmethodID ctor = env->GetMethodID(ack_cls, "<init>", "(I)V");
-  if (env->ExceptionCheck())
-    env->ExceptionClear();
-  jobject ack = ctor ? env->NewObject(ack_cls, ctor, jint(start_id)) : nullptr;
-  if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-    ack = nullptr;
-  }
-  bool posted = false;
-  if (ack) {
-    jclass looper_cls = env->FindClass("android/os/Looper");
-    jclass handler_cls = env->FindClass("android/os/Handler");
-    if (looper_cls && handler_cls) {
-      jmethodID get_main = env->GetStaticMethodID(
-          looper_cls, "getMainLooper", "()Landroid/os/Looper;");
-      jmethodID h_ctor =
-          env->GetMethodID(handler_cls, "<init>", "(Landroid/os/Looper;)V");
-      jmethodID post = env->GetMethodID(
-          handler_cls, "post", "(Ljava/lang/Runnable;)Z");
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        get_main = h_ctor = post = nullptr;
-      }
-      jobject looper = get_main
-                           ? env->CallStaticObjectMethod(looper_cls, get_main)
-                           : nullptr;
-      jobject handler = (looper && h_ctor)
-                            ? env->NewObject(handler_cls, h_ctor, looper)
-                            : nullptr;
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        handler = nullptr;
-      }
-      if (handler && post) {
-        jboolean ok = env->CallBooleanMethod(handler, post, ack);
-        if (env->ExceptionCheck()) {
-          env->ExceptionClear();
-          ok = JNI_FALSE;
-        }
-        posted = ok != JNI_FALSE;
-      }
-      if (handler)
-        env->DeleteLocalRef(handler);
-      if (looper)
-        env->DeleteLocalRef(looper);
-    }
-    if (env->ExceptionCheck())
-      env->ExceptionClear();
-    if (looper_cls)
-      env->DeleteLocalRef(looper_cls);
-    if (handler_cls)
-      env->DeleteLocalRef(handler_cls);
-    env->DeleteLocalRef(ack);
-  }
-  env->DeleteLocalRef(ack_cls);
-  return posted;
-}
+std::mutex framework_queue_mutex;
 
 bool get_current_activity_thread(JNIEnv* env, jobject* out_at, jclass* out_cls) {
   if (!env || !out_at || !out_cls)
@@ -363,59 +41,255 @@ bool get_current_activity_thread(JNIEnv* env, jobject* out_at, jclass* out_cls) 
   return true;
 }
 
-// 00298548 -> 0026c61c: a started service reported completion.  Consume the
-// pending start record for `start_id`, update the service completion
-// reference and global latest completion, release the pending reference and
-// finish a deferred stop if one was requested while the start was pending.
-bool service_complete_internal(JNIEnv* env, int start_id,
-                               jobject completion_obj = nullptr) {
-  char cls[256] = {};
-  bool completed = false;
-  int remaining_refs = 0;
-  bool deferred_stop = false;
-  pthread_mutex_lock(&g_service_mutex);
-  completed = service_pending_complete_locked(
-      env, nullptr, completion_obj, start_id, cls, sizeof(cls));
-  // A failed confirmation (for example NewGlobalRef failure) leaves the
-  // pending start and its reference intact; the acknowledgement cannot be
-  // treated as a completed start in that case.
-  if (completed) {
-    int slot_idx = service_slot_find_locked(cls);
-    if (slot_idx >= 0) {
-      ServiceSlot& slot = g_service_slots[slot_idx];
-      deferred_stop = (slot.running == 0);
-      int ref_idx = service_ref_find_locked(cls);
-      remaining_refs = ref_idx >= 0 ? g_service_refs[ref_idx].count : 0;
+namespace {
+// A ticket belongs to the registry entry that owns the CREATE token.
+// Never look up a delayed callback by class or startId. Both can be reused.
+jlong next_ticket = 0;
+
+StartRecord* pending_start_locked(jlong ticket, bool consume) {
+  for (auto& start : service_starts)
+    if (start.starts.barrier(ticket, consume)) return &start;
+  return nullptr;
+}
+
+bool schedule_service_start_ack(JNIEnv* env, jlong ticket) {
+  // The callback is packaged with the stub, outside the guest ClassLoader.
+  jclass ack_cls = env->FindClass("com/sanbuff/stub/ServiceStartAck");
+  if (!ack_cls) {
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return false;
+  }
+  jmethodID ctor = env->GetMethodID(ack_cls, "<init>", "(J)V");
+  if (env->ExceptionCheck())
+    env->ExceptionClear();
+  jobject ack = ctor ? env->NewObject(ack_cls, ctor, ticket) : nullptr;
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    ack = nullptr;
+  }
+  bool posted = false;
+  if (ack) {
+    jclass looper_cls = env->FindClass("android/os/Looper");
+    jclass handler_cls = env->FindClass("android/os/Handler");
+    if (looper_cls && handler_cls) {
+      jmethodID get_main = env->GetStaticMethodID(
+          looper_cls, "getMainLooper", "()Landroid/os/Looper;");
+      jmethodID h_ctor =
+          env->GetMethodID(handler_cls, "<init>", "(Landroid/os/Looper;)V");
+      jmethodID post = env->GetMethodID(
+          handler_cls, "post", "(Ljava/lang/Runnable;)Z");
+      if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        get_main = h_ctor = post = nullptr;
+      }
+      jobject looper = get_main
+                           ? env->CallStaticObjectMethod(looper_cls, get_main)
+                           : nullptr;
+      if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        looper = nullptr;
+      }
+      jobject handler = (looper && h_ctor)
+                            ? env->NewObject(handler_cls, h_ctor, looper)
+                            : nullptr;
+      if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        handler = nullptr;
+      }
+      if (handler && post) {
+        jboolean ok = env->CallBooleanMethod(handler, post, ack);
+        if (env->ExceptionCheck()) {
+          env->ExceptionClear();
+          ok = JNI_FALSE;
+        }
+        posted = ok != JNI_FALSE;
+      }
+      if (handler)
+        env->DeleteLocalRef(handler);
+      if (looper)
+        env->DeleteLocalRef(looper);
     }
+    if (env->ExceptionCheck())
+      env->ExceptionClear();
+    if (looper_cls)
+      env->DeleteLocalRef(looper_cls);
+    if (handler_cls)
+      env->DeleteLocalRef(handler_cls);
+    env->DeleteLocalRef(ack);
+  }
+  env->DeleteLocalRef(ack_cls);
+  return posted;
+}
+
+FrameworkPublication read_publication(JNIEnv* env, jlong ticket) {
+  using State = FrameworkPublication;
+  if (env->PushLocalFrame(24) < 0) {
+    env->ExceptionClear();
+    return State::unknown;
+  }
+  pthread_mutex_lock(&g_service_mutex);
+  char name[sizeof(Registration::cls)] = {};
+  auto* pending = pending_start_locked(ticket, false);
+  if (pending) snprintf(name, sizeof(name), "%s", pending->cls);
+  jobject token = pending && pending->latest_ticket == ticket
+                      ? env->NewLocalRef(pending->token) : nullptr;
+  pthread_mutex_unlock(&g_service_mutex);
+  jobject at = nullptr;
+  jclass type = nullptr;
+  auto result = State::unknown;
+  if (token && get_current_activity_thread(env, &at, &type))
+    result = inspect_service_publication(env, at, type, token, name);
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    result = State::unknown;
+  }
+  env->PopLocalFrame(nullptr);
+  return result;
+}
+
+void finish_start_barrier(JNIEnv* env, jlong ticket) {
+  const auto publication = read_publication(env, ticket);
+  std::lock_guard<std::mutex> queue(framework_queue_mutex);
+  char cls[256] = {};
+  pthread_mutex_lock(&g_service_mutex);
+  auto* pending = pending_start_locked(ticket, true);
+  if (!pending) {
+    pthread_mutex_unlock(&g_service_mutex);
+    return;
+  }
+  auto* target = pending->registration;
+  const bool latest = pending->latest_ticket == ticket;
+  if (latest) target->publication = publication;
+  snprintf(cls, sizeof(cls), "%s", target->cls);
+  auto* bound = bindings_locked(cls);
+  const bool absent = target->publication == FrameworkPublication::absent &&
+                      !pending->starts.barriers && (!bound || !bound->busy());
+  const bool stop = !absent && can_destroy_locked(target);
+  auto owner = absent && target->owner ? env->NewLocalRef(target->owner) : nullptr;
+  if (absent) release_locked(env, target);
+  pthread_mutex_unlock(&g_service_mutex);
+  check_idle_after_stop(env, owner);
+  if (latest)
+    __android_log_print(ANDROID_LOG_INFO, "XrGame", "Framework publication class=%s state=%d ticket=%lld",
+                        cls, static_cast<int>(publication), static_cast<long long>(ticket));
+  if (!stop) return;
+  jobject at = nullptr;
+  jclass type = nullptr;
+  bool sent = false;
+  if (get_current_activity_thread(env, &at, &type)) {
+    sent = stop_framework_service(env, at, type, cls, -1);
+    env->DeleteLocalRef(at);
+    env->DeleteLocalRef(type);
+  }
+  if (sent) return;
+
+  // The earlier stop cleared running while ARGS were in flight. Restore
+  // the same instance on rejection so a new pool notification can retry.
+  // framework_queue_mutex still excludes a replacement Framework start.
+  pthread_mutex_lock(&g_service_mutex);
+  auto* retry = start_locked(cls);
+  bool restore = retry && retry->latest_ticket == ticket && can_destroy_locked(retry->registration);
+  if (restore) {
+    retry->running = 1;
+    retry->stop_claimed = false;
   }
   pthread_mutex_unlock(&g_service_mutex);
-  if (!completed)
-    return false;
-  if (cls[0])
-    service_ref_dec(cls);
-  if (cls[0] && deferred_stop && remaining_refs <= 1) {
-    jobject at = nullptr;
-    jclass at_cls = nullptr;
-    if (get_current_activity_thread(env, &at, &at_cls)) {
-      engine_stub_stop_service(env, at, at_cls, cls, -1);
-      env->DeleteLocalRef(at);
-      env->DeleteLocalRef(at_cls);
-    }
+  if (restore) {
+    pool_membership(cls, true);
+    venture::log::error("xrdroid", "Deferred Framework stop rejected class={}", cls);
   }
-  return true;
 }
 }  // namespace
 
-void engine_stub_service_complete(JNIEnv* env, int start_id,
-                                  jobject completion_obj) {
-  if (!env)
-    return;
-  service_complete_internal(env, start_id, completion_obj);
+jobject original_service_intent(JNIEnv* env, jobject args) {
+  // 0x16c32c: VDSK_ORIG_INTENT is required; without it the service start is
+  // not dispatched.
+  jobject service_intent = nullptr;
+  jclass intent_cls = env->FindClass("android/content/Intent");
+  if (intent_cls) {
+    jmethodID get_parcelable = env->GetMethodID(
+        intent_cls, "getParcelableExtra",
+        "(Ljava/lang/String;)Landroid/os/Parcelable;");
+    if (get_parcelable) {
+      jstring key = env->NewStringUTF("VDSK_ORIG_INTENT");
+      jobject orig = env->CallObjectMethod(args, get_parcelable, key);
+      if (key)
+        env->DeleteLocalRef(key);
+      if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        orig = nullptr;
+      }
+      // Android reuses the original request for release. A guest may edit the
+      // Intent delivered to its factory or callback, including filter fields.
+      if (orig && env->IsInstanceOf(orig, intent_cls)) {
+        auto copy = env->GetMethodID(intent_cls, "<init>", "(Landroid/content/Intent;)V");
+        if (copy) service_intent = env->NewObject(intent_cls, copy, orig);
+      }
+      if (orig) env->DeleteLocalRef(orig);
+    } else {
+      env->ExceptionClear();
+    }
+    env->DeleteLocalRef(intent_cls);
+  } else {
+    env->ExceptionClear();
+  }
+  return service_intent;
 }
 
-void engine_stub_svc_args(JNIEnv* env, jobject args, int code) {
-  // 0x2981c8: check engine initialization and process role ("svc") before
-  // processing the request fields.  Original 0x2981c8 also rejects a null
+static jobject registered_target(JNIEnv* env, jobject at, jclass type, jobject token) {
+  auto field = activity_thread_services_field(env, type);
+  auto map = field ? env->GetObjectField(at, field) : nullptr;
+  if (!map) return nullptr;
+  auto cls = env->FindClass("java/util/Map");
+  auto get = cls ? env->GetMethodID(cls, "get", "(Ljava/lang/Object;)Ljava/lang/Object;") : nullptr;
+  if (!get) return nullptr;
+  auto target = env->CallObjectMethod(map, get, token);
+  return env->ExceptionCheck() ? nullptr : target;
+}
+
+static bool create_for_stub(JNIEnv* env, jobject at, jclass type, jobject host,
+                           jobject envelope, jobject token, jobject info, jobject compat,
+                           jobject original) {
+  auto worker = env->FindClass("com/xrdroid/venture/XrStubServiceHost");
+  auto prepare = worker ? env->GetStaticMethodID(worker, "prepareFramework",
+      "(Landroid/content/Context;Landroid/content/Intent;Landroid/content/Intent;"
+      "Landroid/content/pm/ServiceInfo;)Z") : nullptr;
+  if (!prepare) return false;
+  bool ready = env->CallStaticBooleanMethod(worker, prepare, host, envelope, original, info);
+  if (env->ExceptionCheck() || !ready) return false;
+  return schedule_create_service(env, at, type, token, info, compat, original);
+}
+
+static bool verify_registered(JNIEnv* env, jobject at, jclass type, jobject host, jobject token) {
+  auto target = registered_target(env, at, type, token);
+  if (!target) return false;
+  auto worker = env->FindClass("com/xrdroid/venture/XrStubServiceHost");
+  if (!worker) return false;
+  auto verify = env->GetStaticMethodID(worker, "verifyFramework",
+      "(Landroid/content/Context;Landroid/app/Service;Landroid/os/IBinder;)Z");
+  if (!verify) return false;
+  bool verified = env->CallStaticBooleanMethod(worker, verify, host, target, token);
+  return !env->ExceptionCheck() && verified;
+}
+
+// prepareFramework installs the observer during CREATE. Check after that
+// call, never under the registry mutex. A device without this observer can
+// still publish mServices, but will never send us the matching receipts.
+static bool observes_start_receipts(JNIEnv* env) {
+  auto runtime = env->FindClass("com/xrdroid/venture/XrStubRuntime");
+  auto getter = runtime ? env->GetStaticMethodID(runtime, "usesFrameworkPublication", "()Z") : nullptr;
+  const bool observed = getter && env->CallStaticBooleanMethod(runtime, getter);
+  if (runtime) env->DeleteLocalRef(runtime);
+  if (!env->ExceptionCheck()) return observed;
+  env->ExceptionClear();
+  venture::log::error("xrdroid", "Could not query service receipt observer");
+  return false;
+}
+
+void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
+                           jobject* binding_token, jobject local_owner) {
+  // 0x1981c8: check engine initialization and process role ("svc") before
+  // processing the request fields.  Original 0x1981c8 also rejects a null
   // Intent payload, so a missing-Intent restart dispatches nothing and
   // StubService reports START_NOT_STICKY (2); Android will not sticky-restart
   // a service that returned 2.
@@ -428,23 +302,50 @@ void engine_stub_svc_args(JNIEnv* env, jobject args, int code) {
   if (strcmp(stub_role_from_cmdline(), "svc") != 0)
     return;
 
-  char cls[256] = {};
-  if (!intent_get_string_extra(env, args, "TARGET_SERVICE_CLASS", cls,
-                               sizeof(cls)) ||
-      !cls[0]) {
-    env->ExceptionClear();
+  char cls[sizeof(Registration::cls)] = {};
+  if (!service_class_key(env, args, cls)) return;
+
+  // XR transports a stop as a start on the same non-exported stub. Read
+  // only the outer envelope. Never turn a failed stop into a guest start.
+  jclass route_type = env->GetObjectClass(args);
+  if (!route_type) return;
+  auto boolean_extra = env->GetMethodID(route_type, "getBooleanExtra", "(Ljava/lang/String;Z)Z");
+  if (!boolean_extra) return;
+  jstring stop_key = env->NewStringUTF("XRDROID_STOP_SERVICE");
+  if (!stop_key) return;
+  const bool stopping = env->CallBooleanMethod(args, boolean_extra, stop_key, JNI_FALSE);
+  if (env->ExceptionCheck()) return;
+  jobject service_intent = stopping ? nullptr : original_service_intent(env, args);
+  if (!stopping && !service_intent) return;
+
+  // The stub authenticates private envelopes. It never instantiates a target.
+  jobject at = nullptr;
+  jclass at_cls = nullptr;
+  if (!get_current_activity_thread(env, &at, &at_cls)) return;
+  jobject owner_token = local_owner;
+  jobject owner = local_owner ? registered_target(env, at, at_cls, local_owner)
+                              : find_service_owner(env, at, at_cls, args, owner_token);
+  if (env->ExceptionCheck()) return;
+  if (binding_host && (!owner || stopping || !env->IsSameObject(binding_host, owner))) return;
+  if (stopping) {
+    if (!owner || !owner_token) return;
+    std::lock_guard<std::mutex> queue(framework_queue_mutex);
+    pthread_mutex_lock(&g_service_mutex);
+    auto* start = start_locked(cls);
+    bool valid = start && env->IsSameObject(start->registration->owner, owner) &&
+                 env->IsSameObject(start->registration->owner_token, owner_token);
+    pthread_mutex_unlock(&g_service_mutex);
+    if (valid) stop_framework_service(env, at, at_cls, cls, -1);
     return;
   }
-  if (cls[0] == '.' && g_target_package[0]) {
-    char expanded[512];
-    snprintf(expanded, sizeof(expanded), "%s%s", g_target_package, cls);
-    snprintf(cls, sizeof(cls), "%s", expanded);
+  char session[256] = {};
+  // A same-class Framework record cannot authenticate a stale XR owner.
+  if (!owner && intent_get_string_extra(env, args, "TARGET_SESSION", session, sizeof(session)) && session[0]) {
+    venture::log::error("xrdroid", "No live stub for service {}", cls);
+    return;
   }
-  g_svc_start_id = code;
-  snprintf(g_svc_service_class, sizeof(g_svc_service_class), "%s", cls);
-  if (env->ExceptionCheck())
-    env->ExceptionClear();
 
+  if (env->ExceptionCheck()) return;
   char start_pkg[256] = {};
   char start_apk[1024] = {};
   if (intent_get_string_extra(env, args, "TARGET_PACKAGE", start_pkg,
@@ -472,215 +373,256 @@ void engine_stub_svc_args(JNIEnv* env, jobject args, int code) {
 
   engine_exempt_hidden_api(env);
 
-  // 0x26c32c: VDSK_ORIG_INTENT is required; without it the service start is
-  // not dispatched.
-  jobject service_intent = nullptr;
-  jclass intent_cls = env->FindClass("android/content/Intent");
-  if (intent_cls) {
-    jmethodID get_parcelable = env->GetMethodID(
-        intent_cls, "getParcelableExtra",
-        "(Ljava/lang/String;)Landroid/os/Parcelable;");
-    if (get_parcelable) {
-      jstring key = env->NewStringUTF("VDSK_ORIG_INTENT");
-      jobject orig = env->CallObjectMethod(args, get_parcelable, key);
-      if (key)
-        env->DeleteLocalRef(key);
+  // 0x16c00c: find an existing service record by class, otherwise create it.
+  std::unique_lock<std::mutex> queue(framework_queue_mutex);
+  jobject token_local = nullptr;
+  bool inspect = false;
+  jlong generation = 0;
+  pthread_mutex_lock(&g_service_mutex);
+  auto* target = registration_locked(cls);
+  bool existing = target != nullptr;
+  if (target) {
+    if (target->creating || target->retiring || !env->IsSameObject(target->owner, owner) ||
+        !env->IsSameObject(target->owner_token, owner_token)) {
+      pthread_mutex_unlock(&g_service_mutex);
+      return;
+    }
+    token_local = env->NewLocalRef(target->token);
+    auto* start = start_locked(cls);
+    inspect = (!start || !start->starts.barriers || target->owner) &&
+              target->publication != FrameworkPublication::unknown;
+    generation = start ? start->latest_ticket : 0;
+  }
+  pthread_mutex_unlock(&g_service_mutex);
+  if (existing && !token_local) return;
+  if (inspect) {
+    queue.unlock();
+    auto observed = inspect_service_publication(env, at, at_cls, token_local, cls);
+    if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+      observed = FrameworkPublication::unknown;
+    }
+    queue.lock();
+    bool allowed = false;
+    pthread_mutex_lock(&g_service_mutex);
+    auto* current = registration_locked(cls);
+    auto* start = start_locked(cls);
+    auto* bound = bindings_locked(cls);
+    if (current && !current->retiring && env->IsSameObject(current->token, token_local) &&
+        (start ? start->latest_ticket : 0) == generation) {
+      if (observed == FrameworkPublication::absent && (!start || !start->starts.barriers) &&
+          (!bound || !bound->busy())) {
+        release_locked(env, current);
+        existing = false;
+        env->DeleteLocalRef(token_local);
+        token_local = nullptr;
+        allowed = true;
+      } else {
+        if (observed != FrameworkPublication::unknown) current->publication = observed;
+        allowed = observed == FrameworkPublication::published;
+      }
+    }
+    pthread_mutex_unlock(&g_service_mutex);
+    if (!allowed) {
+      venture::log::error("xrdroid", "Framework reuse not verified class={}", cls);
+      return;
+    }
+  }
+
+  // Allocate tracking before posting CREATE so a failed allocation cannot
+  // leave a service alive without a matching ARGS or STOP.
+  PendingServiceStart* request = nullptr;
+  if (!binding_host) {
+    request = new (std::nothrow) PendingServiceStart{};
+    if (!request) return;
+    request->ticket = ++next_ticket;
+    snprintf(request->key.cls, sizeof(request->key.cls), "%s", cls);
+    request->key.start_id = code;
+  }
+  if (!token_local) {
+    queue.unlock();
+    jobject host_app = zygote_current_application(env);
+    Admission route = Admission::remote;
+    jobject service_info = make_target_service_info(env, host_app, cls, route);
+    if (host_app) env->DeleteLocalRef(host_app);
+    if (!service_info) {
+      delete request;
+      venture::log::error("xrdroid", "Framework service metadata unavailable class={}", cls);
+      return;
+    }
+
+    // This token is issued by the local container, never by AMS.
+    // Its identity must survive removal of the registration before STOP runs.
+    jclass binder_cls = env->FindClass("com/xrdroid/venture/XrExitHistory$LocalServiceToken");
+    jobject binder = nullptr;
+    if (binder_cls) {
+      jmethodID ctor = env->GetMethodID(binder_cls, "<init>", "()V");
+      if (ctor)
+        binder = env->NewObject(binder_cls, ctor);
       if (env->ExceptionCheck()) {
         env->ExceptionClear();
-        orig = nullptr;
+        binder = nullptr;
       }
-      service_intent = orig;
+      env->DeleteLocalRef(binder_cls);
     } else {
       env->ExceptionClear();
     }
-    env->DeleteLocalRef(intent_cls);
-  } else {
-    env->ExceptionClear();
-  }
-  if (!service_intent)
-    return;
 
-  jobject at = nullptr;
-  jclass at_cls = nullptr;
-  if (!get_current_activity_thread(env, &at, &at_cls)) {
-    env->DeleteLocalRef(service_intent);
-    return;
-  }
-
-  // 0x26c00c: find an existing service record by class, otherwise create it.
-  jobject token_local = nullptr;
-  int existing_idx = -1;
-  pthread_mutex_lock(&g_service_mutex);
-  existing_idx = service_slot_find_locked(cls);
-  if (existing_idx >= 0 && g_service_slots[existing_idx].target) {
-    pthread_mutex_unlock(&g_service_mutex);
-    env->DeleteLocalRef(at_cls);
-    env->DeleteLocalRef(at);
-    env->DeleteLocalRef(service_intent);
-    return;
-  }
-  if (existing_idx >= 0) {
-    service_slot_touch_locked(existing_idx);
-    ServiceSlot& slot = g_service_slots[existing_idx];
-    slot.start_id = code;
-    if (!slot.running)
-      slot.running = 1;
-    if (slot.token)
-      token_local = env->NewLocalRef(slot.token);
-  }
-  pthread_mutex_unlock(&g_service_mutex);
-
-  if (!token_local) {
-    // Serialize first-time creation of the same service: find/create/register
-    // stays atomic with respect to other concurrent first requests.
-    pthread_mutex_lock(&g_service_create_mutex);
-    pthread_mutex_lock(&g_service_mutex);
-    existing_idx = service_slot_find_locked(cls);
-    if (existing_idx >= 0) {
-      service_slot_touch_locked(existing_idx);
-      ServiceSlot& slot = g_service_slots[existing_idx];
-      slot.start_id = code;
-      if (!slot.running)
-        slot.running = 1;
-      if (slot.token)
-        token_local = env->NewLocalRef(slot.token);
+    jobject compat = nullptr;
+    jclass compat_cls = env->FindClass("android/content/res/CompatibilityInfo");
+    if (compat_cls) {
+      jfieldID def = env->GetStaticFieldID(
+          compat_cls, "DEFAULT_COMPATIBILITY_INFO",
+          "Landroid/content/res/CompatibilityInfo;");
+      if (def)
+        compat = env->GetStaticObjectField(compat_cls, def);
+      if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+        compat = nullptr;
+      }
+      env->DeleteLocalRef(compat_cls);
+    } else {
+      env->ExceptionClear();
     }
-    pthread_mutex_unlock(&g_service_mutex);
 
-    if (!token_local) {
-      jobject host_app = zygote_current_application(env);
-      jobject app_info = make_target_application_info(env, host_app);
-      if (host_app)
-        env->DeleteLocalRef(host_app);
-      jclass si_cls = env->FindClass("android/content/pm/ServiceInfo");
-      jobject service_info = nullptr;
-      if (si_cls) {
-        jmethodID ctor = env->GetMethodID(si_cls, "<init>", "()V");
-        if (ctor)
-          service_info = env->NewObject(si_cls, ctor);
-        if (service_info) {
-          set_string_field(env, si_cls, service_info, "name", cls);
-          set_string_field(env, si_cls, service_info, "packageName",
-                           g_target_package);
-          set_string_field(env, si_cls, service_info, "processName",
-                           g_target_package);
-          set_object_field(env, si_cls, service_info, "applicationInfo",
-                           "Landroid/content/pm/ApplicationInfo;", app_info);
-          jfieldID enabled = find_field(env, si_cls, "enabled", "Z");
-          if (enabled)
-            env->SetBooleanField(service_info, enabled, JNI_TRUE);
-        } else if (env->ExceptionCheck()) {
-          env->ExceptionClear();
-        }
-        env->DeleteLocalRef(si_cls);
-      } else {
-        env->ExceptionClear();
-      }
-      if (app_info)
-        env->DeleteLocalRef(app_info);
-
-      jclass binder_cls = env->FindClass("android/os/Binder");
-      jobject binder = nullptr;
-      if (binder_cls) {
-        jmethodID ctor = env->GetMethodID(binder_cls, "<init>", "()V");
-        if (ctor)
-          binder = env->NewObject(binder_cls, ctor);
-        if (env->ExceptionCheck()) {
-          env->ExceptionClear();
-          binder = nullptr;
-        }
-        env->DeleteLocalRef(binder_cls);
-      } else {
-        env->ExceptionClear();
-      }
-
-      jobject compat = nullptr;
-      jclass compat_cls = env->FindClass("android/content/res/CompatibilityInfo");
-      if (compat_cls) {
-        jfieldID def = env->GetStaticFieldID(
-            compat_cls, "DEFAULT_COMPATIBILITY_INFO",
-            "Landroid/content/res/CompatibilityInfo;");
-        if (def)
-          compat = env->GetStaticObjectField(compat_cls, def);
-        if (env->ExceptionCheck()) {
-          env->ExceptionClear();
-          compat = nullptr;
-        }
-        env->DeleteLocalRef(compat_cls);
-      } else {
-        env->ExceptionClear();
-      }
-
-      if (binder && service_info) {
-        jobject token_global = env->NewGlobalRef(binder);
-        bool scheduled = token_global &&
-                         schedule_create_service(env, at, at_cls, binder,
-                                                 service_info, compat,
-                                                 service_intent);
-        if (scheduled) {
-          pthread_mutex_lock(&g_service_mutex);
-          int idx = service_slot_find_locked(cls);
-          if (idx < 0) {
-            idx = service_slot_alloc_locked();
-            if (idx >= 0)
-              service_slot_store_locked(env, idx, cls, token_global, code);
-            else
-              env->DeleteGlobalRef(token_global);
-          } else {
-            ServiceSlot& slot = g_service_slots[idx];
-            if (slot.token != token_global) {
-              if (slot.token)
-                env->DeleteGlobalRef(slot.token);
-              slot.token = token_global;
-            } else {
-              env->DeleteGlobalRef(token_global);
-            }
-            slot.start_id = code;
-            slot.running = 1;
-            service_slot_touch_locked(idx);
-          }
-          if (idx >= 0 && g_service_slots[idx].token) {
-            token_local = env->NewLocalRef(g_service_slots[idx].token);
-            service_token_save_locked(env, cls, g_service_slots[idx].token);
-          }
-          pthread_mutex_unlock(&g_service_mutex);
-        } else if (token_global) {
-          env->DeleteGlobalRef(token_global);
-        }
-      }
-      if (binder)
-        env->DeleteLocalRef(binder);
-      if (service_info)
-        env->DeleteLocalRef(service_info);
-      if (compat)
-        env->DeleteLocalRef(compat);
-    }
-    pthread_mutex_unlock(&g_service_create_mutex);
-  }
-
-  if (token_local) {
-    // 0x27bdb8 -> 0x27b564: post ServiceArgsData through ActivityThread$H
-    // (SERVICE_ARGS), then record the pending start and observe completion.
-    if (enqueue_service_args(env, at, at_cls, token_local, service_intent,
-                             code)) {
+    if (binder && service_info) {
+      queue.lock();
+      auto token_global = env->NewGlobalRef(binder);
+      auto stub = token_global && owner ? env->NewGlobalRef(owner) : nullptr;
+      auto registration = stub ? env->NewGlobalRef(owner_token) : nullptr;
+      bool admitted = false;
       pthread_mutex_lock(&g_service_mutex);
-      service_pending_append_locked(cls, code);
+      if (token_global && (!owner || (stub && registration)) && !registration_locked(cls)) {
+        if (auto* created = new (std::nothrow) Registration{}) {
+          snprintf(created->cls, sizeof(created->cls), "%s", cls);
+          created->token = token_global;
+          created->owner = stub;
+          created->owner_token = registration;
+          created->creating = true;
+          created->bind_route = route;
+          admitted = admit_locked(created, binding_host ? route : Admission::start);
+          if (admitted) pool_membership(cls, true);
+          else delete created;
+        }
+      }
       pthread_mutex_unlock(&g_service_mutex);
-      service_ref_inc(cls);
-      // A completion is only recorded when the main-looper acknowledgement
-      // actually runs.  If the acknowledgement cannot be posted it can never
-      // arrive, so release the pending record and its reference instead of
-      // leaving them behind forever.
-      if (!schedule_service_start_ack(env, code)) {
+      if (!admitted) {
+        if (token_global) env->DeleteGlobalRef(token_global);
+        if (stub) env->DeleteGlobalRef(stub);
+        if (registration) env->DeleteGlobalRef(registration);
+      } else {
+        // Both START and BIND enqueue CREATE. Only the matching
+        // ActivityThread registration can make the instance usable.
+        queue.unlock();
+        bool accepted = owner
+            ? create_for_stub(env, at, at_cls, owner, args, binder, service_info,
+                              compat, service_intent)
+            : schedule_create_service(env, at, at_cls, binder, service_info, compat, service_intent);
+        if (env->ExceptionCheck()) {
+          env->ExceptionDescribe();
+          env->ExceptionClear();
+          accepted = false;
+        }
+        // A throwing handler may already have registered an instance. Never
+        // issue a second CREATE until that token has been accounted for.
+        bool quarantine = false;
+        if (owner && !accepted) {
+          auto state = inspect_service_publication(env, at, at_cls, binder, cls);
+          quarantine = state != FrameworkPublication::absent;
+          if (env->ExceptionCheck()) env->ExceptionClear();
+        }
+        queue.lock();
         pthread_mutex_lock(&g_service_mutex);
-        service_pending_remove_start_locked(cls, code);
+        auto* current = registration_locked(cls);
+        bool retire = false;
+        if (current && env->IsSameObject(current->token, binder)) {
+          auto& slot = *current;
+          slot.creating = false;
+          if (quarantine) {
+            slot.retiring = true;
+            retire = true;
+          } else if (!accepted) {
+            release_locked(env, current);
+          } else if (slot.retiring) {
+            retire = true;
+          } else {
+            token_local = binder;
+            binder = nullptr;
+          }
+        }
         pthread_mutex_unlock(&g_service_mutex);
-        service_ref_dec(cls);
+        if (retire) stop_framework_service(env, at, at_cls, cls, -1);
+        __android_log_print(ANDROID_LOG_INFO, "XrGame", "Framework create service=%s accepted=%d bind=%d",
+                            cls, int(accepted), int(binding_host != nullptr));
       }
     }
-    env->DeleteLocalRef(token_local);
+    if (binder) env->DeleteLocalRef(binder);
+    if (service_info) env->DeleteLocalRef(service_info);
+    if (compat) env->DeleteLocalRef(compat);
   }
 
+  if (binding_host) {
+    if (token_local && binding_token) {
+      pthread_mutex_lock(&g_service_mutex);
+      auto* current = registration_locked(cls);
+      if (current && !current->retiring && env->IsSameObject(current->token, token_local) &&
+          env->IsSameObject(current->owner, binding_host) && admit_locked(current, current->bind_route)) {
+        ++bindings_locked(cls)->waiters;
+        *binding_token = token_local;
+        venture::log::info("xrdroid", "Framework bind admission route={} started={} class={}",
+                           current->bind_route == Admission::direct ? "direct" : "remote",
+                           start_locked(cls) != nullptr, cls);
+      }
+      pthread_mutex_unlock(&g_service_mutex);
+    }
+    return;
+  }
+  if (existing && token_local) {
+    pthread_mutex_lock(&g_service_mutex);
+    auto* current = registration_locked(cls);
+    const bool ready = current && env->IsSameObject(current->token, token_local) &&
+                       admit_locked(current, Admission::start);
+    pthread_mutex_unlock(&g_service_mutex);
+    if (!ready) { delete request; return; }
+  }
+  if (token_local && enqueue_service_args(env, at, at_cls, token_local, service_intent, code)) {
+    const jlong ticket = request->ticket;
+    const bool observed = owner && observes_start_receipts(env);
+    pthread_mutex_lock(&g_service_mutex);
+    auto* entry = start_locked(cls);
+    const bool tracked = entry && env->IsSameObject(entry->token, token_local);
+    if (tracked) {
+      auto& slot = *entry;
+      slot.latest_ticket = ticket;
+      if (!slot.registration->owner) slot.registration->publication = FrameworkPublication::unknown;
+      slot.start_id = code;
+      slot.running = 1;
+      slot.stop_claimed = false;
+      const bool wait_for_receipts = observed && slot.registration->owner_token;
+      slot.starts.append(request, wait_for_receipts);
+      if (wait_for_receipts) enqueue_receipt_locked(request);
+      request = nullptr;
+    }
+    pthread_mutex_unlock(&g_service_mutex);
+    if (tracked) {
+      if (existing) pool_membership(cls, true);
+      start_stop_monitor(env);
+    }
+    __android_log_print(ANDROID_LOG_INFO, "XrGame", "Framework start service=%s id=%d ticket=%lld",
+                        cls, code, static_cast<long long>(ticket));
+    if (tracked && !schedule_service_start_ack(env, ticket)) {
+      pthread_mutex_lock(&g_service_mutex);
+      pending_start_locked(ticket, true);
+      pthread_mutex_unlock(&g_service_mutex);
+      venture::log::error("xrdroid", "Framework start barrier rejected service={} id={}", cls, code);
+    }
+  } else if (token_local && !existing) {
+    // CREATE was accepted but ARGS failed. Balance it with STOP. An older
+    // instance instead retains its last successfully enqueued startId.
+    stop_framework_service(env, at, at_cls, cls, -1);
+  }
+  delete request;
+  if (token_local) env->DeleteLocalRef(token_local);
   env->DeleteLocalRef(service_intent);
   env->DeleteLocalRef(at);
   if (at_cls)
@@ -689,91 +631,125 @@ void engine_stub_svc_args(JNIEnv* env, jobject args, int code) {
     env->ExceptionClear();
 }
 
-// 0x26dbc8: stop a service only when it is running and (for a non-negative
-// startId) the requested startId matches the latest one.  While bind-class
-// references remain the record stays alive and no stop message is sent.
-// With zero references the saved service token is handed to
-// scheduleStopService; failure keeps the record and reports failure.
-bool engine_stub_stop_service(JNIEnv* env, jobject at, jclass at_cls,
-                              const char* cls, int start_id) {
-  if (!env || !at || !at_cls || !cls || !*cls)
-    return false;
-  pthread_mutex_lock(&g_service_mutex);
-  int idx = service_slot_find_locked(cls);
-  if (idx < 0 || g_service_slots[idx].target || (start_id >= 0 && start_id != g_service_slots[idx].start_id)) {
-    pthread_mutex_unlock(&g_service_mutex);
-    return true;
-  }
-  int saved_start = g_service_slots[idx].start_id;
-  bool was_running = g_service_slots[idx].running != 0;
-  int refs = 0;
-  int ref_idx = service_ref_find_locked(cls);
-  if (ref_idx >= 0)
-    refs = g_service_refs[ref_idx].count;
-  if (!was_running && refs > 0) {
-    // A stop was already requested while references are still held.
-    pthread_mutex_unlock(&g_service_mutex);
-    return true;
-  }
-  if (was_running)
-    g_service_slots[idx].running = 0;
-  jobject binder_local = nullptr;
-  if (refs <= 0) {
-    jobject saved = service_token_peek_locked(cls);
-    if (!saved)
-      saved = g_service_slots[idx].token;
-    if (saved)
-      binder_local = env->NewLocalRef(saved);
-  }
-  pthread_mutex_unlock(&g_service_mutex);
-
-  if (refs > 0)
-    return true;
-
-  bool sent = binder_local
-                  ? enqueue_stop_service(env, at, at_cls, binder_local)
-                  : false;
-  if (!sent) {
-    if (binder_local)
-      env->DeleteLocalRef(binder_local);
-    pthread_mutex_lock(&g_service_mutex);
-    int again = service_slot_find_locked(cls);
-    if (again >= 0 && g_service_slots[again].start_id == saved_start &&
-        was_running)
-      g_service_slots[again].running = 1;
-    pthread_mutex_unlock(&g_service_mutex);
-    return false;
-  }
-
-  pthread_mutex_lock(&g_service_mutex);
-  service_token_clear_locked(env, cls);
-  service_pending_remove_class_locked(cls);
-  int again = service_slot_find_locked(cls);
-  if (again >= 0)
-    service_slot_release_locked(env, again);
-  pthread_mutex_unlock(&g_service_mutex);
-  if (binder_local)
-    env->DeleteLocalRef(binder_local);
-  return true;
+void engine_stub_svc_args(JNIEnv* env, jobject args, int code) {
+  submit_service(env, args, code, nullptr);
 }
 
-int engine_stub_service_ref_count(const char* cls) {
-  return service_ref_get(cls);
-}
-
-// Entry for a stop requested through VApp.nativeExc(25, cls, startId).
-bool engine_stub_stop_service_by_name(JNIEnv* env, const char* cls,
-                                      int start_id) {
-  if (!env || !cls || !*cls)
-    return false;
+// ActivityThread has inserted the instance in both maps before reporting
+// CREATE. Validate both bind-first and start-first records here before
+// the queued continuation can deliver the callback.
+static void create_returned(JNIEnv* env, jobject token) {
+  if (!token) return;
+  jobject host = nullptr;
+  char name[sizeof(Registration::cls)] = {};
+  pthread_mutex_lock(&g_service_mutex);
+  auto* target = registration_locked(env, token);
+  if (target && target->owner && !target->creating && !target->retiring &&
+      target->publication == FrameworkPublication::unknown) {
+    host = env->NewLocalRef(target->owner);
+    snprintf(name, sizeof(name), "%s", target->cls);
+  }
+  pthread_mutex_unlock(&g_service_mutex);
+  if (!host) return;
   jobject at = nullptr;
-  jclass at_cls = nullptr;
-  if (!get_current_activity_thread(env, &at, &at_cls))
-    return false;
-  bool ok = engine_stub_stop_service(env, at, at_cls, cls, start_id);
-  env->DeleteLocalRef(at);
-  env->DeleteLocalRef(at_cls);
-  return ok;
+  jclass type = nullptr;
+  if (!get_current_activity_thread(env, &at, &type)) return;
+  auto state = inspect_service_publication(env, at, type, token, name);
+  if (state == FrameworkPublication::published && !verify_registered(env, at, type, host, token))
+    state = FrameworkPublication::inconsistent;
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    state = FrameworkPublication::inconsistent;
+  }
+  pthread_mutex_lock(&g_service_mutex);
+  auto* current = registration_locked(env, token);
+  if (current) {
+    current->publication = state;
+    if (state == FrameworkPublication::inconsistent) {
+      if (auto* start = start_locked(name)) start->running = 0;
+      current->retiring = true;
+    }
+  }
+  pthread_mutex_unlock(&g_service_mutex);
+  __android_log_print(ANDROID_LOG_INFO, "XrGame", "Framework CREATE returned class=%s state=%d",
+                      name, static_cast<int>(state));
+}
+
+// Called for a local target callback or after forwarding the host transaction. Match the
+// actual Binder identity and the start ID while the request is outstanding.
+// A target receipt never substitutes for the registered Android stub token.
+static void service_returned(JNIEnv* env, jobject token, jint start_id) {
+  if (!token || start_id <= 0) return;
+  jlong ticket = 0;
+  pthread_mutex_lock(&g_service_mutex);
+  StartRecord* record = nullptr;
+  auto* receipt = take_receipt_locked(env, token, start_id, record);
+  const bool owner = receipt != nullptr;
+  if (receipt) {
+    auto& slot = *record;
+    ticket = slot.starts.owner(receipt);
+    // 0x16c61c records the stub's most recent acknowledged ID separately
+    // from each guest startId. Keep it after a newer sibling is removed.
+    for (auto& sibling : service_starts) {
+      if (ticket > sibling.owner_receipt_ticket &&
+          env->IsSameObject(sibling.registration->owner_token, token)) {
+        sibling.owner_receipt_ticket = ticket;
+        sibling.owner_start_id = start_id;
+      }
+    }
+    if (ticket == slot.latest_ticket && !slot.registration->retiring) {
+      auto ref = env->NewGlobalRef(token);
+      if (ref) {
+        if (slot.completion) env->DeleteGlobalRef(slot.completion);
+        slot.completion = ref;
+        slot.owner_returned_ticket = ticket;
+      } else if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+  } else {
+    for (auto& slot : service_starts) {
+      if (!slot.starts.head || !env->IsSameObject(slot.token, token)) continue;
+      ticket = slot.starts.target(start_id);
+      if (ticket && ticket == slot.latest_ticket) slot.target_returned_ticket = ticket;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_service_mutex);
+  if (ticket) {
+    if (owner) {
+      if (!record_start_receipt(start_id))
+        venture::log::error("xrdroid", "Could not persist service receipt id={}", start_id);
+      venture::log::info("xrdroid", "Framework stub receipt ticket={}", ticket);
+    }
+    else venture::log::info("xrdroid", "Framework target receipt ticket={}", ticket);
+  }
 }
 
 }  // namespace desk
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sanbuff_stub_ServiceStartAck_complete(JNIEnv* env, jclass, jlong ticket) {
+  desk::finish_start_barrier(env, ticket);
+}
+
+// Resolve only our own live Android stub. A target service returning null
+// must still reach Android as a null binding, even in the same process.
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_xrdroid_venture_XrExitHistory_publicationOwner(JNIEnv* env, jclass, jobject token) {
+  jobject at = nullptr;
+  jclass type = nullptr;
+  if (!token || !desk::get_current_activity_thread(env, &at, &type)) return nullptr;
+  auto owner = desk::registered_target(env, at, type, token);
+  auto stub = owner ? env->FindClass("com/sanbuff/stub/StubService") : nullptr;
+  return stub && env->IsInstanceOf(owner, stub) ? owner : nullptr;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_xrdroid_venture_XrExitHistory_serviceReturned(JNIEnv* env, jclass, jobject token,
+                                                       jint start_id) {
+  desk::service_returned(env, token, start_id);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_xrdroid_venture_XrExitHistory_createReturned(JNIEnv* env, jclass, jobject token) {
+  desk::create_returned(env, token);
+}

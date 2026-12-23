@@ -1,4 +1,5 @@
 #include "context.h"
+#include <android/log.h>
 #include "engine_internal.h"
 #include "framework_bridge.h"
 #include "jni_support.h"
@@ -7,6 +8,49 @@ namespace desk {
 
 using namespace host;
 
+namespace {
+// ActivityThread finishes ReceiverData only when the receiver still has its
+// PendingResult. Transfer the actual object for the duration of onReceive.
+// A null field on return means goAsync() handed completion to the guest.
+bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject context,
+                       jobject intent, const char*& completion) {
+  auto type = env->FindClass("android/content/BroadcastReceiver");
+  if (!type || !stub || !receiver || !context || !intent ||
+      env->IsSameObject(stub, receiver)) return false;
+  auto callback = env->GetMethodID(type, "onReceive",
+      "(Landroid/content/Context;Landroid/content/Intent;)V");
+  if (!callback) return false;
+  auto field = env->GetFieldID(type, "mPendingResult",
+      "Landroid/content/BroadcastReceiver$PendingResult;");
+  if (!field) return false;
+  if (env->GetObjectField(receiver, field) || env->ExceptionCheck()) return false;
+  auto pending = env->GetObjectField(stub, field);
+  if (env->ExceptionCheck()) return false;
+  if (pending) {
+    env->SetObjectField(receiver, field, pending);
+    if (env->ExceptionCheck()) return false;
+    env->SetObjectField(stub, field, nullptr);
+    if (env->ExceptionCheck()) return false;
+  }
+  env->CallVoidMethod(receiver, callback, context, intent);
+  const bool failed = env->ExceptionCheck();
+  if (failed) clear_exception(env, "onReceive");
+  if (pending) {
+    auto remaining = env->GetObjectField(receiver, field);
+    if (env->ExceptionCheck()) return false;
+    completion = remaining ? "framework" : "async";
+    if (remaining) {
+      // Return only this dispatch's result, even on a synchronous exception.
+      env->SetObjectField(stub, field, pending);
+      if (env->ExceptionCheck()) return false;
+      env->SetObjectField(receiver, field, nullptr);
+      if (env->ExceptionCheck()) return false;
+    }
+  }
+  return !failed;
+}
+}  // namespace
+
 // Deliver a broadcast routed through StubReceiverRcvN/SvcN to the target
 // receiver class inside the stub receiver process.  The target LoadedApk is
 // built from TARGET_PACKAGE/TARGET_APK so the receiver runs against the
@@ -14,8 +58,8 @@ using namespace host;
 // Sanbuff receiver process.
 bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
                                    jstring receiver_name, jobject original_intent,
-                                   jobject envelope) {
-  if (!env || !host_context || !receiver_name || !envelope)
+                                   jobject envelope, jobject stub) {
+  if (!env || !host_context || !receiver_name || !envelope || !stub)
     return false;
   patch_hidden_api_checks();
   engine_exempt_hidden_api(env);
@@ -46,11 +90,10 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
     host_log("receiver: apk missing %s", apk);
     return false;
   }
-  // Keep the native engine target state in sync with the envelope.
-  const bool state_ok = engine_configure_target(
-      pkg, apk, native_dir[0] ? native_dir : g_target_lib, app_class,
-      g_data_dir, g_host_package, g_host_data_dir, g_target_profile);
-  (void)state_ok;
+  // Java has already validated the worker identity and configured the
+  // session. Reconfiguring from a later broadcast would mutate a live guest.
+  jobject loaded_apk = ready_worker_package(env);
+  if (env->ExceptionCheck()) return false;
 
   jclass context_cls = env->FindClass("android/content/Context");
   jclass pm_cls = env->FindClass("android/content/pm/PackageManager");
@@ -108,6 +151,17 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
     host_log("receiver: ApplicationInfo failed");
     return false;
   }
+  // An uninstalled archive can have a null nativeLibraryDir. Give a cold
+  // receiver the same non-null path and process identity as service CREATE.
+  if (!loaded_apk) {
+    char process[256] = {};
+    intent_get_string_extra(env, envelope, "TARGET_GUEST_PROCESS", process, sizeof(process));
+    auto info_cls = env->GetObjectClass(app_info);
+    if (!info_cls || !set_string_field(env, app_info, info_cls, "nativeLibraryDir", native_dir) ||
+        !set_string_field(env, app_info, info_cls, "processName", process[0] ? process : pkg))
+      return false;
+    env->DeleteLocalRef(info_cls);
+  }
   jmethodID current = framework_get_method(
       env, "android/app/ActivityThread", "currentActivityThread",
       "()Landroid/app/ActivityThread;", true);
@@ -138,15 +192,16 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
       env->DeleteLocalRef(compat_cls);
     }
   }
-  jobject loaded_apk = nullptr;
-  jmethodID get_pkg = env->GetMethodID(
-      at_cls, "getPackageInfoNoCheck",
-      "(Landroid/content/pm/ApplicationInfo;Landroid/content/res/CompatibilityInfo;)Landroid/app/LoadedApk;");
-  if (get_pkg && at)
-    loaded_apk = env->CallObjectMethod(at, get_pkg, app_info, compat);
-  if (env->ExceptionCheck()) {
-    clear_exception(env, "getPackageInfoNoCheck");
-    loaded_apk = nullptr;
+  if (!loaded_apk) {
+    jmethodID get_pkg = env->GetMethodID(
+        at_cls, "getPackageInfoNoCheck",
+        "(Landroid/content/pm/ApplicationInfo;Landroid/content/res/CompatibilityInfo;)Landroid/app/LoadedApk;");
+    if (get_pkg && at)
+      loaded_apk = env->CallObjectMethod(at, get_pkg, app_info, compat);
+    if (env->ExceptionCheck()) {
+      clear_exception(env, "getPackageInfoNoCheck");
+      loaded_apk = nullptr;
+    }
   }
   if (!loaded_apk) {
     host_log("receiver: getPackageInfoNoCheck failed");
@@ -167,53 +222,8 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
     host_log("receiver: TargetContext failed");
     return false;
   }
-  // Reuse the target Application created by a previous delivery in this
-  // process, otherwise create it exactly like the activity host.
-  jobject target_app = get_obj_field(env, loaded_apk, loaded_cls, "mApplication",
-                                     "Landroid/app/Application;");
-  if (!target_app) {
-    jobject app_clazz = class_for_name(env, app_class, loader);
-    if (app_clazz)
-      target_app = new_instance(env, app_clazz);
-    if (target_app) {
-      jclass cw_cls = env->FindClass("android/content/ContextWrapper");
-      if (cw_cls) {
-        jvalue a[1];
-        a[0].l = target_ctx;
-        call_void(env, target_app, cw_cls, "attachBaseContext",
-                  "(Landroid/content/Context;)V", a);
-        env->DeleteLocalRef(cw_cls);
-      }
-      set_obj_field(env, loaded_apk, loaded_cls, "mApplication",
-                    "Landroid/app/Application;", target_app);
-      jclass tc_cls = env->GetObjectClass(target_ctx);
-      if (tc_cls) {
-        set_obj_field(env, target_ctx, tc_cls, "mApp",
-                      "Landroid/app/Application;", target_app);
-        env->DeleteLocalRef(tc_cls);
-      }
-      if (providers && !install_target_providers(env, target_ctx, providers)) {
-        return false;
-      }
-      jclass app_base = env->FindClass("android/app/Application");
-      if (app_base) {
-        call_void(env, target_app, app_base, "onCreate", "()V");
-        env->DeleteLocalRef(app_base);
-      }
-    }
-  }
-  if (!target_app) {
-    host_log("receiver: target Application failed for %s", app_class);
+  if (!prepare_target_application(env, loaded_apk, target_ctx, loader, app_class, providers, envelope))
     return false;
-  }
-  {
-    jclass tc_cls = env->GetObjectClass(target_ctx);
-    if (tc_cls) {
-      set_obj_field(env, target_ctx, tc_cls, "mApp",
-                    "Landroid/app/Application;", target_app);
-      env->DeleteLocalRef(tc_cls);
-    }
-  }
   if (original_intent) {
     jclass intent_cls = env->FindClass("android/content/Intent");
     if (intent_cls) {
@@ -227,34 +237,43 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
       env->DeleteLocalRef(intent_cls);
     }
   }
-  jobject receiver_clazz = class_for_name(env, cls, loader);
-  if (!receiver_clazz) {
-    host_log("receiver: class not found %s", cls);
-    return false;
-  }
-  jobject receiver = new_instance(env, receiver_clazz);
+  jobject receiver = instantiate_component(env, loaded_apk, loader, cls, original_intent, true);
   if (!receiver) {
     host_log("receiver: instantiate failed %s", cls);
     return false;
   }
-  jclass br_cls = env->FindClass("android/content/BroadcastReceiver");
-  jmethodID on_receive =
-      br_cls ? env->GetMethodID(br_cls, "onReceive",
-                                "(Landroid/content/Context;Landroid/content/Intent;)V")
-             : nullptr;
-  bool ok = false;
-  if (on_receive && target_ctx && original_intent) {
-    env->CallVoidMethod(receiver, on_receive, target_ctx, original_intent);
-    if (env->ExceptionCheck()) {
-      clear_exception(env, "onReceive");
-    } else {
-      ok = true;
-    }
-  } else {
-    clear_exception(env, "onReceive lookup");
-  }
-  host_log("receiver: %s delivered=%d", cls, ok ? 1 : 0);
+  const char* completion = "none";
+  bool ok = deliver_broadcast(env, stub, receiver, target_ctx, original_intent, completion);
+  if (env->ExceptionCheck()) clear_exception(env, "receiver result transfer");
+  __android_log_print(ANDROID_LOG_INFO, "XrGame", "Receiver callback delivered=%d completion=%s",
+                      int(ok), completion);
   return ok;
 }
 
 }  // namespace desk
+
+// Preserve the system result and the caller's original Intent. A final
+// receiver may itself call goAsync(), in which case it owns completion.
+extern "C" JNIEXPORT void JNICALL
+Java_com_xrdroid_venture_XrStubContext_deliverOrderedResult(
+    JNIEnv* env, jobject context, jobject bridge, jobject target, jobject source) {
+  const char* completion = "none";
+  bool delivered = desk::deliver_broadcast(env, bridge, target, context, source, completion);
+  __android_log_print(ANDROID_LOG_INFO, "XrGame", "Receiver result delivered=%d completion=%s",
+                      int(delivered), completion);
+}
+
+// Only a fresh, private holder receives this reference. Reattaching it to
+// the original stub could race ActivityThread's finish check after goAsync.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_sanbuff_stub_StubReceiverBase_attachResult(JNIEnv* env, jclass, jobject holder,
+                                                    jobject result) {
+  if (!holder || !result) return JNI_FALSE;
+  auto type = env->FindClass("android/content/BroadcastReceiver");
+  if (!type) return JNI_FALSE;
+  auto field = env->GetFieldID(type, "mPendingResult",
+      "Landroid/content/BroadcastReceiver$PendingResult;");
+  if (!field || env->GetObjectField(holder, field) || env->ExceptionCheck()) return JNI_FALSE;
+  env->SetObjectField(holder, field, result);
+  return env->ExceptionCheck() ? JNI_FALSE : JNI_TRUE;
+}

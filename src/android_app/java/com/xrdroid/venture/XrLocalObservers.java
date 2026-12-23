@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.xrdroid.venture;
+
+import android.content.ContentResolver;
+import android.content.pm.ProviderInfo;
+import android.net.Uri;
+import android.os.IInterface;
+import android.os.IBinder;
+import android.util.Log;
+import java.lang.reflect.*;
+import java.util.*;
+
+/** Notification bus for non-exported providers created inside this worker.
+ * No system URI is opened and no private URI is published outside the worker. */
+final class XrLocalObservers implements InvocationHandler {
+    private final Object system;
+    private final Set<String> authorities;
+    private final Method changed;
+    private final java.util.concurrent.atomic.AtomicBoolean firstDelivery = new java.util.concurrent.atomic.AtomicBoolean();
+    private final List<Entry> observers = new ArrayList<>();
+
+    private static final class Entry {
+        final Uri uri;
+        final boolean descendants;
+        final IInterface observer;
+        final int user;
+        Entry(Uri uri, boolean descendants, IInterface observer, int user) {
+            this.uri = uri;
+            this.descendants = descendants;
+            this.observer = observer;
+            this.user = user;
+        }
+        boolean matches(Uri target, int targetUser, int flags) {
+            if (user != targetUser || !uri.getAuthority().equals(target.getAuthority())) return false;
+            List<String> registered = uri.getPathSegments(), path = target.getPathSegments();
+            int common = Math.min(registered.size(), path.size());
+            if (!registered.subList(0, common).equals(path.subList(0, common))) return false;
+            if (registered.size() < path.size()) return descendants;
+            return !descendants || (flags & ContentResolver.NOTIFY_SKIP_NOTIFY_FOR_DESCENDANTS) == 0;
+        }
+    }
+
+    private XrLocalObservers(Object system, Set<String> authorities) throws ReflectiveOperationException {
+        this.system = system;
+        this.authorities = authorities;
+        changed = Class.forName("android.database.IContentObserver").getMethod("onChangeEtc",
+                boolean.class, Uri[].class, int.class, int.class);
+    }
+
+    static void install(List<ProviderInfo> local) {
+        Set<String> names = new HashSet<>();
+        for (ProviderInfo info : local) if (!info.exported && !info.multiprocess)
+            Collections.addAll(names, info.authority.split(";"));
+        if (names.isEmpty()) return;
+        try {
+            Class<?> api = Class.forName("android.content.IContentService");
+            Field field = ContentResolver.class.getDeclaredField("sContentService");
+            field.setAccessible(true);
+            Object previous = field.get(null);
+            if (previous == null) {
+                Method get = ContentResolver.class.getDeclaredMethod("getContentService");
+                get.setAccessible(true);
+                previous = get.invoke(null);
+            }
+            if (!api.isInstance(previous)) throw new IllegalStateException("Content service absent");
+            Object proxy = Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api},
+                    new XrLocalObservers(previous, names));
+            field.set(null, proxy);
+            Log.i("XrGame", "Private observer authorities=" + names.size());
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            Log.w("XrGame", "Private observer support unavailable", e);
+        }
+    }
+
+    private boolean local(Uri uri) {
+        return uri != null && "content".equals(uri.getScheme()) && authorities.contains(uri.getAuthority());
+    }
+
+    @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        String name = method.getName();
+        if ("registerContentObserver".equals(name) && args.length >= 4 && args[0] instanceof Uri
+                && local((Uri) args[0]) && args[2] instanceof IInterface) {
+            Entry entry = new Entry((Uri) args[0], (boolean) args[1], (IInterface) args[2], (int) args[3]);
+            synchronized (observers) { observers.add(entry); }
+            Log.d("XrGame", "Private observer registered");
+            return null;
+        }
+        if ("unregisterContentObserver".equals(name) && args[0] instanceof IInterface) {
+            IBinder key = ((IInterface) args[0]).asBinder();
+            synchronized (observers) { observers.removeIf(e -> e.observer.asBinder() == key); }
+            // The same observer may also have subscriptions to system providers.
+        }
+        if ("notifyChange".equals(name) && args.length >= 5 && args[0] instanceof Uri[]) {
+            Uri[] all = (Uri[]) args[0];
+            List<Uri> owned = new ArrayList<>(), other = new ArrayList<>();
+            for (Uri uri : all) (local(uri) ? owned : other).add(uri);
+            if (!owned.isEmpty()) {
+                deliver(owned, (IInterface) args[1], (boolean) args[2], (int) args[3], (int) args[4]);
+                if (other.isEmpty()) return null;
+                args = args.clone();
+                args[0] = other.toArray(new Uri[0]);
+            }
+        }
+        try { return method.invoke(system, args); }
+        catch (InvocationTargetException error) { throw error.getCause(); }
+    }
+
+    private void deliver(List<Uri> uris, IInterface origin, boolean includeSelf, int flags, int user)
+            throws Throwable {
+        List<Entry> snapshot;
+        synchronized (observers) { snapshot = new ArrayList<>(observers); }
+        int delivered = 0;
+        for (Entry entry : snapshot) {
+            boolean self = origin != null && origin.asBinder() == entry.observer.asBinder();
+            if (self && !includeSelf) continue;
+            List<Uri> matches = new ArrayList<>();
+            for (Uri uri : uris) if (entry.matches(uri, user, flags)) matches.add(uri);
+            if (matches.isEmpty()) continue;
+            try {
+                changed.invoke(entry.observer, self, matches.toArray(new Uri[0]), flags, user);
+                delivered++;
+            } catch (InvocationTargetException e) {
+                if (!(e.getCause() instanceof android.os.RemoteException)) throw e.getCause();
+                synchronized (observers) { observers.remove(entry); }
+            }
+        }
+        if (delivered != 0 && firstDelivery.compareAndSet(false, true))
+            Log.i("XrGame", "First private observer delivery confirmed");
+    }
+}

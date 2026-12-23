@@ -11,8 +11,12 @@ struct HostState {
   unsigned long long serial = 0;
   jobject host = nullptr;      // global ref to StubActivity
   jobject token = nullptr;     // global ref to host Activity token
+  // One positive index per guest instance, independent of its Android stub/token.
+  int page_index = 0;
+  int prev_page_index[kMaxPrevActivities] = {};
   jobject activity = nullptr;  // global ref to current target Activity
   jobject app = nullptr;       // global ref to target Application
+  jobject loaded_apk = nullptr;  // retained for subsequent component creation
   jobject app_info = nullptr;  // global ref to target ApplicationInfo
   jobject instr = nullptr;     // global ref to Instrumentation facade
   jobject record = nullptr;    // global ref to ActivityClientRecord snapshot
@@ -50,11 +54,13 @@ struct HostState {
   jobject deferred_result_data = nullptr;
 };
 
-HostState* find_recreated_session(JNIEnv* env, const char* launch_pkg,
+HostState* find_recreated_session(JNIEnv* env, jobject token, const char* launch_pkg,
                                   const char* launch_cls);
 void touch_session(HostState* state);
 
 void delete_global(JNIEnv* env, jobject& ref);
+int allocate_page_index();
+HostState* page_owner(int index, jobject* recipient);
 HostState* host_state_for(JNIEnv* env, jobject host);
 HostState* host_state_for_token(JNIEnv* env, jobject token);
 void clear_host_state(JNIEnv* env, HostState* st);

@@ -3,6 +3,8 @@
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
 #include "engine_internal.h"
+#include "service/process_slots.h"
+#include <android/log.h>
 
 namespace desk {
 
@@ -29,204 +31,6 @@ int unbox_int(JNIEnv* env, jobject obj) {
   return static_cast<int>(value);
 }
 
-// 0x1a4334 -> 0x2a3050: query/allocate the cross-process activity index for
-// (group, component, pid).  The original keeps a 10-entry shared table
-// (`table + i*0xdc0`) visible to every virtual process with state/lease
-// timestamps and process liveness checks; this implementation keeps the same
-// ten-slot state machine in a compact record persisted to actidx.bin under an
-// exclusive file lock.
-namespace {
-struct ActivityIndexRecord {
-  int32_t state;  // 0 free, 1 transitioning, 2 active
-  int32_t pid;
-  int32_t index;
-  int32_t reserved;
-  int64_t timestamp_ms;
-  char group[256];
-  char component[256];
-};
-constexpr int kMaxActivityIndex = 10;
-constexpr int64_t kActiveLeaseMs = 0x7531;   // 30001 ms
-constexpr int64_t kBusyLeaseMs = 5000;
-constexpr int64_t kFreeGuardMs = 0x7531;
-
-struct LegacyActivityIndexRecord {
-  int32_t used;
-  int32_t pid;
-  int32_t index;
-  char group[256];
-  char component[256];
-};
-
-int64_t monotonic_ms() {
-  struct timespec ts;
-  if (clock_gettime(CLOCK_REALTIME, &ts) != 0)
-    return 0;
-  return static_cast<int64_t>(ts.tv_sec) * 1000 + ts.tv_nsec / 1000000;
-}
-
-bool process_exists(int pid) {
-  if (pid <= 0)
-    return false;
-  char path[64];
-  snprintf(path, sizeof(path), "/proc/%d", pid);
-  return access(path, F_OK) == 0;
-}
-
-// Mirrors the signed lease comparison in the original table code:
-// (now - stamp) < window, so a clock that moves backwards keeps the entry
-// appearing fresh instead of triggering reclamation.
-bool lease_fresh(int64_t now, int64_t stamp, int64_t window) {
-  return (now - stamp) < window;
-}
-
-bool can_reclaim_slot(ActivityIndexRecord& rec, int64_t now) {
-  if (rec.state == 2) {
-    if (lease_fresh(now, rec.timestamp_ms, kActiveLeaseMs))
-      return false;
-    rec.state = 1;
-    return true;
-  }
-  if (rec.state == 0) {
-    if (rec.timestamp_ms > 0 &&
-        lease_fresh(now, rec.timestamp_ms, kFreeGuardMs) &&
-        (rec.pid < 1 || process_exists(rec.pid))) {
-      return false;
-    }
-    rec.state = 1;
-    return true;
-  }
-  if (rec.state == 1) {
-    if (rec.pid > 0 && rec.pid != static_cast<int32_t>(getpid()) &&
-        process_exists(rec.pid) &&
-        lease_fresh(now, rec.timestamp_ms, kBusyLeaseMs)) {
-      return false;
-    }
-    rec.state = 1;
-    return true;
-  }
-  return false;
-}
-
-int allocate_in_table(ActivityIndexRecord* recs, const char* group,
-                      const char* component, int pid, int64_t now) {
-  const char* comp = component ? component : "";
-  // Active matching only reuses entries whose lease is still fresh.
-  for (int i = 0; i < kMaxActivityIndex; i++) {
-    ActivityIndexRecord& rec = recs[i];
-    if (rec.state != 2)
-      continue;
-    if (!lease_fresh(now, rec.timestamp_ms, kActiveLeaseMs))
-      continue;
-    if (strcmp(rec.group, group) != 0)
-      continue;
-    bool match = false;
-    if (comp[0] == '\0') {
-      // An empty component acts as a wildcard over the recorded component.
-      match = rec.reserved == 0;
-    } else {
-      match = strcmp(rec.component, comp) == 0;
-    }
-    if (!match)
-      continue;
-    rec.state = 2;
-    rec.pid = pid;
-    rec.index = i + 1;
-    rec.timestamp_ms = now;
-    if (comp[0] != '\0') {
-      snprintf(rec.group, sizeof(rec.group), "%s", group);
-      snprintf(rec.component, sizeof(rec.component), "%s", comp);
-    }
-    return rec.index;
-  }
-  for (int i = 0; i < kMaxActivityIndex; i++) {
-    ActivityIndexRecord& rec = recs[i];
-    if (!can_reclaim_slot(rec, now))
-      continue;
-    rec.state = 1;
-    rec.pid = pid;
-    rec.index = i + 1;
-    rec.reserved = 0;
-    rec.timestamp_ms = now;
-    snprintf(rec.group, sizeof(rec.group), "%s", group);
-    snprintf(rec.component, sizeof(rec.component), "%s", comp);
-    rec.state = 2;
-    return rec.index;
-  }
-  return 0;
-}
-}  // namespace
-
-int engine_lookup_act_idx(const char* group, const char* component, int pid,
-                          char* out, size_t size) {
-  if (!group || !out || size == 0)
-    return 0;
-  out[0] = 0;
-  const char* comp = component ? component : "";
-  const char* path = activity_index_path();
-  int fd = open(path, O_RDWR | O_CREAT, 0600);
-  if (fd < 0)
-    return 0;
-  if (flock(fd, LOCK_EX) != 0) {
-    close(fd);
-    return 0;
-  }
-  ActivityIndexRecord recs[kMaxActivityIndex];
-  memset(recs, 0, sizeof(recs));
-  ssize_t got = pread(fd, recs, sizeof(recs), 0);
-  if (got < 0) {
-    flock(fd, LOCK_UN);
-    close(fd);
-    return 0;
-  }
-  if (got == 0) {
-    // Freshly created table.
-  } else if (got == static_cast<ssize_t>(sizeof(recs))) {
-    // Current record layout.
-  } else if (got == static_cast<ssize_t>(
-                       sizeof(LegacyActivityIndexRecord) * kMaxActivityIndex)) {
-    LegacyActivityIndexRecord old[kMaxActivityIndex];
-    memcpy(old, recs, sizeof(old));
-    memset(recs, 0, sizeof(recs));
-    int64_t now = monotonic_ms();
-    for (int i = 0; i < kMaxActivityIndex; i++) {
-      if (!old[i].used)
-        continue;
-      recs[i].state = 2;
-      recs[i].pid = old[i].pid;
-      recs[i].index = old[i].index > 0 ? old[i].index : i + 1;
-      recs[i].timestamp_ms = now;
-      snprintf(recs[i].group, sizeof(recs[i].group), "%s", old[i].group);
-      snprintf(recs[i].component, sizeof(recs[i].component), "%s",
-               old[i].component);
-    }
-  } else {
-    flock(fd, LOCK_UN);
-    close(fd);
-    return 0;
-  }
-  int64_t now = monotonic_ms();
-  int index = allocate_in_table(recs, group, comp, pid, now);
-  if (index < 1) {
-    flock(fd, LOCK_UN);
-    close(fd);
-    return 0;
-  }
-  ssize_t put = pwrite(fd, recs, sizeof(recs), 0);
-  if (put != static_cast<ssize_t>(sizeof(recs))) {
-    flock(fd, LOCK_UN);
-    close(fd);
-    return 0;
-  }
-  if (flock(fd, LOCK_UN) != 0) {
-    close(fd);
-    return 0;
-  }
-  close(fd);
-  snprintf(out, size, "act%d", index);
-  return 1;
-}
-
 // 0x1a4674 helper - read /proc/self/cmdline into `out`.
 int engine_read_cmdline(char* out, size_t size) {
   if (!out || size < 2)
@@ -239,6 +43,7 @@ int engine_read_cmdline(char* out, size_t size) {
 int g_stub_reentry_pending = 0;
 
 namespace {
+void set_lifecycle_current(int index);
 int stub_register_activity(JNIEnv* env, jobject activity, int hint);
 }
 
@@ -252,32 +57,11 @@ void engine_stub_reentry() {
 // (StubActivityActN -> N); the base StubActivity falls back to the pending
 // root slot or the monotonic registry.  This keeps the native Activity table
 // authoritative for lifecycle/result/permission callbacks on the stub host.
-int engine_stub_register_current(JNIEnv* env) {
-  if (!env)
-    return 0;
-  jclass stub_cls = env->FindClass("com/sanbuff/stub/StubActivity");
-  if (!stub_cls) {
-    env->ExceptionClear();
-    return 0;
-  }
-  jfieldID fid = env->GetStaticFieldID(stub_cls, "sInstance",
-                                       "Landroid/app/Activity;");
-  if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-    fid = nullptr;
-  }
-  jobject activity = fid ? env->GetStaticObjectField(stub_cls, fid) : nullptr;
-  if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-    activity = nullptr;
-  }
-  env->DeleteLocalRef(stub_cls);
-  if (!activity)
-    return 0;
+bool engine_register_stub(JNIEnv* env, jobject activity) {
   int existing = stub_activity_index_from_instance(env, activity);
   if (existing > 0) {
-    env->DeleteLocalRef(activity);
-    return existing;
+    set_lifecycle_current(existing);
+    return true;
   }
   int hint = 0;
   jclass obj_cls = env->GetObjectClass(activity);
@@ -315,15 +99,53 @@ int engine_stub_register_current(JNIEnv* env) {
   if (obj_cls)
     env->DeleteLocalRef(obj_cls);
   int index = stub_register_activity(env, activity, hint);
-  env->DeleteLocalRef(activity);
-  return index;
+  if (index <= 0)
+    return false;
+  set_lifecycle_current(index);
+  return true;
 }
 
+static std::string pool_directory(JNIEnv* env, jobject app) {
+  jobject dir = jni_call_object(env, app, "getNoBackupFilesDir", "()Ljava/io/File;");
+  if (!dir) return {};
+  jstring path = jni_call_string(env, dir, "getPath", "()Ljava/lang/String;");
+  env->DeleteLocalRef(dir);
+  if (!path) return {};
+  const char* root = env->GetStringUTFChars(path, nullptr);
+  std::string result = root ? root : "";
+  if (root) env->ReleaseStringUTFChars(path, root);
+  env->DeleteLocalRef(path);
+  return result;
+}
+
+// 0x1a4830 -> 0x1a4334 -> 0x1a3050. The two strings are package and profile.
+int allocate_activity_index(JNIEnv* env, const char* pkg, const char* profile) {
+  auto app = zygote_current_application(env);
+  if (!app) return 0;
+  auto dir = pool_directory(env, app);
+  env->DeleteLocalRef(app);
+  return service::reserve_activity(dir, pkg, profile ? profile : "", false);
+}
+
+static jstring startup_package(JNIEnv* env, jobject app, const char* role) {
+  const int slot = parse_stub_pid_from_cmdline();
+  if (slot <= 0) return nullptr;
+  auto dir = pool_directory(env, app);
+  const bool activity = strcmp(role, "act") == 0;
+  const bool receiver = strcmp(role, "rcv") == 0;
+  auto package = activity ? service::claim_activity(dir, slot)
+      : service::claim_startup(dir, slot, receiver ? service::Worker::receiver
+                                                  : service::Worker::service);
+  __android_log_print(ANDROID_LOG_INFO, "XrGame", "nativeExc(1) %s slot=%d claimed=%d",
+                      activity ? "activity" : receiver ? "receiver" : "service",
+                      slot, int(!package.empty()));
+  return package.empty() ? nullptr : env->NewStringUTF(package.c_str());
+}
 
 jobject engine_app_init(JNIEnv* env, jobject app) {
-  if (!env)
+  if (!env || !app)
     return nullptr;
-  if (app) {
+  {
     char data_dir[512] = {};
     if (context_get_data_dir(env, app, data_dir, sizeof(data_dir)) &&
         data_dir[0]) {
@@ -338,6 +160,18 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
       }
     }
   }
+  // The library and launcher have no guest. Scanning their private
+  // directories here could select an unrelated installed application.
+  // libvhost 0xb7a10 always returns null, including after successful setup.
+  const char* role = stub_role_from_cmdline();
+  if (strcmp(role, "host") == 0) return nullptr;
+  if (!g_target_package[0] && (strcmp(role, "act") == 0 || strcmp(role, "svc") == 0 ||
+                               strcmp(role, "rcv") == 0)) {
+    // Only take the process lease here. APK paths and guest code still
+    // require the separately validated private launch envelope.
+    auto assigned = startup_package(env, app, role);
+    if (assigned || env->ExceptionCheck()) return assigned;
+  }
   if (!g_target_package[0]) {
     jobject intent = nullptr;
     if (current_launch_intent(env, &intent)) {
@@ -345,8 +179,9 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
       env->DeleteLocalRef(intent);
     }
   }
-  if (!g_target_package[0])
-    discover_target_apk_by_scan();
+  // The original getAppPkg query is scoped to the process. Until the
+  // launcher supplies a target, a directory entry cannot identify this
+  // worker. Leave it unarmed for configureTarget / nativeStubReentry.
   if (g_target_package[0])
     engine_prepare_stub_reentry(env);
   if (!g_target_package[0])
@@ -401,7 +236,7 @@ struct StubPermRequest {
   int activity_index;
   int request_code;
 };
-// Original request table (0x2580c0 / 0x257bf8): eight slots, matched by
+// Original request table (0x1580c0 / 0x157bf8): eight slots, matched by
 // request_code, newest owner replaces an existing code, oldest evicted when
 // full.  There is no secondary consumed table.
 StubPermRequest g_stub_perm_requests[8] = {};
@@ -611,37 +446,29 @@ int stub_activity_index_from_instance(JNIEnv* env, jobject activity) {
   return index;
 }
 
-// Bind the currently running stub Activity (StubActivity.sInstance) to the
-// stub registry lifecycle slot. The instance must already be registered
-// through engine_stub_register_current; unknown instances are left untouched.
-void engine_stub_attach_current(JNIEnv* env) {
-  if (!env)
-    return;
-  jclass cls = env->FindClass("com/sanbuff/stub/StubActivity");
-  if (!cls) {
-    jni_clear(env);
-    return;
+bool engine_select_stub(JNIEnv* env, jobject activity) {
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  int index = activity_index_of_object_locked(env, activity);
+  if (index > 0) g_stub_lifecycle_current = index;
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  return index > 0;
+}
+
+// Retire by object identity, never by a reusable ActN number. Remove pending
+// requests before another host can acquire this slot. No guest calls in locks.
+int engine_unregister_stub(JNIEnv* env, jobject activity) {
+  StubActivitySlot retired{};
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  int index = activity_index_of_object_locked(env, activity);
+  if (auto* slot = find_activity_slot_locked(index)) {
+    retired = *slot;
+    *slot = {};
+    if (g_stub_lifecycle_current == index) g_stub_lifecycle_current = 0;
   }
-  jfieldID fid = env->GetStaticFieldID(cls, "sInstance",
-                                       "Landroid/app/Activity;");
-  jobject activity = nullptr;
-  if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-    fid = nullptr;
-  }
-  if (fid)
-    activity = env->GetStaticObjectField(cls, fid);
-  if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-    activity = nullptr;
-  }
-  if (activity) {
-    int index = stub_activity_index_from_instance(env, activity);
-    if (index > 0)
-      set_lifecycle_current(index);
-    env->DeleteLocalRef(activity);
-  }
-  env->DeleteLocalRef(cls);
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  if (retired.ref) env->DeleteGlobalRef(retired.ref);
+  if (retired.token) env->DeleteGlobalRef(retired.token);
+  return retired.index;
 }
 
 jobject engine_stub_find_activity(JNIEnv* env, int index);
@@ -651,24 +478,8 @@ jobject engine_stub_find_activity(JNIEnv* env, int index);
 // onRequestPermissionsResult, so the outer delivery must not recurse.
 int g_stub_callback_depth = 0;
 
-// Deliver an Activity result to the Java host that owns the target activity.
-// The Java host keeps the instantiated target Activity; native keeps the
-// request-code -> activity-slot registry, so the result reaches the activity
-// that issued the matching request instead of whatever stub slot happens to
-// be current.
-bool deliver_activity_result_to_host(JNIEnv* env, jobject host,
-                                     int request_code, int result_code,
-                                     jobject data) {
-  if (!env || !host)
-    return false;
-  return target_host_on_activity_result(env, host, request_code, result_code,
-                                        data);
-}
-
-// 0x15892c -> 0x25892c -> 0x257a98 -> 0x257bf8: consume the pending request
-// entry for `request_code`; the stored activity slot selects the recipient.
-// Requests are registered by HostInstrumentation when they are issued; the
-// original stops without delivery when no matching record exists.
+// The helper records a guest page index, not a reusable system stub number.
+// Both result types consume the original eight-entry request table once.
 void engine_stub_activity_result(JNIEnv* env, int request_code,
                                  int result_code, jobject data, int* flags) {
   if (flags)
@@ -692,17 +503,9 @@ void engine_stub_activity_result(JNIEnv* env, int request_code,
     *flags = index;
   if (index < 1)
     return;
-  jobject activity = engine_stub_find_activity(env, index);
-  if (!activity)
-    return;
-  (void)deliver_activity_result_to_host(env, activity, request_code,
-                                        result_code, data);
-  env->DeleteLocalRef(activity);
+  target_host_on_activity_result(env, index, request_code, result_code, data);
 }
 
-// NC_STUB_PERMISSION_RESULT (VApp.nativeExc code 20): same request-code table
-// as activity results (original 0x18adb0 -> 0x25872c), then forward to the
-// Java host bound to that slot.
 void engine_stub_permission_result(JNIEnv* env, int request_code,
                                    jobject permissions, jobject grants) {
   if (!env)
@@ -710,12 +513,7 @@ void engine_stub_permission_result(JNIEnv* env, int request_code,
   int index = engine_stub_permission_index(request_code);
   if (index < 1)
     return;
-  jobject activity = engine_stub_find_activity(env, index);
-  if (!activity)
-    return;
-  target_host_on_permission_result(env, activity, request_code, permissions,
-                                   grants);
-  env->DeleteLocalRef(activity);
+  target_host_on_permission_result(env, index, request_code, permissions, grants);
 }
 
 // 0x18ad70 - current stub lifecycle index (0 = none bound).
@@ -723,7 +521,7 @@ int engine_stub_lifecycle_index() {
   return current_lifecycle_index();
 }
 
-// 0x2580c0 - record a pending request {activity_index, request_code}.  A code
+// 0x1580c0 - record a pending request {activity_index, request_code}.  A code
 // already present updates that entry's activity index in place; only a new
 // code appends, evicting the oldest entry when the eight slots are full.
 void engine_stub_permission_record(int activity_index, int request_code) {
@@ -748,7 +546,7 @@ void engine_stub_permission_record(int activity_index, int request_code) {
   pthread_mutex_unlock(&g_stub_perm_mutex);
 }
 
-// 0x257bf8 / 0x18adb0 - take the first entry matching request_code, remove it
+// 0x157bf8 / 0x18adb0 - take the first entry matching request_code, remove it
 // and return its activity index, or -1 when none exists.
 int engine_stub_permission_index(int request_code) {
   pthread_mutex_lock(&g_stub_perm_mutex);
@@ -766,18 +564,30 @@ int engine_stub_permission_index(int request_code) {
   return -1;
 }
 
-void engine_stub_permission_discard(int request_code) {
-  if (request_code < 0)
-    return;
+// Removing an internal navigation request must not consume a newer
+// registration of the same code by a different page.
+void engine_discard_page_request(int index, int request_code) {
+  if (index < 1 || request_code < 0) return;
   pthread_mutex_lock(&g_stub_perm_mutex);
-  for (int i = 0; i < g_stub_perm_count; i++) {
-    if (g_stub_perm_requests[i].request_code == request_code) {
-      for (int j = i; j + 1 < g_stub_perm_count; j++)
-        g_stub_perm_requests[j] = g_stub_perm_requests[j + 1];
-      g_stub_perm_count--;
-      break;
-    }
+  for (int i = 0; i < g_stub_perm_count; ++i) {
+    const auto& entry = g_stub_perm_requests[i];
+    if (entry.activity_index != index || entry.request_code != request_code) continue;
+    for (int j = i; j + 1 < g_stub_perm_count; ++j)
+      g_stub_perm_requests[j] = g_stub_perm_requests[j + 1];
+    --g_stub_perm_count;
+    break;
   }
+  pthread_mutex_unlock(&g_stub_perm_mutex);
+}
+
+void engine_retire_page_requests(int index) {
+  if (index < 1) return;
+  pthread_mutex_lock(&g_stub_perm_mutex);
+  int kept = 0;
+  for (int n = 0; n < g_stub_perm_count; ++n)
+    if (g_stub_perm_requests[n].activity_index != index)
+      g_stub_perm_requests[kept++] = g_stub_perm_requests[n];
+  g_stub_perm_count = kept;
   pthread_mutex_unlock(&g_stub_perm_mutex);
 }
 

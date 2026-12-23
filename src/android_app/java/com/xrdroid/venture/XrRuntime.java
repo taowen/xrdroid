@@ -23,9 +23,23 @@ final class XrRuntime {
             String deviceProfile);
     // Per-process guest identity for /proc/<pid>/cmdline (primary = package,
     // worker = mapped guest process name such as pkg:push).
-    static native int serviceSlot(String root, String session, String process, int count,
+    static native int requestWorkerExit(String root, String session, String pkg,
+            String profile, int pid);
+    // Zero reserves a dedicated worker. A positive slot confirms delivery.
+    static native int receiverSlot(String root, String session, String pkg, String profile,
+                                   String process, String receiver, int slot);
+    static native long receiverWorker(String root, String session, String pkg,
+                                      String profile, String process);
+    static native int reserveImmersiveSlot(String root, String pkg, String profile);
+    static native boolean confirmActivitySlot(String root, int slot, String pkg, String profile);
+    static native int serviceSlot(String root, String session, String pkg,
+            String profile, String process, String service, int count,
                                   boolean reserve);
-    static native boolean claimServiceSlot(String root, String session, String process, int slot);
+    // -1 means the service worker accepted a shared stop notification.
+    static native int requestServiceStop(String root, String session, String pkg,
+            String profile, String process, String service, int count);
+    static native boolean claimServiceSlot(String root, String session, String pkg,
+            String profile, String process, String service, int slot);
 
     static native boolean setProcessCmdline(String processName);
     private static native boolean restrictProcess();
@@ -38,13 +52,12 @@ final class XrRuntime {
     private static native String prepareFrameworkCacheNative();
     // Virtual storage/memory quotas (Sanbuff 0x3380ac); MiB, 0 disables.
     static native void configureQuota(int statfsDataMb, int statfsSystemMb, int memoryMb);
-    // Result of the last target_host_launch() in this process (StubActivity
-    // nativeStubReentry path).
-    static native boolean stubLaunchOk();
+    static native boolean dispatchActivity(android.app.Activity stub);
+    static native Intent claimReceiver(android.content.BroadcastReceiver stub);
     // Delivers a stub-routed broadcast to the target receiver in the stub
     // receiver process (original StubReceiverRcvN/SvcN dispatch).
     static native boolean dispatchStubReceiver(Context context, String receiverClass,
-            Intent original, Intent envelope);
+            Intent original, Intent envelope, android.content.BroadcastReceiver stub);
     static native void exemptHiddenApi();
 
     static void prepareArt(String libraries) {

@@ -1,0 +1,19 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.xrdroid.fixture">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
+  <application android:hasCode="true">
+    <service android:name=".Probe$Primary" android:exported="false"/>
+    <service android:name=".Probe$Direct1" android:exported="false"/>
+    <service android:name=".Probe$Direct2" android:exported="false"/>
+    <service android:name=".Probe$Direct3" android:exported="false"/>
+    <service android:name=".Probe$Direct4" android:exported="false"/>
+    <service android:name=".Probe$Direct5" android:exported="false"/>
+    <service android:name=".Probe$Direct6" android:exported="false"/>
+    <service android:name=".Probe$Direct7" android:exported="false"/>
+    <service android:name=".Probe$Direct8" android:exported="false"/>
+    <service android:name=".Probe$Direct9" android:exported="false"/>
+    <service android:name=".Probe" android:process=":worker" android:exported="false"/>
+    <service android:name=".Probe$EarlyStop" android:process=":worker" android:exported="false"/>
+    <service android:name=".Probe$Sibling" android:process=":worker" android:exported="false"/>
+    <receiver android:name=".Probe$Mail" android:process=":worker" android:exported="false"/>
+  </application>
+</manifest>

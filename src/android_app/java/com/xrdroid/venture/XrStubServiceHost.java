@@ -1,20 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.xrdroid.venture;
 
-import com.sanbuff.virtual.VApp;
-import android.app.AppComponentFactory;
 import android.app.Application;
-import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.os.Binder;
 import android.os.Process;
 import android.util.Log;
 import java.io.File;
-import java.lang.reflect.Field;
 
 /** One framework package and Application per worker. The native dispatcher
  * owns the guest services. Android IPC uses the registered host Context. */
@@ -26,7 +21,6 @@ public final class XrStubServiceHost {
 
     private final ApplicationInfo appInfo;
     private final Object loadedApk;
-    private final AppComponentFactory factory;
     private final XrStubContext appContext;
     private final Application application;
     private final ClassLoader loader;
@@ -45,25 +39,6 @@ public final class XrStubServiceHost {
         if (intent == null) return null;
         try { return intent.getStringExtra(key); }
         catch (RuntimeException error) { return null; }
-    }
-
-    private static Field findField(Class<?> type, String name) {
-        for (Class<?> c = type; c != null; c = c.getSuperclass()) {
-            try {
-                Field field = c.getDeclaredField(name);
-                field.setAccessible(true);
-                return field;
-            } catch (NoSuchFieldException ignored) {}
-            catch (Throwable error) { break; }
-        }
-        return null;
-    }
-
-    private static void setField(Object owner, String name, Object value) {
-        Field field = findField(owner.getClass(), name);
-        if (field == null) return;
-        try { field.set(owner, value); }
-        catch (Throwable error) { Log.w(TAG, "Cannot set " + name + ": " + error); }
     }
 
     private static synchronized XrStubServiceHost prepare(Context host, Intent envelope) {
@@ -124,77 +99,41 @@ public final class XrStubServiceHost {
         loadedApk = loadPackage(appInfo);
         Class<?> type = loadedApk.getClass();
         ClassLoader initialLoader = (ClassLoader) type.getMethod("getClassLoader").invoke(loadedApk);
-        factory = (AppComponentFactory) type.getMethod("getAppFactory").invoke(loadedApk);
         appContext = new XrStubContext(host.getApplicationContext());
         appContext.mPkg = pkg;
         appContext.mLoader = initialLoader;
         appContext.mRes = (android.content.res.Resources) type.getMethod("getResources").invoke(loadedApk);
         appContext.mAppInfo = appInfo;
 
-        application = factory.instantiateApplication(initialLoader, appClass);
-        appContext.mApp = application;
-        java.lang.reflect.Method attach = android.content.ContextWrapper.class
-                .getDeclaredMethod("attachBaseContext", Context.class);
-        attach.setAccessible(true);
-        attach.invoke(application, appContext);
-        Field owner = type.getDeclaredField("mApplication");
-        owner.setAccessible(true);
-        owner.set(loadedApk, application);
-        loader = (ClassLoader) type.getMethod("getClassLoader").invoke(loadedApk);
-        appContext.mLoader = loader;
-        XrProcessProviders.install(appContext, archive.providers, envelope);
-        application.onCreate();
+        application = prepareApplication(loadedApk, appContext, initialLoader,
+                appClass, archive.providers, envelope);
+        if (application == null) throw new IllegalStateException("Service Application initialization failed");
+        loader = appContext.mLoader;
     }
 
-    private void attachService(Service service, String cls) {
-        setField(service, "mBase", appContext);
-        setField(service, "mApplication", application);
-        setField(service, "mClassName", cls);
-        setField(service, "mToken", new Binder());
-        try {
-            Class<?> at = Class.forName("android.app.ActivityThread");
-            Object thread = at.getMethod("currentActivityThread").invoke(null);
-            setField(service, "mThread", thread);
-        } catch (Throwable ignored) {}
+    private static native Application prepareApplication(Object loadedApk, XrStubContext context,
+            ClassLoader loader, String name, android.content.pm.ProviderInfo[] providers, Intent envelope);
+
+    // ActivityThread creates the Service. Supply the exact application that
+    // already owns this worker's LoadedApk and provider registrations.
+    private static boolean prepareFramework(Context host, Intent envelope, Intent original,
+            android.content.pm.ServiceInfo info) {
+        XrStubServiceHost worker = prepare(host, envelope);
+        if (worker == null || !worker.appInfo.packageName.equals(info.packageName)
+                || !worker.appInfo.sourceDir.equals(info.applicationInfo.sourceDir)
+                || !worker.appInfo.processName.equals(info.processName)) return false;
+        info.applicationInfo = worker.appInfo;
+        original.setExtrasClassLoader(worker.loader);
+        return true;
     }
 
-    private static Intent originalIntent(Intent envelope, ClassLoader loader) {
-        Intent original = envelope.getParcelableExtra("VDSK_ORIG_INTENT");
-        if (original == null) throw new IllegalArgumentException("Missing service intent");
-        original.setExtrasClassLoader(loader);
-        return original;
-    }
-
-    public static Service create(Context host, Intent envelope) throws Exception {
-        XrStubServiceHost owner = prepare(host, envelope);
-        if (owner == null) throw new IllegalStateException("Service setup failed");
-        return owner.createService(envelope);
-    }
-
-    private Service createService(Intent envelope) throws Exception {
-        String cls = extra(envelope, "TARGET_SERVICE_CLASS");
-        Service service = factory.instantiateService(loader, cls, originalIntent(envelope, loader));
-        attachService(service, cls);
-        service.onCreate();
-        return service;
-    }
-
-    public static Object invoke(Service service, Intent envelope, int event, int startId,
-            XrServiceBindings bindings) {
-        switch (event) {
-            case VApp.NC_STUB_SVC_ARGS:
-                int flags = envelope.getIntExtra("XRDROID_START_FLAGS", 0);
-                return service.onStartCommand(originalIntent(envelope, service.getClassLoader()), flags, startId);
-            case VApp.NC_SERVICE_BIND:
-                return bindings.bind(service, originalIntent(envelope, service.getClassLoader()));
-            case VApp.NC_SERVICE_UNBIND:
-                bindings.unbind(service, originalIntent(envelope, service.getClassLoader()));
-                return null;
-            case VApp.NC_SERVICE_DESTROY:
-                service.onDestroy();
-                return null;
-            default:
-                throw new IllegalArgumentException("Unknown service callback " + event);
-        }
+    private static boolean verifyFramework(Context host, android.app.Service target,
+            android.os.IBinder token) throws ReflectiveOperationException {
+        if (!(host instanceof com.sanbuff.stub.StubService) || worker == null
+                || target.getApplication() != worker.application
+                || target.getClassLoader() != worker.loader) return false;
+        java.lang.reflect.Field field = android.app.Service.class.getDeclaredField("mToken");
+        field.setAccessible(true);
+        return token != null && field.get(target) == token;
     }
 }

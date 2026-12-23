@@ -413,14 +413,20 @@ int parse_stub_pid_from_cmdline() {
 }
 
 const char* stub_role_from_cmdline() {
-  char cmd[256] = {};
-  if (read_cmdline_raw(cmd, sizeof(cmd)) != 0)
-    return "svc";
-  if (strstr(cmd, ":actstub"))
-    return "act";
-  if (strstr(cmd, ":rcvstub"))
-    return "rcv";
-  return "svc";
+  // Process names are fixed at launch. Never treat a missing or unknown
+  // command line as permission to dispatch guest service callbacks.
+  static const char* const role = []() -> const char* {
+    char cmd[256] = {};
+    if (read_cmdline_raw(cmd, sizeof(cmd)) != 0) return "host";
+    const char* suffix = strchr(cmd, ':');
+    if (!suffix) return "host";
+    if (strncmp(suffix, ":actstub", 8) == 0) return "act";
+    if (strncmp(suffix, ":rcvstub", 8) == 0) return "rcv";
+    if (strncmp(suffix, ":svcstub", 8) == 0) return "svc";
+    if (strncmp(suffix, ":wvr", 4) == 0) return "wvr";
+    return "host";
+  }();
+  return role;
 }
 
 

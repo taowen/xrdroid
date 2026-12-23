@@ -204,7 +204,6 @@ jobject engine_stub_find_activity(JNIEnv* env, int index);
 int engine_stub_slot_of_activity(JNIEnv* env, jobject activity);
 int engine_stub_slot_of_token(JNIEnv* env, jobject token);
 jobject engine_stub_token_for_index(JNIEnv* env, int index);
-void engine_stub_permission_discard(int request_code);
 bool target_host_deliver_pending_result(JNIEnv* env, int request_code,
                                         int result_code, jobject data);
 bool target_host_deliver_pending_result_for(JNIEnv* env, jobject host,

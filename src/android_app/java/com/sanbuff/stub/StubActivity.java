@@ -22,7 +22,7 @@ public class StubActivity extends Activity {
     public static final int STUB_EV_PAUSE = 2;
     public static final int STUB_EV_RESUME = 1;
     public static volatile int sHideState;
-    public static volatile Activity sInstance;
+    public static volatile StubActivity sInstance;
     public static volatile Intent sLaunchIntent;
     private SplashView mSplash;
     private static final HideTask HIDE_TASK = new HideTask();
@@ -33,6 +33,10 @@ public class StubActivity extends Activity {
         VApp.nativeExc(VApp.NC_STUB_ACTIVITY_RESULT, Integer.valueOf(requestCode),
                 Integer.valueOf(resultCode), data);
     }
+
+    // Select only a live owner. Keep the original nativeExc(14) arguments.
+    private native boolean selectRegisteredHost();
+    private native void releaseRegisteredHost(boolean changing);
 
     public static void nativeStubLifecycle(int event) {
         VApp.nativeExc(VApp.NC_STUB_LIFECYCLE, Integer.valueOf(event), null, null);
@@ -77,15 +81,17 @@ public class StubActivity extends Activity {
             Log.e(TAG, "stub bootstrap failed", error);
             prepared = false;
         }
+        boolean launched = false;
         if (prepared) {
             try {
                 VApp.nativeStubReentry();
+                launched = XrStubRuntime.dispatchActivity(this);
             } catch (Throwable error) {
                 Log.w(TAG, "nativeStubReentry failed: " + error);
             }
         }
         try {
-            XrStubRuntime.afterReentry(this, prepared && XrStubRuntime.launchSucceeded());
+            XrStubRuntime.afterReentry(this, launched);
         } catch (Throwable error) {
             Log.w(TAG, "post-reentry setup failed: " + error);
         }
@@ -237,7 +243,7 @@ public class StubActivity extends Activity {
     @Override protected void onPause() {
         super.onPause();
         try {
-            nativeStubLifecycle(STUB_EV_PAUSE);
+            if (selectRegisteredHost()) nativeStubLifecycle(STUB_EV_PAUSE);
         } catch (Throwable error) {
             Log.w(TAG, "nativeStubLifecycle(pause) failed: " + error);
         }
@@ -246,7 +252,7 @@ public class StubActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         try {
-            nativeStubLifecycle(STUB_EV_RESUME);
+            if (selectRegisteredHost()) nativeStubLifecycle(STUB_EV_RESUME);
         } catch (Throwable error) {
             Log.w(TAG, "nativeStubLifecycle(resume) failed: " + error);
         }
@@ -255,7 +261,21 @@ public class StubActivity extends Activity {
     @Override protected void onDestroy() {
         Log.i(TAG, "onDestroy: isFinishing=" + isFinishing()
                 + " changingConfigurations=" + isChangingConfigurations());
-        if (sInstance == this) sInstance = null;
-        super.onDestroy();
+        if (sInstance == this) {
+            sInstance = null;
+            sLaunchIntent = null;
+        }
+        try {
+            releaseRegisteredHost(isChangingConfigurations());
+        } finally {
+            try {
+                int count = com.xrdroid.venture.XrServiceConnection.releaseHost(this);
+                if (count > 0) Log.i("XrGame", "Service connections released=" + count);
+            } catch (RuntimeException failure) {
+                Log.w(TAG, "Service connection cleanup failed", failure);
+            } finally {
+                super.onDestroy();
+            }
+        }
     }
 }

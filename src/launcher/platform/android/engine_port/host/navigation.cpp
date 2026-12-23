@@ -1,3 +1,5 @@
+#include <string>
+
 #include "attach.h"
 #include "context.h"
 #include "engine_internal.h"
@@ -208,25 +210,8 @@ done:
 }
 
 jobject find_host_by_index(JNIEnv* env, jint activity_index) {
-  jobject host = nullptr;
-  if (activity_index > 0)
-    host = engine_stub_find_activity(env, activity_index);
-  if (host)
-    return host;
-  jclass stub_cls = env->FindClass("com/sanbuff/stub/StubActivity");
-  if (!stub_cls)
-    return nullptr;
-  jfieldID inst_fid = env->GetStaticFieldID(
-      stub_cls, "sInstance", "Landroid/app/Activity;");
-  if (inst_fid) {
-    host = env->GetStaticObjectField(stub_cls, inst_fid);
-    if (env->ExceptionCheck()) {
-      clear_exception(env, "sInstance lookup");
-      host = nullptr;
-    }
-  }
-  env->DeleteLocalRef(stub_cls);
-  return host;
+  auto* st = page_owner(activity_index, nullptr);
+  return st ? env->NewLocalRef(st->host) : nullptr;
 }
 
 bool push_target_activity(JNIEnv* env, HostState* state, jobject intent,
@@ -238,7 +223,9 @@ bool push_target_activity(JNIEnv* env, HostState* state, jobject intent,
   jclass context_cls = nullptr, act_cls = nullptr, ai_cls = nullptr;
   jclass icls = nullptr;
   jobject loader = nullptr, resources = nullptr, matched = nullptr;
-  jobject target_ai = nullptr, target_ctx = nullptr, target_clazz = nullptr;
+  jobject target_ai = nullptr, target_ctx = nullptr;
+  std::string implementation(cls);
+  int page_index = 0;
   jobject new_activity = nullptr, host_instr = nullptr, facade = nullptr;
   jobject use_instr = nullptr, token = nullptr, label = nullptr, at = nullptr;
   jobject old_decor = nullptr;
@@ -276,24 +263,16 @@ bool push_target_activity(JNIEnv* env, HostState* state, jobject intent,
   }
   {
     jclass tc_cls = env->GetObjectClass(target_ctx);
-    if (tc_cls) {
-      set_obj_field(env, target_ctx, tc_cls, "mApp",
-                    "Landroid/app/Application;", state->app);
-      env->DeleteLocalRef(tc_cls);
-    }
-  }
-  {
-    jclass tc_cls = env->GetObjectClass(target_ctx);
-    if (tc_cls) {
-      set_obj_field(env, target_ctx, tc_cls, "mApp",
-                    "Landroid/app/Application;", state->app);
-      env->DeleteLocalRef(tc_cls);
-    }
-  }
-  target_clazz = class_for_name(env, cls, loader);
-  if (!target_clazz) {
-    host_log("push: class not found %s", cls);
-    goto done;
+    if (!tc_cls) goto done;
+    bool linked = set_obj_field(env, target_ctx, tc_cls, "mApp",
+                                "Landroid/app/Application;", state->app);
+    env->DeleteLocalRef(tc_cls);
+    if (!linked) goto done;
+    char alias_target[512] = {};
+    if (matched)
+      read_string_field(env, matched, ai_cls, "targetActivity", alias_target, sizeof(alias_target));
+    if (alias_target[0])
+      implementation = alias_target[0] == '.' ? std::string(state->pkg) + alias_target : alias_target;
   }
   {
     // singleTop: reuse the top instance through onNewIntent instead of
@@ -378,7 +357,8 @@ bool push_target_activity(JNIEnv* env, HostState* state, jobject intent,
     host_log("push: activity stack full for %s", cls);
     goto done;
   }
-  new_activity = new_instance(env, target_clazz);
+  new_activity = instantiate_component(env, state->loaded_apk, loader,
+                                       implementation.c_str(), intent, false);
   if (!new_activity) {
     host_log("push: instantiate failed %s", cls);
     goto done;
@@ -401,8 +381,8 @@ bool push_target_activity(JNIEnv* env, HostState* state, jobject intent,
   if (!host_instr)
     goto done;
   {
-    jint slot = stub_activity_index_from_instance(env, host);
-    facade = create_host_instrumentation(env, host, host_instr, slot);
+    page_index = allocate_page_index();
+    facade = create_host_instrumentation(env, host, host_instr, page_index);
     use_instr = facade ? facade : host_instr;
   }
   token = get_obj_field(env, host, act_cls, "mToken",
@@ -527,6 +507,8 @@ bool push_target_activity(JNIEnv* env, HostState* state, jobject intent,
     // Commit the new frame, then run its lifecycle. State flags are only
     // raised as each callback succeeds so a failed page is not left active.
     frame_idx = state->prev_count;
+    state->prev_page_index[frame_idx] = state->page_index;
+    state->page_index = page_index;
     state->prev_activity[frame_idx] = state->activity;  // transfer ownership
     state->prev_decor[frame_idx] = old_decor_global;    // transfer ownership
     old_decor_global = nullptr;
@@ -612,6 +594,9 @@ bool push_target_activity(JNIEnv* env, HostState* state, jobject intent,
     state->prev_count = frame_idx;
     delete_global(env, state->activity);
     delete_global(env, state->instr);
+    engine_retire_page_requests(state->page_index);
+    state->page_index = state->prev_page_index[frame_idx];
+    state->prev_page_index[frame_idx] = 0;
     state->activity = state->prev_activity[frame_idx];
     state->prev_activity[frame_idx] = nullptr;
     state->instr = state->prev_instr[frame_idx];
@@ -659,8 +644,6 @@ done:
     env->DeleteLocalRef(host_instr);
   if (new_activity)
     env->DeleteLocalRef(new_activity);
-  if (target_clazz)
-    env->DeleteLocalRef(target_clazz);
   if (target_ctx)
     env->DeleteLocalRef(target_ctx);
   if (target_ai)
@@ -724,6 +707,10 @@ bool pop_target_activity(JNIEnv* env, HostState* st, jint result_code,
   // Promote the previous frame before any callback so re-entrant queries see
   // A at the top (depth == idx) while it restarts, receives results and
   // resumes.  The frame slot is retained in locals for rollback.
+  const int old_page = st->page_index;
+  const int previous_page = st->prev_page_index[idx];
+  st->page_index = previous_page;
+  st->prev_page_index[idx] = 0;
   st->prev_activity[idx] = nullptr;
   st->prev_instr[idx] = nullptr;
   st->prev_state[idx] = nullptr;
@@ -812,7 +799,7 @@ bool pop_target_activity(JNIEnv* env, HostState* st, jint result_code,
         // callback runs, so a callback that re-registers the same request
         // code leaves the new entry intact.  The delivered flag flips only
         // after the callback succeeds so a failure can be retried.
-        engine_stub_permission_index(static_cast<int>(req));
+        engine_discard_page_request(previous_page, static_cast<int>(req));
         if (invoke_activity_int_method(env, prev, "onActivityResult",
                                        "(IILandroid/content/Intent;)V", req,
                                        result_code, result_data))
@@ -838,6 +825,8 @@ bool pop_target_activity(JNIEnv* env, HostState* st, jint result_code,
     if (ui_swapped && cur)
       present_activity_decor(env, st->host, cur);
     st->prev_count = idx + 1;
+    st->prev_page_index[idx] = previous_page;
+    st->page_index = old_page;
     st->prev_activity[idx] = prev;
     st->prev_instr[idx] = prev_instr;
     st->prev_state[idx] = prev_state;
@@ -890,6 +879,7 @@ bool pop_target_activity(JNIEnv* env, HostState* st, jint result_code,
       call_void(env, old_instr, icls, "callActivityOnDestroy",
                 "(Landroid/app/Activity;)V", a);
   }
+  engine_retire_page_requests(old_page);
   if (old_instr)
     delete_global(env, old_instr);
   if (cur)

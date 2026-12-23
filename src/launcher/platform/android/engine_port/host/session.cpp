@@ -1,3 +1,4 @@
+#include <atomic>
 #include "context.h"
 #include "engine_internal.h"
 #include "jni_support.h"
@@ -9,6 +10,37 @@ namespace {
 HostState g_hosts[12];
 unsigned long long g_host_serial = 0;
 }  // namespace
+
+int allocate_page_index() {
+  static std::atomic<unsigned> next{1};
+  unsigned index;
+  do {
+    index = next.fetch_add(1, std::memory_order_relaxed) & 0x7fffffffU;
+  } while (!index);
+  return static_cast<int>(index);
+}
+
+// Borrow the exact live object before issuing JNI calls. A null output asks
+// for the current page only (an old facade must not finish its successor).
+HostState* page_owner(int index, jobject* recipient) {
+  if (recipient) *recipient = nullptr;
+  if (index <= 0) return nullptr;
+  for (auto& st : g_hosts) {
+    if (!st.used || !st.host) continue;
+    if (st.page_index == index && st.activity) {
+      if (recipient) *recipient = st.activity;
+      return &st;
+    }
+    if (!recipient) continue;
+    for (int i = 0; i < st.prev_count; ++i) {
+      if (st.prev_page_index[i] == index && st.prev_activity[i]) {
+        *recipient = st.prev_activity[i];
+        return &st;
+      }
+    }
+  }
+  return nullptr;
+}
 
 void touch_session(HostState* state) {
   state->serial = ++g_host_serial;
@@ -47,13 +79,16 @@ void clear_host_state(JNIEnv* env, HostState* st) {
   if (!st)
     return;
   for (int i = 0; i < st->prev_count && i < kMaxPrevActivities; i++) {
+    engine_retire_page_requests(st->prev_page_index[i]);
     delete_global(env, st->prev_activity[i]);
     delete_global(env, st->prev_decor[i]);
     delete_global(env, st->prev_instr[i]);
     delete_global(env, st->prev_state[i]);
   }
+  engine_retire_page_requests(st->page_index);
   delete_global(env, st->activity);
   delete_global(env, st->app_info);
+  delete_global(env, st->loaded_apk);
   delete_global(env, st->app);
   delete_global(env, st->instr);
   delete_global(env, st->token);
@@ -220,10 +255,11 @@ bool host_is_changing_configurations(JNIEnv* env, jobject host) {
   return changing == JNI_TRUE;
 }
 
-HostState* find_recreated_session(JNIEnv* env, const char* launch_pkg,
+HostState* find_recreated_session(JNIEnv* env, jobject token, const char* launch_pkg,
                                   const char* launch_cls) {
   for (auto& st : g_hosts) {
-    if (st.used && st.created && st.host && st.activity && launch_pkg[0] &&
+    if (token && st.token && env->IsSameObject(st.token, token) &&
+        st.used && st.created && st.host && st.activity && launch_pkg[0] &&
         strcmp(st.pkg, launch_pkg) == 0 && launch_cls[0] &&
         strcmp(st.cls, launch_cls) == 0 &&
         !engine_stub_host_registered(env, st.host) &&

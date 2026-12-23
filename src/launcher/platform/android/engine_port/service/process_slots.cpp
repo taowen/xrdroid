@@ -7,6 +7,12 @@
 #include <unistd.h>
 
 #include <string>
+#include <atomic>
+#include <pthread.h>
+#include "process_slots.h"
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
 
 namespace {
 
@@ -20,18 +26,119 @@ struct File {
   ~File() { if (fd >= 0) close(fd); }
   File(const File&) = delete;
   File& operator=(const File&) = delete;
-
-  std::string readOwner() const {
-    char data[4096];
-    ssize_t n = pread(fd, data, sizeof(data), 0);
-    return n > 0 ? std::string(data, n) : std::string();
-  }
-
-  bool writeOwner(const std::string& value) const {
-    return value.size() <= 4096 && ftruncate(fd, 0) == 0 &&
-           pwrite(fd, value.data(), value.size(), 0) == ssize_t(value.size());
-  }
 };
+
+// libnative.so 0x1a18ec / 0x1a49c0 / 0x1a59cc. All fields are at
+// file offsets relative to a record. XR uses its own private file and
+// kernel leases, not a binary interchange format with another application.
+constexpr int kSlots = 10;
+constexpr int64_t kReservationMs = 30000;
+struct Record {
+  uint32_t state, sequence;
+  int32_t requester;
+  int32_t worker;  // XR lease holder in reserved alignment space
+  int64_t timestamp;
+  uint32_t explicit_process;
+  int32_t client;
+  uint64_t client_start;
+  char primary[256], process[128], isolation[256], package[256], profile[256];
+  uint32_t has_services;
+  int32_t mode;
+  char classes[8][256];
+  int32_t class_count;
+  int32_t last_start_id;  // libnative 0x16c988 -> 0x1a2890
+  uint32_t stop_sequence;
+  char stopped[256];
+  // XR-only tail padding. Kept independent of the class-stop mailbox.
+  uint16_t exit_state;
+  uint16_t monitor_ready;
+
+};
+struct Pool {
+  uint32_t magic, version;
+  char header[0x50 - 8];
+  Record activities[kSlots], services[kSlots], receivers[kSlots];
+};
+static_assert(offsetof(Record, last_start_id) == 0xcb4);
+static_assert(offsetof(Record, exit_state) == 0xdbc && offsetof(Record, monitor_ready) == 0xdbe);
+static_assert(sizeof(Record) == 0xdc0 && sizeof(Pool) == 0x19cd0);
+static_assert(offsetof(Pool, services) == 0x50 + 0x8980);
+static_assert(offsetof(Pool, receivers) == 0x50 + 0x11300);
+static_assert(offsetof(Record, timestamp) == 0x10 && offsetof(Record, primary) == 0x28);
+static_assert(offsetof(Record, process) == 0x128 && offsetof(Record, package) == 0x2a8);
+static_assert(offsetof(Record, profile) == 0x3a8);
+
+static_assert(offsetof(Record, has_services) == 0x4a8 && offsetof(Record, classes) == 0x4b0);
+static_assert(offsetof(Record, class_count) == 0xcb0 && offsetof(Record, stopped) == 0xcbc);
+
+// The lease and its path are immutable after the first successful claim.
+std::atomic<int> claimed_slot{0};
+std::string claimed_path;
+
+bool prepare_pool(int fd) {
+  struct stat st{};
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode)) return false;
+  constexpr uint32_t header[] = {0x504f4f4c, 9};
+  uint32_t actual[2]{};
+  if (!st.st_size) {
+    if (pwrite(fd, header, sizeof(header), 0) != sizeof(header)) return false;
+  } else if (pread(fd, actual, sizeof(actual), 0) != sizeof(actual) ||
+             memcmp(header, actual, sizeof(header))) return false;
+  return st.st_size == sizeof(Pool) ||
+         (st.st_size <= static_cast<off_t>(sizeof(header)) && !ftruncate(fd, sizeof(Pool)));
+}
+
+using desk::service::Worker;
+
+off_t worker_offset(Worker role, int slot) {
+  const off_t base = role == Worker::receiver ? offsetof(Pool, receivers) : offsetof(Pool, services);
+  return base + (slot - 1) * sizeof(Record);
+}
+
+std::string worker_lease(const std::string& dir, Worker role, int slot) {
+  return dir + (role == Worker::receiver ? "/xr-receiver-" : "/xr-service-") + std::to_string(slot);
+}
+
+off_t service_offset(int slot) {
+  return worker_offset(Worker::service, slot);
+}
+
+// +0x3a8 is getProfile's raw string. Keep XR's session identity in
+// the existing lease file. All reads and replacements hold the pool lock.
+struct Session {
+  char id[256];
+};
+
+bool read_session(int fd, Session& session) {
+  return pread(fd, &session, sizeof(session), 0) == sizeof(session) &&
+         session.id[0] && memchr(session.id, 0, sizeof(session.id));
+}
+
+bool same_session(int fd, const std::string& id) {
+  Session session{};
+  return read_session(fd, session) && id == session.id;
+}
+
+bool publish_at(int fd, off_t pos, Record& row, int lease = -1, const char* id = nullptr) {
+  // Serialize readers with flock. Invalidate before a potentially short
+  // write so an interrupted replacement cannot publish mixed identities.
+  uint32_t state = 2;
+  row.state = 0;
+  row.sequence = (row.sequence | 1u) + 1;
+  if (pwrite(fd, &row.state, sizeof(row.state), pos) != sizeof(row.state)) return false;
+  if (id) {
+    Session session{};
+    if (!*id || strlen(id) >= sizeof(session.id)) return false;
+    strcpy(session.id, id);
+    if (pwrite(lease, &session, sizeof(session), 0) != sizeof(session)) return false;
+  }
+  return pwrite(fd, &row, sizeof(row), pos) == sizeof(row) &&
+         pwrite(fd, &state, sizeof(state), pos) == sizeof(state);
+}
+
+bool publish(int fd, int slot, Record& row, int lease = -1, const char* id = nullptr) {
+  return publish_at(fd, service_offset(slot), row, lease, id);
+}
 
 std::string utf(JNIEnv* env, jstring s) {
   if (!s || env->ExceptionCheck()) return {};
@@ -42,68 +149,555 @@ std::string utf(JNIEnv* env, jstring s) {
   return out;
 }
 
-int allocate(JNIEnv* env, jstring root, jstring session, jstring process,
-             int count, bool reserve, bool claim) {
-  std::string dir = utf(env, root);
-  std::string id = utf(env, session);
-  std::string name = utf(env, process);
-  if (dir.empty() || id.empty() || name.empty() || count <= 0) return 0;
-  std::string key = id + "\n" + name;
-  std::string prefix = dir + "/xr-service-";
-  File gate(prefix + "lock");
-  if (gate.fd < 0 || flock(gate.fd, LOCK_EX) != 0) return 0;
+int member(const Record& row, const char* cls) {
+  for (int i = 0; i < row.class_count && i < 8; ++i)
+    if (!strncmp(row.classes[i], cls, sizeof(row.classes[i]))) return i;
+  return -1;
+}
 
-  static int process_lease = -1;
-  static int claimed_slot = 0;
-  static std::string claimed_key;
-  if (claim && process_lease >= 0)
-    return claimed_slot == count && claimed_key == key ? count : 0;
+void remove_member(Record& row, int index) {
+  --row.class_count;
+  if (index < row.class_count)
+    memmove(row.classes[index], row.classes[index + 1],
+            (row.class_count - index) * sizeof(row.classes[0]));
+  memset(row.classes[row.class_count], 0, sizeof(row.classes[0]));
+  row.has_services = row.class_count > 0;
+}
 
-  int free = 0;
-  timespec ts{};
-  clock_gettime(CLOCK_BOOTTIME, &ts);
-  for (int i = claim ? count : 1; i <= count; ++i) {
-    File slot(prefix + std::to_string(i));
-    if (slot.fd < 0) return 0;
-    std::string owner = slot.readOwner();
-    bool vacant = flock(slot.fd, LOCK_EX | LOCK_NB) == 0;
-    if (!vacant && errno != EWOULDBLOCK) return 0;
-    if (claim) {
-      if (!vacant || owner != key) return 0;
-      claimed_slot = i;
-      claimed_key = key;
-      process_lease = slot.fd;
-      slot.fd = -1;
-      return i;
-    }
-    if (owner == key) {
-      if (vacant && reserve && !slot.writeOwner(key)) return 0;
-      return i;
-    }
-    if (!vacant || free) continue;
-    // Protect the gap between startService/bindService and worker startup.
-    // A failed Android launch must not strand a reservation permanently.
-    struct stat st{};
-    if (fstat(slot.fd, &st) != 0) return 0;
-    time_t age = time(nullptr) - st.st_mtime;
-    if (owner.empty() || age < 0 || age >= 30 || age > ts.tv_sec)
-      free = i;
+// Commit the membership and notification together, without rewriting the
+// identity of a live worker. Readers ignore an interrupted (odd) version.
+bool write_members(int fd, int slot, const Record& row) {
+  const off_t pos = service_offset(slot);
+  const off_t seq = pos + offsetof(Record, sequence);
+  auto version = row.sequence | 1u;
+  if (pwrite(fd, &version, sizeof(version), seq) != sizeof(version)) return false;
+  constexpr size_t start = offsetof(Record, has_services);
+  constexpr size_t bytes = offsetof(Record, stopped) + sizeof(row.stopped) - start;
+  if (pwrite(fd, reinterpret_cast<const char*>(&row) + start, bytes,
+             pos + start) != bytes) return false;
+  ++version;
+  return pwrite(fd, &version, sizeof(version), seq) == sizeof(version);
+}
+
+// 0x1c0910..0x1c0934: only a shared slot gets a stop notification.
+// Never overwrite another class's unconsumed command.
+bool request_stop(int fd, int slot, Record& row, const char* cls) {
+  if (row.monitor_ready != 1 || (row.sequence & 1) || row.class_count > 8) return false;
+  if (row.stopped[0]) return !strncmp(row.stopped, cls, sizeof(row.stopped));
+  int index = member(row, cls);
+  if (index < 0 || row.class_count <= 1) return false;
+  remove_member(row, index);
+  if (!++row.stop_sequence) ++row.stop_sequence;
+  strcpy(row.stopped, cls);
+  return write_members(fd, slot, row);
+}
+
+// The process lease outlives individual services. A broadcast may also
+// arrive while the worker's first Service is still being constructed.
+// The receiving main looper rechecks both the prepared session and lease.
+jlong receiver_worker(const std::string& dir, const std::string& id, const std::string& pkg,
+                      const std::string& profile, const std::string& process) {
+  if (dir.empty() || id.empty() || pkg.empty() || process.empty() ||
+      profile.size() >= sizeof(Record::profile) || id.size() >= sizeof(Session::id) || pkg.size() >= sizeof(Record::package) ||
+      process.size() >= sizeof(Record::process)) return 0;
+  File gate(dir + "/pool.ipc");
+  if (gate.fd < 0 || flock(gate.fd, LOCK_SH)) return 0;
+  uint32_t header[2]{};
+  if (pread(gate.fd, header, sizeof(header), 0) != sizeof(header) ||
+      header[0] != 0x504f4f4c || header[1] != 9) return 0;
+  for (int i = 1; i <= kSlots; ++i) {
+    Record row{};
+    if (pread(gate.fd, &row, sizeof(row), service_offset(i)) != sizeof(row)) return 0;
+    if (row.state != 2 || row.worker <= 0 || (row.sequence & 1) || row.exit_state ||
+        strncmp(row.package, pkg.c_str(), sizeof(row.package)) ||
+        strncmp(row.profile, profile.c_str(), sizeof(row.profile)) ||
+        strncmp(row.process, process.c_str(), sizeof(row.process))) continue;
+    File lease(dir + "/xr-service-" + std::to_string(i));
+    if (lease.fd >= 0 && same_session(lease.fd, id) &&
+        flock(lease.fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK)
+      return (jlong(row.worker) << 32) | i;
   }
-  if (!reserve || !free) return 0;
-  File slot(prefix + std::to_string(free));
-  return slot.fd >= 0 && slot.writeOwner(key) ? free : 0;
+  return 0;
+}
+
+// One Android process can own only one worker lease. Keep the service
+// monitor's published slot separate from a dedicated receiver's lease.
+int claim_worker(int fd, const std::string& dir, Worker role, int slot, Record& row,
+                 File& lease, bool unlocked, bool pending) {
+  static int process_lease = -1;
+  static std::string owned;
+  const auto path = worker_lease(dir, role, slot);
+  if (process_lease >= 0)
+    return !unlocked && row.worker == getpid() && owned == path ? slot : 0;
+  if (!unlocked || !pending) return 0;
+  row.worker = getpid();
+  if (!publish_at(fd, worker_offset(role, slot), row)) return 0;
+  owned = path;
+  process_lease = lease.fd;
+  lease.fd = -1;
+  if (role == Worker::service) {
+    claimed_path = dir + "/pool.ipc";
+    claimed_slot.store(slot, std::memory_order_release);
+  }
+  return slot;
+}
+
+int allocate(const std::string& dir, const std::string& id,
+             const std::string& pkg, const std::string& profile,
+             const std::string& name, int count, bool reserve, bool claim,
+             const std::string& cls, bool stop = false, Worker role = Worker::service) {
+  if (role == Worker::receiver && (stop || reserve == claim)) return 0;
+  if (dir.empty() || id.empty() || pkg.empty() || name.empty() ||
+      count <= 0 || count > kSlots || profile.size() >= sizeof(Record::profile) || id.size() >= sizeof(Session::id) ||
+      name.size() >= sizeof(Record::process) || pkg.size() >= sizeof(Record::package) ||
+      cls.empty() || cls.size() >= sizeof(Record::primary)) return 0;
+  File gate(dir + "/pool.ipc");
+  if (gate.fd < 0 || flock(gate.fd, LOCK_EX) || !prepare_pool(gate.fd)) return 0;
+  int fallback = 0;
+  timespec ts{};
+  if (clock_gettime(CLOCK_REALTIME, &ts)) return 0;
+  int64_t now = ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+  int available = 0;
+  for (int i = claim ? count : 1; i <= count; ++i) {
+    Record row{};
+    if (pread(gate.fd, &row, sizeof(row), worker_offset(role, i)) != sizeof(row)) return 0;
+    File lease(worker_lease(dir, role, i));
+    if (lease.fd < 0) return 0;
+    bool unlocked = flock(lease.fd, LOCK_EX | LOCK_NB) == 0;
+    if (!unlocked && errno != EWOULDBLOCK) return 0;
+    bool valid = row.state == 2 && (!(row.sequence & 1) || (role == Worker::service && !unlocked));
+    bool pending = valid && !row.worker && row.timestamp <= now &&
+                   row.timestamp >= now - kReservationMs;
+    bool same = valid && !strncmp(row.package, pkg.c_str(), sizeof(row.package)) &&
+                !strncmp(row.process, name.c_str(), sizeof(row.process)) &&
+                !strncmp(row.profile, profile.c_str(), sizeof(row.profile)) &&
+                same_session(lease.fd, id);
+    if (claim) {
+      if (!same) return 0;
+      return claim_worker(gate.fd, dir, role, i, row, lease, unlocked, pending);
+    }
+    if (!unlocked || pending) {
+      if (!same) continue;
+      if (!reserve) {
+        if (stop && !unlocked && row.worker > 0 &&
+            request_stop(gate.fd, i, row, cls.c_str())) return -1;
+        if (!strncmp(row.primary, cls.c_str(), sizeof(row.primary)) ||
+            (!(row.sequence & 1) && member(row, cls.c_str()) >= 0)) return i;
+        // Preserve a stop queued before the worker has consumed its start.
+        // The local registry still checks exact class and owner on delivery.
+        fallback = i;
+        continue;
+      }
+      if (pending) {
+        row.timestamp = now;
+        if (!publish_at(gate.fd, worker_offset(role, i), row)) return 0;
+      }
+      return i;
+    }
+    if (!available) available = i;
+  }
+  if (!reserve) return fallback;
+  if (!available) return 0;
+  Record row{};
+  row.timestamp = now;
+  row.requester = getpid();
+  strcpy(row.primary, cls.c_str());
+  strcpy(row.package, pkg.c_str());
+  strcpy(row.process, name.c_str());
+  strcpy(row.profile, profile.c_str());
+  File lease(worker_lease(dir, role, available));
+  if (lease.fd < 0 || flock(lease.fd, LOCK_EX | LOCK_NB)) return 0;
+  return publish_at(gate.fd, worker_offset(role, available), row, lease.fd, id.c_str()) ? available : 0;
+}
+
+// Activity rows occupy the first bank of the same pool as services.
+// The Android process holds the lease across configuration changes and
+// task recreation. A pending reservation has no worker and expires in 30s.
+off_t activity_offset(int slot) {
+  return offsetof(Pool, activities) + (slot - 1) * sizeof(Record);
+}
+
+std::string activity_lease(const std::string& dir, int slot) {
+  return dir + "/xr-activity-" + std::to_string(slot);
+}
+
+bool activity_identity(const Record& row, const std::string& pkg,
+                       const std::string& profile) {
+  return row.state == 2 && !(row.sequence & 1) && !row.explicit_process &&
+         !strncmp(row.package, pkg.c_str(), sizeof(row.package)) &&
+         !strncmp(row.process, pkg.c_str(), sizeof(row.process)) &&
+         !strncmp(row.primary, pkg.c_str(), sizeof(row.primary)) &&
+         !strncmp(row.profile, profile.c_str(), sizeof(row.profile));
+}
+
+int64_t wall_millis() {
+  timespec ts{};
+  if (clock_gettime(CLOCK_REALTIME, &ts)) return 0;
+  return ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+}
+
+bool pending_activity(const Record& row, int64_t now) {
+  return row.state == 2 && !(row.sequence & 1) && !row.worker &&
+         row.timestamp <= now && row.timestamp >= now - kReservationMs;
 }
 
 }  // namespace
 
+int desk::service::reserve_activity(const std::string& dir, const std::string& pkg,
+                                    const std::string& profile, bool immersive) {
+  if (dir.empty() || pkg.empty() || pkg.size() >= sizeof(Record::process) ||
+      profile.size() >= sizeof(Record::profile)) return 0;
+  File gate(dir + "/pool.ipc");
+  if (gate.fd < 0 || flock(gate.fd, LOCK_EX) || !prepare_pool(gate.fd)) return 0;
+  const auto now = wall_millis();
+  if (!now) return 0;
+  int available = 0;
+  for (int i = 1; i <= (immersive ? 1 : kSlots); ++i) {
+    Record row{};
+    const auto pos = activity_offset(i);
+    if (pread(gate.fd, &row, sizeof(row), pos) != sizeof(row)) return 0;
+    File lease(activity_lease(dir, i));
+    if (lease.fd < 0) return 0;
+    const bool free = flock(lease.fd, LOCK_EX | LOCK_NB) == 0;
+    if (!free && errno != EWOULDBLOCK) return 0;
+    if (!free || pending_activity(row, now)) {
+      if (!activity_identity(row, pkg, profile)) continue;
+      if (!free) return row.worker > 0 ? i : 0;
+      row.timestamp = now;
+      row.requester = getpid();
+      return publish_at(gate.fd, pos, row) ? i : 0;
+    }
+    if (!available) available = i;
+  }
+  if (!available) return 0;
+  Record row{};
+  row.timestamp = now;
+  row.requester = getpid();
+  strcpy(row.primary, pkg.c_str());
+  strcpy(row.process, pkg.c_str());
+  strcpy(row.package, pkg.c_str());
+  strcpy(row.profile, profile.c_str());
+  return publish_at(gate.fd, activity_offset(available), row) ? available : 0;
+}
+
+std::string desk::service::claim_activity(const std::string& dir, int slot,
+                                         const std::string& pkg, const std::string& profile) {
+  if (dir.empty() || slot < 1 || slot > kSlots) return {};
+  const bool startup = pkg.empty();
+  File gate(dir + "/pool.ipc");
+  if (gate.fd < 0 || flock(gate.fd, LOCK_EX | (startup ? LOCK_NB : 0)) ||
+      !prepare_pool(gate.fd)) return {};
+  Record row{};
+  const auto pos = activity_offset(slot);
+  if (pread(gate.fd, &row, sizeof(row), pos) != sizeof(row) ||
+      !row.package[0] || !memchr(row.package, 0, sizeof(row.package)) ||
+      !memchr(row.profile, 0, sizeof(row.profile))) return {};
+  if (!activity_identity(row, startup ? row.package : pkg, startup ? row.profile : profile))
+    return {};
+  // Serialize ownership changes with the pool lock. No JNI or guest
+  // callbacks while holding it.
+  static int owned = 0;
+  File lease(activity_lease(dir, slot));
+  if (lease.fd < 0) return {};
+  if (flock(lease.fd, LOCK_EX | LOCK_NB))
+    return errno == EWOULDBLOCK && owned == slot && row.worker == getpid()
+               ? row.package : std::string{};
+  const auto now = wall_millis();
+  // After Android recreates a dead process only the validated selection
+  // may reclaim its previous row. Early reads require a fresh reservation.
+  if (owned || !now || (!pending_activity(row, now) && (startup || row.worker <= 0))) return {};
+  row.worker = getpid();
+  row.timestamp = now;
+  if (!publish_at(gate.fd, pos, row)) return {};
+  owned = slot;
+  lease.fd = -1;  // keep the kernel lease until process death
+  return row.package;
+}
+
+// nativeExc(1) precedes the Service or Receiver Intent. Claim only an unexpired,
+// complete reservation for this process slot. The later Intent must still
+// match package, profile, process and session before loading any guest code.
+std::string desk::service::claim_startup(const std::string& dir, int slot, Worker role) {
+  if (dir.empty() || slot < 1 || slot > kSlots) return {};
+  File gate(dir + "/pool.ipc");
+  if (gate.fd < 0 || flock(gate.fd, LOCK_EX | LOCK_NB)) return {};
+  struct stat st{};
+  if (fstat(gate.fd, &st) || st.st_size != sizeof(Pool) || !prepare_pool(gate.fd)) return {};
+  Record row{};
+  if (pread(gate.fd, &row, sizeof(row), worker_offset(role, slot)) != sizeof(row) ||
+      row.state != 2 || (row.sequence & 1) || row.worker || row.exit_state ||
+      !row.package[0] || !row.process[0] || !row.primary[0] ||
+      !memchr(row.primary, 0, sizeof(row.primary)) ||
+      !memchr(row.package, 0, sizeof(row.package)) ||
+      !memchr(row.process, 0, sizeof(row.process)) ||
+      !memchr(row.profile, 0, sizeof(row.profile))) return {};
+  timespec ts{};
+  if (clock_gettime(CLOCK_REALTIME, &ts)) return {};
+  int64_t now = ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+  if (row.timestamp > now || row.timestamp < now - kReservationMs) return {};
+  File lease(worker_lease(dir, role, slot));
+  Session session{};
+  if (lease.fd < 0 || flock(lease.fd, LOCK_EX | LOCK_NB) ||
+      !read_session(lease.fd, session)) return {};
+  if (!claim_worker(gate.fd, dir, role, slot, row, lease, true, true)) return {};
+  return row.package;
+}
+
+// Called under the local registry mutex. The pool never calls into JNI or
+// acquires the registry mutex. A callback can run only after both are released.
+void desk::service::pool_membership(const char* cls, bool added) {
+  const int slot = claimed_slot.load(std::memory_order_acquire);
+  if (!slot || !cls || !*cls || strlen(cls) >= sizeof(Record::primary)) return;
+  File gate(claimed_path);
+  if (gate.fd < 0 || flock(gate.fd, LOCK_EX)) return;
+  Record row{};
+  if (pread(gate.fd, &row, sizeof(row), service_offset(slot)) != sizeof(row) ||
+      row.state != 2 || row.worker != getpid() ||
+      row.class_count < 0 || row.class_count > 8) return;
+  if (row.sequence & 1) {
+    // The identity prefix was not part of the interrupted table write.
+    memset(row.classes, 0, sizeof(row.classes));
+    row.class_count = 0;
+    row.stopped[0] = 0;
+  }
+  // A restart or retirement invalidates a previously posted stop before the
+  // main looper can deliver it to a new instance with the same class name.
+  bool cancel = row.stopped[0] && !strncmp(row.stopped, cls, sizeof(row.stopped));
+  if (cancel) row.stopped[0] = 0;
+  int index = member(row, cls);
+  if (added && index < 0 && row.class_count < 8)
+    strcpy(row.classes[row.class_count++], cls);
+  else if (!added && index >= 0)
+    remove_member(row, index);
+  else if (!cancel)
+    return;
+  row.has_services = row.class_count > 0;
+  write_members(gate.fd, slot, row);
+}
+
+namespace {
+bool read_owned(int fd, int slot, Record& row) {
+  return slot && pread(fd, &row, sizeof(row), service_offset(slot)) == sizeof(row) &&
+         row.state == 2 && row.worker == getpid() && !(row.sequence & 1);
+}
+
+}  // namespace
+
+bool desk::service::record_start_receipt(int32_t start_id) {
+  const int slot = claimed_slot.load(std::memory_order_acquire);
+  if (!slot || start_id <= 0) return false;
+  File gate(claimed_path);
+  if (gate.fd < 0 || flock(gate.fd, LOCK_EX)) return false;
+  Record row{};
+  if (!read_owned(gate.fd, slot, row)) return false;
+  return pwrite(gate.fd, &start_id, sizeof(start_id), service_offset(slot) +
+                offsetof(Record, last_start_id)) == sizeof(start_id);
+}
+
+namespace {
+bool enable_monitor(int fd, int slot) {
+  if (flock(fd, LOCK_EX)) return false;
+  Record row{};
+  bool ok = read_owned(fd, slot, row);
+  if (ok) {
+    row.monitor_ready = 1;
+    ok = pwrite(fd, &row.monitor_ready, sizeof(row.monitor_ready), service_offset(slot) +
+                offsetof(Record, monitor_ready)) == sizeof(row.monitor_ready);
+  }
+  flock(fd, LOCK_UN);
+  return ok;
+}
+
+// Library exit can only address a live lease from the selected guest.
+// 1 requested, 2 executing on main, 3 registrations released, 4 failed.
+int worker_exit(const std::string& dir, const std::string& id, const std::string& pkg,
+                const std::string& profile, int pid, bool request) {
+  if (dir.empty() || id.empty() || pkg.empty() || pid <= 0 ||
+      profile.size() >= sizeof(Record::profile) || id.size() >= sizeof(Session::id) || pkg.size() >= sizeof(Record::package)) return 0;
+  File gate(dir + "/pool.ipc");
+  if (gate.fd < 0 || flock(gate.fd, LOCK_EX | LOCK_NB)) return -1;
+  for (int i = 1; i <= kSlots; ++i) {
+    Record row{};
+    if (pread(gate.fd, &row, sizeof(row), service_offset(i)) != sizeof(row)) return 0;
+    if (row.worker != pid || row.state != 2 || (row.sequence & 1) ||
+        strncmp(row.package, pkg.c_str(), sizeof(row.package)) ||
+        strncmp(row.profile, profile.c_str(), sizeof(row.profile))) continue;
+    File lease(dir + "/xr-service-" + std::to_string(i));
+    if (lease.fd < 0 || !same_session(lease.fd, id) ||
+        !flock(lease.fd, LOCK_EX | LOCK_NB) || errno != EWOULDBLOCK) return 0;
+    if (row.monitor_ready != 1) return -1;
+    if (request && !row.exit_state) {
+      uint16_t state = 1;
+      if (pwrite(gate.fd, &state, sizeof(state), service_offset(i) +
+                 offsetof(Record, exit_state)) != sizeof(state)) return -1;
+      return 1;
+    }
+    return static_cast<int>(row.exit_state);
+  }
+  return 0;
+}
+
+bool advance_exit(uint32_t from, uint32_t to) {
+  const int slot = claimed_slot.load(std::memory_order_acquire);
+  if (!slot) return false;
+  File gate(claimed_path);
+  if (gate.fd < 0 || flock(gate.fd, LOCK_EX | LOCK_NB)) return false;
+  Record row{};
+  if (!read_owned(gate.fd, slot, row) || row.exit_state != from) return false;
+  row.exit_state = static_cast<uint16_t>(to);
+  return pwrite(gate.fd, &row.exit_state, sizeof(row.exit_state), service_offset(slot) +
+                offsetof(Record, exit_state)) == sizeof(row.exit_state);
+}
+
+uint32_t poll_stop(int fd, int slot, bool* exiting = nullptr) {
+  if (flock(fd, LOCK_SH | LOCK_NB)) return 0;
+  Record row{};
+  bool valid = read_owned(fd, slot, row);
+  bool found = valid && row.stopped[0];
+  if (exiting) *exiting = valid && row.exit_state == 1;
+  flock(fd, LOCK_UN);
+  return found ? row.stop_sequence : 0;
+}
+
+struct Monitor {
+  JavaVM* vm;
+  jclass stub;
+  jmethodID post;
+};
+std::atomic<bool> monitoring{false};
+
+void* monitor_stops(void* data) {
+  auto* monitor = static_cast<Monitor*>(data);
+  JNIEnv* env = nullptr;
+  const int slot = claimed_slot.load(std::memory_order_acquire);
+  File gate(claimed_path);
+  // Publish readiness only after the thread can actually reach the looper.
+  if (gate.fd < 0 ||
+      monitor->vm->AttachCurrentThreadAsDaemon(&env, nullptr) != JNI_OK) {
+    monitoring.store(false);
+    return nullptr;
+  }
+  if (!enable_monitor(gate.fd, slot)) {
+    monitor->vm->DetachCurrentThread();
+    monitoring.store(false);
+    return nullptr;
+  }
+  uint32_t posted = 0;
+  for (;;) {
+    bool exiting = false;
+    const auto seq = poll_stop(gate.fd, slot, &exiting);
+    if (exiting) {
+      // Retry on a busy file lock. Only the 1 -> 2 transition can consume it.
+      env->CallStaticBooleanMethod(monitor->stub, monitor->post, jlong(-1));
+      if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    if (seq && seq != posted) {
+      auto accepted = env->CallStaticBooleanMethod(monitor->stub, monitor->post,
+                                                   static_cast<jlong>(seq));
+      if (env->ExceptionCheck()) env->ExceptionClear();
+      else if (accepted) posted = seq;
+    }
+    const timespec interval{0, 120000000};
+    nanosleep(&interval, nullptr);
+  }
+}
+}  // namespace
+
+void desk::service::start_stop_monitor(JNIEnv* env) {
+  if (!claimed_slot.load(std::memory_order_acquire) || monitoring.exchange(true)) return;
+  // The service process owns one monitor and the same host class for its lifetime.
+  static Monitor monitor{};
+  if (!monitor.stub) {
+    auto type = env->FindClass("com/sanbuff/stub/StubService");
+    if (type) {
+      monitor.post = env->GetStaticMethodID(type, "postPoolStop", "(J)Z");
+      if (monitor.post && env->GetJavaVM(&monitor.vm) == JNI_OK)
+        monitor.stub = static_cast<jclass>(env->NewGlobalRef(type));
+      env->DeleteLocalRef(type);
+    }
+    if (env->ExceptionCheck()) env->ExceptionClear();
+  }
+  pthread_t thread;
+  if (!monitor.stub || pthread_create(&thread, nullptr, monitor_stops, &monitor))
+    monitoring.store(false);
+  else
+    pthread_detach(thread);
+}
+
+std::string desk::service::take_pool_stop(uint32_t sequence) {
+  int slot = claimed_slot.load(std::memory_order_acquire);
+  if (!slot || !sequence) return {};
+  File gate(claimed_path);
+  Record row{};
+  if (gate.fd < 0 || flock(gate.fd, LOCK_EX) || !read_owned(gate.fd, slot, row) ||
+      row.stop_sequence != sequence || !row.stopped[0] ||
+      !memchr(row.stopped, 0, sizeof(row.stopped))) return {};
+  std::string name(row.stopped);
+  row.stopped[0] = 0;
+  return write_members(gate.fd, slot, row) ? name : std::string{};
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_com_xrdroid_venture_XrRuntime_receiverWorker(JNIEnv* env, jclass, jstring root,
+    jstring session, jstring package, jstring profile, jstring process) {
+  return receiver_worker(utf(env, root), utf(env, session), utf(env, package),
+                         utf(env, profile), utf(env, process));
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_xrdroid_venture_XrRuntime_requestServiceStop(JNIEnv* env, jclass, jstring root,
+    jstring session, jstring package, jstring profile, jstring process, jstring cls, jint count) {
+  return allocate(utf(env, root), utf(env, session), utf(env, package),
+                  utf(env, profile), utf(env, process), count, false, false, utf(env, cls), true);
+}
+
 extern "C" JNIEXPORT jint JNICALL
 Java_com_xrdroid_venture_XrRuntime_serviceSlot(JNIEnv* env, jclass, jstring root,
-    jstring session, jstring process, jint count, jboolean reserve) {
-  return allocate(env, root, session, process, count, reserve, false);
+    jstring session, jstring package, jstring profile, jstring process, jstring cls, jint count, jboolean reserve) {
+  return allocate(utf(env, root), utf(env, session), utf(env, package),
+                  utf(env, profile), utf(env, process), count, reserve, false, utf(env, cls));
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrRuntime_claimServiceSlot(JNIEnv* env, jclass, jstring root,
-    jstring session, jstring process, jint slot) {
-  return allocate(env, root, session, process, slot, false, true) != 0;
+    jstring session, jstring package, jstring profile, jstring process, jstring cls, jint slot) {
+  return allocate(utf(env, root), utf(env, session), utf(env, package),
+                  utf(env, profile), utf(env, process), slot, false, true, utf(env, cls)) != 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_xrdroid_venture_XrRuntime_requestWorkerExit(JNIEnv* env, jclass, jstring root,
+    jstring session, jstring package, jstring profile, jint pid) {
+  return worker_exit(utf(env, root), utf(env, session), utf(env, package),
+                     utf(env, profile), pid, true);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_sanbuff_stub_StubService_advanceExit(JNIEnv*, jclass, jint from, jint to) {
+  if (!((from == 1 && to == 2) || (from == 2 && (to == 3 || to == 4)))) return false;
+  return advance_exit(from, to);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_xrdroid_venture_XrRuntime_reserveImmersiveSlot(JNIEnv* env, jclass, jstring root,
+                                                      jstring package, jstring profile) {
+  return desk::service::reserve_activity(utf(env, root), utf(env, package), utf(env, profile), true);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_xrdroid_venture_XrRuntime_confirmActivitySlot(JNIEnv* env, jclass, jstring root,
+                                                      jint slot, jstring package, jstring profile) {
+  auto pkg = utf(env, package);
+  if (pkg.empty()) return false;
+  return desk::service::claim_activity(utf(env, root), slot, pkg, utf(env, profile)) == pkg;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_xrdroid_venture_XrRuntime_receiverSlot(JNIEnv* env, jclass, jstring root,
+    jstring session, jstring package, jstring profile, jstring process, jstring cls, jint slot) {
+  // Only a sender passes zero. A recipient must identify its concrete RcvN.
+  if (slot < 0 || slot > kSlots) return 0;
+  return allocate(utf(env, root), utf(env, session), utf(env, package),
+                  utf(env, profile), utf(env, process), slot ? slot : kSlots,
+                  !slot, slot != 0, utf(env, cls), false, Worker::receiver);
 }

@@ -1,0 +1,218 @@
+package com.xrdroid.fixture;
+import android.app.Service;
+import android.content.*;
+import android.os.*;
+import android.util.Log;
+
+public class Probe extends Service {
+    public static final class Sibling extends Probe {}
+    public static final class Primary extends Probe {}
+    public static final class Direct1 extends Probe {}
+    public static final class Direct2 extends Probe {}
+    public static final class Direct3 extends Probe {}
+    public static final class Direct4 extends Probe {}
+    public static final class Direct5 extends Probe {}
+    public static final class Direct6 extends Probe {}
+    public static final class Direct7 extends Probe {}
+    public static final class Direct8 extends Probe {}
+    public static final class Direct9 extends Probe {}
+    public static final class EarlyStop extends Probe {
+        @Override public void onCreate() {
+            super.onCreate();
+            stopSelf();
+            Log.i("XrServiceProbe", "stopSelf returned during onCreate");
+        }
+    }
+    public static final class Mail extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            ResultReceiver observer = intent.getParcelableExtra("observer");
+            Bundle state = new Bundle();
+            boolean ordered = isOrderedBroadcast();
+            boolean async = intent.getBooleanExtra("async", false);
+            boolean valid = ordered && getResultCode() == 32 && "initial".equals(getResultData())
+                    && getResultExtras(false) != null && getResultExtras(false).getInt("seed") == 7
+                    && Looper.myLooper() == Looper.getMainLooper()
+                    && "com.xrdroid.fixture".equals(context.getPackageName());
+            state.putString("event", "mail/" + ordered + "/" + valid + "/" + async);
+            observer.send(0, state);
+            if (!valid) return;
+            Bundle extras = new Bundle();
+            extras.putInt("reply", 8);
+            if (async) {
+                PendingResult result = goAsync();
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                    result.setResult(34, "async", extras);
+                    result.finish();
+                }, 90);
+            } else {
+                setResult(33, "sync", extras);
+            }
+        }
+    }
+    private final IBinder binder = new Binder();
+    private final String id = java.util.UUID.randomUUID().toString();
+    private ResultReceiver receiver;
+    private int creates;
+    private boolean registered;
+    private boolean createdByFramework;
+    private boolean queuedCreate;
+    private final BroadcastReceiver local = new BroadcastReceiver() {
+        public void onReceive(Context c, Intent i) {}
+    };
+    private void signal(String event, Intent intent, int startId) {
+        if (intent != null) receiver = intent.getParcelableExtra("receiver");
+        String handler = "";
+        boolean queued = false;
+        for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+            if (handler.isEmpty() && "android.app.ActivityThread".equals(frame.getClassName())
+                    && frame.getMethodName().startsWith("handle")) handler = frame.getMethodName();
+            if ("android.app.ActivityThread$H".equals(frame.getClassName())
+                    && "handleMessage".equals(frame.getMethodName())) queued = true;
+        }
+        String value = event + "/" + id + "/" + creates + "/" + handler + "/" + startId
+                + "/" + (Looper.myLooper() == Looper.getMainLooper()) + "/" + registered + "/" + createdByFramework + "/" + android.os.Process.myPid() + "/" + queuedCreate + "/" + queued;
+        Log.i("XrServiceProbe", value);
+        if (receiver != null) {
+            Bundle data = new Bundle();
+            data.putString("event", value);
+            receiver.send(0, data);
+        }
+    }
+    @Override public void onCreate() {
+        super.onCreate();
+        creates++;
+        for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+            if ("android.app.ActivityThread".equals(frame.getClassName())
+                    && "handleCreateService".equals(frame.getMethodName())) createdByFramework = true;
+            if ("android.app.ActivityThread$H".equals(frame.getClassName())
+                    && "handleMessage".equals(frame.getMethodName())) queuedCreate = true;
+        }
+        IntentFilter filter = new IntentFilter("com.xrdroid.fixture.LOCAL");
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(local, filter, Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(local, filter);
+        registered = true;
+        signal("create", null, 0);
+    }
+    private void sendGate(ResultReceiver resume) {
+        Bundle data = new Bundle();
+        // The runner cannot load the guest's anonymous receiver class.
+        Parcel parcel = Parcel.obtain();
+        try {
+            resume.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            data.putParcelable("resume", ResultReceiver.CREATOR.createFromParcel(parcel));
+        } finally { parcel.recycle(); }
+        receiver.send(1, data);
+    }
+    private boolean awaitRunner() {
+        ConditionVariable released = new ConditionVariable();
+        sendGate(new ResultReceiver(null) {
+            protected void onReceiveResult(int code, Bundle ignored) { released.open(); }
+        });
+        return released.block(2000);
+    }
+    @Override public IBinder onBind(Intent i) {
+        if ("com.xrdroid.fixture.ACTION".equals(i.getAction())) {
+            Bundle snapshot = i.getBundleExtra("snapshot");
+            IBinder peer = snapshot == null ? null : snapshot.getBinder("peer");
+            boolean preserved = peer != null && peer.isBinderAlive() && snapshot.getInt("seed") == 91;
+            Log.i("XrServiceProbe", "bind snapshot preserved=" + preserved);
+            signal(preserved ? "bind" : "bad-snapshot", i, 0);
+        } else signal("bind", i, 0);
+        if (i.getBooleanExtra("cancelDuringBind", false)) {
+            if (!awaitRunner()) signal("cancel-timeout", null, 0);
+            else signal("resumed", null, 0);
+        }
+        if (i.getBooleanExtra("stopAfterBind", false)) {
+            sendGate(new ResultReceiver(new Handler(Looper.getMainLooper())) {
+                @Override protected void onReceiveResult(int code, Bundle ignored) {
+                    if (code == 0) {
+                        stopSelf();
+                        signal("bound-stop", null, 0);
+                    } else {
+                        boolean first = stopSelfResult(37);
+                        boolean repeated = stopSelfResult(37);
+                        signal(repeated ? "bound-duplicate" : first ? "bound-stop" : "bound-rejected", null, 0);
+                    }
+                }
+            });
+        }
+        if (i.getBooleanExtra("nullBinding", false)) return null;
+        if (i.hasExtra("round")) {
+            // Simulate a guest normalizing the received Intent in place.
+            i.setAction("local.change");
+            i.removeExtra("round");
+            return new Binder();
+        }
+        return binder;
+    }
+    @Override public void onRebind(Intent i) {
+        signal(i.getIntExtra("round", 0) == 2 ? "rebind" : "wrong-extra", i, 0);
+        i.setAction("local.rebind");
+        i.removeExtra("round");
+    }
+    private final ServiceConnection localClient = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder service) {
+            if (name.getClassName().equals(Sibling.class.getName()))
+                signal(service instanceof Binder && service != binder ? "sibling-connected" : "wrong-sibling", null, 0);
+            else signal(service == binder ? "local-connected" : "different-binder", null, 0);
+        }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            signal("unexpected-disconnect", null, 0);
+        }
+    };
+    @Override public int onStartCommand(Intent i, int flags, int id) {
+        if (i.hasExtra("localBind")) {
+            signal("start", i, id);
+            if (i.getBooleanExtra("localBind", false)) {
+                Intent target = new Intent(i);
+                if (i.getBooleanExtra("sibling",false)) {
+                    target.setClassName(getPackageName(),Sibling.class.getName());
+                    if (getApplication().bindService(target, localClient, 0)) {
+                        signal("created-without-auto", null, 0);
+                        return START_NOT_STICKY;
+                    }
+                    signal("cold-skipped", null, 0);
+                }
+                if (!getApplication().bindService(target, localClient, Context.BIND_AUTO_CREATE))
+                    signal("local-rejected", null, 0);
+            } else {
+                getApplication().unbindService(localClient);
+            }
+            return START_NOT_STICKY;
+        }
+        if (i.getBooleanExtra("stopAfterSibling", false)) {
+            signal("start", i, id);
+            sendGate(new ResultReceiver(new Handler(Looper.getMainLooper())) {
+                @Override protected void onReceiveResult(int code, Bundle data) {
+                    signal(stopSelfResult(id) ? "last-stop" : "last-rejected", null, id);
+                }
+            });
+            return START_NOT_STICKY;
+        }
+        if (i.getBooleanExtra("stopDuringRestart", false)) {
+            signal("start", i, id);
+            if (!awaitRunner()) signal("gate-timeout", null, id);
+            else signal(stopSelfResult(id) ? "stale-accepted" : "stale-rejected", null, id);
+            return START_NOT_STICKY;
+        }
+        if (i.getBooleanExtra("pauseOnce", false)) SystemClock.sleep(120);
+        if (i.getBooleanExtra("self", false)) {
+            boolean stale = stopSelfResult(id + 1);
+            boolean accepted = stopSelfResult(id);
+            boolean repeated = stopSelfResult(id);
+            signal(repeated ? "duplicate-stop" : !stale && accepted ? "self" : "bad-self", i, id);
+        } else signal("start", i, id);
+        return START_NOT_STICKY;
+    }
+    @Override public boolean onUnbind(Intent i) {
+        int round = i.getIntExtra("round", 0);
+        signal(round > 0 ? "release" + round : "unbind", null, 0);
+        return round > 0;
+    }
+    @Override public void onDestroy() {
+        signal("destroy", null, 0);
+        if (registered) unregisterReceiver(local);
+        super.onDestroy();
+    }
+}

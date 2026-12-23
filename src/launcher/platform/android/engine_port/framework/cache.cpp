@@ -11,6 +11,7 @@
 
 #include "engine_internal.h"
 #include "members.h"
+#include "application_thread.h"
 
 #include "common/log.h"
 
@@ -48,10 +49,9 @@ struct FrameworkMemberCache {
 FrameworkMemberCache g_fw_members[kFrameworkMemberCount] = {};
 constexpr size_t kFrameworkDynamicCount =
     sizeof(kFrameworkDynamicSeeds) / sizeof(kFrameworkDynamicSeeds[0]);
-jmethodID g_fw_dynamic_methods[kFrameworkDynamicCount] = {};
-bool g_fw_dynamic_static[kFrameworkDynamicCount] = {};
-bool g_fw_dynamic_resolved[kFrameworkDynamicCount] = {};
-char g_fw_dynamic_descriptors[kFrameworkDynamicCount][256] = {};
+DynamicMethod g_fw_dynamic_methods[kFrameworkDynamicCount] = {};
+std::atomic<bool> g_fw_dynamic_resolved[kFrameworkDynamicCount]{};
+std::mutex g_dynamic_publish;
 
 size_t class_slot(JNIEnv* env, const char* name) {
   if (!env || !name)
@@ -139,7 +139,7 @@ bool class_name_to_descriptor(JNIEnv* env, jobject cls, char* out,
 
 // Build "(<params>)<ret>" for a reflected java.lang.reflect.Method.
 bool reflected_method_descriptor(JNIEnv* env, jobject method, char* out,
-                                 size_t out_size) {
+                                 size_t out_size, jint* count) {
   if (!env || !method || out_size < 4)
     return false;
   jclass method_cls = env->GetObjectClass(method);
@@ -166,6 +166,7 @@ bool reflected_method_descriptor(JNIEnv* env, jobject method, char* out,
     size_t pos = 0;
     out[pos++] = '(';
     jsize n = env->GetArrayLength(params);
+    if (count) *count = n;
     for (jsize i = 0; i < n && pos + 2 < out_size; i++) {
       jobject p = env->GetObjectArrayElement(params, i);
       char desc[256] = {};
@@ -216,7 +217,7 @@ bool reflected_method_descriptor(JNIEnv* env, jobject method, char* out,
 bool resolve_dynamic_method_ex(JNIEnv* env, const char* class_name,
                                const char* method_name, jmethodID* out_method,
                                bool* out_static, char* out_descriptor,
-                               size_t out_size) {
+                               size_t out_size, jint* count = nullptr) {
   if (out_method)
     *out_method = nullptr;
   if (out_static)
@@ -325,7 +326,7 @@ bool resolve_dynamic_method_ex(JNIEnv* env, const char* class_name,
         continue;
       }
       char desc[256] = {};
-      if (!reflected_method_descriptor(env, m, desc, sizeof(desc))) {
+      if (!reflected_method_descriptor(env, m, desc, sizeof(desc), count)) {
         env->DeleteLocalRef(m);
         continue;
       }
@@ -378,6 +379,26 @@ bool resolve_dynamic_method_ex(JNIEnv* env, const char* class_name,
   return mid;
 }
 
+// Resolve outside the lock. Class loading can re-enter the engine.
+// Publish the method ID, descriptor and arity together, exactly once.
+const DynamicMethod* dynamic_seed(JNIEnv* env, size_t i) {
+  if (!g_fw_dynamic_resolved[i].load(std::memory_order_acquire)) {
+    const auto& seed = kFrameworkDynamicSeeds[i];
+    DynamicMethod candidate{};
+    candidate.name = seed.method_name;
+    if (!resolve_dynamic_method_ex(env, seed.class_name, candidate.name, &candidate.id,
+                                   &candidate.is_static, candidate.descriptor,
+                                   sizeof(candidate.descriptor), &candidate.count))
+      return nullptr;
+    std::lock_guard lock(g_dynamic_publish);
+    if (!g_fw_dynamic_resolved[i].load(std::memory_order_relaxed)) {
+      g_fw_dynamic_methods[i] = candidate;
+      g_fw_dynamic_resolved[i].store(true, std::memory_order_release);
+    }
+  }
+  return &g_fw_dynamic_methods[i];
+}
+
 }  // namespace
 
 // Dynamic method lookup result for callers that need the descriptor (for
@@ -385,7 +406,8 @@ bool resolve_dynamic_method_ex(JNIEnv* env, const char* class_name,
 jmethodID framework_get_dynamic_method(JNIEnv* env, const char* class_name,
                                        const char* method_name,
                                        bool* out_static, char* out_descriptor,
-                                       size_t out_size) {
+                                       size_t out_size, jint* out_count) {
+  if (out_count) *out_count = -1;
   if (out_static)
     *out_static = false;
   if (out_descriptor && out_size)
@@ -397,25 +419,19 @@ jmethodID framework_get_dynamic_method(JNIEnv* env, const char* class_name,
     if (strcmp(d.class_name, class_name) != 0 ||
         strcmp(d.method_name, method_name) != 0)
       continue;
-    if (!g_fw_dynamic_resolved[i]) {
-      g_fw_dynamic_resolved[i] = resolve_dynamic_method_ex(
-          env, d.class_name, d.method_name, &g_fw_dynamic_methods[i],
-          &g_fw_dynamic_static[i], g_fw_dynamic_descriptors[i],
-          sizeof(g_fw_dynamic_descriptors[i]));
-    }
-    if (!g_fw_dynamic_methods[i])
-      return nullptr;
-    if (out_static)
-      *out_static = g_fw_dynamic_static[i];
+    const auto* method = dynamic_seed(env, i);
+    if (!method) return nullptr;
+    if (out_static) *out_static = method->is_static;
+    if (out_count) *out_count = method->count;
     if (out_descriptor && out_size)
-      snprintf(out_descriptor, out_size, "%s", g_fw_dynamic_descriptors[i]);
-    return g_fw_dynamic_methods[i];
+      snprintf(out_descriptor, out_size, "%s", method->descriptor);
+    return method->id;
   }
   jmethodID mid = nullptr;
   bool is_static = false;
   char desc[256] = {};
   if (!resolve_dynamic_method_ex(env, class_name, method_name, &mid,
-                                 &is_static, desc, sizeof(desc)))
+                                 &is_static, desc, sizeof(desc), out_count))
     return nullptr;
   if (out_static)
     *out_static = is_static;
@@ -742,14 +758,7 @@ void framework_cache_init(JNIEnv* env) {
 
   // 3) FUN_00189aac reflection based lookups.
   for (size_t i = 0; i < kFrameworkDynamicCount; i++) {
-    const auto& d = kFrameworkDynamicSeeds[i];
-    if (!g_fw_dynamic_resolved[i] && d.method_name && d.method_name[0]) {
-      g_fw_dynamic_resolved[i] = resolve_dynamic_method_ex(
-          env, d.class_name, d.method_name, &g_fw_dynamic_methods[i],
-          &g_fw_dynamic_static[i], g_fw_dynamic_descriptors[i],
-          sizeof(g_fw_dynamic_descriptors[i]));
-    }
-    if (g_fw_dynamic_resolved[i])
+    if (dynamic_seed(env, i))
       ++dynamic_ok;
     if (env->ExceptionCheck())
       env->ExceptionClear();

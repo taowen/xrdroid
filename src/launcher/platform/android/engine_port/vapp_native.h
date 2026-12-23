@@ -30,7 +30,7 @@ extern int32_t g_engine_armed;   // 0x16c7478
 
 // --- vapp_jni.cpp --------------------------------------------------------------
 bool prepare_private_dirs(const char* base_dir);
-int allocate_activity_index(const char* group, const char* component, int pid);
+int allocate_activity_index(JNIEnv* env, const char* pkg, const char* profile);
 
 // --- platform_jni.cpp ----------------------------------------------------------
 extern jobject g_agent_controller;

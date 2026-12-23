@@ -71,8 +71,6 @@ extern char g_target_profile[128];
 extern char g_target_apk[700];
 extern char g_target_lib[700];
 extern char g_app_class[256];
-extern char g_svc_service_class[256];
-extern int g_svc_start_id;
 extern int g_renderer_ready;
 extern jclass g_svc_args_class;
 extern jmethodID g_svc_args_method;
@@ -92,8 +90,6 @@ bool intent_get_string_extra(JNIEnv* env, jobject intent, const char* key,
                              char* out, size_t size);
 void refresh_target_paths();
 void ensure_dir(const char* path);
-bool discover_target_apk_by_scan();
-const char* activity_index_path();
 void ensure_default_data_dir();
 bool current_launch_intent(JNIEnv* env, jobject* out);
 void apply_target_library_path();
@@ -168,7 +164,7 @@ jclass framework_find_class(JNIEnv* env, const char* name);
 jmethodID framework_get_dynamic_method(JNIEnv* env, const char* class_name,
                                        const char* method_name,
                                        bool* out_static, char* out_descriptor,
-                                       size_t out_size);
+                                       size_t out_size, jint* out_count = nullptr);
 jmethodID framework_get_method(JNIEnv* env, const char* class_name,
                                const char* name, const char* sig,
                                bool is_static, bool seed_only = false);
@@ -211,13 +207,12 @@ int write_selinux_context(const char* context);
 
 // --- stub_activity.cpp ------------------------------------------------------
 int unbox_int(JNIEnv* env, jobject obj);
-int engine_lookup_act_idx(const char* group, const char* component, int pid,
-                          char* out, size_t size);
 int engine_read_cmdline(char* out, size_t size);
 void engine_stub_reentry();
-int engine_stub_register_current(JNIEnv* env);
+bool engine_register_stub(JNIEnv* env, jobject activity);
+bool engine_select_stub(JNIEnv* env, jobject activity);
+int engine_unregister_stub(JNIEnv* env, jobject activity);
 jobject engine_app_init(JNIEnv* env, jobject app);
-void engine_stub_attach_current(JNIEnv* env);
 void engine_stub_activity_result(JNIEnv* env, int request_code,
                                  int result_code, jobject data, int* flags);
 void engine_stub_permission_result(JNIEnv* env, int request_code,
@@ -229,7 +224,8 @@ jobject engine_stub_find_activity(JNIEnv* env, int index);
 int engine_stub_slot_of_activity(JNIEnv* env, jobject activity);
 int engine_stub_slot_of_token(JNIEnv* env, jobject token);
 jobject engine_stub_token_for_index(JNIEnv* env, int index);
-void engine_stub_permission_discard(int request_code);
+void engine_discard_page_request(int index, int request_code);
+void engine_retire_page_requests(int index);
 jobject current_stub_activity(JNIEnv* env);
 bool target_host_deliver_pending_result(JNIEnv* env, int request_code,
                                         int result_code, jobject data);
@@ -248,16 +244,15 @@ int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
 jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent);
 
 // --- host/ --------------------------------------------------------
-bool target_host_launch(JNIEnv* env);
-bool target_host_last_launch_ok();
+bool target_host_launch(JNIEnv* env, jobject host, jobject stub_intent);
 bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
                                    jstring receiver_name, jobject original_intent,
-                                   jobject envelope);
+                                   jobject envelope, jobject stub);
 void target_host_on_resume(JNIEnv* env, jobject host);
 void target_host_on_pause(JNIEnv* env, jobject host);
-bool target_host_on_activity_result(JNIEnv* env, jobject host, int request_code,
+bool target_host_on_activity_result(JNIEnv* env, int page_index, int request_code,
                                     int result_code, jobject data);
-bool target_host_on_permission_result(JNIEnv* env, jobject host,
+bool target_host_on_permission_result(JNIEnv* env, int page_index,
                                       int request_code, jobject permissions,
                                       jobject grants);
 jobject target_host_on_touch(JNIEnv* env, jobject host, jobject event);
@@ -273,13 +268,6 @@ int engine_profile_websummary(const char* name, char* out, size_t size);
 
 // --- service/dispatcher.cpp -------------------------------------------------
 void engine_stub_svc_args(JNIEnv* env, jobject args, int code);
-bool engine_stub_stop_service(JNIEnv* env, jobject at, jclass at_cls,
-                              const char* cls, int start_id);
-bool engine_stub_stop_service_by_name(JNIEnv* env, const char* cls,
-                                      int start_id);
-void engine_stub_service_complete(JNIEnv* env, int start_id,
-                                  jobject completion_obj = nullptr);
-int engine_stub_service_ref_count(const char* cls);
 jclass target_load_helper_class(JNIEnv* env, jobject host,
                                 const char* dotted_name);
 

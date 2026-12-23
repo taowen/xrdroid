@@ -30,8 +30,6 @@ char g_target_profile[128] = {};
 char g_target_apk[700] = {};
 char g_target_lib[700] = {};
 char g_app_class[256] = "android.app.Application";
-char g_svc_service_class[256] = {};
-int g_svc_start_id = 0;
 int g_renderer_ready = 0;
 jobject g_agent_controller = nullptr;
 
@@ -189,55 +187,6 @@ void ensure_dir(const char* path) {
   if (mkdir(path, 0770) != 0 && errno != EEXIST) {
     // Parent directories are normally created by the app.
   }
-}
-
-// Find <dataDir>/files/target_apk/<pkg>/base.apk if the package was not
-// announced through the renderer Intent yet.
-bool discover_target_apk_by_scan() {
-  if (!g_data_dir[0] || g_target_apk_explicit)
-    return false;
-  char dir[700];
-  snprintf(dir, sizeof(dir), "%s/files/target_apk", g_data_dir);
-  DIR* d = opendir(dir);
-  if (!d)
-    return false;
-  bool found = false;
-  for (dirent* e; (e = readdir(d)) != nullptr;) {
-    if (e->d_name[0] == '.')
-      continue;
-    char apk[700];
-    snprintf(apk, sizeof(apk), "%s/%s/base.apk", dir, e->d_name);
-    if (access(apk, R_OK) == 0) {
-      snprintf(g_target_package, sizeof(g_target_package), "%s", e->d_name);
-      refresh_target_paths();
-      found = true;
-      break;
-    }
-  }
-  closedir(d);
-  return found;
-}
-
-char g_actidx_path[700] = {};
-
-const char* activity_index_path() {
-  if (g_actidx_path[0])
-    return g_actidx_path;
-  if (g_engine_root[0]) {
-    snprintf(g_actidx_path, sizeof(g_actidx_path), "%s/actidx.bin",
-             g_engine_root);
-  } else if (g_host_data_dir[0]) {
-    snprintf(g_actidx_path, sizeof(g_actidx_path),
-             "%s/files/virtual/actidx.bin", g_host_data_dir);
-  } else if (g_host_package[0]) {
-    int user = static_cast<int>(getuid() / 100000);
-    snprintf(g_actidx_path, sizeof(g_actidx_path),
-             "/data/user/%d/%s/files/virtual/actidx.bin", user,
-             g_host_package);
-  } else {
-    g_actidx_path[0] = '\0';
-  }
-  return g_actidx_path;
 }
 
 // ---------------------------------------------------------------------------
@@ -457,9 +406,7 @@ bool engine_prepare_stub_reentry(JNIEnv* env) {
     hidden_api_exempted = true;
     engine_exempt_hidden_api(env);
   }
-  // The launch Intent published by StubActivity is authoritative; the
-  // directory scan in engine_app_init is a fallback used only before any
-  // launch parameters are available.
+  // StubActivity supplies its launch Intent after Application.onCreate.
   jobject intent = nullptr;
   if (current_launch_intent(env, &intent)) {
     char pkg[256] = {};

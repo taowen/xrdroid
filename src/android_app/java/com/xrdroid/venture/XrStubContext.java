@@ -56,8 +56,13 @@ public final class XrStubContext extends ContextWrapper {
     }
 
     // Activity, receiver and service hosts call this between attach and onCreate.
-    public void installProviders(ProviderInfo[] providers) throws ReflectiveOperationException {
-        XrProcessProviders.install(this, providers, null);
+    public void installProviders(ProviderInfo[] providers, Intent envelope) throws ReflectiveOperationException {
+        XrProcessProviders.install(this, providers, envelope);
+    }
+
+    // Called by native bootstrap if provider or Application setup fails.
+    public void discardProviders() {
+        XrProcessProviders.discard(this);
     }
 
     private XrGuestLayout layout() {
@@ -261,7 +266,8 @@ public final class XrStubContext extends ContextWrapper {
         boolean routed = XrStubRoutes.bindService(getBaseContext(), intent, connection, flags, null);
         if (routed) return true;
         if (XrStubRoutes.isGuestTarget(intent)) return false;
-        return super.bindService(intent, connection, flags);
+        return XrServiceConnection.bindDirect(getBaseContext(), connection,
+                registration -> super.bindService(intent, registration, flags));
     }
     @Override public boolean bindService(Intent intent, int flags, Executor executor,
             ServiceConnection connection) {
@@ -269,67 +275,109 @@ public final class XrStubContext extends ContextWrapper {
                 executor);
         if (routed) return true;
         if (XrStubRoutes.isGuestTarget(intent)) return false;
-        return super.bindService(intent, flags, executor, connection);
+        return XrServiceConnection.bindDirect(getBaseContext(), connection,
+                registration -> super.bindService(intent, flags, executor, registration));
     }
     @Override public boolean bindService(Intent intent, ServiceConnection connection,
             BindServiceFlags flags) {
         boolean routed = XrStubRoutes.bindService(getBaseContext(), intent, connection, flags);
         if (routed) return true;
         if (XrStubRoutes.isGuestTarget(intent)) return false;
-        return super.bindService(intent, connection, flags);
+        return XrServiceConnection.bindDirect(getBaseContext(), connection,
+                registration -> super.bindService(intent, registration, flags));
     }
     @Override public boolean bindService(Intent intent, BindServiceFlags flags, Executor executor,
             ServiceConnection connection) {
         boolean routed = XrStubRoutes.bindService(getBaseContext(), intent, connection, flags, executor);
         if (routed) return true;
         if (XrStubRoutes.isGuestTarget(intent)) return false;
-        return super.bindService(intent, flags, executor, connection);
+        return XrServiceConnection.bindDirect(getBaseContext(), connection,
+                registration -> super.bindService(intent, flags, executor, registration));
     }
-    private boolean routeBroadcast(Intent intent) {
-        return intent != null && XrStubRoutes.broadcast(getBaseContext(), intent) > 0;
+    @Override public void unbindService(ServiceConnection connection) {
+        if (!XrServiceConnection.release(getBaseContext(), connection))
+            super.unbindService(connection);
     }
 
-    // Target broadcasts are routed to StubReceiverRcvN/SvcN in this process.
-    // Stub-side delivery does not carry ordered-broadcast result receivers.
+    private void broadcast(Intent source, java.util.function.Consumer<Intent> send) {
+        java.util.List<Intent> targets = XrStubRoutes.broadcastTargets(getBaseContext(), source);
+        if (targets.isEmpty()) send.accept(source);
+        else for (Intent routed : targets) send.accept(routed);
+    }
+
     @Override public void sendBroadcast(Intent intent) {
-        if (routeBroadcast(intent)) return;
-        super.sendBroadcast(intent);
+        broadcast(intent, target -> super.sendBroadcast(target));
     }
     @Override public void sendBroadcast(Intent intent, String permission) {
-        if (routeBroadcast(intent)) return;
-        super.sendBroadcast(intent, permission);
+        broadcast(intent, target -> super.sendBroadcast(target, permission));
     }
     @Override public void sendBroadcast(Intent intent, String permission, Bundle options) {
-        if (routeBroadcast(intent)) return;
-        super.sendBroadcast(intent, permission, options);
+        broadcast(intent, target -> super.sendBroadcast(target, permission, options));
     }
+
+    private interface OrderedSender {
+        void send(Intent target, BroadcastReceiver completion, int code, String data, Bundle extras);
+    }
+
+    private native void deliverOrderedResult(BroadcastReceiver bridge, BroadcastReceiver target,
+            Intent source);
+
+    private void ordered(Intent source, BroadcastReceiver result, int code, String data,
+            Bundle extras, OrderedSender sender) {
+        java.util.List<Intent> targets = XrStubRoutes.broadcastTargets(getBaseContext(), source);
+        if (targets.isEmpty()) {
+            sender.send(source, result, code, data, extras);
+            return;
+        }
+        Intent original = new Intent(source);
+        // Android owns each delivery, including async completion. Only after
+        // its result callback may another private receiver see the new state.
+        class Chain extends BroadcastReceiver {
+            int next = 1;
+            @Override public void onReceive(Context context, Intent ignored) {
+                Bundle updated = getResultExtras(false);
+                if (updated != null) updated.setClassLoader(getClassLoader());
+                if (next < targets.size() && !getAbortBroadcast()) {
+                    sender.send(targets.get(next++), this, getResultCode(), getResultData(), updated);
+                } else if (result != null) {
+                    deliverOrderedResult(this, result, original);
+                }
+            }
+        }
+        sender.send(targets.get(0), new Chain(), code, data, extras);
+    }
+
     @Override public void sendOrderedBroadcast(Intent intent, String permission) {
-        if (routeBroadcast(intent)) return;
-        super.sendOrderedBroadcast(intent, permission);
+        ordered(intent, null, 0, null, null, (target, done, c, d, b) -> {
+            if (done == null) super.sendOrderedBroadcast(target, permission);
+            else super.sendOrderedBroadcast(target, permission, done, null, c, d, b);
+        });
     }
     @Override public void sendOrderedBroadcast(Intent intent, String permission, Bundle options) {
-        if (routeBroadcast(intent)) return;
-        super.sendOrderedBroadcast(intent, permission, options);
+        ordered(intent, null, 0, null, null, (target, done, c, d, b) -> {
+            if (done == null) super.sendOrderedBroadcast(target, permission, options);
+            else super.sendOrderedBroadcast(target, permission, options, done, null, c, d, b);
+        });
     }
     @Override public void sendOrderedBroadcast(Intent intent, String permission, Bundle options,
             BroadcastReceiver result, Handler handler, int code, String data, Bundle extras) {
-        if (routeBroadcast(intent)) return;
-        super.sendOrderedBroadcast(intent, permission, options, result, handler, code, data, extras);
+        ordered(intent, result, code, data, extras, (target, done, c, d, b) ->
+                super.sendOrderedBroadcast(target, permission, options, done, handler, c, d, b));
     }
     @Override public void sendOrderedBroadcast(Intent intent, String permission, String appOp,
             BroadcastReceiver result, Handler handler, int code, String data, Bundle extras) {
-        if (routeBroadcast(intent)) return;
-        super.sendOrderedBroadcast(intent, permission, appOp, result, handler, code, data, extras);
+        ordered(intent, result, code, data, extras, (target, done, c, d, b) ->
+                super.sendOrderedBroadcast(target, permission, appOp, done, handler, c, d, b));
     }
     @Override public void sendOrderedBroadcast(Intent intent, int code, String permission,
             String appOp, BroadcastReceiver result, Handler handler, String data, Bundle extras,
             Bundle options) {
-        if (routeBroadcast(intent)) return;
-        super.sendOrderedBroadcast(intent, code, permission, appOp, result, handler, data, extras, options);
+        ordered(intent, result, code, data, extras, (target, done, c, d, b) ->
+                super.sendOrderedBroadcast(target, c, permission, appOp, done, handler, d, b, options));
     }
     @Override public void sendOrderedBroadcast(Intent intent, String permission,
             BroadcastReceiver result, Handler handler, int code, String data, Bundle extras) {
-        if (routeBroadcast(intent)) return;
-        super.sendOrderedBroadcast(intent, permission, result, handler, code, data, extras);
+        ordered(intent, result, code, data, extras, (target, done, c, d, b) ->
+                super.sendOrderedBroadcast(target, permission, done, handler, c, d, b));
     }
 }

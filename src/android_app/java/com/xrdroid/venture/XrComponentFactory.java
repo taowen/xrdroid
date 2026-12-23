@@ -47,12 +47,16 @@ public final class XrComponentFactory extends AppComponentFactory {
             String externalFilesDir, String externalCacheDir, String obbDir);
 
     private static boolean isStubRoot(String name) {
-        return name.startsWith("com.sanbuff.stub.StubActivity");
+        return name.startsWith("com.sanbuff.stub.StubActivity")
+                || XrImmersiveActivity.class.getName().equals(name);
     }
 
     static java.util.List<ActivityManager.AppTask> tasks(Context host, String pkg) throws IOException {
         java.util.List<ActivityManager.AppTask> tasks = new java.util.ArrayList<>();
-        if (!new File(host.getFilesDir(), SELECTED).isFile()) return tasks;
+        // The native launcher can have no recorded task IDs. Only the selected
+        // package may use the fallback that enumerates host stub tasks.
+        XrRuntime.Session current = selection(host);
+        if (current == null || !current.pkg.equals(pkg)) return tasks;
         int[] ids = XrRuntime.taskIds(host.getFilesDir().getPath(), pkg);
         ActivityManager manager = host.getSystemService(ActivityManager.class);
         android.util.SparseArray<ActivityManager.AppTask> available = new android.util.SparseArray<>();
@@ -93,30 +97,165 @@ public final class XrComponentFactory extends AppComponentFactory {
         return false;
     }
 
-    static boolean guestRunning(Context host) {
+    private static boolean isWorker(int uid, int pid, String name) {
+        if (uid != android.os.Process.myUid() || pid <= 0 || pid == android.os.Process.myPid()
+                || name == null) return false;
+        return name.equals(PROCESS + ":stub1")
+                || name.matches(java.util.regex.Pattern.quote(PROCESS) + ":(act|svc|rcv)stub[0-9]+");
+    }
+
+    private static java.util.Map<Integer, String> guestWorkers(Context host) {
         ActivityManager manager = host.getSystemService(ActivityManager.class);
+        java.util.Map<Integer, String> workers = new java.util.HashMap<>();
         java.util.List<ActivityManager.RunningAppProcessInfo> processes = manager.getRunningAppProcesses();
         if (processes != null) for (ActivityManager.RunningAppProcessInfo process : processes) {
-            String name = process.processName;
-            if (name == null) continue;
-            if (name.equals(PROCESS)
-                    || name.startsWith(PROCESS + ":actstub")
-                    || name.startsWith(PROCESS + ":svcstub")
-                    || name.startsWith(PROCESS + ":rcvstub")
-                    || name.equals(PROCESS + ":stub1")) return true;
+            if (isWorker(process.uid, process.pid, process.processName))
+                workers.put(process.pid, process.processName);
         }
-        return false;
+        // ProcessList excludes ANRs from getRunningAppProcesses. A stalled
+        // worker still owns its slot, even when the task has been removed.
+        try {
+            java.util.List<ActivityManager.ProcessErrorStateInfo> errors = manager.getProcessesInErrorState();
+            if (errors != null) for (ActivityManager.ProcessErrorStateInfo error : errors) {
+                if (error.condition == ActivityManager.ProcessErrorStateInfo.NOT_RESPONDING
+                        && isWorker(error.uid, error.pid, error.processName)) {
+                    workers.put(error.pid, error.processName);
+                    Log.i(TAG, "Found unresponsive guest worker " + error.processName + " pid=" + error.pid);
+                }
+            }
+        } catch (SecurityException denied) {
+            Log.w(TAG, "Worker error state unavailable");
+        }
+        return workers;
+    }
+
+    static boolean guestRunning(Context host) {
+        return !guestWorkers(host).isEmpty();
     }
 
     // Closes stub-hosted tasks belonging to the selected session.
     static int finishSession(Context host, String sessionId) {
         int closed = 0;
         try {
-            String pkg = selectedPackage(host);
+            XrRuntime.Session current = selection(host);
+            if (current == null || !current.id.equals(sessionId)) return 0;
+            String pkg = current.pkg;
+            java.util.Map<Integer, String> original = guestWorkers(host);
             for (ActivityManager.AppTask task : new java.util.ArrayList<>(tasks(host, pkg))) {
                 try { task.finishAndRemoveTask(); closed++; }
                 catch (IllegalArgumentException gone) { /* already removed */ }
                 catch (RuntimeException error) { Log.w(TAG, "finish task failed", error); }
+            }
+            // Only invoked by the explicit library Exit command on its worker thread.
+            // Allow onDestroy to finish. Cached guest workers retain a process-wide
+            // filter and class loader and cannot be reused for the next package.
+            if (!original.isEmpty()) {
+                // A wedged UI may keep the original task in getAppTasks until
+                // system_server times out its pause/destroy transaction.
+                long deadline = android.os.SystemClock.uptimeMillis() + 15000;
+                android.os.SystemClock.sleep(1500);
+                while (true) {
+                    XrRuntime.Session selected = selection(host);
+                    if (selected == null || !sessionId.equals(selected.id)) return closed;
+                    if (tasks(host, pkg).isEmpty()) break;
+                    if (android.os.SystemClock.uptimeMillis() >= deadline) {
+                        Log.w(TAG, "Exit deferred: task still present after 15 seconds");
+                        return closed;
+                    }
+                    android.os.SystemClock.sleep(250);
+                }
+                java.util.Map<Integer, String> remaining = guestWorkers(host);
+                XrRuntime.Session latest = selection(host);
+                if (latest == null || !sessionId.equals(latest.id)) return closed;
+                // A worker can bind to its own service through the Application
+                // context. Let that looper release clients before stopService.
+                java.util.Set<Integer> pending = new java.util.HashSet<>();
+                for (java.util.Map.Entry<Integer, String> worker : remaining.entrySet()) {
+                    if (worker.getValue().equals(original.get(worker.getKey())) &&
+                            XrStubRoutes.registeredServiceForWorker(PROCESS, worker.getValue()) != null)
+                        pending.add(worker.getKey());
+                }
+                String poolRoot = host.getNoBackupFilesDir().getPath();
+                long releaseDeadline = android.os.SystemClock.uptimeMillis() + 1500;
+                while (!pending.isEmpty()) {
+                    XrRuntime.Session active = selection(host);
+                    if (active == null || !sessionId.equals(active.id) || !tasks(host, pkg).isEmpty())
+                        return closed;
+                    java.util.Iterator<Integer> workers = pending.iterator();
+                    while (workers.hasNext()) {
+                        int pid = workers.next();
+                        int state = XrRuntime.requestWorkerExit(poolRoot, sessionId, pkg, current.profile, pid);
+                        if (state == 0 || state >= 3) {
+                            workers.remove();
+                            Log.i(TAG, "Service worker exit pid=" + pid + " state=" + state);
+                        }
+                    }
+                    if (pending.isEmpty()) break;
+                    if (android.os.SystemClock.uptimeMillis() >= releaseDeadline) {
+                        Log.w(TAG, "Worker release timeout count=" + pending.size());
+                        break;
+                    }
+                    android.os.SystemClock.sleep(40);
+                }
+                remaining = guestWorkers(host);
+                // A release acknowledgement does not imply service destruction.
+                boolean requested = false;
+                for (java.util.Map.Entry<Integer, String> process : remaining.entrySet()) {
+                    if (!process.getValue().equals(original.get(process.getKey()))) continue;
+                    String cls = XrStubRoutes.registeredServiceForWorker(PROCESS, process.getValue());
+                    if (cls == null) continue;
+                    XrRuntime.Session selected = selection(host);
+                    if (selected == null || !sessionId.equals(selected.id)) return closed;
+                    try {
+                        boolean stopped = host.stopService(new Intent().setClassName(host, cls));
+                        requested |= stopped;
+                        Log.i(TAG, "Stop stub " + cls + " accepted=" + stopped);
+                    } catch (RuntimeException error) {
+                        Log.w(TAG, "Stop stub failed " + cls, error);
+                    }
+                }
+                if (requested) {
+                    // stopService returns before ActivityThread dispatches STOP.
+                    // Bound the grace period even for a stalled worker.
+                    android.os.SystemClock.sleep(1000);
+                    remaining = guestWorkers(host);
+                }
+                latest = selection(host);
+                if (latest == null || !sessionId.equals(latest.id) || !tasks(host, pkg).isEmpty())
+                    return closed;
+                // Android releases the client's bindings on process death. A stalled
+                // Activity cannot unbind on its main looper. Keep service workers
+                // alive across that death notification, even for bind-only stubs.
+                boolean retiredClient = false;
+                boolean hasService = false;
+                for (java.util.Map.Entry<Integer, String> process : remaining.entrySet()) {
+                    String name = process.getValue();
+                    if (!name.equals(original.get(process.getKey()))) continue;
+                    if (XrStubRoutes.registeredServiceForWorker(PROCESS, name) != null) {
+                        hasService = true;
+                        continue;
+                    }
+                    Log.i(TAG, "Retiring guest worker after exit " + name);
+                    android.os.Process.killProcess(process.getKey());
+                    retiredClient = true;
+                }
+                if (hasService && retiredClient) {
+                    // A bounded grace period, not an acknowledgement of onDestroy.
+                    android.os.SystemClock.sleep(1000);
+                    remaining = guestWorkers(host);
+                }
+                if (hasService) {
+                    latest = selection(host);
+                    if (latest == null || !sessionId.equals(latest.id) || !tasks(host, pkg).isEmpty())
+                        return closed;
+                    for (java.util.Map.Entry<Integer, String> process : remaining.entrySet()) {
+                        String name = process.getValue();
+                        if (!name.equals(original.get(process.getKey()))
+                                || XrStubRoutes.registeredServiceForWorker(PROCESS, name) == null) continue;
+                        Log.i(TAG, "Retiring guest worker after exit " + name);
+                        android.os.Process.killProcess(process.getKey());
+                    }
+                }
             }
         } catch (IOException | RuntimeException error) {
             Log.w(TAG, "Cannot finish private session", error);
@@ -139,7 +278,7 @@ public final class XrComponentFactory extends AppComponentFactory {
 
     private static int allocateRootSlot(String pkg, String profileId) {
         try {
-            return XrEngine.nativeAllocateActIdx(pkg, profileId);
+            return com.sanbuff.virtual.VApp.nativeAllocateActIdx(pkg, profileId);
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "nativeAllocateActIdx unavailable: " + error);
             return 0;
@@ -202,7 +341,10 @@ public final class XrComponentFactory extends AppComponentFactory {
         }
         File packageFolder = new File(new File(host.getFilesDir(), "xrdroid"), pkg);
         String profile = deviceProfileId(packageFolder);
-        int actIdx = allocateRootSlot(pkg, profile);
+        // XrImmersiveActivity always runs in :actstub1.
+        int actIdx = panel ? allocateRootSlot(pkg, profile)
+                : XrRuntime.reserveImmersiveSlot(host.getNoBackupFilesDir().getPath(), pkg, profile);
+        if (!panel && actIdx != 1) throw new IOException("沉浸式应用进程正在使用中，请稍后重试");
         // Original MainActivity.doLaunch: a positive slot index selects
         // StubActivityActN; zero falls back to the base StubActivity.
         String stub = actIdx > 0 && actIdx <= 10

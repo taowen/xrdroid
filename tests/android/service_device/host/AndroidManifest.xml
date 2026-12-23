@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.xrdroid.fixturehost">
+  <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
+  <application android:name="com.sanbuff.virtual.VApp" android:process=":venture"
+      android:appComponentFactory="com.xrdroid.venture.XrComponentFactory"
+      android:allowBackup="false" android:extractNativeLibs="false">
+    <service android:name="com.sanbuff.stub.StubServiceSvc1" android:exported="false" android:process=":svcstub1"/>
+    <receiver android:name="com.sanbuff.stub.StubReceiverSvc1" android:exported="false" android:process=":svcstub1"/>
+    <receiver android:name="com.sanbuff.stub.StubReceiverRcv1" android:exported="false" android:process=":rcvstub1"/>
+  </application>
+</manifest>

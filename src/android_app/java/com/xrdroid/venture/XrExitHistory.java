@@ -1,0 +1,193 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.xrdroid.venture;
+
+import android.app.ActivityManager;
+import android.content.Intent;
+import android.os.Build;
+import android.os.IBinder;
+import android.os.Looper;
+import com.sanbuff.stub.StubService;
+import android.util.Log;
+import java.lang.reflect.Constructor;
+import java.lang.reflect.Field;
+import java.lang.reflect.InvocationHandler;
+import java.lang.reflect.InvocationTargetException;
+import java.lang.reflect.Method;
+import java.lang.reflect.Proxy;
+import java.util.Collections;
+import java.util.List;
+
+/** Stub process ActivityManager adapter for local service receipts, receiver
+ * ownership and isolation of exit history shared by all packages in this UID. */
+final class XrExitHistory implements InvocationHandler {
+    // ActivityThread requires a distinct IBinder for each local Service.
+    // Only the host registration was issued by ActivityManager.
+    private static final class LocalServiceToken extends android.os.Binder {}
+
+    private final Object system;
+    private final String guest;
+    private final String host;
+    private final Method query;
+    private final Constructor<?> slice;
+
+    private XrExitHistory(Object system, String guest, String host, Class<?> api) {
+        this.system = system;
+        this.guest = guest;
+        this.host = host;
+        // Service publication is needed on API 29 too. The optional exit
+        // history API must not determine whether the observer can be installed.
+        Method history = null;
+        Constructor<?> result = null;
+        if (Build.VERSION.SDK_INT >= 30) {
+            try {
+                Method method = api.getMethod("getHistoricalProcessExitReasons",
+                        String.class, int.class, int.class, int.class);
+                if ("android.content.pm.ParceledListSlice".equals(method.getReturnType().getName())) {
+                    result = method.getReturnType().getConstructor(List.class);
+                    history = method;
+                }
+            } catch (ReflectiveOperationException | SecurityException | LinkageError e) {
+                Log.w("XrGame", "Exit history method unavailable", e);
+            }
+        }
+        query = history;
+        slice = result;
+    }
+
+    static synchronized boolean install(String guest, String host) {
+        if (guest == null || guest.isEmpty() || guest.equals(host)) return false;
+        try {
+            Class<?> api = Class.forName("android.app.IActivityManager");
+            Field field = ActivityManager.class.getDeclaredField("IActivityManagerSingleton");
+            field.setAccessible(true);
+            Object singleton = field.get(null);
+            Class<?> type = Class.forName("android.util.Singleton");
+            Field instance = type.getDeclaredField("mInstance");
+            instance.setAccessible(true);
+            synchronized (singleton) {
+                Object system = type.getMethod("get").invoke(singleton);
+                if (!api.isInstance(system)) throw new IllegalStateException("Missing activity manager");
+                if (Proxy.isProxyClass(system.getClass())
+                        && Proxy.getInvocationHandler(system) instanceof XrExitHistory) return true;
+                XrExitHistory handler = new XrExitHistory(system, guest, host, api);
+                Object local = Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api}, handler);
+                instance.set(singleton, local);
+                return true;
+            }
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
+            Log.w("XrGame", "Activity manager observer unavailable", e);
+            return false;
+        }
+    }
+
+    private static native StubService publicationOwner(IBinder token);
+    // Only completions for an in-flight local target are consumed here.
+    // Host registration and unrelated system transactions always pass through.
+    private static final int PUBLISHED = -1;
+    private static final int UNBIND_FINISHED = -2;
+    private static native boolean bindingReturned(IBinder token,
+            Intent request, int kind, IBinder result);
+    private static native void stopReturned(IBinder token);
+    private static native boolean requestStop(IBinder token, int startId);
+    private static boolean postStop(IBinder token, long ticket) {
+        return new android.os.Handler(Looper.getMainLooper()).post(() -> stopCurrent(token, ticket));
+    }
+    private static native void stopCurrent(IBinder token, long ticket);
+    private static native void createReturned(IBinder token);
+    private static native void serviceReturned(IBinder token, int startId);
+
+    @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if (method.equals(query)) {
+            Object packageName = args[0];
+            if (packageName == null || guest.equals(packageName) || host.equals(packageName)) {
+                // No guest-scoped exit journal yet. Never substitute host records,
+                // which may include identifiers and traces of unrelated sessions.
+                Log.i("XrGame", "Private exit history scope=" + (packageName == null ? "uid"
+                        : guest.equals(packageName) ? "guest" : "host")
+                        + " pid=" + args[1] + " max=" + args[2]);
+                return slice.newInstance(Collections.emptyList());
+            }
+        }
+        try {
+            // A Framework-created service has the archive's ContextImpl. Only
+            // the actual registered host can own its dynamic receivers. Keep
+            // the filter, feature, permission, flags, UID and user untouched.
+            if (args != null && args.length >= 2 && guest.equals(args[1])
+                    && ("registerReceiverWithFeature".equals(method.getName())
+                        || "registerReceiver".equals(method.getName()))
+                    && method.getParameterTypes()[1] == String.class
+                    && host != null && !host.isEmpty()) {
+                args = args.clone();
+                args[1] = host;
+            }
+            // ActivityThread attaches this manager before invoking onCreate.
+            // stopServiceToken carries the token in argument 1, unlike the
+            // lifecycle receipts below. Never send a local token to AMS.
+            if ("stopServiceToken".equals(method.getName()) && args != null
+                    && args.length >= 2 && args[1] instanceof LocalServiceToken) {
+                if (args.length != 3 || !(args[2] instanceof Integer)) return false;
+                return requestStop((IBinder) args[1], (Integer) args[2]);
+            }
+            if (args != null && args.length >= 2 && args[0] instanceof LocalServiceToken) {
+                IBinder token = (IBinder) args[0];
+                String name = method.getName();
+                boolean main = Looper.myLooper() == Looper.getMainLooper();
+                if ("publishService".equals(name) || "unbindFinished".equals(name)) {
+                    boolean publish = "publishService".equals(name);
+                    if (!main || !(args[1] instanceof Intent)
+                            || !bindingReturned(token, (Intent) args[1], publish ? PUBLISHED : UNBIND_FINISHED,
+                                    publish ? (IBinder) args[2] : null))
+                        Log.w("XrGame", "Unmatched local binding " + name);
+                    return null;
+                }
+                if ("serviceDoneExecuting".equals(name)) {
+                    if (!main || args.length < 4) {
+                        Log.w("XrGame", "Unexpected local service completion");
+                        return null;
+                    }
+                    int kind = (Integer) args[1];
+                    Intent request = args.length > 4 && args[4] instanceof Intent ? (Intent) args[4] : null;
+                    if (bindingReturned(token, request, kind, null)) return null;
+                    if (kind == 0) createReturned(token);
+                    else if (kind == 1) serviceReturned(token, (Integer) args[2]);
+                    else if (kind != 2) Log.w("XrGame", "Unmatched local completion " + kind);
+                    // A target STOP has no AMS registration to retire.
+                    Log.i("XrGame", "Local service completion kind=" + kind);
+                    return null;
+                }
+            }
+            if ("publishService".equals(method.getName()) && args != null && args.length == 3
+                    && args[0] instanceof IBinder && args[1] instanceof Intent
+                    && args[2] == null && Looper.myLooper() == Looper.getMainLooper()) {
+                StubService owner = publicationOwner((IBinder) args[0]);
+                if (owner != null) {
+                    Object[] publication = args.clone();
+                    if (owner.publishBinding((Intent) args[1], binder -> {
+                        publication[2] = binder;
+                        try {
+                            method.invoke(system, publication);
+                            Log.i("XrGame", "Framework published target binder=" + (binder != null));
+                        } catch (ReflectiveOperationException error) {
+                            Log.e("XrGame", "Framework publishService failed", error);
+                        }
+                    })) return null;
+                }
+            }
+            Object result = method.invoke(system, args);
+            // Only a normal return is observable. CREATE, START and STOP
+            // identify distinct transitions, even for the same token.
+            if ("serviceDoneExecuting".equals(method.getName()) && args != null
+                    && (args.length == 4 || args.length == 5)
+                    && args[0] instanceof IBinder && args[1] instanceof Integer
+                    && args[2] instanceof Integer && args[3] instanceof Integer) {
+                if ((Integer) args[1] == 1)
+                    serviceReturned((IBinder) args[0], (Integer) args[2]);
+                else if ((Integer) args[1] == 2)
+                    stopReturned((IBinder) args[0]);
+            }
+            return result;
+        } catch (InvocationTargetException error) {
+            throw error.getCause();
+        }
+    }
+}
