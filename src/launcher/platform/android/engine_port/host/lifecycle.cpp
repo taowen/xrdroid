@@ -1,3 +1,4 @@
+#include "activity_owners.h"
 #include "context.h"
 #include "engine_internal.h"
 #include "framework_bridge.h"
@@ -189,8 +190,8 @@ Java_com_sanbuff_stub_StubActivity_setRegisteredStarted(JNIEnv* env, jobject hos
   }
 }
 
-void schedule_host_lifecycle(JNIEnv* env, jobject host, jint event) {
-  auto* st = host_state_for(env, host);
+void schedule_host_lifecycle(JNIEnv* env, jint event) {
+  auto* st = page_owner(activity_owners.current(), nullptr);
   if (!st || !st->started || !st->token || (event != 1 && event != 2)) return;
   if (!schedule_lifecycle_transaction(env, st, event)) {
     clear_exception(env, "schedule lifecycle transaction");

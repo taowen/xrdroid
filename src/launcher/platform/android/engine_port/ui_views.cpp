@@ -161,7 +161,7 @@ jobject current_stub_activity(JNIEnv* env) {
       env->DeleteLocalRef(thread);
     }
   }
-  int current_slot = engine_stub_lifecycle_index();
+  int current_slot = engine_current_stub_slot();
   if (map) {
     map_cls = env->GetObjectClass(map);
     jmethodID size_mid =

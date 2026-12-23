@@ -173,7 +173,8 @@ Java_com_xrdroid_venture_XrRuntime_dispatchActivity(
   auto type = env->FindClass("com/sanbuff/stub/StubActivity");
   jobject intent = desk::claim_stub(env, type, stub, false, desk::g_vapp);
   if (!intent || !desk::engine_register_stub(env, stub)) return JNI_FALSE;
-  if (desk::target_host_launch(env, stub, intent)) return JNI_TRUE;
+  if (desk::target_host_launch(env, stub, intent))
+    return desk::engine_select_stub(env, stub);
   desk::engine_unregister_stub(env, stub);
   return JNI_FALSE;
 }

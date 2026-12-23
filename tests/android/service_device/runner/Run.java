@@ -1237,6 +1237,47 @@ public final class Run extends Instrumentation {
                 "incorrect shared result table " + System.getProperty(key));
     }
 
+    private void checkRejectedStub(Method dispatch) throws Exception {
+        ClassLoader loader = host.getClassLoader();
+        Class<?> stub = loader.loadClass("com.sanbuff.stub.StubActivity");
+        Class<?> runtime = loader.loadClass("com.xrdroid.venture.XrStubRuntime");
+        String key = "com.xrdroid.fixture.lifecycleOwner";
+        FutureTask<Void> reject = new FutureTask<>(() -> {
+            java.lang.reflect.Field instance = stub.getField("sInstance");
+            java.lang.reflect.Field intent = stub.getField("sLaunchIntent");
+            Object active = instance.get(null);
+            Object launch = intent.get(null);
+            require(active != null, "missing active stub");
+            Object candidate = stub.getConstructor().newInstance();
+            try {
+                instance.set(null, candidate);
+                intent.set(null, new Intent());
+                dispatch.getDeclaringClass().getMethod("nativeStubReentry").invoke(null);
+                Method start = runtime.getMethod("dispatchActivity", android.app.Activity.class);
+                require(Boolean.FALSE.equals(start.invoke(null, candidate)), "empty launch accepted");
+            } finally {
+                instance.set(null, active);
+                intent.set(null, launch);
+            }
+            System.setProperty(key, "root");
+            dispatch.invoke(null, 14, 2, null, null);
+            return null;
+        });
+        runOnMainSync(reject);
+        reject.get();
+        waitForIdleSync();
+        FutureTask<Void> resume = new FutureTask<>(() -> {
+            dispatch.invoke(null, 14, 1, null, null);
+            return null;
+        });
+        runOnMainSync(resume);
+        resume.get();
+        waitForIdleSync();
+        String observed = System.clearProperty(key);
+        require("root/Pause/Resume".equals(observed), "lost NC14 owner after rejected stub " + observed);
+        trace.append("nc14-rejected-stub ");
+    }
+
     private void checkResultRecovery(Method dispatch, boolean covered) throws Exception {
         int code = covered ? 94 : 89;
         Class<?> adapter = host.getClassLoader().loadClass("com.xrdroid.venture.XrActivityLaunch");
@@ -1607,6 +1648,7 @@ public final class Run extends Instrumentation {
                 require("P81 P83 P85 P87 A80 A82 A84 A86 A88 ".equals(claims), "queued claims " + claims);
                 require("ready".equals(System.getProperty(key)), "unclaimed callback " + System.getProperty(key));
                 checkResultRecovery(dispatch, false);
+                checkRejectedStub(dispatch);
                 require((PKG + ".Bootstrap$GuestLoader").equals(main.getContextClassLoader().getClass().getName()),
                         "successful Application lost its chosen loader");
                 trace.append("guest-loader ");

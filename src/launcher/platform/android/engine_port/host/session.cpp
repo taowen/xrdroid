@@ -1,5 +1,6 @@
 #include <atomic>
 #include <list>
+#include "activity_owners.h"
 #include "context.h"
 #include "engine_internal.h"
 #include "jni_support.h"
@@ -56,7 +57,7 @@ void clear_host_state(JNIEnv* env, HostState* st) {
   if (!st)
     return;
   if (st->host) engine_bind_launch_page(env, st->host, 0);
-  engine_retire_page_requests(st->page_index);
+  activity_owners.retire(st->page_index);
   delete_global(env, st->activity);
   delete_global(env, st->instr);
   delete_global(env, st->token);

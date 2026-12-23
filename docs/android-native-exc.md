@@ -434,9 +434,27 @@ In the reference, case 14 at ELF 0x7df8c resolves the current owner and
 Activity. The chain 0x18ad70 -> 0x15865c -> 0x158078 reads a locked
 owner index at +0x40, adjacent to the request pairs at +0x44. Both
 registration and NC20 use the same accessor at 0x156db4. NC14 never
-takes a request entry. XRDroid selects a registered host slot and resolves
-its HostState before scheduling. The numerical slot and page identity can
-differ. This mapping remains a port adaptation.
+takes a request entry.
+
+In the reference, 0x18ec14 and 0x19151c contain calls to submit a
+transaction, resolve an index (0x156654) and select it (0x18ad4c).
+The resume path tests for a positive index at 0x191a58. The setter
+0x157fa0 writes +0x40. Removal at 0x1573dc sets that field to -1 only
+for the matching owner and removes its pending requests. The lookup
+at 0x155c9c compares a native Binder identity against 24-byte entries.
+See Ghidra 001816dc and 00182460 for BinderProxy and mNativeData.
+These static sites do not prove a particular runtime ordering on PICO.
+
+XRDroid stores a guest page index with the eight requests in ActivityOwners.
+Registering an Android stub alone cannot select a guest. A completed
+launch or an explicit selection by a bound host publishes the page.
+NC14 reads it and resolves the same page registry as NC13 and NC20.
+UI inspection derives the Android slot from that page. Detaching an
+Android host clears only the matching selection. During configuration
+changes its requests survive until page retirement. Resolving the page
+from the registered host and validating the Android token at delivery
+remain adaptations to the port's separate host and guest objects.
+
 Pause goes to 0x191c54 and resume to 0x19151c. Both construct a
 transaction at 0x190f04 and submit at 0x191290. The reference also resolves
 performResume and performPause. Resolution alone does not prove invocation.

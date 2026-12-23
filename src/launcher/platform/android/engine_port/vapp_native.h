@@ -44,7 +44,7 @@ int engine_profile_metrics(const char* name, int* width, int* height,
 int engine_profile_user_agent(const char* name, char* out, size_t size);
 int engine_profile_webjs(const char* name, char* out, size_t size);
 int engine_select();
-int engine_stub_lifecycle_index();
+int engine_current_stub_slot();
 void engine_release_capture_mappings();
 uint32_t engine_capture_record_count();
 void engine_capture_reset_records();

@@ -102,6 +102,10 @@ public final class Entry extends android.app.Activity {
         boolean registered = registeredActivity() == this;
         android.util.Log.i("XrServiceProbe", transition + " executor=" + executor
                 + " scheduled=" + scheduled + " item=" + lifecycle + " registered=" + registered);
+        String key = "com.xrdroid.fixture.lifecycleOwner";
+        if (System.getProperty(key) != null)
+            System.setProperty(key, System.getProperty(key) + "/" +
+                    (executor && scheduled && lifecycle && registered ? transition : "invalid"));
         if ("Pause".equals(transition) && executor && scheduled && lifecycle && registered)
             pauseTransactions++;
         if ("Resume".equals(transition) && resumes == 0 &&

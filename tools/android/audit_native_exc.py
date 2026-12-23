@@ -439,6 +439,12 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     # NC13 and NC20 reach the same take helper. Compare the ARM64
     # operations on the eight pairs as well as the call graph below.
     for pc, words in (
+            (0x157FCC, "284100b9"),  # publish owner at +0x40
+            (0x157508, "084140b9 a9435fb8 0801096b e8079f1a c8000037 01000014 "
+                       "e90f40f9 08008012 284100b9"),  # clear only the retiring owner
+            (0x1575E0, "288540b9 08050071 288500b9"),  # compact retired requests
+            (0x191A50, "e02300b9 e82340b9 08010071 e8c79f1a a8000037 "
+                       "01000014 e02340b9 b8e4ff97"),  # positive index after resume
             (0x1580A4, "084140b9"),  # NC14 current owner, adjacent to pairs at +0x44
             (0x158138, "080d098b 080540b9 a9035fb8 0801096b e8079f1a 68010037 "
                        "01000014 e90340f9 a8435fb8 29110191 ea1380b9 4af17dd3 28692ab8"),
@@ -481,7 +487,12 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x141400, [0x14C30C, 0x14C30C, 0x13CAF8, 0x13CAF8]),
             (0x1414AC, [0x14BF50, 0x141970]),
             (0x141610, [0x14D598, 0x14BF50]),
-            (0x19151C, [0x191B14, 0x191C1C, 0x190F04, 0x1910C8, 0x191290]),
+            (0x19151C, [0x191B14, 0x191C1C, 0x190F04, 0x1910C8, 0x191290, 0x156654, 0x18AD4C]),
+            (0x18EC14, [0x156654, 0x156654, 0x191290, 0x156654, 0x18AD4C]),
+            (0x156654, [0x155558, 0x155C9C]),
+            (0x18AD4C, [0x158600]), (0x158600, [0x156DB4, 0x157FA0]),
+            (0x157FA0, [0x8CF4C, 0x157084, 0x15720C]),
+            (0x15766C, [0x8CF4C, 0x1573DC, 0x8D420]),
             (0x191C54, [0x191C1C, 0x19201C, 0x190F04, 0x191290]),
             (0x1C6204, [0x1C5BD8, 0x156684, 0x18AD84, 0x1C5BD8, 0x156684]),
             (0x18AD84, [0x1586C8]), (0x1586C8, [0x156DB4, 0x1580C0]),

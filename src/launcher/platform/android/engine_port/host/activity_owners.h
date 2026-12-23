@@ -9,7 +9,7 @@ namespace desk::host {
 // ARM64 1.6 0x1580c0 and 0x157bf8. Both nativeExc results consume
 // one of eight pairs. A generation identifies a pending launch during
 // exception rollback. It never participates in request lookup.
-class ActivityRequests {
+class ActivityOwners {
   static constexpr int kCapacity = 8;
   struct Entry {
     int owner = 0;
@@ -18,6 +18,24 @@ class ActivityRequests {
   };
 
  public:
+  // ELF 0x158078 reads the selected owner adjacent to the request pairs.
+  // A host registration without a guest page cannot become the NC14 owner.
+  void select(int page) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (page > 0) current_ = page;
+  }
+
+  int current() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return current_;
+  }
+
+  // Configuration changes may keep the requests for a replacement host.
+  void detach(int page) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (current_ == page) current_ = -1;
+  }
+
   // Stack-owned by forward_launch until finish(). These links only
   // invalidate rollback data. They never select a callback recipient.
   struct Change {
@@ -88,6 +106,7 @@ class ActivityRequests {
 
   void retire(int owner) {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (current_ == owner) current_ = -1;
     for (int i = count_ - 1; i >= 0; --i)
       if (entries_[i].owner == owner) remove(i);
   }
@@ -107,12 +126,13 @@ class ActivityRequests {
   }
 
   Change* pending_ = nullptr;
+  int current_ = -1;
   Entry entries_[kCapacity]{};
   int count_ = 0;
   uint64_t sequence_ = 0;
   std::mutex mutex_;
 };
 
-inline ActivityRequests activity_requests;
+inline ActivityOwners activity_owners;
 
 }  // namespace desk::host

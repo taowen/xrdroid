@@ -199,7 +199,7 @@ std::string p_object_string(JNIEnv* env, jobject obj);
 jobject current_stub_activity(JNIEnv* env);
 jobject activity_decor_view(JNIEnv* env, jobject activity);
 int dump_snapshot_sequence();
-int engine_stub_lifecycle_index();
+int engine_current_stub_slot();
 jobject engine_stub_find_activity(JNIEnv* env, int index);
 int engine_stub_slot_of_activity(JNIEnv* env, jobject activity);
 int engine_stub_slot_of_token(JNIEnv* env, jobject token);

@@ -405,6 +405,12 @@ before the delegate returns. A throwing delegate also exercises rollback
 after replacing a different caller and after evicting a full table entry.
 These calls use the production launch adapter without opening system UI.
 
+The nc14-rejected-stub check publishes a second StubActivity with an
+empty Intent on the main looper, arms reentry and requires the launch
+to fail. After restoring the Java fields it sends NC14 pause and resume
+without reselecting the root. The root must observe exactly one Pause
+and one Resume via ActivityThread.H and the matching lifecycle items.
+
 The eviction-reentry cases fill 80–87. A launch of 88 temporarily
 displaces 80. Its delegate consumes 81, launches 80 again and completes
 that request before rejecting 88. A negative status follows NC20 and a

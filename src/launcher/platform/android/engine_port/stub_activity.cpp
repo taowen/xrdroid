@@ -4,7 +4,7 @@
 
 #include "engine_internal.h"
 #include "service/process_slots.h"
-#include "host/activity_requests.h"
+#include "host/activity_owners.h"
 #include "host/attach.h"
 #include <android/log.h>
 #include "host/receiver.h"
@@ -29,7 +29,6 @@ int engine_read_cmdline(char* out, size_t size) {
 int g_stub_reentry_pending = 0;
 
 namespace {
-void set_lifecycle_current(int index);
 int stub_register_activity(JNIEnv* env, jobject activity, int hint);
 }
 
@@ -44,11 +43,7 @@ void engine_stub_reentry() {
 // root slot or the monotonic registry.  This keeps the native Activity table
 // authoritative for lifecycle/result/permission callbacks on the stub host.
 bool engine_register_stub(JNIEnv* env, jobject activity) {
-  int existing = stub_activity_index_from_instance(env, activity);
-  if (existing > 0) {
-    set_lifecycle_current(existing);
-    return true;
-  }
+  if (stub_activity_index_from_instance(env, activity) > 0) return true;
   int hint = 0;
   jclass obj_cls = env->GetObjectClass(activity);
   jclass class_cls = env->FindClass("java/lang/Class");
@@ -84,11 +79,7 @@ bool engine_register_stub(JNIEnv* env, jobject activity) {
   }
   if (obj_cls)
     env->DeleteLocalRef(obj_cls);
-  int index = stub_register_activity(env, activity, hint);
-  if (index <= 0)
-    return false;
-  set_lifecycle_current(index);
-  return true;
+  return stub_register_activity(env, activity, hint) > 0;
 }
 
 static std::string pool_directory(JNIEnv* env, jobject app) {
@@ -240,7 +231,6 @@ StubActivitySlot* g_stub_activities = nullptr;
 int g_stub_activity_count = 0;
 int g_stub_activity_capacity = 0;
 pthread_mutex_t g_stub_activity_mutex = PTHREAD_MUTEX_INITIALIZER;
-int g_stub_lifecycle_current = 0;
 // Activity identity is owned here: root slots come from nativeAllocateActIdx
 // (1..10) and every other hosted Activity receives a monotonic index from 16.
 int g_next_activity_index = 16;
@@ -317,19 +307,6 @@ int alloc_activity_slot_locked() {
   return g_stub_activity_count++;
 }
 
-void set_lifecycle_current(int index) {
-  pthread_mutex_lock(&g_stub_activity_mutex);
-  g_stub_lifecycle_current = index;
-  pthread_mutex_unlock(&g_stub_activity_mutex);
-}
-
-int current_lifecycle_index() {
-  pthread_mutex_lock(&g_stub_activity_mutex);
-  int index = g_stub_lifecycle_current;
-  pthread_mutex_unlock(&g_stub_activity_mutex);
-  return index;
-}
-
 bool activity_slot_in_use_locked(int index) {
   for (int i = 0; i < g_stub_activity_count; i++) {
     const StubActivitySlot& slot = g_stub_activities[i];
@@ -377,7 +354,6 @@ int stub_register_activity(JNIEnv* env, jobject activity, int hint) {
         token_global = nullptr;
       }
       int index = slot.index;
-      g_stub_lifecycle_current = index;
       pthread_mutex_unlock(&g_stub_activity_mutex);
       if (token_global)
         env->DeleteGlobalRef(token_global);
@@ -429,7 +405,6 @@ int stub_register_activity(JNIEnv* env, jobject activity, int hint) {
     slot->token = token_global;
   }
   slot->ref = global;
-  g_stub_lifecycle_current = index;
   if (index >= g_next_activity_index)
     g_next_activity_index = index + 1;
   pthread_mutex_unlock(&g_stub_activity_mutex);
@@ -512,14 +487,14 @@ static jobject JNICALL forward_launch(JNIEnv* env, jclass, jobject system, jobje
     if (error) env->ThrowNew(error, "Activity no longer owns the launch token");
     return nullptr;
   }
-  host::ActivityRequests::Change change;
-  host::activity_requests.begin(change, page, request);
+  host::ActivityOwners::Change change;
+  host::activity_owners.begin(change, page, request);
   pthread_mutex_unlock(&g_stub_activity_mutex);
   auto result = env->CallObjectMethod(method, invoke, system, args);
   bool failed = env->ExceptionCheck() || !result || env->CallIntMethod(result, value) < 0;
   pthread_mutex_lock(&g_stub_activity_mutex);
   bool owner_live = failed && launch_page_locked(change.displaced.owner);
-  host::activity_requests.finish(change, failed, owner_live);
+  host::activity_owners.finish(change, failed, owner_live);
   pthread_mutex_unlock(&g_stub_activity_mutex);
   return result;
 }
@@ -543,9 +518,11 @@ bool host::install_activity_launch(JNIEnv* env, jclass cls) {
 bool engine_select_stub(JNIEnv* env, jobject activity) {
   pthread_mutex_lock(&g_stub_activity_mutex);
   int index = activity_index_of_object_locked(env, activity);
-  if (index > 0) g_stub_lifecycle_current = index;
+  auto* slot = find_activity_slot_locked(index);
+  int page = slot ? slot->page : 0;
+  if (page > 0) host::activity_owners.select(page);
   pthread_mutex_unlock(&g_stub_activity_mutex);
-  return index > 0;
+  return page > 0;
 }
 
 // Retire by object identity, never by a reusable ActN number. Remove pending
@@ -557,7 +534,7 @@ int engine_unregister_stub(JNIEnv* env, jobject activity) {
   if (auto* slot = find_activity_slot_locked(index)) {
     retired = *slot;
     *slot = {};
-    if (g_stub_lifecycle_current == index) g_stub_lifecycle_current = 0;
+    host::activity_owners.detach(retired.page);
   }
   pthread_mutex_unlock(&g_stub_activity_mutex);
   if (retired.ref) env->DeleteGlobalRef(retired.ref);
@@ -565,15 +542,13 @@ int engine_unregister_stub(JNIEnv* env, jobject activity) {
   return retired.index;
 }
 
-jobject engine_stub_find_activity(JNIEnv* env, int index);
-
 // The helper records a guest page index, not a reusable system stub number.
 // Both result types consume the original eight-entry request table once.
 void engine_stub_activity_result(JNIEnv* env, int request_code,
                                  int result_code, jobject data) {
   if (!env)
     return;
-  const int index = host::activity_requests.take(request_code);
+  const int index = host::activity_owners.take(request_code);
   if (index > 0)
     target_host_on_activity_result(env, index, request_code, result_code, data);
 }
@@ -582,19 +557,19 @@ void engine_stub_permission_result(JNIEnv* env, int request_code,
                                    jobject permissions, jobject grants) {
   if (!env)
     return;
-  const int index = host::activity_requests.take(request_code);
+  const int index = host::activity_owners.take(request_code);
   if (index < 1)
     return;
   target_host_on_permission_result(env, index, request_code, permissions, grants);
 }
 
-// 0x18ad70 - current stub lifecycle index (0 = none bound).
-int engine_stub_lifecycle_index() {
-  return current_lifecycle_index();
-}
-
-void engine_retire_page_requests(int index) {
-  host::activity_requests.retire(index);
+// UI inspection still needs the Android slot. NC14 uses the page directly.
+int engine_current_stub_slot() {
+  pthread_mutex_lock(&g_stub_activity_mutex);
+  auto* slot = launch_page_locked(host::activity_owners.current());
+  int index = slot ? slot->index : 0;
+  pthread_mutex_unlock(&g_stub_activity_mutex);
+  return index;
 }
 
 // 0x158c30 - resolve a stub activity object by index.

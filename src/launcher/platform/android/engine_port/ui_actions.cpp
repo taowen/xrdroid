@@ -1260,7 +1260,7 @@ int perform_ui_action_ex(JNIEnv* env, long request_id, int code, int arg_a,
       return -1;
     }
     case 0x13: {  // ready: active activity name + lifecycle slot
-      int slot = engine_stub_lifecycle_index();
+      int slot = engine_current_stub_slot();
       jobject activity = nullptr;
       if (slot > 0)
         activity = engine_stub_find_activity(env, slot);
