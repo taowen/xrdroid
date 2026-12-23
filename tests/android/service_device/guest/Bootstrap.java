@@ -174,7 +174,15 @@ public final class Bootstrap extends Application {
         return "com.xrdroid.fixture".equals(process) && sequence.equals("attach/Primary/app");
     }
 
-    public static final class First extends Marker {}
+    public static final class First extends Marker {
+        @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {
+            if (!"owner".equals(method)) return null;
+            android.os.Bundle result = new android.os.Bundle();
+            if (getContext() == instance && "attach/First/Last/app".equals(sequence))
+                result.putInt("pid", android.os.Process.myPid());
+            return result;
+        }
+    }
     public static final class Last extends Marker {}
     public static final class Primary extends Marker {
         @Override public android.os.Bundle call(String method, String arg, android.os.Bundle extras) {

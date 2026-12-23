@@ -486,9 +486,11 @@ final class XrStubRoutes {
         routed.putExtra("TARGET_PROFILE", config.profile);
         routed.putExtra("TARGET_SESSION", config.session);
         routed.putExtra(action, targetClass);
-        if (stubClass.startsWith(STUB_SERVICE) || stubClass.startsWith(STUB_RECEIVER)
+        boolean toPanel = stubClass.startsWith(PANEL_SERVICE) || stubClass.startsWith(PANEL_RECEIVER);
+        if ((toPanel && !XrStubRuntime.inPanelProcess())
+                || stubClass.startsWith(STUB_SERVICE) || stubClass.startsWith(STUB_RECEIVER)
                 || stubClass.startsWith(SERVICE_RECEIVER))
-            XrProcessProviders.attach(routed, config.session);
+            XrProcessProviders.attach(routed, config.session, toPanel);
         if (processName != null && !processName.isEmpty())
             routed.putExtra("TARGET_GUEST_PROCESS", processName);
         if (source != null) routed.putExtra("VDSK_ORIG_INTENT", source);

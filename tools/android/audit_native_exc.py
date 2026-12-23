@@ -347,7 +347,6 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     # getContentProvider registration and ContentProviderHolder decoding.
     inspect_activity_manager(elf, data, sizes)
     verify(0x1C5428, sizes[0x1C5428], [0x1BD3BC, 0x14C30C, 0x150448, 0x1B0EA0])
-    verify(0x1BE290, sizes[0x1BE290], [0x1BEA34, 0x14D598])
     verify(0x1BEA34, sizes[0x1BEA34], [0x984F8] * 3)
     # Resolve the actual parcel imports instead of treating a transaction
     # name as proof of the handler's behavior. ARM64 PLT0 occupies 32 bytes.
@@ -355,6 +354,15 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     first = elf.get_section_by_name(".plt")["sh_addr"] + 32
     imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    # getContentProvider inspects the reply status before decoding the holder,
+    # then locates the provider Binder in the same parcel.
+    verify(0x1BE290, sizes[0x1BE290], [
+        imports["AParcel_setDataPosition"], imports["AParcel_readInt32"],
+        imports["AParcel_getDataPosition"], 0x1BEA34, imports["AParcel_setDataPosition"],
+        0x14D598, 0x15BF40, 0x15BF40, 0x15BF40, 0x93CAC, 0x1545B8, 0x1DF620,
+        imports["AParcel_setDataPosition"], imports["AParcel_readStrongBinder"],
+        0x1DF584, 0x1DF7CC,
+    ])
     # One syscall site with two alternative prctl installation branches.
     # This checks the reference sites only. Runtime scope needs device logs.
     verify(0x23502C, sizes[0x23502C],

@@ -1814,9 +1814,11 @@ The 1.6 ARM64 registrar at ELF 0x1c5428 resolves getContentProvider and
 passes 0x1be290 to the IActivityManager registrar. The handler calls
 0x1bea34 to resolve holder fields and 0x14d598 for parcel decoding.
 The audit checks the callback address, both transaction lookups and
-the ContentProviderHolder class and info field against the APK.
-This is evidence for acquiring providers. It does not establish how
-the reference unwinds a failed Application.
+the ContentProviderHolder class and info field against the APK. It also
+checks the order of the reply status read, holder decode, three field
+reads, Binder lookup at 0x1df620 and AParcel_readStrongBinder. The
+success path examines an existing reply. This does not establish that
+the handler starts a missing process or unwinds a failed Application.
 
 The separate publishContentProviders entry at ELF 0x1c3c80 copies the
 caller Binder and reads the list count. The reference compares that count
@@ -1913,6 +1915,36 @@ Worker 9383 imported Primary at 02:47:10.749 from PID 3946 and replaced
 it at 02:47:11.950 with PID 5182. The empty-worker run logged attach/app
 in PID 10160, then resolved PID 8984 followed by 9566. In both runs the
 same Service UUID survived the initial miss, import and replacement.
+
+Worker to panel publication (B3110 r247). On 39296ed the panel in PID
+10682 received a worker broadcast but ContentResolver.call for the
+worker's private First provider returned no owner (probe value -1).
+The worker routes carried holders while the reverse routes omitted
+them and skipped refresh on receipt.
+
+A worker now attaches only its own live single-process holders to
+panel Service and Receiver requests. A panel sending to itself skips
+the transfer. The receiving process validates the panel lease and
+target before refreshing its matching declarations. No new receiver,
+service or private Binder interface is registered. Lookup before any
+holder-bearing request remains a gap relative to on-demand discovery.
+
+Installed SHA-256 `dcac4fe4f21d098c358829849a7cf8000d5dcea21e4912bb85bd92089108d2f7`.
+The activity fixture read owner 13656 through a manifest receiver in
+12706 and through a Service in the restored panel 13190. Both checks
+also verified the original worker Application and provider init order.
+This reproduces a routing failure independently of Douyin. It does
+not identify the wait owner in TTTokenManager or the SIGBUS mapping.
+
+The activity, lateprovider, lateempty and provider device suites passed.
+Douyin PID 14388 initialized 52 local providers. At 02:58:57 Framework
+accepted two widget receiver deliveries. Search opened from Activity
+7f617f8 into 690f133. The UI showed suggestions after taps near ranking
+tabs, so no ranking transition is claimed. After dismissing suggestions
+and returning, Android recorded an app-request finish at 03:00:43 and
+7f617f8 was foreground again at 03:00:51 in the same PID. No am_anr or
+am_crash was observed in the event log. Only the device fixture confirmed
+reverse provider import. The production run did not exercise that path.
 
 ### NC1 and the Framework interface registry
 

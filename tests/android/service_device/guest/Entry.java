@@ -9,10 +9,30 @@ import android.content.IntentFilter;
 public final class Entry extends android.app.Activity {
     private static final String KEY = "com.xrdroid.fixture.resumed";
     private static final String CROSS = "com.xrdroid.fixture.cross";
+
+    private static void reportWorker(Context context) {
+        int worker = -1;
+        try {
+            android.os.Bundle result = context.getContentResolver().call(android.net.Uri.parse(
+                    "content://com.xrdroid.fixture.first"), "owner", null, null);
+            if (result != null) worker = result.getInt("pid", -1);
+        } catch (RuntimeException error) {
+            android.util.Log.w("XrServiceProbe", "worker provider unavailable", error);
+        }
+        context.sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
+                .setPackage("com.xrdroid.fixturehost")
+                .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
+                .putExtra("reverse", android.os.Process.myPid() + "/" + worker));
+    }
+
     public static final class PanelMail extends android.content.BroadcastReceiver {
         @Override public void onReceive(android.content.Context context, Intent intent) {
             if (Inbox.current == null || context.getApplicationContext() != Inbox.owner)
                 throw new AssertionError("receiver used another main Application");
+            if (intent.getBooleanExtra("queryWorker", false)) {
+                reportWorker(context);
+                return;
+            }
             context.sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
                     .setPackage("com.xrdroid.fixturehost")
                     .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
@@ -26,6 +46,11 @@ public final class Entry extends android.app.Activity {
             if (getApplication() != Inbox.owner || Inbox.current == null ||
                     getClassLoader() != Inbox.current.getClassLoader())
                 throw new AssertionError("second main Application or loader");
+            if (intent.getBooleanExtra("queryWorker", false)) {
+                reportWorker(this);
+                stopSelf(id);
+                return START_NOT_STICKY;
+            }
             sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
                     .setPackage("com.xrdroid.fixturehost")
                     .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
@@ -45,6 +70,7 @@ public final class Entry extends android.app.Activity {
         private void checkRemoteProvider() {
             startService(new Intent(this, Probe.class)
                     .putExtra("providerOwner", android.os.Process.myPid())
+                    .putExtra("returnViaService", previousPid != 0)
                     .putExtra("panelProvider", true));
         }
 

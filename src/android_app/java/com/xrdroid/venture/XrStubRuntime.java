@@ -30,6 +30,7 @@ public final class XrStubRuntime {
     private static boolean sWatchdogStarted;
     private static String sPreparedKey;
     private static volatile int panelSlot;
+    static boolean inPanelProcess() { return panelSlot > 0; }
 
     private XrStubRuntime() {}
 
@@ -265,7 +266,8 @@ public final class XrStubRuntime {
 
     public static boolean prepareService(Service service, Intent intent) {
         if (service.getClass().getName().startsWith(XrStubRoutes.PANEL_SERVICE))
-            return panelSlot > 0 && XrStubRoutes.ownsPanelRequest(service, intent, panelSlot, true);
+            return panelSlot > 0 && XrStubRoutes.ownsPanelRequest(service, intent, panelSlot, true)
+                    && XrProcessProviders.refresh(intent, XrStubRoutes.sessionId());
         return prepareStubProcess(service, intent, "svcstub");
     }
 
@@ -274,7 +276,8 @@ public final class XrStubRuntime {
         if (panelSlot > 0 && name.equals(XrStubRoutes.ACTIVITY + panelSlot))
             return XrStubRoutes.sessionId().equals(extra(envelope, "TARGET_SESSION"));
         if (panelSlot > 0 && name.equals(XrStubRoutes.PANEL_RECEIVER + panelSlot))
-            return XrStubRoutes.ownsPanelRequest(host, envelope, panelSlot, false);
+            return XrStubRoutes.ownsPanelRequest(host, envelope, panelSlot, false)
+                    && XrProcessProviders.refresh(envelope, XrStubRoutes.sessionId());
         if (name.startsWith(XrStubRoutes.STUB_RECEIVER)) {
             int slot;
             try {

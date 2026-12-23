@@ -1872,12 +1872,15 @@ public final class Run extends Instrumentation {
         BlockingQueue<Integer> panelService = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> previous = new LinkedBlockingQueue<>();
         BlockingQueue<String> provider = new LinkedBlockingQueue<>();
+        BlockingQueue<String> reverse = new LinkedBlockingQueue<>();
         BlockingQueue<String> returned = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> panelMail = new LinkedBlockingQueue<>();
         BlockingQueue<String> panelSeries = new LinkedBlockingQueue<>();
         BroadcastReceiver listener = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent message) {
-                if (message.hasExtra("provider"))
+                if (message.hasExtra("reverse"))
+                    reverse.offer(message.getStringExtra("reverse"));
+                else if (message.hasExtra("provider"))
                     provider.offer(message.getStringExtra("provider"));
                 else if (message.hasExtra("returned"))
                     returned.offer(message.getStringExtra("returned"));
@@ -1972,6 +1975,7 @@ public final class Run extends Instrumentation {
                     if (lateProvider) require(first.equals(pid + worker), "replaced early worker " + first);
                     worker = first.substring(first.indexOf('/'));
                     trace.append("panel-provider/").append(first).append(' ');
+                    if (!emptyWorker) checkReverseProvider(reverse, first);
                 }
                 if (webProbe && i == 0) {
                     require(pid.equals(visual.poll(12, TimeUnit.SECONDS)), "no guest WebView visual callback");
@@ -2012,10 +2016,17 @@ public final class Run extends Instrumentation {
                 String second = provider.poll(8, TimeUnit.SECONDS);
                 require((restored + worker).equals(second), "restored panel provider " + second);
                 trace.append("restored-provider/").append(second).append(' ');
+                if (!emptyWorker) checkReverseProvider(reverse, second);
             }
         } finally {
             host.unregisterReceiver(listener);
         }
+    }
+
+    private void checkReverseProvider(BlockingQueue<String> reverse, String service) throws InterruptedException {
+        String actual = reverse.poll(6, TimeUnit.SECONDS);
+        require(service.substring(0, service.lastIndexOf('/')).equals(actual), "worker provider " + actual);
+        trace.append("worker-provider/").append(actual).append(' ');
     }
 
     private boolean guestPublished() throws Exception {
@@ -2058,11 +2069,12 @@ public final class Run extends Instrumentation {
         Object registered = field.get(record);
         String key = "com.xrdroid.venture.PROVIDERS";
         Class<?> providers = host.getClassLoader().loadClass("com.xrdroid.venture.XrProcessProviders");
-        Class<?>[] signature = {Intent.class, String.class};
+        Class<?>[] signature = {Intent.class, String.class, boolean.class};
         Intent route = new Intent();
-        call(providers, "attach", signature, route, "unrelated-session");
+        call(providers, "attach", signature, route, "unrelated-session", true);
+        call(providers, "attach", signature, route, "unrelated-session", false);
         require(!route.hasExtra(key), "provider published to unrelated session");
-        call(providers, "attach", signature, route, call(routes, "sessionId", new Class<?>[0]));
+        call(providers, "attach", signature, route, call(routes, "sessionId", new Class<?>[0]), false);
         Object slice = route.getParcelableExtra(key);
         require(slice != null, "missing provider publication");
         java.util.List<?> holders = (java.util.List<?>) slice.getClass().getMethod("getList").invoke(slice);

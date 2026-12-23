@@ -83,7 +83,7 @@ final class XrProcessProviders {
 
     private XrProcessProviders() {}
 
-    static void attach(Intent intent, String id) {
+    static void attach(Intent intent, String id, boolean toPanel) {
         List<Entry> batch;
         synchronized (XrProcessProviders.class) {
             if (id == null || !id.equals(session) || published.isEmpty()) return;
@@ -92,8 +92,12 @@ final class XrProcessProviders {
         // The list is immutable after publication. Do not hold the lock while
         // probing remote transports or creating a Framework parcel slice.
         ArrayList<Parcelable> live = new ArrayList<>();
-        for (Entry entry : batch)
+        for (Entry entry : batch) {
+            // A live panel already owns its main providers. Do not send its
+            // imported Binder proxies back on every worker callback.
+            if (toPanel && !(entry.binder instanceof android.os.Binder)) continue;
             if (!entry.info.multiprocess && entry.live()) live.add(entry.holder);
+        }
         if (live.isEmpty()) return;
         try {
             // ProviderInfo can include large ApplicationInfo and metadata.
@@ -126,7 +130,7 @@ final class XrProcessProviders {
         owner = null;
     }
 
-    // The worker can predate the sender, or outlive a previous sender.
+    // Either process can predate the sender, or outlive a previous sender.
     // Never reconstruct its Application or replace a live transport.
     static boolean refresh(Intent envelope, String id) {
         if (!envelope.hasExtra(EXTRA)) return true;
@@ -168,7 +172,7 @@ final class XrProcessProviders {
             }
             return true;
         } catch (ReflectiveOperationException | RuntimeException error) {
-            Log.w("XrGame", "Cannot refresh worker providers", error);
+            Log.w("XrGame", "Cannot refresh process providers", error);
             return false;
         } finally {
             if (!committed && framework != null) framework.rollback();

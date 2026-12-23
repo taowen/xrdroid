@@ -690,6 +690,12 @@ public class Probe extends Service {
                 boolean initial = owner == 0 && reply == null && (i.getBooleanExtra("emptyWorker", false)
                         ? Bootstrap.startedWithoutProviders(getApplication()) : Bootstrap.owns(getApplication()));
                 String result = initial ? "absent" : String.valueOf(valid ? owner : -1);
+                if (valid && Bootstrap.owns(getApplication())) {
+                    if (i.getBooleanExtra("returnViaService", false))
+                        startService(new Intent(this, Entry.PanelWorker.class).putExtra("queryWorker", true));
+                    else
+                        sendBroadcast(new Intent(this, Entry.PanelMail.class).putExtra("queryWorker", true));
+                }
                 sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
                         .setPackage("com.xrdroid.fixturehost")
                         .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
