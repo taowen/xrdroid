@@ -1,5 +1,6 @@
 #include "context.h"
 #include "receiver.h"
+#include "receiver_worker.h"
 #include <android/api-level.h>
 #include "framework/application_thread.h"
 #include <android/log.h>
@@ -78,15 +79,11 @@ bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject cont
   return !failed;
 }
 
-// 0x1948e0 -> 0x193f80. Framework owns the new ReceiverData, creates the
-// declared receiver and performs the ordered or asynchronous finish.
-bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_info,
-                       jstring name, jobject intent, jobjectArray remaining) {
-  auto at = env->FindClass("android/app/ActivityThread");
-  auto current = at ? env->GetStaticMethodID(at, "currentActivityThread",
-      "()Landroid/app/ActivityThread;") : nullptr;
-  auto thread = current ? env->CallStaticObjectMethod(at, current) : nullptr;
-  if (!thread || env->ExceptionCheck()) return false;
+// 0x1948e0 -> 0x193f80. Only Framework objects reach this callback.
+// Android creates ReceiverData and posts handleReceiver to its main looper.
+bool enqueue_receiver(JNIEnv* env, jobject thread, jobject pending, jobject intent, jobject activity) {
+  auto at = env->GetObjectClass(thread);
+  if (!at) return false;
   auto type = env->FindClass("android/content/BroadcastReceiver$PendingResult");
   if (!type) return false;
   auto code = env->GetFieldID(type, "mResultCode", "I");
@@ -98,6 +95,7 @@ bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_in
   framework::ScheduleArgs args{};
   framework::ReceiverArgs result{};
   args.intent = intent;
+  args.activity_info = activity;
   args.bundle = env->GetObjectField(pending, extras);
   args.flag = env->GetBooleanField(pending, ordered);
   args.ints[0] = env->GetIntField(pending, code);
@@ -122,28 +120,65 @@ bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_in
       "Landroid/content/res/CompatibilityInfo;") : nullptr;
   auto compat = def ? env->GetStaticObjectField(compat_type, def) : nullptr;
   if (!compat || env->ExceptionCheck()) return false;
+  // Bind every private Intent copy to the validated receiver, including
+  // continuations resumed from goAsync. Never mutate the sender's filter.
+  auto info = env->GetObjectClass(activity);
+  auto package = get_obj_field(env, activity, info, "packageName", "Ljava/lang/String;");
+  auto name = get_obj_field(env, activity, info, "name", "Ljava/lang/String;");
+  if (!package || !name) return false;
+  auto component = env->FindClass("android/content/ComponentName");
+  auto ctor = component ? env->GetMethodID(component, "<init>",
+      "(Ljava/lang/String;Ljava/lang/String;)V") : nullptr;
+  auto target = ctor ? env->NewObject(component, ctor, package, name) : nullptr;
+  if (!target) return false;
+  auto intent_type = env->FindClass("android/content/Intent");
+  auto set = intent_type ? env->GetMethodID(intent_type, "setComponent",
+      "(Landroid/content/ComponentName;)Landroid/content/Intent;") : nullptr;
+  if (!set) return false;
+  env->CallObjectMethod(intent, set, target);
+  if (env->ExceptionCheck()) return false;
+  auto status = framework::schedule(env, thread, at, "scheduleReceiver", args, compat, &result);
+  return status == framework::ScheduleResult::queued;
+}
+
+// Keep guest class loading and the initial Handler observer installation
+// on the owning thread. No caller-local reference may reach XRReceiver.
+bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_info,
+                       jstring name, jobject intent, jobjectArray remaining) {
+  auto at = env->FindClass("android/app/ActivityThread");
+  auto current = at ? env->GetStaticMethodID(at, "currentActivityThread",
+      "()Landroid/app/ActivityThread;") : nullptr;
+  auto thread = current ? env->CallStaticObjectMethod(at, current) : nullptr;
+  if (!thread || env->ExceptionCheck()) return false;
+  auto type = env->FindClass("android/content/BroadcastReceiver$PendingResult");
+  auto ordered = type ? env->GetFieldID(type, "mOrderedHint", "Z") : nullptr;
+  if (!ordered) return false;
+  bool chain = remaining && env->GetBooleanField(pending, ordered);
+  if (env->ExceptionCheck()) return false;
   auto runtime = env->FindClass("com/xrdroid/venture/XrStubRuntime");
   auto prepare = runtime ? env->GetStaticMethodID(runtime, "prepareReceiverInfo",
       "(Ljava/lang/Object;Landroid/app/Application;"
       "Landroid/content/pm/ApplicationInfo;Ljava/lang/String;"
       "Landroid/content/Intent;[Ljava/lang/String;)Landroid/content/pm/ActivityInfo;") : nullptr;
   if (!prepare) return false;
-  args.activity_info = env->CallStaticObjectMethod(runtime, prepare, thread, app, app_info, name, intent,
-                                                   args.flag ? remaining : nullptr);
-  if (!args.activity_info || env->ExceptionCheck()) return false;
-  // Each hop owns an Intent copy. Bind it to the validated ActivityInfo
-  // after saving the continuation, including when resuming from goAsync.
-  auto info = env->GetObjectClass(args.activity_info);
-  auto package = get_obj_field(env, args.activity_info, info, "packageName", "Ljava/lang/String;");
-  if (!package) return false;
-  auto intent_type = env->FindClass("android/content/Intent");
-  auto set_class = intent_type ? env->GetMethodID(intent_type, "setClassName",
-      "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;") : nullptr;
-  if (!set_class) return false;
-  env->CallObjectMethod(intent, set_class, package, name);
-  if (env->ExceptionCheck()) return false;
-  auto status = framework::schedule(env, thread, at, "scheduleReceiver", args, compat, &result);
-  return status == framework::ScheduleResult::queued;
+  auto activity = env->CallStaticObjectMethod(runtime, prepare, thread, app, app_info, name, intent,
+                                              chain ? remaining : nullptr);
+  if (!activity || env->ExceptionCheck()) return false;
+  auto at_ref = env->NewGlobalRef(thread);
+  auto pending_ref = at_ref ? env->NewGlobalRef(pending) : nullptr;
+  auto intent_ref = pending_ref ? env->NewGlobalRef(intent) : nullptr;
+  auto info_ref = intent_ref ? env->NewGlobalRef(activity) : nullptr;
+  bool queued = false;
+  if (info_ref) {
+    run_receiver_job(env, [&](JNIEnv* worker) {
+      queued = enqueue_receiver(worker, at_ref, pending_ref, intent_ref, info_ref);
+    });
+  }
+  env->DeleteGlobalRef(info_ref);
+  env->DeleteGlobalRef(intent_ref);
+  env->DeleteGlobalRef(pending_ref);
+  env->DeleteGlobalRef(at_ref);
+  return queued;
 }
 
 bool load_receiver_package(JNIEnv* env, jobject host_context, const char* pkg, const char* apk,

@@ -75,8 +75,8 @@ initialization to the main looper and uses the host Application after the
 stub callback ends. A failed post or rejected delivery forwards the original
 completion. A queued guest delivery finishes through Framework. Registered
 receivers, assumed deliveries, other API levels, unavailable observers and
-collisions with an outstanding publication retain direct scheduling without
-overwriting the pair. Off-main callbacks keep the existing goAsync handoff.
+collisions with an outstanding publication bypass the finish-time claim
+without overwriting the pair. They still use the native enqueue worker. Off-main callbacks keep the existing goAsync handoff.
 
 The reference ELF reader at 0x17ca9c first reads the stub and Intent
 fields. The non-null Intent branch at 0x17cb7c reaches the two clears
@@ -89,9 +89,17 @@ reaches 0x17c034. That routine obtains ActivityThread's handler and
 uses the cached sendMessage method via 0x156558. A successful return
 reaches 0x17c84c. The audit checks selected direct calls in the APK.
 If 0x17c560 cannot find a ReceiverData constructor, 0x1948e0 requests
-scheduleReceiver via 0x193f80. The four reference constructor signatures
-do not include the one found in the PICO API 36 framework. The exact
-branch taken by Sanbuff on that device has not been observed.
+scheduleReceiver via 0x193f80. The audit reads the four constructor
+descriptors from ELF 0x2552d0 through 0x2552e8 and checks the branch at
+0x17c0ec. PICO API 36 has three boolean arguments before the Binder and
+a trailing sender package String. None of those four descriptors matches.
+The exact branch taken by Sanbuff on that device has not been observed.
+
+The fallback zeroes a 64-byte ScheduleArgs and writes only the Intent and
+ActivityInfo before calling the shared dispatcher. XRDroid intentionally
+carries the existing Android ordered result and sender metadata through
+this call. The original also has a separate finishReceiver transaction.
+Dropping the values from the current path would lose ordered results.
 
 When the class is missing, XRDroid passes the action to the native callback
 worker after envelope validation. NC1 publishes the immutable ReceiverRows
@@ -564,16 +572,19 @@ is cleared. The ELF audit checks the worker address and pthread imports.
 The Ghidra export shows inline paths for reentry and thread creation failure.
 The audit also checks the slot predicate at 0x13cf34, the branch after
 pthread_cond_wait, PushLocalFrame(64), PopLocalFrame and the clear before
-pthread_cond_broadcast. XRDroid receiver_claim.cpp uses a lazy detached
+pthread_cond_broadcast. XRDroid receiver_worker.cpp uses a lazy detached
 pthread attached to ART as a daemon. It serializes requests, runs reentrant
 claims inline and uses an inline fallback if startup or frame setup fails.
 Only global JNI references cross threads. The caller waits for its own
 completion flag, so a following request cannot mask a completed claim.
-The worker handles claim, snapshot and action lookup. The latter uses
-a second synchronous request only for a missing target name. Envelope
-validation, application initialization and Framework scheduling still
-run through the main looper.
-The reference callback reaches target lookup and dispatch itself. This
+The same worker handles claim, snapshot, optional action lookup and
+Framework enqueue in separate synchronous calls. The caller validates
+the envelope, initializes the guest on main and prepares ActivityInfo
+before handing over global references to ActivityThread, PendingResult,
+Intent and ActivityInfo. The worker constructs ComponentName, sets the
+component, packs the Framework arguments and calls scheduleReceiver.
+ActivityThread still runs the guest receiver on main. The reference
+callback reaches lookup and dispatch within one invocation. This
 evidence does not establish how the original groups multiple receivers or handles abort across processes.
 
 The 1.6 libvhost row at ELF 0xcc7c8 has IActivityManager$Stub and
@@ -814,7 +825,7 @@ The following comparison concerns the Android engine only.
 | stopServiceToken 0x1c0c14 and unbindService 0x1bdf48 | Local token stop crosses JNI. Unbind uses XrServiceConnection. |
 | serviceDoneExecuting 0x1c3510 and publishService 0x1c2f20 | Java observes Framework callbacks and C++ consumes matching service receipts. |
 | setServiceForeground 0x1c468c | C++ resolves the owner component and system token together for foreground changes and type queries. |
-| finishReceiver 0x1c4124 | API 36 manifest workers consume the published stub at finish and handle intermediate same-worker completions. The native callback worker handles claim, copy and action lookup. Dispatch thread placement and cross-worker abort remain open. |
+| finishReceiver 0x1c4124 | API 36 manifest workers consume the published stub at finish and handle intermediate same-worker completions. The native worker claims, copies, resolves and queues in separate calls. Cross-worker abort and exact original result handling remain open. |
 | publishContentProviders 0x1c3c80 | Both paths use ContentProviderHolder entries. XRDroid forwards them in a private Framework parcel slice. |
 | getContentProvider 0x1be290 | The candidate guards private authority misses after ActivityThread lookup. |
 

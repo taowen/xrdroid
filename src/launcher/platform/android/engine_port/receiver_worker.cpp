@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pending_stub.h"
+#include "receiver_worker.h"
 #include "host/receiver.h"
 #include <cstring>
 #include <utility>
@@ -18,10 +19,7 @@ std::shared_ptr<const service::ReceiverRows> process_rows;
 // The publication lock is held only for claims. All JNI inputs are global.
 using Callback = jobject (*)(JNIEnv*, jclass, jobject);
 struct Request {
-  Callback callback;
-  jclass type;
-  jobject argument;
-  jobject result = nullptr;
+  const std::function<void(JNIEnv*)>& execute;
   jthrowable error = nullptr;
   bool done = false;
   bool executed = false;
@@ -95,7 +93,7 @@ class ReceiverWorker {
       worker.changed_.notify_all();
       return nullptr;
     }
-    __android_log_print(ANDROID_LOG_INFO, "XrGame", "Receiver claim worker attached");
+    __android_log_print(ANDROID_LOG_INFO, "XrGame", "Receiver worker attached");
     worker.loop(env);
     return nullptr;
   }
@@ -108,8 +106,7 @@ class ReceiverWorker {
       guard.unlock();
       if (env->PushLocalFrame(64) == JNI_OK) {
         request.executed = true;
-        auto result = request.callback(env, request.type, request.argument);
-        if (result && !env->ExceptionCheck()) request.result = env->NewGlobalRef(result);
+        request.execute(env);
         env->PopLocalFrame(nullptr);
       }
       if (!request.executed) env->ExceptionClear();
@@ -136,32 +133,37 @@ class ReceiverWorker {
 
 jobject run_callback(JNIEnv* env, Callback callback, jclass type, jobject argument) {
   if (!argument) return nullptr;
-  JavaVM* vm = nullptr;
-  if (in_callback || env->GetJavaVM(&vm) != JNI_OK) return callback(env, type, argument);
   auto cls = type ? static_cast<jclass>(env->NewGlobalRef(type)) : nullptr;
   if (type && !cls) return nullptr;
-  Request request{callback, cls, env->NewGlobalRef(argument)};
-  if (!request.argument) {
-    env->DeleteGlobalRef(cls);
-    return nullptr;
+  auto input = env->NewGlobalRef(argument);
+  jobject output = nullptr;
+  if (input) {
+    run_receiver_job(env, [&](JNIEnv* worker) {
+      auto result = callback(worker, cls, input);
+      if (result && !worker->ExceptionCheck()) output = worker->NewGlobalRef(result);
+    });
+    env->DeleteGlobalRef(input);
   }
-  // Detached daemon and synchronization objects live for the engine process.
-  static auto* worker = new ReceiverWorker;
-  bool ran = worker->run(vm, request);
-  env->DeleteGlobalRef(request.argument);
   env->DeleteGlobalRef(cls);
-  if (!ran) return callback(env, type, argument);
-  if (request.error) {
-    env->Throw(request.error);
-    env->DeleteGlobalRef(request.error);
-    return nullptr;
-  }
-  if (!request.result) return nullptr;
-  auto result = env->NewLocalRef(request.result);
-  env->DeleteGlobalRef(request.result);
+  if (!output) return nullptr;
+  auto result = env->ExceptionCheck() ? nullptr : env->NewLocalRef(output);
+  env->DeleteGlobalRef(output);
   return result;
 }
 }  // namespace
+
+void run_receiver_job(JNIEnv* env, const std::function<void(JNIEnv*)>& execute) {
+  JavaVM* vm = nullptr;
+  if (in_callback || env->GetJavaVM(&vm) != JNI_OK) return execute(env);
+  // Detached daemon and synchronization objects live for the engine process.
+  static auto* worker = new ReceiverWorker;
+  Request request{execute};
+  if (!worker->run(vm, request)) return execute(env);
+  if (request.error) {
+    env->Throw(request.error);
+    env->DeleteGlobalRef(request.error);
+  }
+}
 
 std::shared_ptr<const service::ReceiverRows> host::publish_receiver_rows(service::ReceiverRows rows) {
   auto table = std::make_shared<const service::ReceiverRows>(std::move(rows));

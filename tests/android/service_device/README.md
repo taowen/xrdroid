@@ -154,6 +154,12 @@ on the source must leave the copy unchanged and vice versa. The runner
 then alternates two owners for 64 claims, checks sequence numbers,
 and compares the live XRReceiver thread before and after the loop.
 Expect receiver-snapshots-64 and worker-reused in the ordered trace.
+Use threadtime logcat to compare the XrGame "Receiver worker attached"
+TID with the Venture "Framework schedule scheduleReceiver" TID per PID.
+These must match for both dedicated and service workers. The XrServiceProbe
+mail handler trace must instead have the main TID (equal to its PID).
+Both ordered manifest receivers check their Looper, including the async
+continuation. An accepted enqueue alone does not establish callback success.
 On PICO API 36, the guest records its attachBaseContext stack and rejects
 bootstrap nested in StubReceiverBase.onReceive. Check XrGame in both
 workers for finishReceiver consumed stub queued=true on a hit and

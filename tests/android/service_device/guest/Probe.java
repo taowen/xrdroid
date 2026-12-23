@@ -63,7 +63,8 @@ public class Probe extends Service {
                 return;
             }
             if (fanout(context, intent, isOrderedBroadcast())) return;
-            boolean valid = isOrderedBroadcast() && getResultCode() == 41
+            boolean valid = Looper.myLooper() == Looper.getMainLooper()
+                    && isOrderedBroadcast() && getResultCode() == 41
                     && new ComponentName(context, FirstMail.class).equals(intent.getComponent())
                     && payload(intent.getExtras(), 40) && payload(getResultExtras(false), 41)
                     && "initial".equals(getResultData()) && getResultExtras(true).getInt("seed") == 7
@@ -184,7 +185,8 @@ public class Probe extends Service {
                 if (intent.hasExtra("origin")) {
                     boolean component = new ComponentName(context, Mail.class).equals(intent.getComponent());
                     if (!component) Log.e("XrServiceProbe", "Mail received " + intent.getComponent());
-                    boolean valid = component && !intent.hasExtra("firstOnly")
+                    boolean valid = Looper.myLooper() == Looper.getMainLooper()
+                            && component && !intent.hasExtra("firstOnly")
                             && isOrderedBroadcast() && getResultCode() == (chain ? 43 : 41)
                             && payload(intent.getExtras(), 40) && payload(getResultExtras(false), chain ? 43 : 41)
                             && (chain ? "first" : "initial").equals(getResultData())

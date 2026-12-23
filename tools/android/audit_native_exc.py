@@ -143,14 +143,22 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         0x2558C8: b"(Landroid/os/IBinder;Z)V",
         0x2558D0: b"(Landroid/os/IBinder;)V",
     }
+    prefix = b"(Landroid/content/Intent;ILjava/lang/String;Landroid/os/Bundle;"
+    receiver_signatures = {
+        0x2552D0: prefix + b"ZZLandroid/os/IBinder;I)V",
+        0x2552D8: prefix + b"ZLandroid/os/IBinder;I)V",
+        0x2552E0: prefix + b"ZZLandroid/os/IBinder;II)V",
+        0x2552E8: prefix + b"ZZLandroid/os/IBinder;IILandroid/content/pm/ActivityInfo;)V",
+    }
     signatures = {}
     for relocation in elf.get_section_by_name(".rela.dyn").iter_relocations():
         slot = relocation["r_offset"]
-        if slot in expected_signatures or slot in pause_signatures:
+        if slot in expected_signatures or slot in pause_signatures or slot in receiver_signatures:
             start = next(elf.address_offsets(relocation["r_addend"]))
             signatures[slot] = data[start:data.index(b"\0", start)]
     for name, expected in (("NC13 ActivityResultItem", expected_signatures),
-                           ("NC14 PauseActivityItem", pause_signatures)):
+                           ("NC14 PauseActivityItem", pause_signatures),
+                           ("ReceiverData constructor", receiver_signatures)):
         actual = [signatures.get(slot) for slot in expected]
         if actual != list(expected.values()):
             raise ValueError(f"review {name} descriptors: {actual}")
@@ -201,6 +209,19 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     first = elf.get_section_by_name(".plt")["sh_addr"] + 32
     imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    # Only a constructor miss falls through to the scheduleReceiver helper.
+    # The reference zeroes a 0x40-byte ScheduleArgs then stores Intent and
+    # ActivityInfo. XRDroid additionally preserves live ordered result data.
+    verify(0x17C560, sizes[0x17C560], [0x93C68])
+    verify(0x1948E0, sizes[0x1948E0], [imports["memset"], 0x193F80])
+    for pc, words in (
+            (0x17C0D8, "22010094 a0031df8 a8035df8 080100f1 e8079f1a 08030037"),
+            (0x17C100, "935f0094 a0831cf8 a0035ff8 a1835ef8 a2835cf8 f3610094"),
+            (0x1948F8, "e0230091 e00300f9 e1031f2a 020880d2 1ab90294 e20340f9 "
+                       "a8035ff8 e80700f9 a8835ef8 e80b00f9")):
+        if not data.startswith(bytes.fromhex(words), next(elf.address_offsets(pc))):
+            raise ValueError(f"review ReceiverData fallback at {pc:#x}")
+    print("  ReceiverData constructor miss selects scheduleReceiver with Intent and ActivityInfo")
     # Receiver parser clamps each row to 16 actions before writing the
     # count at 0x1360270. The lookup compares 128-byte entries in 2048-byte
     # action rows and indexes the winning 256-byte class row.
@@ -293,6 +314,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             raise ValueError(f"unexpected callback at {pc:#x}")
         print(f"  ELF {pc:#x} selects callback {handler:#x} in x{reg}")
     for pc, reg, value in (
+            (0x194924, 1, b"scheduleReceiver"),
             (0x1C4F74, 2, b"com.sanbuff.stub.StubServiceSvc%d"),
             (0x1C4FBC, 1, b"com.vdesk"),
             (0x1C3FF0, 2, b"android/app/ContentProviderHolder"),
@@ -374,7 +396,6 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             # Linear code order, including the constructor-miss scheduleReceiver branch.
             (0x17C034, [0x17C560, 0x193F4C, 0x1948E0, 0x17C6C0, 0x193F4C,
                         0x94184, 0x15BF40, 0x94184, 0x156558, 0x17C84C]),
-            (0x1948E0, [0x193F80]),
             (0x1969BC, [0x1979C4]),
             (0x1979C4, [0x194F80] * 4),
             (0x1981C8, [0x19523C, 0x1A66F8, 0x19831C, 0x1969BC, 0x16C00C]),
