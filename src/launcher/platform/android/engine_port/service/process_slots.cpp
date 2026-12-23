@@ -39,7 +39,7 @@ struct Record {
   int32_t requester;
   int32_t worker;  // XR lease holder in reserved alignment space
   int64_t timestamp;
-  uint32_t explicit_process;
+  uint32_t has_isolation;
   int32_t client;
   uint64_t client_start;
   char primary[256], process[128], isolation[256], package[256], profile[256];
@@ -65,6 +65,8 @@ static_assert(offsetof(Record, exit_state) == 0xdbc && offsetof(Record, monitor_
 static_assert(sizeof(Record) == 0xdc0 && sizeof(Pool) == 0x19cd0);
 static_assert(offsetof(Pool, services) == 0x50 + 0x8980);
 static_assert(offsetof(Pool, receivers) == 0x50 + 0x11300);
+static_assert(offsetof(Record, has_isolation) == 0x18 && offsetof(Record, client) == 0x1c);
+static_assert(offsetof(Record, client_start) == 0x20 && offsetof(Record, isolation) == 0x1a8);
 static_assert(offsetof(Record, timestamp) == 0x10 && offsetof(Record, primary) == 0x28);
 static_assert(offsetof(Record, process) == 0x128 && offsetof(Record, package) == 0x2a8);
 static_assert(offsetof(Record, profile) == 0x3a8);
@@ -364,7 +366,7 @@ std::string activity_lease(const std::string& dir, int slot) {
 
 bool activity_identity(const Record& row, const std::string& pkg,
                        const std::string& profile) {
-  return row.state == 2 && !(row.sequence & 1) && !row.explicit_process &&
+  return row.state == 2 && !(row.sequence & 1) && !row.has_isolation &&
          !strncmp(row.package, pkg.c_str(), sizeof(row.package)) &&
          !strncmp(row.process, pkg.c_str(), sizeof(row.process)) &&
          !strncmp(row.primary, pkg.c_str(), sizeof(row.primary)) &&
@@ -587,9 +589,12 @@ int worker_exit(const std::string& dir, const std::string& id, const std::string
     if (row.worker != pid || row.state != 2 || (row.sequence & 1) ||
         strncmp(row.package, pkg.c_str(), sizeof(row.package)) ||
         strncmp(row.profile, profile.c_str(), sizeof(row.profile))) continue;
-    File lease(dir + "/xr-service-" + std::to_string(i));
-    if (lease.fd < 0 || !same_session(lease.fd, id) ||
-        !flock(lease.fd, LOCK_EX | LOCK_NB) || errno != EWOULDBLOCK) return 0;
+    // PID reuse can leave a matching, unlocked row before the live one.
+    // Only a matching session with a held lease owns the exit mailbox.
+    File lease(worker_lease(dir, Worker::service, i));
+    if (lease.fd < 0 || !same_session(lease.fd, id)) continue;
+    if (!flock(lease.fd, LOCK_EX | LOCK_NB)) continue;
+    if (errno != EWOULDBLOCK) return -1;
     if (row.monitor_ready != 1) return -1;
     if (request && !row.exit_state) {
       uint16_t state = 1;

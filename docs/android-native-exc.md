@@ -840,6 +840,30 @@ winner through NC1, LD_LIBRARY_PATH and the mapped files directory inode,
 and verifies that the other root was never created. This does not cover
 process death between selection and attachment.
 
+### Worker identity after process death
+
+The ARM64 allocator at 0x1a3050 uses the nonempty isolation argument
+stored at +0x1a8 to set the flag at +0x18. The role check at 0x1a4b60
+excludes Activity and Receiver. The conditional update at 0x1a4d20
+uses +0x1c for PID and +0x20 for its start time. Helper 0x1a5208 reads
+field 22 from proc stat, counting twenty tokens after the command name.
+The audit checks the branches and instructions, and C++ asserts the
+record offsets. A named Service process alone does not set this flag.
+
+XRDroid retains its own worker PID at +0x0c and process lifetime file
+lock. The reference's isolated-client start time is not populated for
+ordinary workers. An exit request must find a matching session and held
+lease. An earlier unlocked row or an old session with the same numeric
+PID cannot stop the scan. A matching worker whose monitor is not ready
+returns the retry result. No exit is requested from the stale row.
+
+The lease device suite uses a temporary pool across two instrumentation
+processes. The first claims a service slot and exits. The second verifies
+reclamation, simulates PID reuse in the unlocked first slot and checks
+the exit state at +0xdbc of both records. It sets monitor readiness in
+the fixture. It does not exercise actual PID wraparound or a running
+Service consuming the request.
+
 ### Library directory selection
 
 The reference NC16 bind path calls 0x1bbff4, then the same 0x1bccf4

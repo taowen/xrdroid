@@ -200,7 +200,19 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     for getter in (0x1A3B50, 0x1A3DC0, 0x1A3E18, 0x1A3E70):
         verify(getter, sizes[getter], [0x1A3BA8])
     verify(0x1A3BA8, sizes[0x1A3BA8], [0x1A18EC, 0x1A1B78, 0x1A4B60, 0x1A4D20])
+    verify(0x1A3050, sizes[0x1A3050], [0x1A4B60, 0x1A4BBC, 0x1A4D20, 0x1A4BBC, 0x1A4D20])
+    verify(0x1A4B60, sizes[0x1A4B60], [0x1A4900, 0x1A4960])
+    # The client PID/start fields are conditional on the isolation flag.
+    # The stat reader counts from the state after the parenthesized comm.
+    for pc, word in ((0x1A3A70, 0x9106A108),  # isolation string +0x1a8
+                     (0x1A4D50, 0xB9401908),  # flag +0x18
+                     (0x1A4DAC, 0x91007109),  # PID +0x1c
+                     (0x1A4DC4, 0x91008108),  # start +0x20
+                     (0x1A53A8, 0x71005108)):  # field 20 after comm
+        if struct.unpack_from("<I", data, next(elf.address_offsets(pc)))[0] != word:
+            raise ValueError(f"review worker identity at {pc:#x}")
     verify(0x1A4D20, sizes[0x1A4D20], [0x1A5208])
+    verify(0x1A54D8, sizes[0x1A54D8], [0x1A5454])
     # The act and rcv predicates select the first and last record banks.
     verify(0x1A18EC, sizes[0x1A18EC], [0x1A4900, 0x1A4960])
     verify(0x1A1B78, sizes[0x1A1B78], [0x1A49C0])

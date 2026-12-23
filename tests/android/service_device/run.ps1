@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","provider","activity","diagnostics","dex","renderer","paths","selection")][string]$Suite="service",
+param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","provider","activity","diagnostics","dex","renderer","paths","selection","lease")][string]$Suite="service",
     [string]$HostApk)
 $ErrorActionPreference = 'Stop'
 $tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
@@ -105,11 +105,14 @@ try {
     adb -s $Device install --no-incremental "$work/runner.apk"
     Assert-ProbeCommand 'install probe'
     $runner = $true
-    $report = adb -s $Device shell am instrument -w -r -e suite $Suite "$package/.Run"
-    $report
-    Assert-ProbeCommand 'instrumentation'
-    if (-not ($report -match 'INSTRUMENTATION_RESULT: status=PASS') -or
-        -not ($report -match 'INSTRUMENTATION_CODE: -1')) { throw 'device lifecycle check failed' }
+    $phases = if ($Suite -eq 'lease') { 'leaseSeed','lease' } else { $Suite }
+    foreach ($phase in $phases) {
+        $report = adb -s $Device shell am instrument -w -r -e suite $phase "$package/.Run"
+        $report
+        Assert-ProbeCommand 'instrumentation'
+        if (-not ($report -match 'INSTRUMENTATION_RESULT: status=PASS') -or
+            -not ($report -match 'INSTRUMENTATION_CODE: -1')) { throw 'device lifecycle check failed' }
+    }
 } finally {
     try {
         if ($runner) {

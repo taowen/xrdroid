@@ -20,10 +20,13 @@ public final class Run extends Instrumentation {
         }
     };
     private final StringBuilder trace = new StringBuilder();
+    private boolean leaseSeed, lease;
     private boolean diagnostics, dexHelper, renderer, paths, selection;
     private boolean activityProbe, orderedProbe, fallbackProbe, rollbackProbe, providerProbe;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        leaseSeed = args != null && "leaseSeed".equals(args.getString("suite"));
+        lease = args != null && "lease".equals(args.getString("suite"));
         selection = args != null && "selection".equals(args.getString("suite"));
         paths = args != null && "paths".equals(args.getString("suite"));
         renderer = args != null && "renderer".equals(args.getString("suite"));
@@ -1935,6 +1938,64 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private void checkServiceLease() throws Exception {
+        // Separate fixture pool. No running Service or exit monitor consumes these requests.
+        File dir = new File(host.getFilesDir(), "lease-probe");
+        require(dir.isDirectory() || dir.mkdir(), "lease probe root");
+        Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
+        Class<?> s = String.class;
+        Class<?>[] reserve = {s,s,s,s,s,s,int.class,boolean.class,String[][].class};
+        Class<?>[] claim = {s,s,s,s,s,s,int.class};
+        Class<?>[] exit = {s,s,s,s,int.class};
+        String root = dir.getPath(), session = "fixture-session", name = PKG + ".Probe";
+        int pid = android.os.Process.myPid();
+        long first = 0x50L + 10 * 0xdc0L, second = first + 0xdc0L;
+        if (leaseSeed) {
+            require((int) call(runtime, "serviceSlot", reserve, root, session, PKG, "default",
+                    PKG, name, 10, true, null) == 1, "seed slot");
+            require((boolean) call(runtime, "claimServiceSlot", claim, root, session, PKG, "default",
+                    PKG, name, 1), "seed claim");
+            trace.append("lease-seed/").append(pid).append(' ');
+            return;
+        }
+        try (RandomAccessFile pool = new RandomAccessFile(new File(dir, "pool.ipc"), "rw")) {
+            pool.seek(first + 12);
+            int previous = Integer.reverseBytes(pool.readInt());
+            require(previous > 0 && previous != pid, "fixture process did not restart");
+            require((int) call(runtime, "requestWorkerExit", exit, root, session, PKG,
+                    "default", previous) == 0, "dead lease still active");
+            require((int) call(runtime, "serviceSlot", reserve, root, session, PKG, "default",
+                    PKG, name, 10, true, null) == 1, "dead slot not reclaimed");
+            String process = PKG + ":second";
+            require((int) call(runtime, "serviceSlot", reserve, root, session, PKG, "default",
+                    process, name, 10, true, null) == 2, "second slot");
+            require((boolean) call(runtime, "claimServiceSlot", claim, root, session, PKG, "default",
+                    process, name, 2), "second claim");
+            // Model PID reuse in an unlocked earlier row. Only slot 2 holds a kernel lease.
+            pool.seek(first + 12);
+            pool.writeInt(Integer.reverseBytes(pid));
+            require((int) call(runtime, "requestWorkerExit", exit, root, session, PKG,
+                    "default", pid) == -1, "stale PID masked starting worker");
+            try (RandomAccessFile stale = new RandomAccessFile(new File(dir, "xr-service-1"), "rw")) {
+                stale.writeBytes("old-session");
+                stale.writeByte(0);
+            }
+            pool.seek(second + 0xdbe);
+            pool.writeShort(Short.reverseBytes((short) 1));
+            require((int) call(runtime, "requestWorkerExit", exit, root, "old-session", PKG,
+                    "default", pid) == 0, "stale session accepted");
+            pool.seek(second + 0xdbc);
+            require(pool.readShort() == 0, "stale request changed live mailbox");
+            require((int) call(runtime, "requestWorkerExit", exit, root, session, PKG,
+                    "default", pid) == 1, "live exit request lost");
+            pool.seek(first + 0xdbc);
+            require(pool.readShort() == 0, "dead mailbox was modified");
+            pool.seek(second + 0xdbc);
+            require(Short.reverseBytes(pool.readShort()) == 1, "live mailbox missing request");
+            trace.append("lease-reclaimed/").append(pid).append(" reused-pid session-checked ");
+        }
+    }
+
     private void checkConcurrentSelection() throws Exception {
         require(android.app.Application.getProcessName().endsWith(":stub1"), "wrong selection worker");
         Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
@@ -2211,8 +2272,9 @@ public final class Run extends Instrumentation {
             // Instrumentation starts before Application.onCreate on the same bind message.
             runOnMainSync(() -> {});
             host = getTargetContext().getApplicationContext();
-            if (diagnostics || dexHelper || renderer || paths || selection) {
-                if (selection) checkConcurrentSelection();
+            if (diagnostics || dexHelper || renderer || paths || selection || leaseSeed || lease) {
+                if (leaseSeed || lease) checkServiceLease();
+                else if (selection) checkConcurrentSelection();
                 else if (paths) checkImagePaths();
                 else if (renderer) {
                     checkRendererPaths();
