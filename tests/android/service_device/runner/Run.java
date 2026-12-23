@@ -20,10 +20,11 @@ public final class Run extends Instrumentation {
         }
     };
     private final StringBuilder trace = new StringBuilder();
-    private boolean diagnostics, dexHelper, renderer, paths;
+    private boolean diagnostics, dexHelper, renderer, paths, selection;
     private boolean activityProbe, orderedProbe, fallbackProbe, rollbackProbe, providerProbe;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        selection = args != null && "selection".equals(args.getString("suite"));
         paths = args != null && "paths".equals(args.getString("suite"));
         renderer = args != null && "renderer".equals(args.getString("suite"));
         diagnostics = args != null && "diagnostics".equals(args.getString("suite"));
@@ -1934,6 +1935,55 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private void checkConcurrentSelection() throws Exception {
+        require(android.app.Application.getProcessName().endsWith(":stub1"), "wrong selection worker");
+        Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
+        Class<?> s = String.class;
+        Class<?>[] signature = {s,s,s,s,s,s,s,s,s,s,s,s};
+        String root = host.getCacheDir().getPath();
+        String hostPackage = host.getPackageName(), hostData = host.getApplicationInfo().dataDir;
+        String key = "LD_LIBRARY_PATH";
+        String previous = android.system.Os.getenv(key);
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        CyclicBarrier gate = new CyclicBarrier(8);
+        java.util.List<Future<Boolean>> attempts = new java.util.ArrayList<>();
+        try {
+            android.system.Os.setenv(key, root, true);
+            for (int i = 0; i < 8; ++i) {
+                int id = i % 2;
+                String path = root + "/owner" + id;
+                attempts.add(pool.submit(() -> {
+                    gate.await(8, TimeUnit.SECONDS);
+                    return (boolean) call(runtime, "configureEngineTarget", signature,
+                            PKG + ".owner" + id, path + "/game.apk", path + "/explicit",
+                            "android.app.Application", path, hostPackage, hostData, "default",
+                            "", "", "", "");
+                }));
+            }
+            int mask = 0;
+            for (int i = 0; i < attempts.size(); ++i)
+                if (attempts.get(i).get(10, TimeUnit.SECONDS)) mask |= 1 << i;
+            require(mask == 0x55 || mask == 0xaa, "inconsistent ownership mask " + mask);
+            int owner = mask == 0x55 ? 0 : 1;
+            String winner = PKG + ".owner" + owner;
+            String path = root + "/owner" + owner;
+            require((root + ":" + path + "/explicit").equals(android.system.Os.getenv(key)),
+                    "losing library path published");
+            require(!new File(root, "owner" + (1 - owner)).exists(), "losing directory created");
+            Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
+            require(winner.equals(call(app, "nativeExc",
+                    new Class<?>[]{int.class, Object.class, Object.class, Object.class},
+                    1, host, null, null)), "NC1 reports different owner");
+            require(android.system.Os.stat("/data/user/0/" + winner + "/files").st_ino ==
+                    android.system.Os.stat(path + "/files").st_ino, "mapping has different owner");
+            trace.append("selection-mask/").append(mask).append(" explicit-lib ");
+        } finally {
+            pool.shutdownNow();
+            if (previous == null) android.system.Os.unsetenv(key);
+            else android.system.Os.setenv(key, previous, true);
+        }
+    }
+
     private void checkImagePaths() throws Exception {
         require(android.app.Application.getProcessName().endsWith(":stub1"), "wrong image worker");
         Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
@@ -1946,16 +1996,29 @@ public final class Run extends Instrumentation {
         try {
             android.system.Os.setenv(key, root, true);
             String expected = root;
-            for (String dir : new String[]{"", root + "/explicit", root + "/explicit",
-                    root + ":invalid", root + new String(new char[700]).replace('\0', 'x')}) {
+            String rejected = PKG + ".rejected";
+            File blocked = new File(root, "not-a-directory");
+            require(blocked.createNewFile(), "layout blocker");
+            try {
+                call(runtime, "configureEngineTarget", signature, rejected, image, root + "/uncommitted",
+                        "android.app.Application", blocked.getPath(), host.getPackageName(),
+                        host.getApplicationInfo().dataDir, "default", "", "", "", "");
+                throw new AssertionError("blocked layout accepted");
+            } catch (java.lang.reflect.InvocationTargetException failure) {
+                require(failure.getCause() instanceof IllegalStateException &&
+                        failure.getCause().getMessage().contains(blocked.getPath()),
+                        "unexpected layout error: " + failure.getCause());
+            }
+            require(expected.equals(android.system.Os.getenv(key)), "layout failure changed library path");
+            trace.append("layout-rollback ");
+            for (String dir : new String[]{root + ":invalid", root + "x".repeat(700), "", "",
+                    root + "/explicit"}) {
                 boolean accepted = (boolean) call(runtime, "configureEngineTarget", signature,
-                        dir.contains(":") ? PKG + ".rejected" : PKG, image, dir,
-                        "android.app.Application", root + "/valid",
+                        PKG, image, dir, "android.app.Application", root + "/valid",
                         host.getPackageName(), host.getApplicationInfo().dataDir, "default",
                         "", "", "", "");
-                require(accepted == (dir.length() < 700 && !dir.contains(":")), "invalid path decision");
-                if (dir.isEmpty()) expected += ":" + root + "/image/lib";
-                else if (accepted && !expected.endsWith(":" + dir)) expected += ":" + dir;
+                require(accepted == dir.isEmpty(), "invalid path decision for " + dir);
+                if (accepted) expected = root + ":" + root + "/image/lib";
                 require(expected.equals(android.system.Os.getenv(key)), "unexpected image library path");
             }
             Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
@@ -1963,7 +2026,6 @@ public final class Run extends Instrumentation {
                     new Class<?>[]{int.class, Object.class, Object.class, Object.class},
                     1, host, null, null);
             require(PKG.equals(selected), "rejected path changed the selected package");
-            String rejected = PKG + ".rejected";
             require(new File(host.getFilesDir(), "xrdroid/" + rejected).mkdirs(), "fixture folder");
             File leaked = new File("/data/user/0/" + rejected + "/files");
             require(!leaked.isDirectory(), "dirty rejected mapping");
@@ -1988,23 +2050,6 @@ public final class Run extends Instrumentation {
                         "invalid image created guest external storage");
                 trace.append("scoped-storage ");
             }
-            File blocked = new File(root, "not-a-directory");
-            require(blocked.createNewFile(), "layout blocker");
-            try {
-                call(runtime, "configureEngineTarget", signature, rejected, image, root + "/uncommitted",
-                        "android.app.Application", blocked.getPath(), host.getPackageName(),
-                        host.getApplicationInfo().dataDir, "default", "", "", "", "");
-                throw new AssertionError("blocked layout accepted");
-            } catch (java.lang.reflect.InvocationTargetException failure) {
-                require(failure.getCause() instanceof IllegalStateException &&
-                        failure.getCause().getMessage().contains(blocked.getPath()),
-                        "unexpected layout error: " + failure.getCause());
-            }
-            require(expected.equals(android.system.Os.getenv(key)), "layout failure changed library path");
-            require(PKG.equals(call(app, "nativeExc",
-                    new Class<?>[]{int.class, Object.class, Object.class, Object.class},
-                    1, host, null, null)), "layout failure changed target");
-            trace.append("layout-rollback ");
             File valid = new File("/data/user/0/" + PKG + "/files");
             require(android.system.Os.stat(valid.getPath()).st_ino ==
                     android.system.Os.stat(root + "/valid/files").st_ino, "valid mapping lost");
@@ -2014,7 +2059,7 @@ public final class Run extends Instrumentation {
             require(PKG.equals(call(app, "nativeExc", dispatch, 1, host, null, null)),
                     "renderer replaced the worker package");
             trace.append("renderer-role ");
-            trace.append("apk-sibling explicit-lib invalid-lib retained-target ");
+            trace.append("apk-sibling conflicting-lib invalid-lib retained-target ");
         } finally {
             if (saved == null) android.system.Os.unsetenv(key);
             else android.system.Os.setenv(key, saved, true);
@@ -2166,8 +2211,9 @@ public final class Run extends Instrumentation {
             // Instrumentation starts before Application.onCreate on the same bind message.
             runOnMainSync(() -> {});
             host = getTargetContext().getApplicationContext();
-            if (diagnostics || dexHelper || renderer || paths) {
-                if (paths) checkImagePaths();
+            if (diagnostics || dexHelper || renderer || paths || selection) {
+                if (selection) checkConcurrentSelection();
+                else if (paths) checkImagePaths();
                 else if (renderer) {
                     checkRendererPaths();
                     checkRendererBinding();

@@ -794,7 +794,7 @@ semantics on the reference device.
 XRDroid resolves scoped storage through the installed Android Context.
 A single configureEngineTarget call supplies the selected image and
 guest layout. Under the path writer lock C++ stages mappings in the
-inactive table, validates image paths and prepares directories before
+unpublished table, validates image paths and prepares directories before
 appending to LD_LIBRARY_PATH. Only successful target selection publishes
 the new table. This order deliberately preserves the previous search
 path when directory creation fails. It does not undo directories already
@@ -812,21 +812,33 @@ The original ARM64 NC1 selects process-specific records and reaches the
 call sites do not establish how the original handles a conflicting second
 launch. XRDroid uses the following ownership rules for its worker pool.
 
-The complete target includes the package, image, library, Application,
-profile, host identity and all storage roots. Before first binding the
-native configuration can select a new target. Once LoadedApk binding
-starts, the worker only accepts an identical configuration, including
-after a failed Application.onCreate. An identical call does not republish
-paths. The lock covers native selection and the binding transition.
-Application and provider callbacks run outside the lock. Intent-only
-bootstrap cannot replace an already configured target. The old Intent
-debug-property preload has been removed.
+The ARM64 getters at 0x1a3b50, 0x1a3dc0, 0x1a3e18 and 0x1a3e70
+all call 0x1a3ba8. The reader selects the record bank at 0x1a18ec and
+reads a field with 0x1a1b78. A successful lookup can reach the conditional
+PID update at 0x1a4d20. The audit checks these branch destinations.
+They do not establish a concurrent selection policy in the original.
+
+XRDroid reserves a worker for the first successful complete selection,
+before the caller constructs its LoadedApk. The complete target includes
+the package, image, library, Application, profile, host identity and all
+storage roots. An identical request succeeds without rewriting the table.
+Other selections require a fresh worker, even after Application.onCreate
+fails. Failed directory preparation before publication leaves selection
+open. Readers use a single immutable path table after publication.
+The lock covers native selection and the binding transition. Application
+and provider callbacks run outside the lock. Intent-only bootstrap cannot
+replace an already configured target. The old Intent debug-property
+preload has been removed.
 
 NC15/16 renderer setup is scoped to the four private WebView processes.
 Worker target configuration is rejected there. The paths and renderer
 device suites exercise both directions. The fallback and rollback suites
 repeat the original request and change each of its twelve fields in turn.
-They do not simulate concurrent initial selection or process death.
+The selection suite starts eight callers at one barrier in an unbound
+worker. Four request one image and four request another. It checks the
+winner through NC1, LD_LIBRARY_PATH and the mapped files directory inode,
+and verifies that the other root was never created. This does not cover
+process death between selection and attachment.
 
 ### Library directory selection
 

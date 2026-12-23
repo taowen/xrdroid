@@ -200,9 +200,10 @@ struct XrGuestTable {
   XrGuestMapping items[16];
   int count;
 };
-XrGuestTable g_xr_guest_tables[2] = {};
-std::atomic<int> g_xr_guest_index{-1};
-int g_xr_guest_writer = 0;
+// Only the first successful selection publishes. The writer can retry
+// after a failed preparation, but never edits a table visible to readers.
+XrGuestTable guest_paths{};
+std::atomic<bool> guest_paths_ready{false};
 
 void add_xr_guest_mapping(XrGuestTable& table, const std::string& from,
                           const std::string& to) {
@@ -225,8 +226,7 @@ void add_xr_guest_mapping(XrGuestTable& table, const std::string& from,
 
 bool publish_guest_paths(const GuestTarget& target) {
   const auto& layout = target.layout;
-  const int slot = (g_xr_guest_writer + 1) % 2;
-  XrGuestTable& table = g_xr_guest_tables[slot];
+  XrGuestTable& table = guest_paths;
   table.count = 0;
   const auto mappings = venture::xr_guest_paths::build_mappings(
       layout.package, layout.data_root, layout.device_root, layout.external_files_root,
@@ -235,10 +235,8 @@ bool publish_guest_paths(const GuestTarget& target) {
     add_xr_guest_mapping(table, mapping.from, mapping.to);
   if (table.count == 0)
     throw std::runtime_error("Guest path mapping is empty");
-  // Failure must leave the previous mapping visible to every reader.
   if (!engine_configure_target(target)) return false;
-  g_xr_guest_writer = slot;
-  g_xr_guest_index.store(slot, std::memory_order_release);
+  guest_paths_ready.store(true, std::memory_order_release);
   return true;
 }
 
@@ -252,12 +250,11 @@ const char* rewrite_data_path(const char* path, char* out, size_t out_size) {
 
   // XRDroid guest package mappings take priority over the original generic
   // sandbox-root mapping below.
-  const int guest_slot = g_xr_guest_index.load(std::memory_order_acquire);
   // TSYNC is active during Framework bootstrap, before there is a
   // guest namespace. Do not cache a fallback root or redirect host I/O.
-  if (guest_slot < 0) return nullptr;
+  if (!guest_paths_ready.load(std::memory_order_acquire)) return nullptr;
   {
-    const XrGuestTable& table = g_xr_guest_tables[guest_slot];
+    const XrGuestTable& table = guest_paths;
     const size_t length = strlen(path);
     for (int i = 0; i < table.count; ++i) {
       const XrGuestMapping& m = table.items[i];

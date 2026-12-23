@@ -205,7 +205,9 @@ void bind_guest_target() {
 bool configure_guest_target(GuestTarget target) {
   if (host_probe()) return false;
   std::lock_guard lock(target_mutex);
-  if (selected_target && *selected_target == target) return true;
+  // A successful selection already published process-wide paths. Do not
+  // let another selector replace them while the first builds its LoadedApk.
+  if (selected_target) return *selected_target == target;
   if (target_bound || !publish_guest_paths(target)) return false;
   selected_target.emplace(std::move(target));
   return true;

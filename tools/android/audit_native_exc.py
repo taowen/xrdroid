@@ -195,8 +195,12 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(cases[1], cases[13] - cases[1], [0x1A6728])
     # NC1 uses getProcName to select receiver rows. Each row supplies the
     # actual filter actions. The getter reads process at slot offset 0x128.
-    verify(0x1A3B50, sizes[0x1A3B50], [0x1A3BA8])
-    verify(0x1A3BA8, sizes[0x1A3BA8], [0x1A18EC, 0x1A1B78])
+    # All four lookups use the same slot reader. A nonempty value also
+    # reaches the conditional PID refresh, independently of guest binding.
+    for getter in (0x1A3B50, 0x1A3DC0, 0x1A3E18, 0x1A3E70):
+        verify(getter, sizes[getter], [0x1A3BA8])
+    verify(0x1A3BA8, sizes[0x1A3BA8], [0x1A18EC, 0x1A1B78, 0x1A4B60, 0x1A4D20])
+    verify(0x1A4D20, sizes[0x1A4D20], [0x1A5208])
     # The act and rcv predicates select the first and last record banks.
     verify(0x1A18EC, sizes[0x1A18EC], [0x1A4900, 0x1A4960])
     verify(0x1A1B78, sizes[0x1A1B78], [0x1A49C0])
