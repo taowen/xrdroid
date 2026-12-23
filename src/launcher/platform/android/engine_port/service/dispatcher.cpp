@@ -1,3 +1,4 @@
+#include "binder_identity.h"
 #include "dispatch_internal.h"
 #include "bindings.h"
 #include "common/log.h"
@@ -338,7 +339,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     pthread_mutex_lock(&g_service_mutex);
     auto* start = start_locked(cls);
     bool valid = start && env->IsSameObject(start->registration->owner, owner) &&
-                 env->IsSameObject(start->registration->owner_token, owner_token);
+                 desk::same_binder(env, start->registration->owner_token, owner_token);
     pthread_mutex_unlock(&g_service_mutex);
     if (valid) stop_framework_service(env, at, at_cls, cls, -1);
     return;
@@ -366,7 +367,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
   bool existing = target != nullptr;
   if (target) {
     if (target->creating || target->retiring || !env->IsSameObject(target->owner, owner) ||
-        !env->IsSameObject(target->owner_token, owner_token)) {
+        !desk::same_binder(env, target->owner_token, owner_token)) {
       pthread_mutex_unlock(&g_service_mutex);
       return;
     }
@@ -390,7 +391,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     auto* current = registration_locked(cls);
     auto* start = start_locked(cls);
     auto* bound = bindings_locked(cls);
-    if (current && !current->retiring && env->IsSameObject(current->token, token_local) &&
+    if (current && !current->retiring && desk::same_binder(env, current->token, token_local) &&
         (start ? start->latest_ticket : 0) == generation) {
       if (observed == FrameworkPublication::absent && (!start || !start->starts.barriers) &&
           (!bound || !bound->busy())) {
@@ -515,7 +516,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
         pthread_mutex_lock(&g_service_mutex);
         auto* current = registration_locked(cls);
         bool retire = false;
-        if (current && env->IsSameObject(current->token, binder)) {
+        if (current && desk::same_binder(env, current->token, binder)) {
           auto& slot = *current;
           slot.creating = false;
           if (quarantine) {
@@ -545,7 +546,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     if (token_local && binding_token) {
       pthread_mutex_lock(&g_service_mutex);
       auto* current = registration_locked(cls);
-      if (current && !current->retiring && env->IsSameObject(current->token, token_local) &&
+      if (current && !current->retiring && desk::same_binder(env, current->token, token_local) &&
           env->IsSameObject(current->owner, binding_host) && admit_locked(current, current->bind_route) &&
           bindings_locked(cls)->reserve(env, args, bind_id)) {
         *binding_token = token_local;
@@ -560,7 +561,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
   if (existing && token_local) {
     pthread_mutex_lock(&g_service_mutex);
     auto* current = registration_locked(cls);
-    const bool ready = current && env->IsSameObject(current->token, token_local) &&
+    const bool ready = current && desk::same_binder(env, current->token, token_local) &&
                        admit_locked(current, Admission::start);
     pthread_mutex_unlock(&g_service_mutex);
     if (!ready) { delete request; return; }
@@ -570,7 +571,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     const bool observed = observes_start_receipts(env);
     pthread_mutex_lock(&g_service_mutex);
     auto* entry = start_locked(cls);
-    const bool tracked = entry && env->IsSameObject(entry->token, token_local);
+    const bool tracked = entry && desk::same_binder(env, entry->token, token_local);
     if (tracked) {
       auto& slot = *entry;
       slot.latest_ticket = ticket;
@@ -666,7 +667,7 @@ static void service_returned(JNIEnv* env, jobject token, jint start_id) {
     // from each guest startId. Keep it after a newer sibling is removed.
     for (auto& sibling : service_starts) {
       if (ticket > sibling.owner_receipt_ticket &&
-          env->IsSameObject(sibling.registration->owner_token, token)) {
+          desk::same_binder(env, sibling.registration->owner_token, token)) {
         sibling.owner_receipt_ticket = ticket;
         sibling.owner_start_id = start_id;
       }
@@ -681,7 +682,7 @@ static void service_returned(JNIEnv* env, jobject token, jint start_id) {
     }
   } else {
     for (auto& slot : service_starts) {
-      if (!slot.starts.head || !env->IsSameObject(slot.token, token)) continue;
+      if (!slot.starts.head || !desk::same_binder(env, slot.token, token)) continue;
       ticket = slot.starts.target(start_id);
       if (ticket && ticket == slot.latest_ticket) slot.target_returned_ticket = ticket;
       break;

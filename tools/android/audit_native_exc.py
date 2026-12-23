@@ -329,6 +329,9 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         print(f"  ELF {pc:#x} selects callback {handler:#x} in x{reg}")
     for pc, reg, value in (
             (0x194924, 1, b"scheduleReceiver"),
+            (0x818A4, 1, b"android/os/BinderProxy"),
+            (0x8254C, 2, b"mNativeData"),
+            (0x82554, 3, b"J"),
             (0x84764, 2, b"getPackageManager"),
             (0x8476C, 3, b"()Landroid/content/pm/PackageManager;"),
             (0x84CB4, 2, b"getApplicationInfo"),
@@ -422,6 +425,8 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     # Receiver field reads, clears and method calls all load the cached
     # JNI ID in x2. Match the store in the cache initializer to each use.
     for label, store, slot, uses in (
+            ("BinderProxy", 0x818B4, 0x68, [(0x155D38, 8)]),
+            ("BinderProxy.mNativeData", 0x82564, 0x11B8, [(0x155D68, 8)]),
             ("sLastStub", 0x84738, 0x14A0, [(0x17CB2C, 8), (0x17CBC8, 8)]),
             ("sLastIntent", 0x84750, 0x14A8, [(0x17CB54, 8), (0x17CBEC, 8)]),
             ("Intent copy", 0x82A08, 0x1038, [(0x17CE5C, 9)]),
@@ -435,7 +440,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             load, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
             if load != (0xF9400002 | base << 5 | displacement):
                 raise ValueError(f"review {label} JNI cache load at {pc:#x}")
-        print(f"  receiver {label} cache {slot:#x} used at", *(hex(pc) for pc, _ in uses))
+        print(f"  JNI {label} cache {slot:#x} used at", *(hex(pc) for pc, _ in uses))
     # The token registry and the result table have different allocation
     # rules. Token positions are one-based and a free hole precedes growth.
     for pc, words in (
@@ -503,6 +508,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x19151C, [0x191B14, 0x191C1C, 0x190F04, 0x1910C8, 0x191290, 0x156654, 0x18AD4C]),
             (0x18EC14, [0x156654, 0x156654, 0x191290, 0x156654, 0x18AD4C]),
             (0x156654, [0x155558, 0x155C9C]),
+            (0x155C9C, [0x155EA4, 0x13CABC, 0x930CC]),
             (0x1566EC, [0x155558, 0x156134]), (0x156134, [0x155940]),
             (0x156728, [0x155558, 0x155AD0]), (0x155AD0, [0x154008, 0x155BD0]),
             (0x18AD4C, [0x158600]), (0x158600, [0x156DB4, 0x157FA0]),
@@ -611,6 +617,13 @@ def check_engine_exports(path):
             required = {"SDL_main"} if lib == "venture" else {SYMBOL, *replies}
             if lib == "native":
                 required.add(binding)
+                imports = {s.name for s in elf.get_section_by_name(".dynsym").iter_symbols()
+                           if s["st_shndx"] == "SHN_UNDEF"}
+                binder = {"AIBinder_fromJavaBinder", "AIBinder_toJavaBinder",
+                          "AIBinder_incStrong", "AIBinder_decStrong"}
+                if binder - imports:
+                    raise ValueError(f"missing NDK Binder imports: {binder - imports}")
+                print("libnative.so: NDK Binder conversions and strong reference imports present")
             forbidden = {SYMBOL, *replies} if lib == "venture" else {"SDL_main"}
             if lib != "native":
                 forbidden.update(n for n in names if n.startswith("Java_com_sanbuff_stub_"))

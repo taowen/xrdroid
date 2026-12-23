@@ -1,3 +1,4 @@
+#include "binder_identity.h"
 #include "context.h"
 #include "receiver.h"
 #include "receiver_worker.h"
@@ -667,7 +668,7 @@ Java_com_xrdroid_venture_XrRuntime_receiverFinishMatches(
   auto system = get_obj_field(env, pending, type, "mToken", "Landroid/os/IBinder;");
   if (!system) return JNI_FALSE;
   if (!token) return !env->GetBooleanField(pending, finished);
-  if (!env->IsSameObject(system, token)) return JNI_FALSE;
+  if (!desk::same_binder(env, system, token)) return JNI_FALSE;
   auto thread = env->FindClass("java/lang/Thread");
   auto holds = thread ? env->GetStaticMethodID(thread, "holdsLock", "(Ljava/lang/Object;)Z") : nullptr;
   if (!holds || !env->CallStaticBooleanMethod(thread, holds, pending)) return JNI_FALSE;

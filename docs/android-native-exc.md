@@ -454,9 +454,23 @@ reused. The separate result table still has a fixed limit of eight pairs.
 XRDroid uses the same one-based position of the live Activity token for
 launch forwarding, results, permissions, lifecycle transactions and UI
 inspection. StubActivityActN selects a system component. Its class suffix
-has no role in indexing the token array. The implementation compares the
-Android token objects with JNI IsSameObject. It does not inspect the
-private native pointer in BinderProxy.
+has no role in indexing the token array.
+
+The reference loads the BinderProxy class at ELF 0x818a4 and the long
+field mNativeData at 0x8254c. The audit follows their JNI cache stores
+to the type check and field read in 0x155c9c. XRDroid uses the API 29
+NDK Binder bridge for the native identity. An occupied Activity slot owns
+one strong AIBinder reference. Lookup pins the incoming Binder before
+taking the registry lock. The reverse lookup pins the slot under the lock
+and converts to Java after unlocking. The final strong reference is
+released outside the registry lock. An address is meaningful only while
+both references are live.
+
+Service tokens, completion receipts, Receiver finish tokens and Activity
+transaction guards use the same native comparison. JNI object identity
+remains appropriate for Activity instances, Contexts and Intent objects.
+The bridge avoids a dependency on the private BinderProxy layout. Only
+the PICO API 36 path has been exercised here.
 
 The token is bound to the guest before onCreate so a synchronous launch can
 identify its caller. Registration alone does not select the NC14 recipient.

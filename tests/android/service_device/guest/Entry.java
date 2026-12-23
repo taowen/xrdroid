@@ -397,7 +397,7 @@ public final class Entry extends android.app.Activity {
             java.lang.reflect.Field token = android.app.Activity.class.getDeclaredField("mToken");
             token.setAccessible(true);
             android.os.IBinder current = (android.os.IBinder) token.get(activity);
-            if (previousToken != null && (previousToken == current || (Integer) lookup.invoke(null, previousToken) != 0))
+            if (previousToken != null && (Integer) lookup.invoke(null, previousToken) != 0)
                 throw new AssertionError("retired token still resolves");
             previousToken = current;
             int slot = (Integer) lookup.invoke(null, current);

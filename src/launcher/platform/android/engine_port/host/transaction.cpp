@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "binder_identity.h"
 #include "transaction.h"
 #include "jni_support.h"
 #include "framework/application_thread.h"
@@ -326,7 +327,7 @@ static bool dispatch_activity(JNIEnv* env, jobject host, jobject token, jint eve
   // the registered stub has been restored. Never retry the result itself.
   if (foreground && !env->ExceptionCheck() && activity_owner(slot, nullptr) == state &&
       generation == state->lifecycle_generation && env->IsSameObject(state->activity, target) &&
-      env->IsSameObject(state->host, host) && env->IsSameObject(state->token, token)) {
+      env->IsSameObject(state->host, host) && desk::same_binder(env, state->token, token)) {
     const bool actual = env->GetBooleanField(target, resumed);
     if (failure && !event && before == on_resume && !actual && !env->ExceptionCheck()) {
       auto stub = env->GetObjectClass(host);
@@ -351,7 +352,7 @@ Java_com_sanbuff_stub_StubActivity_dispatchActivityTransaction(
     jobject handler, jobject message) {
   auto* state = activity_owner(slot, nullptr);
   if (!state || !env->IsSameObject(state->host, host) ||
-      !env->IsSameObject(state->token, token)) return;
+      !desk::same_binder(env, state->token, token)) return;
   if (event && (!state->started || generation != state->lifecycle_generation ||
                 state->resumed == (event == 1))) return;
   if (!dispatch_activity(env, host, token, event, handler, message, state)) {

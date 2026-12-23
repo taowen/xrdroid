@@ -1246,7 +1246,24 @@ public final class Run extends Instrumentation {
         FutureTask<Void> start = new FutureTask<>(() -> {
             android.app.Activity root = (android.app.Activity) call(adapter, "resolveHost", new Class[]{int.class}, 1);
             original[0] = root;
-            original[1] = token.get(root);
+            Parcel parcel = Parcel.obtain();
+            try {
+                parcel.writeStrongBinder((IBinder) token.get(root));
+                parcel.writeStrongBinder(new Binder());
+                parcel.writeStrongBinder(root.getWindow().getDecorView().getWindowToken());
+                parcel.setDataPosition(0);
+                original[1] = parcel.readStrongBinder();
+                require(Integer.valueOf(1).equals(call(adapter, "slotForToken", new Class[]{IBinder.class},
+                        original[1])), "parcelled Activity token not registered");
+                for (int i = 0; i < 2; ++i) {
+                    IBinder unrelated = parcel.readStrongBinder();
+                    require(unrelated != null && Integer.valueOf(0).equals(call(adapter, "slotForToken",
+                            new Class[]{IBinder.class}, unrelated)), "unrelated Binder resolved as Activity");
+                }
+            } finally {
+                parcel.recycle();
+            }
+            trace.append("parcel-token ");
             System.clearProperty(claims);
             launch(adapter, 1, 86, null);
             root.recreate();
@@ -1260,7 +1277,8 @@ public final class Run extends Instrumentation {
             FutureTask<Boolean> check = new FutureTask<>(() -> {
                 android.app.Activity root = (android.app.Activity) call(adapter, "resolveHost", new Class[]{int.class}, 1);
                 if (root == null || root == original[0]) return false;
-                require(token.get(root) == original[1], "replacement lost Android token");
+                require(Integer.valueOf(1).equals(call(adapter, "slotForToken", new Class[]{IBinder.class},
+                        token.get(root))), "replacement lost Android token");
                 require(Integer.valueOf(1).equals(call(adapter, "slotForToken", new Class[]{IBinder.class},
                         original[1])), "recreated token moved");
                 for (int i = 0; i < 2; i++)

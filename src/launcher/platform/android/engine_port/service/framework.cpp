@@ -1,3 +1,4 @@
+#include "binder_identity.h"
 #include "framework.h"
 #include "../framework/application_thread.h"
 #include "registry.h"
@@ -75,7 +76,7 @@ FrameworkPublication inspect_service_publication(JNIEnv* env, jobject at, jclass
       if (!field) return State::unknown;
       auto key = env->GetObjectField(record, field);
       if (env->ExceptionCheck()) return State::unknown;
-      if (!env->IsSameObject(key, token)) return State::inconsistent;
+      if (!desk::same_binder(env, key, token)) return State::inconsistent;
       auto info = find_field(env, type, "info", "Landroid/content/pm/ServiceInfo;");
       if (!info) return State::unknown;
       auto metadata = env->GetObjectField(record, info);
@@ -101,7 +102,7 @@ FrameworkPublication inspect_service_publication(JNIEnv* env, jobject at, jclass
   if (!field) return State::unknown;
   auto attached = env->GetObjectField(instance, field);
   if (env->ExceptionCheck()) return State::unknown;
-  return env->IsSameObject(attached, token) ? State::published : State::inconsistent;
+  return desk::same_binder(env, attached, token) ? State::published : State::inconsistent;
 }
 
 jobject find_service_registration(JNIEnv* env, jobject at, jclass at_cls, jobject envelope) {

@@ -1,3 +1,4 @@
+#include "binder_identity.h"
 #include <list>
 #include "context.h"
 #include "engine_internal.h"
@@ -108,7 +109,7 @@ bool host_is_changing_configurations(JNIEnv* env, jobject host) {
 HostState* find_recreated_session(JNIEnv* env, jobject token, const char* launch_pkg,
                                   const char* launch_cls) {
   for (auto& st : g_hosts) {
-    if (token && st.token && env->IsSameObject(st.token, token) &&
+    if (token && st.token && desk::same_binder(env, st.token, token) &&
         st.used && st.created && st.host && st.activity && launch_pkg[0] &&
         strcmp(st.pkg, launch_pkg) == 0 && launch_cls[0] &&
         strcmp(st.cls, launch_cls) == 0 &&

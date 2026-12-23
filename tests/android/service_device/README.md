@@ -409,8 +409,11 @@ Entry holds the first Activity token slot. Detail and two successive
 Instant launches must each use the first free slot (2). The previous
 Android token must stop resolving before that slot is reused. The
 fallback suite also registers request 86, calls Activity.recreate on
-the real root and checks a different host object with the original token
-in slot 1. Two NC20 submissions must produce exactly one P86 callback.
+the real root and checks a different host object in slot 1. Before
+recreation, it writes the Activity token, a local Binder and the decor
+window token into a Parcel. Only the Activity token must resolve. Its
+round-tripped value and the replacement host token must both resolve
+to 1 after recreation. Two NC20 submissions must produce exactly one P86 callback.
 
 The nc14-rejected-stub check publishes a second StubActivity with an
 empty Intent on the main looper, arms reentry and requires the launch

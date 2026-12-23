@@ -1,3 +1,4 @@
+#include "binder_identity.h"
 #include "registry.h"
 #include "bindings.h"
 #include <array>
@@ -91,9 +92,9 @@ BindingState* bindings_locked(const char* cls) {
 BindingState* bindings_locked(JNIEnv* env, jobject token) {
   if (!token) return nullptr;
   for (auto* bound : direct_clients)
-    if (env->IsSameObject(bound->registration->token, token)) return bound;
+    if (desk::same_binder(env, bound->registration->token, token)) return bound;
   for (auto* bound : remote_clients)
-    if (env->IsSameObject(bound->registration->token, token)) return bound;
+    if (desk::same_binder(env, bound->registration->token, token)) return bound;
   return nullptr;
 }
 
@@ -106,7 +107,7 @@ Registration* registration_locked(const char* cls) {
 Registration* registration_locked(JNIEnv* env, jobject token) {
   if (auto* bound = bindings_locked(env, token)) return bound->registration;
   for (auto& row : service_starts)
-    if (env->IsSameObject(row.token, token)) return row.registration;
+    if (desk::same_binder(env, row.token, token)) return row.registration;
   return nullptr;
 }
 
@@ -179,7 +180,7 @@ PendingServiceStart* take_receipt_locked(JNIEnv* env, jobject owner, jint start_
   for (auto* item = first_receipt; item; item = item->newer) {
     if (item->key.start_id != start_id) continue;
     auto* entry = start_locked(item->key.cls);
-    if (!entry || !env->IsSameObject(entry->registration->owner_token, owner)) continue;
+    if (!entry || !desk::same_binder(env, entry->registration->owner_token, owner)) continue;
     unlink_receipt_locked(item);
     record = entry;
     return item;

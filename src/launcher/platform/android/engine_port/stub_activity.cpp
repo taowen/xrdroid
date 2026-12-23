@@ -3,6 +3,7 @@
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
 #include "engine_internal.h"
+#include "binder_identity.h"
 #include "service/process_slots.h"
 #include "host/activity_owners.h"
 #include "host/attach.h"
@@ -146,7 +147,7 @@ namespace {
 struct StubActivitySlot {
   bool bound;    // guest attached, may be waiting for host recreation
   jobject ref;   // global ref to the StubActivity instance
-  jobject token; // global ref to Activity.mToken (ActivityClientRecord.token)
+  AIBinder* token;  // one strong reference until the slot is released
 };
 
 jobject read_activity_token(JNIEnv* env, jobject activity) {
@@ -187,11 +188,11 @@ StubActivitySlot* find_activity_slot_locked(int index) {
   return slot->token ? slot : nullptr;
 }
 
-int token_index_locked(JNIEnv* env, jobject token) {
+int token_index_locked(AIBinder* token) {
   if (!token) return 0;
   for (int i = 0; i < g_stub_activity_count; ++i) {
     auto stored = g_stub_activities[i].token;
-    if (stored && env->IsSameObject(stored, token)) return i + 1;
+    if (stored == token) return i + 1;
   }
   return 0;
 }
@@ -256,15 +257,13 @@ StubActivitySlot* bound_slot_locked(int index) {
 bool engine_register_stub(JNIEnv* env, jobject activity) {
   auto token = read_activity_token(env, activity);
   if (!token) return false;
-  auto global = env->NewGlobalRef(activity);
-  auto saved = global ? env->NewGlobalRef(token) : nullptr;
+  auto saved = pin_binder(env, token);
   env->DeleteLocalRef(token);
-  if (!saved) {
-    if (global) env->DeleteGlobalRef(global);
-    return false;
-  }
+  if (!saved) return false;
+  auto global = env->NewGlobalRef(activity);
+  if (!global) return false;
   pthread_mutex_lock(&g_stub_activity_mutex);
-  int index = token_index_locked(env, saved);
+  int index = token_index_locked(saved.get());
   auto* slot = find_activity_slot_locked(index);
   bool ok = false;
   if (slot) {
@@ -279,47 +278,48 @@ bool engine_register_stub(JNIEnv* env, jobject activity) {
   } else if (!activity_index_of_object_locked(env, activity)) {
     int pos = alloc_activity_slot_locked();
     if (pos >= 0) {
-      g_stub_activities[pos] = {false, global, saved};
-      global = saved = nullptr;
+      g_stub_activities[pos] = {false, global, saved.release()};
+      global = nullptr;
       ok = true;
     }
   }
   pthread_mutex_unlock(&g_stub_activity_mutex);
   if (global) env->DeleteGlobalRef(global);
-  if (saved) env->DeleteGlobalRef(saved);
   return ok;
 }
 
 bool engine_bind_activity(JNIEnv* env, jobject activity, jobject token, int index) {
+  auto binder = pin_binder(env, token);
   pthread_mutex_lock(&g_stub_activity_mutex);
   auto* slot = find_activity_slot_locked(index);
   bool match = slot && slot->ref && env->IsSameObject(slot->ref, activity) &&
-               env->IsSameObject(slot->token, token);
+               slot->token == binder.get();
   if (match) slot->bound = true;
   pthread_mutex_unlock(&g_stub_activity_mutex);
   return match;
 }
 
 void engine_retire_activity(JNIEnv* env, jobject activity, jobject token, int index) {
-  jobject released = nullptr;
+  BinderRef released;
+  auto binder = pin_binder(env, token);
   pthread_mutex_lock(&g_stub_activity_mutex);
   auto* slot = find_activity_slot_locked(index);
-  if (slot && env->IsSameObject(slot->token, token) &&
+  if (slot && slot->token == binder.get() &&
       (!slot->ref || env->IsSameObject(slot->ref, activity))) {
     host::activity_owners.retire(index);
     slot->bound = false;
     if (!slot->ref) {
-      released = slot->token;
+      released.reset(slot->token);
       *slot = {};
     }
   }
   pthread_mutex_unlock(&g_stub_activity_mutex);
-  if (released) env->DeleteGlobalRef(released);
 }
 
 static jint JNICALL slot_for_token(JNIEnv* env, jclass, jobject token) {
+  auto binder = pin_binder(env, token);
   pthread_mutex_lock(&g_stub_activity_mutex);
-  int index = token_index_locked(env, token);
+  int index = token_index_locked(binder.get());
   if (!bound_slot_locked(index)) index = 0;
   pthread_mutex_unlock(&g_stub_activity_mutex);
   return index;
@@ -346,10 +346,12 @@ static jobject JNICALL forward_launch(JNIEnv* env, jclass, jobject system, jobje
   if (!integer) return nullptr;
   auto value = env->GetMethodID(integer, "intValue", "()I");
   if (!value) return nullptr;
+  auto binder = pin_binder(env, token);
+  if (env->ExceptionCheck()) return nullptr;
   // The host may have been recreated while the Intent was being packed.
   pthread_mutex_lock(&g_stub_activity_mutex);
   auto* slot = bound_slot_locked(index);
-  if (!slot || !env->IsSameObject(slot->token, token)) {
+  if (!slot || slot->token != binder.get()) {
     pthread_mutex_unlock(&g_stub_activity_mutex);
     auto error = env->FindClass("java/lang/IllegalStateException");
     if (error) env->ThrowNew(error, "Activity no longer owns the launch token");
@@ -395,7 +397,7 @@ bool engine_select_stub(JNIEnv* env, jobject activity) {
 // Reserve a bound token through teardown or configuration recreation.
 // Retirement removes requests before making the hole available for reuse.
 int engine_unregister_stub(JNIEnv* env, jobject activity) {
-  jobject released = nullptr;
+  BinderRef released;
   jobject detached = nullptr;
   pthread_mutex_lock(&g_stub_activity_mutex);
   int index = activity_index_of_object_locked(env, activity);
@@ -404,13 +406,12 @@ int engine_unregister_stub(JNIEnv* env, jobject activity) {
     slot->ref = nullptr;
     host::activity_owners.detach(index);
     if (!slot->bound) {
-      released = slot->token;
+      released.reset(slot->token);
       *slot = {};
     }
   }
   pthread_mutex_unlock(&g_stub_activity_mutex);
   if (detached) env->DeleteGlobalRef(detached);
-  if (released) env->DeleteGlobalRef(released);
   return index;
 }
 
@@ -468,8 +469,9 @@ int engine_stub_slot_of_activity(JNIEnv* env, jobject activity) {
 int engine_stub_slot_of_token(JNIEnv* env, jobject token) {
   if (!env || !token)
     return 0;
+  auto binder = pin_binder(env, token);
   pthread_mutex_lock(&g_stub_activity_mutex);
-  int found = token_index_locked(env, token);
+  int found = token_index_locked(binder.get());
   pthread_mutex_unlock(&g_stub_activity_mutex);
   return found;
 }
@@ -479,13 +481,11 @@ jobject engine_stub_token_for_index(JNIEnv* env, int index) {
     return nullptr;
   pthread_mutex_lock(&g_stub_activity_mutex);
   StubActivitySlot* slot = find_activity_slot_locked(index);
-  jobject local = slot && slot->token ? env->NewLocalRef(slot->token) : nullptr;
-  if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-    local = nullptr;
-  }
+  AIBinder* token = slot ? slot->token : nullptr;
+  if (token) AIBinder_incStrong(token);
   pthread_mutex_unlock(&g_stub_activity_mutex);
-  return local;
+  BinderRef pinned(token);
+  return pinned ? AIBinder_toJavaBinder(env, pinned.get()) : nullptr;
 }
 
 bool engine_stub_host_registered(JNIEnv* env, jobject host) {

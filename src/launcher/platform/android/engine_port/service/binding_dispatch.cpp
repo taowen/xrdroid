@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "binder_identity.h"
 #include "dispatch_internal.h"
 #include "common/log.h"
 #include <android/log.h>
@@ -123,10 +124,10 @@ static bool bind_service(JNIEnv* env, jobject host, jobject envelope, jobject re
   pthread_mutex_lock(&g_service_mutex);
   if (auto* bound = bindings_locked(name)) {
     auto& target = *bound->registration;
-    const bool owner = local_token ? env->IsSameObject(target.token, local_token)
+    const bool owner = local_token ? desk::same_binder(env, target.token, local_token)
                                    : env->IsSameObject(target.owner, host);
     bool accepted = owner && !bind;
-    if (owner && (!bind || env->IsSameObject(target.token, reservation))) {
+    if (owner && (!bind || desk::same_binder(env, target.token, reservation))) {
       for (auto it = bound->pending.begin(); it != bound->pending.end(); ++it) {
         if (bind) {
           if (!env->IsSameObject(it->envelope, envelope)) continue;

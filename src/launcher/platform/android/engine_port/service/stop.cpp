@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "binder_identity.h"
 #include "dispatch_internal.h"
 #include "common/log.h"
 #include <android/log.h>
@@ -63,7 +64,7 @@ bool stop_framework_service(JNIEnv* env, jobject at, jclass at_cls,
   pthread_mutex_lock(&g_service_mutex);
   auto* again = registration_locked(cls);
   jobject owner = nullptr;
-  if (again && env->IsSameObject(again->token, binder_local)) {
+  if (again && desk::same_binder(env, again->token, binder_local)) {
     if (again->owner && !again->retiring) owner = env->NewLocalRef(again->owner);
     release_locked(env, again);
   }
@@ -115,11 +116,11 @@ static void retire_owner(JNIEnv* env, jobject host, jobject registration) {
   pthread_mutex_lock(&g_service_mutex);
   for_each_registration_locked([&](Registration& target) {
     if (!target.owner || !target.owner_token) return;
-    if (registration && !env->IsSameObject(target.owner_token, registration)) return;
+    if (registration && !desk::same_binder(env, target.owner_token, registration)) return;
     if (host && !env->IsSameObject(target.owner, host)) return;
     auto* start = start_locked(target.cls);
     if (start && start->completion) {
-      if (!env->IsSameObject(start->completion, registration)) return;
+      if (!desk::same_binder(env, start->completion, registration)) return;
     } else if (!host && (!start || !start->running)) {
       return;
     }
@@ -189,7 +190,7 @@ static bool request_stop(JNIEnv* env, jclass bridge, jobject token, jint request
   pthread_mutex_lock(&g_service_mutex);
   for (auto& slot : service_starts) {
     if (!slot.running || slot.stop_claimed || slot.registration->retiring || !slot.registration->owner_token ||
-        !env->IsSameObject(slot.token, token)) continue;
+        !desk::same_binder(env, slot.token, token)) continue;
     if (requested >= 0 && requested != slot.start_id) break;
     ticket = slot.latest_ticket;
     // 0x16dbc8 consumes +0x114 under the lock. Keep the instance alive
@@ -198,10 +199,10 @@ static bool request_stop(JNIEnv* env, jclass bridge, jobject token, jint request
     // 0x16dbc8 -> 0x1c0c14: let AMS arbitrate the last start using
     // the real stub registration. A newer ARGS may still be in Binder.
     if (ticket && slot.owner_returned_ticket == ticket && slot.completion &&
-        env->IsSameObject(slot.completion, slot.registration->owner_token)) {
+        desk::same_binder(env, slot.completion, slot.registration->owner_token)) {
       bool shared = false;
       for_each_registration_locked([&](Registration& other) {
-        if (!env->IsSameObject(other.owner_token, slot.completion)) return;
+        if (!desk::same_binder(env, other.owner_token, slot.completion)) return;
         auto* bound = bindings_locked(other.cls);
         if (&other != slot.registration || (bound && bound->busy())) shared = true;
       });
@@ -268,7 +269,7 @@ static void stop_current(JNIEnv* env, jobject token, jlong ticket) {
   } else {
     for (const auto& start : service_starts) {
       if (!start.running || !start.stop_claimed || start.registration->retiring || start.latest_ticket != ticket ||
-          !env->IsSameObject(start.token, token)) continue;
+          !desk::same_binder(env, start.token, token)) continue;
       snprintf(name, sizeof(name), "%s", start.cls);
       id = start.start_id;
       break;
@@ -321,7 +322,7 @@ Java_com_sanbuff_stub_StubService_hasTargets(JNIEnv* env, jobject host, jobject 
   bool busy = false;
   pthread_mutex_lock(&g_service_mutex);
   for_each_registration_locked([&](Registration& target) {
-    if (env->IsSameObject(target.owner, host) || env->IsSameObject(target.owner_token, registration))
+    if (env->IsSameObject(target.owner, host) || desk::same_binder(env, target.owner_token, registration))
       busy = true;
   });
   pthread_mutex_unlock(&g_service_mutex);
