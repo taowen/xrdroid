@@ -22,10 +22,8 @@ bool enqueue_service_args(JNIEnv* env, jobject at, jclass at_cls,
                           jobject token, jobject intent, int start_id);
 bool enqueue_stop_service(JNIEnv* env, jobject at, jclass at_cls,
                           jobject binder);
-jobject make_create_service_data(JNIEnv* env, jobject token, jobject service_info,
-                                 jobject compat, jobject intent);
 bool schedule_create_service(JNIEnv* env, jobject at, jclass at_cls,
                              jobject token, jobject service_info,
-                             jobject compat, jobject intent);
+                             jobject compat);
 
 }  // namespace desk::service

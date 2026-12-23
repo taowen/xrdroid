@@ -258,7 +258,7 @@ static bool create_for_stub(JNIEnv* env, jobject at, jclass type, jobject host,
   if (!prepare) return false;
   bool ready = env->CallStaticBooleanMethod(worker, prepare, host, envelope, original, info);
   if (env->ExceptionCheck() || !ready) return false;
-  return schedule_create_service(env, at, type, token, info, compat, original);
+  return schedule_create_service(env, at, type, token, info, compat);
 }
 
 static bool verify_registered(JNIEnv* env, jobject at, jclass type, jobject host, jobject token) {

@@ -74,6 +74,19 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         print(f"  ELF {start:#x} calls " + ", ".join(hex(addr) for addr in found))
 
     print("libnative Framework dispatch (direct calls in the reference only)")
+    # A BL target inventory alone cannot tell which mode NC22 requests.
+    # mov w4,wzr; mov x5,xzr; bl 0x17afe4. The selector then loads the
+    # saved w4 and branches past scheduleCreateService only if nonzero.
+    for pc, instructions in (
+            (0x17BD58, "e4031f2a e5031faa a1fcff97"),
+            (0x17B00C, "a4431db8"),
+            (0x17B15C, "a8435db8 08010071 e8079f1a 28020037"),
+            (0x17B1A4, "77630094")):
+        expected = bytes.fromhex(instructions)
+        offset = next(elf.address_offsets(pc))
+        if data[offset:offset + len(expected)] != expected:
+            raise ValueError(f"review reference service creation mode at {pc:#x}")
+    print("  NC22 first CREATE selects mode zero (scheduleCreateService)")
     verify(cases[1], cases[13] - cases[1], [0x1A6728])
     verify(cases[13], cases[20] - cases[13], [0x15892C])
     verify(cases[14], 0xF0, [0x18AD70, 0x158C30, 0x191C54, 0x19151C])
@@ -100,6 +113,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x15C4C4, [0x15BA80, 0x193F80, 0x193F80, 0x17BFA4]),
             (0x166AE4, [0x15BA80, 0x193F80, 0x193F80]),
             (0x17BCB4, [0x17AFE4, 0x17B564]),
+            (0x17AFE4, [0x15BA80, 0x193F80, 0x17ACE4, 0x17B364]),
             (0x17BDB8, [0x17B564]),
             (0x13D118, [0x141400]),
             (0x141400, [0x14C30C, 0x14C30C, 0x13CAF8, 0x13CAF8]),
@@ -267,6 +281,25 @@ def argument_trace(method, stop):
     raise ValueError(f"{method.get_name()} missing {stop}")
 
 
+PROFILE_EDGES = {
+    ("Lcom/vdesk/DeviceProfileEditActivity;", "onCreate"): (17, 19),
+    ("Lcom/sanbuff/virtual/fingerprint/WebFpInjector;", "scriptFor"): (18,),
+    ("Lcom/vdesk/ChromiumSslDb;", "locateNative"): (23,),
+}
+
+
+def direct_command(previous, invoke):
+    """Read the command register only in the straight-line constant setup."""
+    register = invoke.get_output().split(", ")[0]
+    for instruction in reversed(previous):
+        match = re.fullmatch(r"const/(?:4|16) (v[0-9]+), (-?[0-9]+)", instruction)
+        if match is None:
+            break
+        if match[1] == register:
+            return int(match[2])
+    raise ValueError(f"review command register {register} at {invoke.get_output()}")
+
+
 def show_calls(path):
     from loguru import logger
     logger.disable("androguard")
@@ -277,6 +310,7 @@ def show_calls(path):
     checked_start = checked_bind = False
     activity = {}
     callers = Counter()
+    profiles = {}
     with ZipFile(path) as archive:
         for name in archive.namelist():
             if not (name.startswith("classes") and name.endswith(".dex")):
@@ -305,6 +339,8 @@ def show_calls(path):
                         text = ins.get_name() + " " + ins.get_output()
                         if text.startswith("invoke") and "VApp;->nativeExc(" in text:
                             callers[edge] += 1
+                            if edge in PROFILE_EDGES:
+                                profiles.setdefault(edge, []).append(direct_command(previous, ins))
                             print(path.name, name, cls.get_name(), method.get_name())
                             print(*previous, text, sep="\n    ")
                         previous.append(text)
@@ -312,7 +348,7 @@ def show_calls(path):
         raise ValueError(f"{path} StubService.onBind missing")
     if not checked_start:
         raise ValueError(f"{path} has no StubService.onStartCommand")
-    return activity, callers
+    return activity, callers, profiles
 
 
 def main():
@@ -333,14 +369,21 @@ def main():
         if args.candidate:
             check_engine_exports(args.candidate)
     if args.calls or args.candidate:
-        reference, original = show_calls(args.reference)
+        reference, original, ref_profiles = show_calls(args.reference)
     if args.candidate:
-        candidate, current = show_calls(args.candidate)
+        candidate, current, profiles = show_calls(args.candidate)
         print(f"Direct nativeExc calls: reference {sum(original.values())}, candidate {sum(current.values())}")
         for label, difference in (("reference-only", original - current), ("candidate-only", current - original)):
             for (owner, method), count in sorted(difference.items()):
                 print(f"  {label} {count}x {owner} {method}")
         if args.check_dispatch:
+            if original != current:
+                raise ValueError("direct nativeExc caller inventory differs")
+            for edge, expected in PROFILE_EDGES.items():
+                if ref_profiles.get(edge) != list(expected) or profiles.get(edge) != list(expected):
+                    raise ValueError(f"unexpected nativeExc commands for {edge}: "
+                                     f"{ref_profiles.get(edge)} vs {profiles.get(edge)}")
+            print("Direct command registers match: 17, 18, 19, 23")
             for edge in ACTIVITY_EDGES:
                 if edge not in reference or reference[edge] != candidate.get(edge):
                     raise ValueError(f"DEX argument mismatch {edge}: "

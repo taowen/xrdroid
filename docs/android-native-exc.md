@@ -24,10 +24,18 @@ The optional `--check-dispatch` compares the two reference jump tables to
 the Java constants and C++ operation table in this checkout. It checks scope
 and handler names. With a candidate APK the same command checks the packaged engine exports,
 their dynamic dependencies and the DEX call sites.
-In 1.6 there are ten direct calls, versus six in XRDroid 0.3.1.1. The missing
-direct callers are DeviceProfileEditActivity (17 and 19), WebFpInjector (18)
-and ChromiumSslDb (23). The audit reports caller multiplicity by class and
-method. Neither listing proves functional equivalence.
+Both APKs now have ten direct calls. The audit compares counts per class
+and method and verifies the actual command register for the four profile
+and library calls. The private library's long-press details open the
+non-exported DeviceProfileEditActivity. Its onCreate reads the device and
+web summaries (17 and 19). The launcher profile key default maps to p0 only
+for this display. WebFpInjector.scriptFor (18) checks script availability
+without execution. ChromiumSslDb.locateNative (23) checks a standalone
+WebView library in the selected local archive when present. The screen
+reports only the compatibility result. No script injection, network
+capture, system WebView scan or address database is part of this preview.
+The screen is read-only. Matching call sites do not imply that all
+reference UI and runtime features are implemented.
 
 With both --candidate and --check-dispatch, the audit compares DEX argument
 origins for 13, 14 and 20, including the permission constructor, decor-view
@@ -298,6 +306,15 @@ The successful paths reach 0x16c57c with a class and start ID. The JNI
 case ignores the submission result and boxes START_NOT_STICKY (2).
 A boxed 2 cannot establish registration or callback completion.
 
+At 0x17bd58 and 0x17bd5c the ARM64 caller zeros w4 and x5 before
+0x17bd60 calls 0x17afe4. Mode w4 is saved at 0x17b00c, tested at
+0x17b15c..0x17b168 and selects scheduleCreateService at 0x17b1a4.
+The nonzero-mode manual CreateServiceData branch is separate. XRDroid
+uses scheduleCreateService for both first START and first BIND. Failure
+to resolve this method now fails creation instead of trying the other
+mode. The PICO fixture checks the actual Service.mToken from onCreate
+through start, bind, unbind and destroy, including a local reservation.
+
 The helper at 0x1969bc obtains the service message codes from 0x1979c4.
 The latter looks up CREATE_SERVICE, SERVICE_ARGS, STOP_SERVICE and RECEIVER
 and uses 114, 115, 116 and 113 as fallbacks. The direct calls checked here
@@ -369,8 +386,8 @@ publishes the target Binder through the system. In-process clients can reuse a
 live registration or create a sibling in a verified worker. A cold Activity
 process, opaque binding flags and some background callers still require the
 system route. The original remote IStubService transactions are not reproduced.
-The launcher also lacks the reference desktop profile editor and its direct
-DEX calls. Keep these differences separate from engine switch coverage.
+Profile details remain read-only. Remote transaction behavior and the full
+desktop editor remain separate from the direct DEX call inventory.
 
 See [headset regression tests](../tests/android/service_device/README.md)
 for real Android lifecycle, binding, ordered broadcast and receipt checks.

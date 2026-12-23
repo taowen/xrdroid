@@ -18,7 +18,12 @@ bind-first scenario in the same PID. Look for cold-null followed by bind-first i
 Check worker logs for nativeExc(1) service publication observer=1 before
 guest preparation and Framework CREATE.
 
-The fixture records a fresh UUID per instance and checks the main looper, dynamic receiver
+The service suite opens the private profile screen for the default profile
+and p1. It checks the rendered native summaries, script availability and
+the missing library and inert non-ELF archive cases. No script is executed.
+
+The fixture retains the Service.mToken observed in onCreate. Each signal and
+the local reservation must use the identical object. It also records a fresh UUID per instance and checks the main looper, dynamic receiver
 registration and the ActivityThread stack for CREATE, ARGS and STOP. The runner exercises
 bind-first and start-first reuse, stopping while bound, two connections with the same filter,
 and rejection of an incorrect stopSelfResult ID followed by a valid self-stop.

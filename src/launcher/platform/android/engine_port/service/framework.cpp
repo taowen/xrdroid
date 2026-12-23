@@ -345,12 +345,11 @@ int h_message_what(JNIEnv* env, jobject mh, const char* name, int fallback) {
 // 0x1979c4 resolves these values once per process. 0x1969bc passes the
 // three service codes together; RECEIVER has its own slot.
 struct ServiceMessages {
-  int create, args, stop;
+  int args, stop;
 };
 
 const ServiceMessages& service_messages(JNIEnv* env, jobject handler) {
   static const ServiceMessages messages{
-      h_message_what(env, handler, "CREATE_SERVICE", 0x72),
       h_message_what(env, handler, "SERVICE_ARGS", 0x73),
       h_message_what(env, handler, "STOP_SERVICE", 0x74)};
   return messages;
@@ -477,60 +476,17 @@ bool enqueue_stop_service(JNIEnv* env, jobject at, jclass at_cls,
   return send_activity_thread_message(env, at, at_cls, &ServiceMessages::stop, binder);
 }
 
-jobject make_create_service_data(JNIEnv* env, jobject token,
-                                 jobject service_info, jobject compat,
-                                 jobject intent) {
-  jclass cls = env->FindClass("android/app/ActivityThread$CreateServiceData");
-  if (!cls) {
-    env->ExceptionClear();
-    return nullptr;
-  }
-  jmethodID ctor = env->GetMethodID(cls, "<init>", "()V");
-  jobject data = ctor ? env->NewObject(cls, ctor) : nullptr;
-  if (env->ExceptionCheck()) {
-    env->ExceptionClear();
-    data = nullptr;
-  }
-  if (data) {
-    constexpr const char* type = "android/app/ActivityThread$CreateServiceData";
-    bool valid = set_object_field_compat(env, cls, data, type, "token",
-                                         "Landroid/os/IBinder;", token) &&
-                 set_object_field_compat(env, cls, data, type, "info",
-                                         "Landroid/content/pm/ServiceInfo;", service_info);
-    if (!valid) {
-      env->DeleteLocalRef(data);
-      data = nullptr;
-    } else {
-      if (compat)
-        set_object_field_compat(env, cls, data, type, "compatInfo",
-                                "Landroid/content/res/CompatibilityInfo;", compat);
-      if (intent)
-        set_object_field_compat(env, cls, data, type, "intent", "Landroid/content/Intent;", intent);
-    }
-  }
-  env->DeleteLocalRef(cls);
-  return data;
-}
-
-// 0027afe4 / 00293f80: scheduleCreateService through ApplicationThread when
-// available; otherwise post a CREATE_SERVICE message through ActivityThread$H.
+// 0x17bcb4 passes mode zero to 0x17afe4. The direct CreateServiceData
+// branch is for a different mode, not a retry after scheduleCreateService.
 bool schedule_create_service(JNIEnv* env, jobject at, jclass at_cls,
                              jobject token, jobject service_info,
-                             jobject compat, jobject intent) {
-  if (!env || !at || !at_cls || !token || !service_info)
-    return false;
+                             jobject compat) {
+  if (!env || !at || !at_cls || !token || !service_info) return false;
   framework::ScheduleArgs args{};
   args.token = token;
   args.service_info = service_info;
-  auto status = framework::schedule(env, at, at_cls, "scheduleCreateService", args, compat);
-  // Once invoked, CREATE could already be posted even if the call threw.
-  if (status != framework::ScheduleResult::unavailable)
-    return status == framework::ScheduleResult::queued;
-  auto data = make_create_service_data(env, token, service_info, compat, intent);
-  if (!data) return false;
-  bool scheduled = send_activity_thread_message(env, at, at_cls, &ServiceMessages::create, data);
-  env->DeleteLocalRef(data);
-  return scheduled;
+  return framework::schedule(env, at, at_cls, "scheduleCreateService", args, compat) ==
+         framework::ScheduleResult::queued;
 }
 
 bool schedule_binding(JNIEnv* env, jobject at, jclass type, jobject token,

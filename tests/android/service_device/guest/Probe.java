@@ -114,6 +114,17 @@ public class Probe extends Service {
     private final String id = java.util.UUID.randomUUID().toString();
     private ResultReceiver receiver;
     private int creates;
+    private IBinder creationToken;
+
+    private IBinder attachedToken() {
+        try {
+            java.lang.reflect.Field token = Service.class.getDeclaredField("mToken");
+            token.setAccessible(true);
+            return (IBinder) token.get(this);
+        } catch (ReflectiveOperationException e) {
+            throw new AssertionError(e);
+        }
+    }
     private boolean registered;
     private boolean createdByFramework;
     private boolean queuedCreate;
@@ -121,6 +132,8 @@ public class Probe extends Service {
         public void onReceive(Context c, Intent i) {}
     };
     private void signal(String event, Intent intent, int startId) {
+        if (creationToken == null || creationToken != attachedToken())
+            throw new AssertionError("service token changed during " + event);
         if (intent != null) receiver = intent.getParcelableExtra("receiver");
         String handler = "";
         boolean queued = false;
@@ -142,6 +155,8 @@ public class Probe extends Service {
     @Override public void onCreate() {
         super.onCreate();
         creates++;
+        creationToken = attachedToken();
+        if (creationToken == null) throw new AssertionError("CREATE missing token");
         for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
             if ("android.app.ActivityThread".equals(frame.getClassName())
                     && "handleCreateService".equals(frame.getMethodName())) createdByFramework = true;
@@ -245,7 +260,7 @@ public class Probe extends Service {
                     .putExtra("TARGET_APK", getApplicationInfo().sourceDir)
                     .putExtra("VDSK_ORIG_INTENT", new Intent(source));
             IBinder token = (IBinder) reserve.invoke(null, request, false);
-            if (token == null) throw new IllegalStateException("no reservation");
+            if (token != creationToken) throw new IllegalStateException("wrong reservation token");
             java.util.function.Consumer<IBinder> reply = value ->
                     signal(value == binder ? "reservation-connected" : "reservation-wrong", null, 0);
             if (Boolean.TRUE.equals(dispatch.invoke(null, new Intent(request), token, true, reply))
