@@ -86,6 +86,22 @@ public final class Run extends Instrumentation {
         if (name.equals("destroy")) require(f[3].equals("handleStopService"), "not framework STOP");
         return f[1];
     }
+    private void expectForeground(boolean expected) {
+        android.app.ActivityManager am = host.getSystemService(android.app.ActivityManager.class);
+        ComponentName stub = new ComponentName(host.getPackageName(),
+                "com.sanbuff.stub.StubServiceSvc" + serviceSlot);
+        long deadline = SystemClock.elapsedRealtime() + 2500;
+        do {
+            for (android.app.ActivityManager.RunningServiceInfo r : am.getRunningServices(256)) {
+                if (stub.equals(r.service) && r.pid == lastBindWorker && r.started && r.foreground == expected) {
+                    trace.append("foreground/").append(expected).append(' ');
+                    return;
+                }
+            }
+            SystemClock.sleep(40);
+        } while (SystemClock.elapsedRealtime() < deadline);
+        throw new AssertionError("expected foreground=" + expected + " for " + stub);
+    }
     private void expectStub(boolean started) {
         android.app.ActivityManager am = host.getSystemService(android.app.ActivityManager.class);
         ComponentName stub = new ComponentName(host.getPackageName(),
@@ -437,10 +453,20 @@ public final class Run extends Instrumentation {
         try {
             id = expect("bind",id);
             require(connected.await(8,TimeUnit.SECONDS), "no binder");
-            launch(i);
-            expect("start",id);
-            launch(i);
-            expect("start",id);
+            android.app.NotificationManager notifications = host.getSystemService(android.app.NotificationManager.class);
+            String channel = "com.xrdroid.fixture.foreground." + id;
+            notifications.createNotificationChannel(new android.app.NotificationChannel(
+                    channel, "Fixture", android.app.NotificationManager.IMPORTANCE_LOW));
+            try {
+                for (boolean promote : new boolean[]{true, false}) {
+                    launch(new Intent(i).putExtra("foreground", promote)
+                            .putExtra("probeChannel", channel));
+                    expect("start",id);
+                    expectForeground(promote);
+                }
+            } finally {
+                notifications.deleteNotificationChannel(channel);
+            }
             expectStub(true);
             require(Boolean.TRUE.equals(call(routes,"stopService",new Class[]{Context.class,Intent.class},
                     host,i)), "stop rejected");

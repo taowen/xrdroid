@@ -705,6 +705,39 @@ Java_com_sanbuff_stub_ServiceStartAck_complete(JNIEnv* env, jclass, jlong ticket
   desk::finish_start_barrier(env, ticket);
 }
 
+// libnative 0x1c468c substitutes both the numbered component and the
+// system Binder. Pin the pair from one registration, including bind-first
+// CREATE, before leaving the lock. Never send a retired local token to AMS.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_xrdroid_venture_XrActivityManager_routeForeground(
+    JNIEnv* env, jclass, jobject token, jobjectArray request) {
+  using namespace desk::service;
+  if (!token || !request || env->GetArrayLength(request) < 2) return JNI_FALSE;
+  jobject owner = nullptr;
+  jobject binder = nullptr;
+  pthread_mutex_lock(&g_service_mutex);
+  auto registration = registration_locked(env, token);
+  if (registration && !registration->retiring) {
+    owner = env->NewLocalRef(registration->owner);
+    if (owner) binder = env->NewLocalRef(registration->owner_token);
+  }
+  pthread_mutex_unlock(&g_service_mutex);
+  if (!owner || !binder) return JNI_FALSE;
+
+  auto stub = env->FindClass("com/sanbuff/stub/StubService");
+  if (!stub || !env->IsInstanceOf(owner, stub)) return JNI_FALSE;
+  auto type = env->FindClass("android/content/ComponentName");
+  auto ctor = type ? env->GetMethodID(type, "<init>",
+      "(Landroid/content/Context;Ljava/lang/Class;)V") : nullptr;
+  auto cls = ctor ? env->GetObjectClass(owner) : nullptr;
+  auto component = cls ? env->NewObject(type, ctor, owner, cls) : nullptr;
+  if (!component) return JNI_FALSE;
+  env->SetObjectArrayElement(request, 0, component);
+  if (env->ExceptionCheck()) return JNI_FALSE;
+  env->SetObjectArrayElement(request, 1, binder);
+  return !env->ExceptionCheck();
+}
+
 // Resolve only our own live Android stub. A target service returning null
 // must still reach Android as a null binding, even in the same process.
 extern "C" JNIEXPORT jobject JNICALL

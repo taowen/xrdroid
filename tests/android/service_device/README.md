@@ -55,6 +55,11 @@ the local reservation must use the identical object. It also records a fresh UUI
 registration and the ActivityThread stack for CREATE, ARGS and STOP. The runner exercises
 bind-first and start-first reuse, stopping while bound, two connections with the same filter,
 and rejection of an incorrect stopSelfResult ID followed by a valid self-stop.
+In both start orders the same bound instance promotes itself with an
+explicit dataSync notification and then calls stopForeground. The guest
+checks getForegroundServiceType at both steps. The runner requires
+foreground/true followed by foreground/false from the installed slot in
+the same PID, and removes the per-instance fixture channel.
 During mixed binding the worker calls the real native reservation and
 dispatch methods. It tries a cloned Intent, the reserved object and a replay
 with one token. Only the reserved object may succeed, exactly once. The

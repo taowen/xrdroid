@@ -485,6 +485,23 @@ public class Probe extends Service {
         }
     };
     @Override public int onStartCommand(Intent i, int flags, int id) {
+        if (i.hasExtra("foreground")) {
+            if (i.getBooleanExtra("foreground", false)) {
+                String channel = i.getStringExtra("probeChannel");
+                android.app.Notification n = new android.app.Notification.Builder(this, channel)
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setContentTitle("Foreground service probe").build();
+                startForeground(channel.hashCode() | 1, n,
+                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+            } else {
+                stopForeground(STOP_FOREGROUND_REMOVE);
+            }
+            int expected = i.getBooleanExtra("foreground", false)
+                    ? android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC : 0;
+            int actual = getForegroundServiceType();
+            signal(actual == expected ? "start" : "bad-foreground-type-" + actual, i, id);
+            return START_NOT_STICKY;
+        }
         if (i.getBooleanExtra("checkReservation", false)) {
             signal("start", i, id);
             checkReservation(i);

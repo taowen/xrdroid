@@ -91,6 +91,8 @@ def inspect_activity_manager(elf, data, sizes):
         if (string(reloc[row]) != manager or handler not in sizes or
                 string(reloc[row + 16]) != "TRANSACTION_" + name):
             raise ValueError(f"unexpected ActivityManager row {i}")
+        if name == "setServiceForeground" and handler != 0x1C468C:
+            raise ValueError("unexpected foreground service handler")
         print(f"  ActivityManager[{i}] {name} handler {handler:#x}")
 
 
@@ -191,6 +193,11 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x1C5428, sizes[0x1C5428], [0x1BD3BC, 0x14C30C, 0x150448, 0x1B0EA0])
     verify(0x1BE290, sizes[0x1BE290], [0x1BEA34, 0x14D598])
     verify(0x1BEA34, sizes[0x1BEA34], [0x984F8] * 3)
+    # Foreground promotion resolves the registered Binder, obtains the
+    # slot, constructs the host component and writes the typed objects.
+    verify(0x1C468C, sizes[0x1C468C], [0x1A66B4, 0x1A66B4, 0x17E684,
+            0x1A66B4, 0x9313C, 0x9313C, 0x14D24C, 0x14D24C])
+    verify(0x17E684, sizes[0x17E684], [0x243210])
     # ADR x2 selects the transport handler passed to the registrar.
     pc = 0x1C54B4
     insn, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
@@ -198,6 +205,8 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     if insn & 0x9F00001F != 0x10000002 or pc + (imm ^ 0x100000) - 0x100000 != 0x1BE290:
         raise ValueError("unexpected getContentProvider handler")
     for pc, reg, value in (
+            (0x1C4F74, 2, b"com.sanbuff.stub.StubServiceSvc%d"),
+            (0x1C4FBC, 1, b"com.vdesk"),
             (0x1C5450, 1, b"TRANSACTION_getContentProvider"),
             (0x1C547C, 1, b"TRANSACTION_getContentProvider"),
             (0x1C54A8, 0, b"android.app.IActivityManager"),

@@ -109,6 +109,7 @@ final class XrActivityManager implements InvocationHandler {
     }
 
     private static native StubService publicationOwner(IBinder token);
+    private static native boolean routeForeground(IBinder token, Object[] request);
     // Only completions for an in-flight local target are consumed here.
     // Host registration and unrelated system transactions always pass through.
     private static final int PUBLISHED = -1;
@@ -325,6 +326,18 @@ final class XrActivityManager implements InvocationHandler {
                     copy.addCategory(scope + ".added");
                     args[filter] = copy;
                 }
+            }
+            // Preserve the caller's notification, flags and type. Android
+            // validates these against the actual registered service.
+            if (args != null && args.length >= 2 && args[1] instanceof LocalServiceToken
+                    && ("setServiceForeground".equals(method.getName())
+                        || "getForegroundServiceType".equals(method.getName()))) {
+                Object[] request = args.clone();
+                if (!routeForeground((IBinder) args[1], request)) {
+                    if (method.getReturnType() == int.class) return 0;
+                    return null;
+                }
+                return method.invoke(system, request);
             }
             // ActivityThread attaches this manager before invoking onCreate.
             // stopServiceToken carries the token in argument 1, unlike the

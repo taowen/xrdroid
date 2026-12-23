@@ -16,6 +16,8 @@
     <permission android:name="com.xrdroid.venture.permission.PRIVATE_BROADCAST" android:protectionLevel="signature" />
     <uses-permission android:name="com.xrdroid.venture.permission.PRIVATE_BROADCAST" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Adapted games are installed through the system PackageInstaller; the

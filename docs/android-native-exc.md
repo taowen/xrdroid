@@ -649,7 +649,7 @@ The following comparison concerns the Android engine only.
 | startService 0x1bf21c and stopService 0x1c0594 | XrStubRoutes still chooses host routes. NC22 handles the stub start arguments. |
 | stopServiceToken 0x1c0c14 and unbindService 0x1bdf48 | Local token stop crosses JNI. Unbind uses XrServiceConnection. |
 | serviceDoneExecuting 0x1c3510 and publishService 0x1c2f20 | Java observes Framework callbacks and C++ consumes matching service receipts. |
-| setServiceForeground 0x1c468c | The reference builds a numbered StubServiceSvc component. XRDroid routes startForegroundService but has no corresponding promotion branch here. |
+| setServiceForeground 0x1c468c | C++ resolves the owner component and system token together for foreground changes and type queries. |
 | finishReceiver 0x1c4124 | XRDroid uses Framework delivery and reply adapters. No matching manager branch was found. |
 | publishContentProviders 0x1c3c80 | Reference reads typed ContentProviderHolder entries. Private transport forwarding remains different. |
 | getContentProvider 0x1be290 | The candidate guards private authority misses after ActivityThread lookup. |
@@ -661,3 +661,22 @@ the guest policy from C++ without removing the observer. An unsuccessful
 reuse cannot retire a previously initialized guest. XrExitHistory only
 filters exit queries. This split preserves platform integration and does
 not implement the reference's full native transaction registry.
+
+### Foreground service ownership
+
+The ARM64 handler at 0x1c468c checks the svc role and a positive slot.
+It reads the incoming Binder and obtains the outgoing Binder via 0x17e684.
+The class format loaded at 0x1c4f74 is com.sanbuff.stub.StubServiceSvc%d.
+The installed owner loaded at 0x1c4fbc is com.vdesk. See the reference
+ELF and the Ghidra export at 0x2c468c.
+
+XRDroid routes only private LocalServiceToken requests. The native
+dispatcher pins the current registration's host instance and token under
+the service mutex. It constructs the component from that instance after
+unlocking. The framework adapter forwards the cloned request with the
+notification, ID, flags and type untouched. A missing registration never
+sends a local token to Android. Type queries use the same mapping for
+consistency. The device check covers explicit dataSync promotion and
+demotion. Other types, notification icon translation, competing foreground
+owners of one slot and an initial startForegroundService deadline remain
+unverified. Android retains its foreground-service restrictions.
