@@ -6,6 +6,7 @@
 #include "binder_identity.h"
 #include "service/process_slots.h"
 #include "host/activity_owners.h"
+#include "host/transaction.h"
 #include "host/attach.h"
 #include <android/log.h>
 #include "host/receiver.h"
@@ -333,6 +334,28 @@ static jobject JNICALL resolve_launch_host(JNIEnv* env, jclass, jint index) {
   return host;
 }
 
+static bool matches_name(JNIEnv* env, jstring name, const char* expected) {
+  if (!name) return false;
+  const char* text = env->GetStringUTFChars(name, nullptr);
+  if (!text) return false;
+  const bool equal = strcmp(text, expected) == 0;
+  env->ReleaseStringUTFChars(name, text);
+  return equal;
+}
+
+// Main looper only. The reference checks modes 2/3 or SINGLE_TOP before
+// dispatching the original Intent to the current owner (ELF 0x18c324).
+static jboolean JNICALL reuse_top(JNIEnv* env, jclass, jobject token, jint slot,
+                                 jstring pkg, jstring cls, jboolean single_top, jobject intent) {
+  if (!intent || slot <= 0 || host::activity_owners.current() != slot) return false;
+  auto* state = host::activity_owner(slot, nullptr);
+  if (!state || !state->started || !state->resumed ||
+      (!single_top && state->launch_mode != 2 && state->launch_mode != 3) ||
+      !same_binder(env, state->token, token) ||
+      !matches_name(env, pkg, state->pkg) || !matches_name(env, cls, state->cls)) return false;
+  return host::schedule_new_intent(env, state, intent);
+}
+
 // Record before forwarding, as in 0x1c6204. The system may return a
 // negative start status or throw. Do not resurrect a consumed generation.
 static jobject JNICALL forward_launch(JNIEnv* env, jclass, jobject system, jobject method,
@@ -375,10 +398,13 @@ bool host::install_activity_launch(JNIEnv* env, jclass cls) {
        reinterpret_cast<void*>(slot_for_token)},
       {const_cast<char*>("resolveHost"), const_cast<char*>("(I)Landroid/app/Activity;"),
        reinterpret_cast<void*>(resolve_launch_host)},
+      {const_cast<char*>("reuseTop"), const_cast<char*>(
+          "(Landroid/os/IBinder;ILjava/lang/String;Ljava/lang/String;ZLandroid/content/Intent;)Z"),
+       reinterpret_cast<void*>(reuse_top)},
       {const_cast<char*>("forward"), const_cast<char*>(
           "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;Landroid/os/IBinder;II)Ljava/lang/Object;"),
        reinterpret_cast<void*>(forward_launch)}};
-  if (!cls || env->RegisterNatives(cls, methods, 3) != JNI_OK) return false;
+  if (!cls || env->RegisterNatives(cls, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK) return false;
   auto install = env->GetStaticMethodID(cls, "install", "()V");
   if (!install) return false;
   env->CallStaticVoidMethod(cls, install);

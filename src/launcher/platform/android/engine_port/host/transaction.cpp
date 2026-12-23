@@ -62,9 +62,12 @@ jobject result_item(JNIEnv* env, jobject token, jobject results) {
       return nullptr;
   }
 }
+enum class TransactionKind { result, new_intent, lifecycle };
+jobject lifecycle_item(JNIEnv* env, jobject token, bool resume);
+
 // 0x190f04 binds a local ApplicationThread to the transaction. Newer
 // versions carry the token on the item rather than the transaction.
-jobject activity_transaction(JNIEnv* env, jobject client, jobject token, jobject item, bool lifecycle) {
+jobject activity_transaction(JNIEnv* env, jobject client, jobject token, jobject item, TransactionKind delivery) {
   auto type = env->FindClass("android/app/servertransaction/ClientTransaction");
   if (!type) return nullptr;
   auto obtain = env->GetStaticMethodID(type, "obtain",
@@ -80,7 +83,7 @@ jobject activity_transaction(JNIEnv* env, jobject client, jobject token, jobject
   }
   if (!transaction || env->ExceptionCheck()) return nullptr;
   jmethodID add = nullptr;
-  if (obtain && lifecycle) {
+  if (obtain && delivery == TransactionKind::lifecycle) {
     add = env->GetMethodID(type, "setLifecycleStateRequest",
         "(Landroid/app/servertransaction/ActivityLifecycleItem;)V");
   } else {
@@ -89,19 +92,40 @@ jobject activity_transaction(JNIEnv* env, jobject client, jobject token, jobject
   }
   if (!add) return nullptr;
   env->CallVoidMethod(transaction, add, item);
+  // 0x192cec requests resume when the legacy lifecycle setter exists.
+  if (obtain && delivery == TransactionKind::new_intent && !env->ExceptionCheck()) {
+    auto set = env->GetMethodID(type, "setLifecycleStateRequest",
+        "(Landroid/app/servertransaction/ActivityLifecycleItem;)V");
+    if (set) {
+      auto resume = lifecycle_item(env, token, true);
+      if (!resume || env->ExceptionCheck()) return nullptr;
+      env->CallVoidMethod(transaction, set, resume);
+    } else if (!missing_method(env)) return nullptr;
+  }
   return env->ExceptionCheck() ? nullptr : transaction;
 }
 
 
 // The reference probes obtain before constructors (0x18d300).
 // Keep the selected method and its argument layout together.
-struct LifecycleFactory {
+struct TransactionFactory {
   jmethodID method = nullptr;
   const char* signature = nullptr;
   bool constructor = false;
 };
 
-LifecycleFactory resolve_lifecycle_factory(JNIEnv* env, jclass type, bool resume) {
+TransactionFactory resolve_factory(JNIEnv* env, jclass type, const char* const* signatures) {
+  for (auto sig = signatures; *sig; ++sig) {
+    const bool ctor = std::strchr(*sig, ')')[1] == 'V';
+    auto method = ctor ? env->GetMethodID(type, "<init>", *sig)
+                       : env->GetStaticMethodID(type, "obtain", *sig);
+    if (method) return {method, *sig, ctor};
+    if (!missing_method(env)) break;
+  }
+  return {};
+}
+
+TransactionFactory resolve_lifecycle_factory(JNIEnv* env, jclass type, bool resume) {
   static constexpr const char* resume_signatures[] = {
       "(Z)Landroid/app/servertransaction/ResumeActivityItem;",
       "(ZZ)Landroid/app/servertransaction/ResumeActivityItem;",
@@ -121,21 +145,14 @@ LifecycleFactory resolve_lifecycle_factory(JNIEnv* env, jclass type, bool resume
       "(Landroid/os/IBinder;Z)V",
       "(Landroid/os/IBinder;)V",
       nullptr};
-  for (auto sig = resume ? resume_signatures : pause_signatures; *sig; ++sig) {
-    const bool ctor = std::strchr(*sig, ')')[1] == 'V';
-    auto method = ctor ? env->GetMethodID(type, "<init>", *sig)
-                       : env->GetStaticMethodID(type, "obtain", *sig);
-    if (method) return {method, *sig, ctor};
-    if (!missing_method(env)) break;
-  }
-  return {};
+  return resolve_factory(env, type, resume ? resume_signatures : pause_signatures);
 }
 
 jobject lifecycle_item(JNIEnv* env, jobject token, bool resume) {
   auto type = env->FindClass(resume ? "android/app/servertransaction/ResumeActivityItem"
                                     : "android/app/servertransaction/PauseActivityItem");
   if (!type) return nullptr;
-  static thread_local LifecycleFactory factories[2];
+  static thread_local TransactionFactory factories[2];
   auto& factory = factories[resume];
   if (!factory.method) factory = resolve_lifecycle_factory(env, type, resume);
   if (!factory.method) return nullptr;
@@ -156,7 +173,40 @@ jobject lifecycle_item(JNIEnv* env, jobject token, bool resume) {
                              : env->CallStaticObjectMethodA(type, factory.method, args);
 }
 
-bool submit_activity(JNIEnv* env, HostState* state, jobject token, jobject payload, jint event) {
+// Reference NewIntentItem descriptors at 0x255928 and 0x255948.
+// 0x192cec supplies zero flags and a separate resume request.
+jobject new_intent_item(JNIEnv* env, jobject token, jobject intents) {
+  static constexpr const char* signatures[] = {
+      "(Ljava/util/List;ZZ)Landroid/app/servertransaction/NewIntentItem;",
+      "(Ljava/util/List;Z)Landroid/app/servertransaction/NewIntentItem;",
+      "(Ljava/util/List;)Landroid/app/servertransaction/NewIntentItem;",
+      "(Landroid/os/IBinder;Ljava/util/List;Z)V",
+      "(Landroid/os/IBinder;Ljava/util/List;)V", nullptr};
+  auto type = env->FindClass("android/app/servertransaction/NewIntentItem");
+  if (!type) return nullptr;
+  static thread_local TransactionFactory factory;
+  if (!factory.method) factory = resolve_factory(env, type, signatures);
+  if (!factory.method) return nullptr;
+  jvalue args[3]{};
+  if (factory.constructor) {
+    args[0].l = token;
+    args[1].l = intents;
+    return env->NewObjectA(type, factory.method, args);
+  }
+  args[0].l = intents;
+  return env->CallStaticObjectMethodA(type, factory.method, args);
+}
+
+jobject singleton(JNIEnv* env, jobject value) {
+  if (!value || env->ExceptionCheck()) return nullptr;
+  auto list = env->FindClass("java/util/Collections");
+  auto single = list ? env->GetStaticMethodID(list, "singletonList",
+      "(Ljava/lang/Object;)Ljava/util/List;") : nullptr;
+  return single ? env->CallStaticObjectMethod(list, single, value) : nullptr;
+}
+
+bool submit_activity(JNIEnv* env, HostState* state, jobject token, jobject payload,
+                     TransactionKind delivery, jint event = 0) {
   if (!payload || env->ExceptionCheck()) return false;
   auto cls = env->FindClass("android/app/ActivityThread");
   auto current = cls ? env->GetStaticMethodID(cls, "currentActivityThread",
@@ -165,7 +215,7 @@ bool submit_activity(JNIEnv* env, HostState* state, jobject token, jobject paylo
   if (!thread || env->ExceptionCheck()) return false;
   auto client = framework::application_thread(env, thread, cls);
   if (!client) return false;
-  auto transaction = activity_transaction(env, client, token, payload, event != 0);
+  auto transaction = activity_transaction(env, client, token, payload, delivery);
   if (!transaction) return false;
   auto handler = get_obj_field(env, thread, cls, "mH", "Landroid/app/ActivityThread$H;");
   if (!handler) return false;
@@ -181,7 +231,20 @@ bool submit_activity(JNIEnv* env, HostState* state, jobject token, jobject paylo
 
 bool schedule_lifecycle_transaction(JNIEnv* env, HostState* state, jint event) {
   auto token = env->NewLocalRef(state->token);
-  return token && submit_activity(env, state, token, lifecycle_item(env, token, event == 1), event);
+  return token && submit_activity(env, state, token, lifecycle_item(env, token, event == 1),
+                                  TransactionKind::lifecycle, event);
+}
+
+bool schedule_new_intent(JNIEnv* env, HostState* state, jobject intent) {
+  auto token = env->NewLocalRef(state->token);
+  if (!token) return false;
+  auto type = env->FindClass("com/android/internal/content/ReferrerIntent");
+  auto ctor = type ? env->GetMethodID(type, "<init>",
+      "(Landroid/content/Intent;Ljava/lang/String;)V") : nullptr;
+  auto pkg = ctor ? env->NewStringUTF(state->pkg) : nullptr;
+  auto intents = pkg ? singleton(env, env->NewObject(type, ctor, intent, pkg)) : nullptr;
+  if (!intents || env->ExceptionCheck()) return false;
+  return submit_activity(env, state, token, new_intent_item(env, token, intents), TransactionKind::new_intent);
 }
 
 // NC13 already consumed the request. Preserve null data and guest
@@ -194,13 +257,9 @@ bool schedule_activity_result_transaction(JNIEnv* env, HostState* state,
   auto ctor = type ? env->GetMethodID(type, "<init>",
       "(Ljava/lang/String;IILandroid/content/Intent;)V") : nullptr;
   auto info = ctor ? env->NewObject(type, ctor, nullptr, request, result, data) : nullptr;
-  if (!info || env->ExceptionCheck()) return false;
-  auto list = env->FindClass("java/util/Collections");
-  auto single = list ? env->GetStaticMethodID(list, "singletonList",
-      "(Ljava/lang/Object;)Ljava/util/List;") : nullptr;
-  auto results = single ? env->CallStaticObjectMethod(list, single, info) : nullptr;
+  auto results = singleton(env, info);
   if (!results || env->ExceptionCheck()) return false;
-  return submit_activity(env, state, token, result_item(env, token, results), 0);
+  return submit_activity(env, state, token, result_item(env, token, results), TransactionKind::result);
 }
 
 
@@ -244,6 +303,16 @@ static bool dispatch_background(JNIEnv* env, jobject thread, jclass cls, jobject
   // executeNonLifecycleItem. Keep the same scheduled message and token.
   if (legacy) {
     auto result = env->GetObjectClass(item);
+    auto new_intent = env->FindClass("android/app/servertransaction/NewIntentItem");
+    if (!new_intent || !result) return false;
+    if (env->IsInstanceOf(item, new_intent)) {
+      auto intents = get_obj_field(env, item, result, "mIntents", "Ljava/util/List;");
+      jvalue args[2]{};
+      args[0].l = live;
+      args[1].l = intents;
+      return intents && call_void(env, thread, cls, "handleNewIntent",
+          "(Landroid/app/ActivityThread$ActivityClientRecord;Ljava/util/List;)V", args);
+    }
     auto data = result ? get_obj_field(env, item, result, "mResultInfoList", "Ljava/util/List;") : nullptr;
     if (!data) return false;
     jvalue args[3]{};

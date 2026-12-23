@@ -291,6 +291,10 @@ public final class Entry extends android.app.Activity {
     private android.app.Activity initialStub;
 
     private android.app.Activity registeredActivity() {
+        return registeredActivity(this);
+    }
+
+    private static android.app.Activity registeredActivity(android.app.Activity recipient) {
         try {
             Class<?> thread = Class.forName("android.app.ActivityThread");
             Object current = thread.getMethod("currentActivityThread").invoke(null);
@@ -298,7 +302,7 @@ public final class Entry extends android.app.Activity {
             token.setAccessible(true);
             java.lang.reflect.Method lookup = thread.getDeclaredMethod("getActivityClient", android.os.IBinder.class);
             lookup.setAccessible(true);
-            Object record = lookup.invoke(current, token.get(this));
+            Object record = lookup.invoke(current, token.get(recipient));
             if (record == null) return null;
             java.lang.reflect.Field activity = record.getClass().getDeclaredField("activity");
             activity.setAccessible(true);
@@ -446,15 +450,44 @@ public final class Entry extends android.app.Activity {
     }
 
     public static final class Detail extends android.app.Activity {
+        private boolean sent, received;
+
+        @Override protected void onNewIntent(Intent intent) {
+            super.onNewIntent(intent);
+            boolean frameworkItem = false;
+            for (StackTraceElement frame : Thread.currentThread().getStackTrace())
+                frameworkItem |= "android.app.servertransaction.NewIntentItem".equals(frame.getClassName())
+                        && "execute".equals(frame.getMethodName());
+            if (!frameworkItem || registeredActivity(this) != this
+                    || !sent || received || !"reuse".equals(intent.getAction())
+                    || !Detail.class.getName().equals(intent.getComponent().getClassName())
+                    || intent.getIntExtra("sequence", 0) != 73 || intent.hasExtra("TARGET_APK")
+                    || (intent.getFlags() & Intent.FLAG_ACTIVITY_SINGLE_TOP) == 0
+                    || getIntent().getAction() != null) {
+                System.setProperty(KEY, "invalid-new-intent");
+                return;
+            }
+            received = true;
+            getWindow().getDecorView().post(() -> System.setProperty(CROSS, "detail"));
+        }
+
         @Override protected void onResume() {
             super.onResume();
+            if ("reuse".equals(getIntent().getAction())) {
+                System.setProperty(KEY, "duplicate-detail");
+                return;
+            }
+            if (sent) return;
+            sent = true;
             checkTokenSlot(this);
             android.util.Log.i("XrServiceProbe", "Detail task=" + getTaskId()
                     + " root=" + isTaskRoot() + " caller=" + getCallingActivity());
             if (isTaskRoot() || getCallingActivity() == null || getIntent().getAction() != null)
                 System.setProperty(KEY, "missing-system-caller");
             setResult(RESULT_OK, new Intent("detail"));
-            getWindow().getDecorView().post(() -> System.setProperty(CROSS, "detail"));
+            getWindow().getDecorView().post(() -> startActivity(new Intent("reuse")
+                    .setClassName("com.xrdroid.fixture", Detail.class.getName())
+                    .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP).putExtra("sequence", 73)));
         }
 
         @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
@@ -483,6 +516,7 @@ public final class Entry extends android.app.Activity {
 
         @Override protected void onPause() {
             super.onPause();
+            if (!received) return;
             // The second finish must still address the child token.
             repeated = true;
             finish();

@@ -39,6 +39,8 @@ final class XrActivityLaunch implements InvocationHandler {
 
     private static native int slotForToken(IBinder token);
     private static native Activity resolveHost(int slot);
+    private static native boolean reuseTop(IBinder token, int slot, String pkg, String cls,
+                                           boolean singleTop, Intent intent);
     private static native Object forward(Object system, Method method, Object[] args,
                                          IBinder token, int slot, int request) throws InvocationTargetException;
 
@@ -65,12 +67,24 @@ final class XrActivityLaunch implements InvocationHandler {
                 Activity host = slot > 0 ? resolveHost(slot) : null;
                 if (host != null) {
                     Intent original = (Intent) args[i];
+                    int request = (Integer) args[i + 4];
+                    ComponentName target = original.getComponent();
+                    int flags = original.getFlags();
+                    int taskFlags = Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NEW_DOCUMENT
+                            | Intent.FLAG_ACTIVITY_CLEAR_TASK | Intent.FLAG_ACTIVITY_MULTIPLE_TASK
+                            | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_FORWARD_RESULT;
+                    if (request < 0 && target != null && (flags & taskFlags) == 0
+                            && method.getName().equals("startActivity")
+                            && android.os.Looper.getMainLooper().isCurrentThread()
+                            && !host.isFinishing() && !host.isDestroyed()
+                            && reuseTop(token, slot, target.getPackageName(), target.getClassName(),
+                                    (flags & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0, original))
+                        return 0;
                     Intent launch = route(host, original);
                     if (launch != original) {
                         args = args.clone();
                         args[i] = launch;
                     }
-                    int request = (Integer) args[i + 4];
                     if (request >= 0) return forward(system, method, args, token, slot, request);
                 }
             }

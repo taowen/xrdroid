@@ -4,6 +4,7 @@
 
 namespace desk::host {
 
+bool schedule_new_intent(JNIEnv* env, HostState* state, jobject intent);
 bool schedule_lifecycle_transaction(JNIEnv* env, HostState* state, jint event);
 bool schedule_activity_result_transaction(JNIEnv* env, HostState* state,
                                           int request, int result, jobject data);

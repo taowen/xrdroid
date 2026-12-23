@@ -545,6 +545,14 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   state->instr = env->NewGlobalRef(instr);
   if (token)
     state->token = env->NewGlobalRef(token);
+  if (matched_ai) {
+    auto mode = env->GetFieldID(ai_cls, "launchMode", "I");
+    if (!mode) goto done;
+    state->launch_mode = env->GetIntField(matched_ai, mode);
+    if (env->ExceptionCheck()) goto done;
+  } else {
+    state->launch_mode = 0;
+  }
   state->created = false;
   state->started = false;
   state->resumed = false;

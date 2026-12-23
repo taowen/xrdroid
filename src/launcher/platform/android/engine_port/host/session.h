@@ -12,6 +12,7 @@ struct HostState {
   int token_slot = 0;
   jobject activity = nullptr;  // global ref to current target Activity
   jobject instr = nullptr;     // global ref to the original Framework Instrumentation
+  jint launch_mode = 0;
   bool created = false;
   bool started = false;
   bool started_once = false;

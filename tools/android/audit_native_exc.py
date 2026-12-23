@@ -127,6 +127,20 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     # constructor. Resolve the actual signature strings in the APK, not
     # the abbreviated PTR_s_ labels emitted by DecompileAll.java.
     verify(0x18D300, sizes[0x18D300], [0x18E028, 0x18E2E4] * 4)
+    # Same-class reuse through the owner table and Framework client.
+    verify(0x18C324, sizes[0x18C324], [0x18CC70, 0x18AD70, 0x193B30,
+                                      0x18BDF0, 0x18B758, 0x18BDF0])
+    for source, target in ((0x18BDF0, 0x1589E0), (0x1589E0, 0x157994),
+                           (0x157994, 0x156B38), (0x156B38, 0x193198),
+                           (0x193198, 0x192CEC)):
+        verify(source, sizes[source], [target])
+    verify(0x192CEC, sizes[0x192CEC], [0x19201C, 0x190F04, 0x1910C8, 0x191290])
+    intent_signatures = {
+        0x255928: b"(Ljava/util/List;ZZ)", 0x255930: b"(Ljava/util/List;Z)",
+        0x255938: b"(Ljava/util/List;)", 0x255940: b"",
+        0x255948: b"(Landroid/os/IBinder;Ljava/util/List;Z)V",
+        0x255950: b"(Landroid/os/IBinder;Ljava/util/List;)V",
+    }
     expected_signatures = {
         0x255958: b"(Ljava/util/List;)",
         0x255960: b"(Ljava/util/List;Z)",
@@ -150,13 +164,15 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         0x2552E0: prefix + b"ZZLandroid/os/IBinder;II)V",
         0x2552E8: prefix + b"ZZLandroid/os/IBinder;IILandroid/content/pm/ActivityInfo;)V",
     }
+    expected_slots = expected_signatures | pause_signatures | receiver_signatures | intent_signatures
     signatures = {}
     for relocation in elf.get_section_by_name(".rela.dyn").iter_relocations():
         slot = relocation["r_offset"]
-        if slot in expected_signatures or slot in pause_signatures or slot in receiver_signatures:
+        if slot in expected_slots:
             start = next(elf.address_offsets(relocation["r_addend"]))
             signatures[slot] = data[start:data.index(b"\0", start)]
-    for name, expected in (("NC13 ActivityResultItem", expected_signatures),
+    for name, expected in (("NewIntentItem", intent_signatures),
+                           ("NC13 ActivityResultItem", expected_signatures),
                            ("NC14 PauseActivityItem", pause_signatures),
                            ("ReceiverData constructor", receiver_signatures)):
         actual = [signatures.get(slot) for slot in expected]

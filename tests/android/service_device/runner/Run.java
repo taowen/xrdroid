@@ -1745,7 +1745,7 @@ public final class Run extends Instrumentation {
                 expect("destroy", instance);
                 require(primaryProvider() == primary, "remote stop changed local provider");
                 if (!providerProbe) checkRecreatedToken(dispatch);
-                trace.append("launch-reentry launch-rollback fallback-resumed detail-result instant-result replay-rejected shared-claims ");
+                trace.append("launch-reentry launch-rollback fallback-resumed single-top detail-result instant-result replay-rejected shared-claims ");
                 return;
             }
             SystemClock.sleep(80);

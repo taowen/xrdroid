@@ -578,10 +578,24 @@ system caller and non-root status of the detail Activity.
 
 The guest Activity object is still attached by the container. Several
 guest classes share the same registered component within one worker.
-SINGLE_TOP, CLEAR_TOP and REORDER_TO_FRONT cannot safely identify a guest
-class by that component alone. The adapter currently clears those three
-flags on the outer Intent and preserves them on the inner Intent. Guest
-manifest launch modes and cross-process Activity routing remain incomplete.
+The reference checks launch flags and ActivityInfo.launchMode at ELF
+0x18c324. For the same current class it reuses the owner on SINGLE_TOP
+or modes 2 and 3. Mode 1 alone does not set this branch condition.
+The call through 0x18bdf0 reaches 0x193198 and 0x192cec. The latter
+wraps the Intent in ReferrerIntent, builds a NewIntentItem and schedules
+a ClientTransaction with the existing token. The audit checks the call
+chain and the descriptor slots at 0x255928 and 0x255948 in libnative.so.
+
+For an explicit main-thread startActivity without a result, XRDroid
+checks the resumed owner, Binder, package and class before reuse. The
+launch mode comes from the guest manifest. The transaction uses the
+guest package as referrer and requests resume on legacy clients with a
+lifecycle setter. Reuse creates no additional request or Activity slot.
+
+Other starts still clear SINGLE_TOP, CLEAR_TOP and REORDER_TO_FRONT on
+the shared outer component while preserving the guest Intent. This does
+not implement clearing other pages above a covered target, cross-task
+or cross-process reuse, or reuse for result-bearing starts.
 
 ## Application identity and package queries
 

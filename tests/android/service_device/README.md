@@ -405,6 +405,12 @@ before the delegate returns. A throwing delegate also exercises rollback
 after replacing a different caller and after evicting a full table entry.
 These calls use the production launch adapter without opening system UI.
 
+Before returning a result, Detail starts itself with SINGLE_TOP. The original
+instance must receive onNewIntent from NewIntentItem.execute with its own
+live ActivityThread record, the original action, flags and sequence extra,
+no host APK path, and an unchanged getIntent(). Duplicate creation fails
+with duplicate-detail.
+
 Entry holds the first Activity token slot. Detail and two successive
 Instant launches must each use the first free slot (2). The previous
 Android token must stop resolving before that slot is reused. The
