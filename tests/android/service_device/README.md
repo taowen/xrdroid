@@ -28,7 +28,11 @@ Two direct registered-only sends must both return 54 from asynchronous
 completion. The receiver checks the Activity PID, Application identity,
 stable ContextImpl, class loader, host operation package, guest package,
 archive metadata and a preference written by the Activity. The rollback
-suite primes the guest package cache, fails Application.onCreate and
+suite registers a live host receiver before launching the guest. Guest
+receivers registered during attachBaseContext and onCreate must both be
+absent from a registered-only ordered broadcast after startup fails. The
+host must still receive it exactly once. The suite also primes the guest
+package cache, fails Application.onCreate and
 checks that the original NC1 manager stays installed and guest package
 lookup is cleared. Both rollback and fallback start without the fixture
 provider. After failed startup the provider must be absent from the
@@ -174,8 +178,11 @@ any guest call to registerReceiver.
 In each worker role a guest listener registers on a HandlerThread. A
 matching host listener must remain silent. The guest checks its Context,
 Intent, categories and registered-only bit, then completes asynchronously.
-The expected sequence is 52 for the ordinary package send, 52 for the
-registered-only send and the initial 41 after unregister. A separate
+The expected sequence is 52/52/41/52/41. The listener unregisters itself
+between goAsync and finish on the second send. That result must still
+arrive. The third send keeps the initial 41. Registering the same listener
+again restores delivery, then unregistering after completion restores 41.
+A separate
 observer Binder and the final result can arrive in either order for Mail.
 The suite checks both payloads and rejects duplicate callbacks.
 

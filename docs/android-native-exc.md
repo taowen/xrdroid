@@ -193,6 +193,21 @@ exceptions to Framework. This depends on private fields and has only been
 verified on that platform. No corresponding callback replacement has been
 confirmed in the reference ELF.
 
+For a failed panel Application, the bootstrap still has both the guest
+ContextImpl and Application before restoring the LoadedApk association.
+Either may own a dispatcher, depending on when setOuterContext ran.
+The rollback snapshots each owner's receiver keys under the Framework
+lock, then calls forgetReceiverDispatcher and unregisterReceiver outside
+that lock. This leaves host registrations and NC1 filters in place. The
+cleanup does not inspect immersive host contexts or derived contexts.
+
+The 1.6 unregister handler at ELF 0x1bdde4 reads a strong Binder, releases
+the reference and writes an integer reply. Those calls alone do not prove
+the lifetime of the corresponding registration. The finishReceiver
+handler at 0x1c4124 reads and writes a Binder, result fields and trailing
+integers. The audit checks ordered BL sites against PLT imports. These
+observations do not establish the original rollback behavior.
+
 Unscoped implicit and sticky worker sends remain outside this adapter.
 Dynamic and manifest priorities are not interleaved, and abort does not
 propagate across separate system sends.
@@ -644,7 +659,7 @@ The following comparison concerns the Android engine only.
 
 | Reference transaction and handler | XRDroid path or remaining difference |
 | --- | --- |
-| unregisterReceiver 0x1bdde4 | No dedicated unregister branch in the manager adapter. |
+| unregisterReceiver 0x1bdde4 | Android retains normal unregister ownership. Failed startup explicitly forgets both guest context registrations. |
 | registerReceiver and registerReceiverWithFeature 0x1becf0 | Guest registration is scoped in XrActivityManager with native receiver support. |
 | startService 0x1bf21c and stopService 0x1c0594 | XrStubRoutes still chooses host routes. NC22 handles the stub start arguments. |
 | stopServiceToken 0x1c0c14 and unbindService 0x1bdf48 | Local token stop crosses JNI. Unbind uses XrServiceConnection. |

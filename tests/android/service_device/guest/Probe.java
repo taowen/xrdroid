@@ -66,14 +66,18 @@ public class Probe extends Service {
             Intent message = new Intent(action).setPackage(app.getPackageName()).addCategory("fixture")
                     .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("seed", 7);
             BroadcastReceiver listener = new BroadcastReceiver() {
+                private int deliveries;
                 @Override public void onReceive(Context owner, Intent received) {
                     boolean valid = owner == app && Bootstrap.owns(app) && Thread.currentThread() == thread
                             && isOrderedBroadcast() && message.filterEquals(received)
                             && ((received.getFlags() ^ message.getFlags())
                                 & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0
                             && received.getIntExtra("seed", 0) == 7 && !received.hasExtra("TARGET_SESSION")
-                            && getResultCode() == 41;
+                            && !received.hasExtra("afterUnregister") && getResultCode() == 41;
                     PendingResult result = goAsync();
+                    // Unregister before the second asynchronous finish. The
+                    // outstanding ordered result still belongs to this send.
+                    if (++deliveries == 2) app.unregisterReceiver(this);
                     handler.post(() -> {
                         result.setResultCode(valid ? 52 : 99);
                         result.finish();
@@ -92,7 +96,15 @@ public class Probe extends Service {
                 @Override public void onReceive(Context owner, Intent received) {
                     codes += "/" + getResultCode();
                     if (++phase == 1) message.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
-                    else if (phase == 2) app.unregisterReceiver(listener);
+                    else if (phase == 2) {
+                        // Send again while unregistered, then reuse the same listener.
+                        message.putExtra("afterUnregister", true);
+                    } else if (phase == 3) {
+                        message.removeExtra("afterUnregister");
+                        if (Build.VERSION.SDK_INT >= 33)
+                            app.registerReceiver(listener, filter, null, handler, Context.RECEIVER_NOT_EXPORTED);
+                        else app.registerReceiver(listener, filter, null, handler);
+                    } else if (phase == 4) app.unregisterReceiver(listener);
                     else {
                         Bundle state = new Bundle();
                         state.putString("event", "dynamic/" + (app == boundApplication) + codes);

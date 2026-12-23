@@ -266,7 +266,7 @@ public final class Run extends Instrumentation {
             guest.sendBroadcast(new Intent(PKG + ".DYNAMIC_PROBE").setClassName(PKG, PKG + ".Probe$Mail")
                     .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("observer", endpoint()));
             String dynamic = events.poll(7, TimeUnit.SECONDS);
-            require(("dynamic/" + service + "/52/52/41").equals(dynamic), "dynamic receiver " + dynamic);
+            require(("dynamic/" + service + "/52/52/41/52/41").equals(dynamic), "dynamic receiver " + dynamic);
             trace.append(dynamic).append(' ');
             require(events.poll(200, TimeUnit.MILLISECONDS) == null, "unexpected dynamic delivery");
         } finally {
@@ -1363,6 +1363,35 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private void launchWithReceiverControl(File apk) throws Exception {
+        String action = PKG + ".ROLLBACK";
+        BroadcastReceiver live = new BroadcastReceiver() {
+            @Override public void onReceive(Context owner, Intent message) {
+                Bundle extras = getResultExtras(true);
+                extras.putInt("hostCalls", extras.getInt("hostCalls") + 1);
+            }
+        };
+        host.registerReceiver(live, new IntentFilter(action), Context.RECEIVER_NOT_EXPORTED);
+        try {
+            launchFallback(apk);
+            BlockingQueue<Bundle> results = new LinkedBlockingQueue<>();
+            host.sendOrderedBroadcast(new Intent(action).setPackage(host.getPackageName())
+                    .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND),
+                    null, new BroadcastReceiver() {
+                        @Override public void onReceive(Context owner, Intent message) {
+                            results.offer(getResultExtras(true));
+                        }
+                    }, null, 0, null, new Bundle());
+            Bundle result = results.poll(5, TimeUnit.SECONDS);
+            require(result != null && result.getInt("hostCalls") == 1, "missing host rollback control");
+            require(!result.getBoolean("failedGuest"), "failed Application still receives broadcasts");
+            require(!result.getBoolean("attachedGuest"), "failed attach still receives broadcasts");
+            trace.append("rollback-receiver ");
+        } finally {
+            host.unregisterReceiver(live);
+        }
+    }
+
     private void launchFallback(File apk) throws Exception {
         publishFixture();
         String base = "com.sanbuff.stub.StubActivity";
@@ -1560,7 +1589,8 @@ public final class Run extends Instrumentation {
             }
             if (!fallbackProbe && !orderedProbe) checkProfiles(apk);
             if (fallbackProbe) {
-                launchFallback(apk);
+                if (rollbackProbe) launchWithReceiverControl(apk);
+                else launchFallback(apk);
                 report.putString("status","PASS");
                 result = -1;
                 return;

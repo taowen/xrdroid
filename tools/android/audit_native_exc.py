@@ -85,14 +85,16 @@ def inspect_activity_manager(elf, data, sizes):
         "serviceDoneExecuting", "setServiceForeground", "publishService",
         "finishReceiver", "publishContentProviders",
     )
+    verified = {"unregisterReceiver": 0x1BDDE4, "finishReceiver": 0x1C4124,
+                "setServiceForeground": 0x1C468C}
     for i, name in enumerate(expected):
         row = 0x24CC38 + 0x38 * i
         handler = reloc[row + 32]
         if (string(reloc[row]) != manager or handler not in sizes or
                 string(reloc[row + 16]) != "TRANSACTION_" + name):
             raise ValueError(f"unexpected ActivityManager row {i}")
-        if name == "setServiceForeground" and handler != 0x1C468C:
-            raise ValueError("unexpected foreground service handler")
+        if name in verified and handler != verified[name]:
+            raise ValueError(f"unexpected {name} handler")
         print(f"  ActivityManager[{i}] {name} handler {handler:#x}")
 
 
@@ -193,6 +195,20 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x1C5428, sizes[0x1C5428], [0x1BD3BC, 0x14C30C, 0x150448, 0x1B0EA0])
     verify(0x1BE290, sizes[0x1BE290], [0x1BEA34, 0x14D598])
     verify(0x1BEA34, sizes[0x1BEA34], [0x984F8] * 3)
+    # Resolve the actual parcel imports instead of treating a transaction
+    # name as proof of the handler's behavior. ARM64 PLT0 occupies 32 bytes.
+    symbols = elf.get_section_by_name(".dynsym")
+    first = elf.get_section_by_name(".plt")["sh_addr"] + 32
+    imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
+               for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    for handler, calls in (
+            (0x1BDDE4, ("AParcel_readStrongBinder", "AIBinder_decStrong", "AParcel_writeInt32")),
+            (0x1C4124, ("AParcel_readStrongBinder", "AParcel_writeStrongBinder",
+                        "AParcel_readInt32", "AParcel_writeInt32", "AParcel_readString",
+                        "AParcel_writeString", "AParcel_readInt32", "AParcel_writeInt32",
+                        "AParcel_readInt32", "AParcel_writeInt32", "AParcel_getDataPosition"))):
+        verify(handler, sizes[handler], [imports[name] for name in calls])
+        print(f"  receiver {handler:#x} imports", *calls)
     # Foreground promotion resolves the registered Binder, obtains the
     # slot, constructs the host component and writes the typed objects.
     verify(0x1C468C, sizes[0x1C468C], [0x1A66B4, 0x1A66B4, 0x17E684,

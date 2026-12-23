@@ -153,6 +153,42 @@ public final class XrStubContext extends ContextWrapper {
 
     XrProcessProviders.Framework pendingProviders;
 
+    // Use the original LoadedApk keys. Calling unregisterReceiver on the
+    // Application alone would miss registrations made before setOuterContext.
+    private void discardApplicationReceivers(Object loaded, Context base, Context app)
+            throws ReflectiveOperationException {
+        Class<?> type = Class.forName("android.app.LoadedApk");
+        java.lang.reflect.Field field = type.getDeclaredField("mReceivers");
+        field.setAccessible(true);
+        java.util.Map<?, ?> receivers = (java.util.Map<?, ?>) field.get(loaded);
+        java.lang.reflect.Method forget = type.getDeclaredMethod("forgetReceiverDispatcher",
+                Context.class, BroadcastReceiver.class);
+        forget.setAccessible(true);
+        java.lang.reflect.Method unregister = Class.forName("android.app.IActivityManager")
+                .getMethod("unregisterReceiver", Class.forName("android.content.IIntentReceiver"));
+        Object manager = android.app.ActivityManager.class.getMethod("getService").invoke(null);
+        int removed = 0;
+        for (Context owner : new Context[]{base, app}) {
+            Object[] keys;
+            synchronized (receivers) {
+                Object entries = receivers.get(owner);
+                if (!(entries instanceof java.util.Map)) continue;
+                keys = ((java.util.Map<?, ?>) entries).keySet().toArray();
+            }
+            // Never hold the Framework map lock during Binder calls.
+            for (Object receiver : keys) {
+                try {
+                    Object endpoint = forget.invoke(loaded, owner, receiver);
+                    unregister.invoke(manager, endpoint);
+                    removed++;
+                } catch (ReflectiveOperationException | RuntimeException error) {
+                    android.util.Log.w("XrGame", "Cannot retire guest receiver", error);
+                }
+            }
+        }
+        android.util.Log.i("XrGame", "Failed Application receivers removed=" + removed);
+    }
+
     // Only the first Application owns the process routing policy.
     public void discardActivityManagerRouting() {
         XrActivityManager.discard(mPkg);

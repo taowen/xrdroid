@@ -38,6 +38,13 @@ public final class Bootstrap extends Application {
         verifyLoader(base, "attach");
         instance = this;
         sequence += "attach/";
+        if (Boolean.getBoolean("com.xrdroid.fixture.failCreate")) {
+            registerReceiver(new BroadcastReceiver() {
+                @Override public void onReceive(Context owner, Intent message) {
+                    getResultExtras(true).putBoolean("attachedGuest", true);
+                }
+            }, new IntentFilter("com.xrdroid.fixture.ROLLBACK"), Context.RECEIVER_NOT_EXPORTED);
+        }
     }
 
     @Override public void onCreate() {
@@ -56,6 +63,12 @@ public final class Bootstrap extends Application {
             sequence += "/restricted";
         }
         if (Boolean.getBoolean("com.xrdroid.fixture.failCreate")) {
+            // Leave a live registration behind when Application.onCreate fails.
+            registerReceiver(new BroadcastReceiver() {
+                @Override public void onReceive(Context owner, Intent message) {
+                    getResultExtras(true).putBoolean("failedGuest", true);
+                }
+            }, new IntentFilter("com.xrdroid.fixture.ROLLBACK"), Context.RECEIVER_NOT_EXPORTED);
             try {
                 getPackageManager().getPackageInfo(getPackageName(), 0);
             } catch (android.content.pm.PackageManager.NameNotFoundException missing) {

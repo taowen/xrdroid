@@ -475,6 +475,18 @@ jobject prepare_application_impl(JNIEnv* env, jobject loaded, jobject context,
   if (ok && providers) ok = call_void(env, context, ctx, "commitProviders", "()V");
   if (!ok) {
     if (env->ExceptionCheck()) clear_exception(env, "retain Application owner");
+    // A guest can register from attachBaseContext before its Application
+    // becomes the outer Context, and again during provider or app startup.
+    // Immersive contexts use host-owned dispatchers and must stay intact.
+    if (!immersive && base[0].l) {
+      jvalue rollback[3]{};
+      rollback[0].l = loaded;
+      rollback[1].l = base[0].l;
+      rollback[2].l = app;
+      call_void(env, context, ctx, "discardApplicationReceivers",
+                "(Ljava/lang/Object;Landroid/content/Context;Landroid/content/Context;)V", rollback);
+      if (env->ExceptionCheck()) clear_exception(env, "discard failed receiver registrations");
+    }
     registration.rollback(env, app);
     // Provider installation precedes Application.onCreate. Do not let a
     // failed worker continue exporting its transports on new service routes.
