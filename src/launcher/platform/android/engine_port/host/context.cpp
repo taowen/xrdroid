@@ -601,6 +601,14 @@ jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
   }
   if (!reuse) {
     if (!app) {
+      // Keep NC1's observer for host callbacks, but retire the failed
+      // guest policy even when its archive declared no providers.
+      auto owner = env->GetObjectClass(context);
+      if (owner) {
+        call_void(env, context, owner, "discardActivityManagerRouting", "()V");
+        env->DeleteLocalRef(owner);
+      }
+      if (env->ExceptionCheck()) clear_exception(env, "discard guest ActivityManager routing");
       if (worker_application) env->DeleteGlobalRef(worker_application);
       if (worker_package) env->DeleteGlobalRef(worker_package);
       if (immersive_host) env->DeleteGlobalRef(immersive_host);

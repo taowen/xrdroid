@@ -228,7 +228,7 @@ Java_com_sanbuff_stub_StubService_finishBinding(JNIEnv* env, jobject host, jobje
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_xrdroid_venture_XrExitHistory_bindingReturned(JNIEnv* env, jclass, jobject token,
+Java_com_xrdroid_venture_XrActivityManager_bindingReturned(JNIEnv* env, jclass, jobject token,
                                                        jobject request, jint kind, jobject value) {
   auto* table = desk::binding_for(env, token);
   if (!table || !table->receive(env, request, kind, value)) return JNI_FALSE;

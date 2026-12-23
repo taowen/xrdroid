@@ -140,7 +140,8 @@ public final class XrStubRuntime {
 
         if (reportStatus) XrLaunchStatus.enter("进程限制");
         XrRuntime.prepareArt(nonNull(libDir));
-        frameworkPublication = XrExitHistory.install(pkg, host, role);
+        if (!XrActivityManager.install(pkg, host, role) && XrActivityManager.published())
+            throw new IllegalStateException("Conflicting ActivityManager routing owner");
         if (!sRestricted) {
             XrRuntime.restrict(role + " " + pkg);
             sRestricted = true;
@@ -268,9 +269,7 @@ public final class XrStubRuntime {
         }
     }
 
-    private static volatile boolean frameworkPublication;
-
-    public static boolean usesFrameworkPublication() { return frameworkPublication; }
+    public static boolean usesFrameworkPublication() { return XrActivityManager.published(); }
 
     public static boolean prepareService(Service service, Intent intent) {
         return prepareStubProcess(service, intent, "svcstub");

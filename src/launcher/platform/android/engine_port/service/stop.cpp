@@ -295,12 +295,12 @@ static void stop_current(JNIEnv* env, jobject token, jlong ticket) {
 }  // namespace desk
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_xrdroid_venture_XrExitHistory_requestStop(JNIEnv* env, jclass bridge, jobject token, jint id) {
+Java_com_xrdroid_venture_XrActivityManager_requestStop(JNIEnv* env, jclass bridge, jobject token, jint id) {
   return desk::request_stop(env, bridge, token, id);
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_xrdroid_venture_XrExitHistory_stopCurrent(JNIEnv* env, jclass, jobject token, jlong ticket) {
+Java_com_xrdroid_venture_XrActivityManager_stopCurrent(JNIEnv* env, jclass, jobject token, jlong ticket) {
   desk::stop_current(env, token, ticket);
 }
 
@@ -310,7 +310,7 @@ Java_com_sanbuff_stub_StubService_consumePoolStop(JNIEnv* env, jclass, jlong seq
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_xrdroid_venture_XrExitHistory_stopReturned(JNIEnv* env, jclass, jobject token) {
+Java_com_xrdroid_venture_XrActivityManager_stopReturned(JNIEnv* env, jclass, jobject token) {
   desk::retire_owner(env, nullptr, token);
 }
 

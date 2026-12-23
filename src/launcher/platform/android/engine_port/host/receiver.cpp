@@ -449,7 +449,7 @@ Java_com_xrdroid_venture_XrRuntime_scopeReceiver(
   auto field = env->GetFieldID(type, "mReceiver", "Landroid/content/BroadcastReceiver;");
   auto target = field ? env->GetObjectField(dispatcher, field) : nullptr;
   if (!target) return JNI_FALSE;
-  auto reply = env->FindClass("com/xrdroid/venture/XrExitHistory$RegisteredReply");
+  auto reply = env->FindClass("com/xrdroid/venture/XrActivityManager$RegisteredReply");
   if (!reply) return JNI_FALSE;
   if (env->IsInstanceOf(target, reply)) return JNI_TRUE;
   auto ctor = env->GetMethodID(reply, "<init>",
@@ -486,7 +486,7 @@ Java_com_xrdroid_venture_XrRuntime_orderedDispatcher(
   auto handler = get_obj_field(env, dispatcher, type, "mActivityThread", "Landroid/os/Handler;");
   auto instr = get_obj_field(env, dispatcher, type, "mInstrumentation", "Landroid/app/Instrumentation;");
   if (!target || !context || !handler || env->ExceptionCheck()) return nullptr;
-  auto reply = env->FindClass("com/xrdroid/venture/XrExitHistory$OrderedReply");
+  auto reply = env->FindClass("com/xrdroid/venture/XrActivityManager$OrderedReply");
   auto ctor = reply ? env->GetMethodID(reply, "<init>",
       "(Landroid/content/BroadcastReceiver;Landroid/content/Intent;)V") : nullptr;
   auto bridge = ctor ? env->NewObject(reply, ctor, target, original) : nullptr;

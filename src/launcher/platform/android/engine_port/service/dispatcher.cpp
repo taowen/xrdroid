@@ -435,7 +435,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
 
     // This token is issued by the local container, never by AMS.
     // Its identity must survive removal of the registration before STOP runs.
-    jclass binder_cls = env->FindClass("com/xrdroid/venture/XrExitHistory$LocalServiceToken");
+    jclass binder_cls = env->FindClass("com/xrdroid/venture/XrActivityManager$LocalServiceToken");
     jobject binder = nullptr;
     if (binder_cls) {
       jmethodID ctor = env->GetMethodID(binder_cls, "<init>", "()V");
@@ -708,7 +708,7 @@ Java_com_sanbuff_stub_ServiceStartAck_complete(JNIEnv* env, jclass, jlong ticket
 // Resolve only our own live Android stub. A target service returning null
 // must still reach Android as a null binding, even in the same process.
 extern "C" JNIEXPORT jobject JNICALL
-Java_com_xrdroid_venture_XrExitHistory_publicationOwner(JNIEnv* env, jclass, jobject token) {
+Java_com_xrdroid_venture_XrActivityManager_publicationOwner(JNIEnv* env, jclass, jobject token) {
   jobject at = nullptr;
   jclass type = nullptr;
   if (!token || !desk::get_current_activity_thread(env, &at, &type)) return nullptr;
@@ -718,12 +718,12 @@ Java_com_xrdroid_venture_XrExitHistory_publicationOwner(JNIEnv* env, jclass, job
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_xrdroid_venture_XrExitHistory_serviceReturned(JNIEnv* env, jclass, jobject token,
+Java_com_xrdroid_venture_XrActivityManager_serviceReturned(JNIEnv* env, jclass, jobject token,
                                                        jint start_id) {
   desk::service_returned(env, token, start_id);
 }
 
 extern "C" JNIEXPORT void JNICALL
-Java_com_xrdroid_venture_XrExitHistory_createReturned(JNIEnv* env, jclass, jobject token) {
+Java_com_xrdroid_venture_XrActivityManager_createReturned(JNIEnv* env, jclass, jobject token) {
   desk::create_returned(env, token);
 }

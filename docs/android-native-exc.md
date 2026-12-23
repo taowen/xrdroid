@@ -622,3 +622,42 @@ itself runs outside that lock. Success drops the pending batch.
 The device fixture checks all three local indexes in both outcomes.
 Imported-provider failure, concurrent installation of the same authority
 and previously distributed Binder handles are outside these assertions.
+
+### NC1 and the Framework interface registry
+
+The reference and candidate each have ten direct nativeExc calls. In
+VApp.onCreate both pass (1, this, null, null). Before that call the 1.6
+DEX checks isDexHelperProcessName and can return early. It calls
+nativePrepareDirs, attempts DiagCrash.install and DiagWatchdog.start, and
+conditionally invokes onHostMainProcess on directory setup success.
+The candidate checks sNativeInitialized and attempts nativePrepareDirs
+without those helper, diagnostic or host calls in this method. The audit
+prints these DEX sites in file order, including conditional paths.
+
+This command inventory cannot establish Framework coverage. In the
+reference libnative, ELF 0x1bd80c searches eleven descriptor and registrar
+pairs at 0x24cb88. IActivityManager selects 0x1c5428. That entry passes
+twelve 56-byte records starting at 0x24cc38 to 0x1bd3bc and separately
+registers getContentProvider. The audit resolves the original RELATIVE
+relocations and checks each handler against the Ghidra function index.
+The following comparison concerns the Android engine only.
+
+| Reference transaction and handler | XRDroid path or remaining difference |
+| --- | --- |
+| unregisterReceiver 0x1bdde4 | No dedicated unregister branch in the manager adapter. |
+| registerReceiver and registerReceiverWithFeature 0x1becf0 | Guest registration is scoped in XrActivityManager with native receiver support. |
+| startService 0x1bf21c and stopService 0x1c0594 | XrStubRoutes still chooses host routes. NC22 handles the stub start arguments. |
+| stopServiceToken 0x1c0c14 and unbindService 0x1bdf48 | Local token stop crosses JNI. Unbind uses XrServiceConnection. |
+| serviceDoneExecuting 0x1c3510 and publishService 0x1c2f20 | Java observes Framework callbacks and C++ consumes matching service receipts. |
+| setServiceForeground 0x1c468c | The reference builds a numbered StubServiceSvc component. XRDroid routes startForegroundService but has no corresponding promotion branch here. |
+| finishReceiver 0x1c4124 | XRDroid uses Framework delivery and reply adapters. No matching manager branch was found. |
+| publishContentProviders 0x1c3c80 | Reference reads typed ContentProviderHolder entries. Private transport forwarding remains different. |
+| getContentProvider 0x1be290 | The candidate guards private authority misses after ActivityThread lookup. |
+
+XrActivityManager now owns the process observer and publishes the manager,
+guest name and worker context in one immutable routing object. The service
+observer can exist before any guest. First Application failure withdraws
+the guest policy from C++ without removing the observer. An unsuccessful
+reuse cannot retire a previously initialized guest. XrExitHistory only
+filters exit queries. This split preserves platform integration and does
+not implement the reference's full native transaction registry.

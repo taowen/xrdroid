@@ -153,6 +153,11 @@ public final class XrStubContext extends ContextWrapper {
 
     XrProcessProviders.Framework pendingProviders;
 
+    // Only the first Application owns the process routing policy.
+    public void discardActivityManagerRouting() {
+        XrActivityManager.discard(mPkg);
+    }
+
     public void commitProviders() {
         pendingProviders = null;
     }

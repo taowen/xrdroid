@@ -134,7 +134,7 @@ static jstring startup_package(JNIEnv* env, jobject app, const char* role) {
 }
 
 static void observe_service_worker(JNIEnv* env, jobject app) {
-  auto observer = env->FindClass("com/xrdroid/venture/XrExitHistory");
+  auto observer = env->FindClass("com/xrdroid/venture/XrActivityManager");
   auto install = observer ? env->GetStaticMethodID(
       observer, "observeServiceWorker", "(Landroid/app/Application;)Z") : nullptr;
   bool ready = install && env->CallStaticBooleanMethod(observer, install, app);

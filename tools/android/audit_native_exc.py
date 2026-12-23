@@ -49,6 +49,51 @@ def export_delta(root, name, data, symbol):
     raise ValueError(f"missing {SYMBOL} in {index}")
 
 
+def inspect_activity_manager(elf, data, sizes):
+    """Resolve the reference interface registry independently of nativeExc."""
+    def at(address):
+        return next(elf.address_offsets(address))
+
+    def string(address):
+        pos = at(address)
+        return data[pos:data.index(b"\0", pos)].decode("ascii")
+
+    # The descriptor lookup loads rows at stride 16 and calls the second
+    # pointer. The selected registrar passes a 12-row table to 0x1bd3bc.
+    for pc, expected in ((0x1BD8D0, "c8954710 0811098b"),
+                         (0x1BD8DC, "00013fd6"),
+                         (0x1C5438, "00c04310 81018052")):
+        raw = bytes.fromhex(expected)
+        if not data.startswith(raw, at(pc)):
+            raise ValueError(f"unexpected interface lookup at {pc:#x}")
+    reloc = {row["r_offset"]: row["r_addend"]
+             for row in elf.get_section_by_name(".rela.dyn").iter_relocations()
+             if row["r_info_type"] == 1027}  # R_AARCH64_RELATIVE
+    interfaces = {}
+    for row in range(0x24CB88, 0x24CC38, 16):
+        descriptor, registrar = string(reloc[row]), reloc[row + 8]
+        if descriptor in interfaces or registrar not in sizes:
+            raise ValueError(f"invalid registrar for {descriptor}")
+        interfaces[descriptor] = registrar
+        print(f"  interface {descriptor} registrar {registrar:#x}")
+    manager = "android.app.IActivityManager"
+    if interfaces[manager] != 0x1C5428:
+        raise ValueError("unexpected IActivityManager registrar")
+    expected = (
+        "unregisterReceiver", "registerReceiver", "registerReceiverWithFeature",
+        "startService", "stopService", "stopServiceToken", "unbindService",
+        "serviceDoneExecuting", "setServiceForeground", "publishService",
+        "finishReceiver", "publishContentProviders",
+    )
+    for i, name in enumerate(expected):
+        row = 0x24CC38 + 0x38 * i
+        handler = reloc[row + 32]
+        if (string(reloc[row]) != manager or handler not in sizes or
+                string(reloc[row + 16]) != "TRANSACTION_" + name):
+            raise ValueError(f"unexpected ActivityManager row {i}")
+        print(f"  ActivityManager[{i}] {name} handler {handler:#x}")
+
+
 def inspect_framework_calls(root, elf, data, delta, cases):
     """Cross-check Ghidra function extents against direct BL sites in the APK."""
     index = root / "native/decompiled/libnative/INDEX.tsv"
@@ -142,7 +187,8 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x140FE4, sizes[0x140FE4], [0x14C30C] * 2 + [0x13CAF8] * 2)
     verify(0x1411E4, sizes[0x1411E4], [0x14BF50, 0x141398, 0x243260])
     # getContentProvider registration and ContentProviderHolder decoding.
-    verify(0x1C5428, sizes[0x1C5428], [0x14C30C, 0x150448, 0x1B0EA0])
+    inspect_activity_manager(elf, data, sizes)
+    verify(0x1C5428, sizes[0x1C5428], [0x1BD3BC, 0x14C30C, 0x150448, 0x1B0EA0])
     verify(0x1BE290, sizes[0x1BE290], [0x1BEA34, 0x14D598])
     verify(0x1BEA34, sizes[0x1BEA34], [0x984F8] * 3)
     # ADR x2 selects the transport handler passed to the registrar.
@@ -387,6 +433,20 @@ def direct_command(previous, invoke):
     raise ValueError(f"review command register {register} at {invoke.get_output()}")
 
 
+def app_init_prefix(method):
+    """Inventory DEX call sites before NC1 in file order, including guarded calls."""
+    prefix = []
+    for ins in method.get_instructions():
+        if not ins.get_name().startswith("invoke-"):
+            continue
+        target = ins.get_output().split(", ")[-1].split("(")[0]
+        if target == "Lcom/sanbuff/virtual/VApp;->nativeExc":
+            return prefix
+        if target.startswith("Lcom/"):
+            prefix.append(target)
+    raise ValueError("VApp.onCreate missing nativeExc")
+
+
 def show_calls(path):
     from loguru import logger
     logger.disable("androguard")
@@ -396,6 +456,7 @@ def show_calls(path):
     # alone do not establish the argument value across control-flow joins.
     checked_start = checked_bind = False
     activity = {}
+    prefix = None
     callers = Counter()
     profiles = {}
     with ZipFile(path) as archive:
@@ -405,6 +466,8 @@ def show_calls(path):
             for cls in DEX(archive.read(name)).get_classes():
                 for method in cls.get_methods():
                     edge = cls.get_name(), method.get_name()
+                    if edge == ("Lcom/sanbuff/virtual/VApp;", "onCreate"):
+                        prefix = app_init_prefix(method)
                     if edge in ACTIVITY_EDGES:
                         if edge in activity:
                             raise ValueError(f"ambiguous Activity entry {edge}")
@@ -435,7 +498,10 @@ def show_calls(path):
         raise ValueError(f"{path} StubService.onBind missing")
     if not checked_start:
         raise ValueError(f"{path} has no StubService.onStartCommand")
-    return activity, callers, profiles
+    if not prefix or "Lcom/sanbuff/virtual/VApp;->nativePrepareDirs" not in prefix:
+        raise ValueError(f"{path} missing VApp.nativePrepareDirs before NC1")
+    print(path.name, "DEX calls before NC1 (includes conditional sites):", *prefix)
+    return activity, callers, profiles, prefix
 
 
 def main():
@@ -456,9 +522,13 @@ def main():
         if args.candidate:
             check_engine_exports(args.candidate)
     if args.calls or args.candidate:
-        reference, original, ref_profiles = show_calls(args.reference)
+        reference, original, ref_profiles, ref_prefix = show_calls(args.reference)
     if args.candidate:
-        candidate, current, profiles = show_calls(args.candidate)
+        candidate, current, profiles, prefix = show_calls(args.candidate)
+        for label, sites in (("reference-only", Counter(ref_prefix) - Counter(prefix)),
+                             ("candidate-only", Counter(prefix) - Counter(ref_prefix))):
+            for site, count in sites.items():
+                print(f"  before NC1 {label} {count}x {site}")
         print(f"Direct nativeExc calls: reference {sum(original.values())}, candidate {sum(current.values())}")
         for label, difference in (("reference-only", original - current), ("candidate-only", current - original)):
             for (owner, method), count in sorted(difference.items()):

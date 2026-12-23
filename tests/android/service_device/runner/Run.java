@@ -1303,6 +1303,11 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private boolean guestPublished() throws Exception {
+        Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrStubRuntime");
+        return (Boolean) call(runtime, "usesFrameworkPublication", new Class<?>[0]);
+    }
+
     private Object primaryProvider() throws Exception {
         Class<?> type = Class.forName("android.app.ActivityThread");
         Object thread = call(type, "currentActivityThread", new Class<?>[0]);
@@ -1349,6 +1354,7 @@ public final class Run extends Instrumentation {
         member.setAccessible(true);
         require(member.get(host.getPackageManager()) == initialManager, "NC1 package endpoints differ");
         trace.append("nc1-packages ");
+        require(!guestPublished(), "guest active before launch");
         require(primaryProvider() == null, "dirty provider baseline");
         if (rollbackProbe) System.setProperty("com.xrdroid.fixture.failCreate", "true");
         File libs = new File(host.getCacheDir(), "fixture-libs");
@@ -1379,7 +1385,8 @@ public final class Run extends Instrumentation {
                         throw new AssertionError("failed guest retained in package cache");
                     } catch (android.content.pm.PackageManager.NameNotFoundException expected) {}
                     require(primaryProvider() == null, "failed guest retained in mLocalProvidersByName");
-                    trace.append("rollback-loader rollback-app rollback-packages rollback-provider ");
+                    require(!guestPublished(), "failed guest still published to ActivityManager");
+                    trace.append("rollback-loader rollback-app rollback-packages rollback-provider rollback-manager ");
                     return;
                 }
                 require("ready".equals(state), "Activity round trip failed " + state);
@@ -1415,6 +1422,7 @@ public final class Run extends Instrumentation {
                 require("P81 P83 P85 P87 A82 A84 A86 A88 ".equals(claims), "queued claims " + claims);
                 require("ready".equals(System.getProperty(key)), "unclaimed callback " + System.getProperty(key));
                 checkResultRecovery(dispatch, false);
+                require(guestPublished(), "successful guest lost ActivityManager routing");
                 require(primaryProvider() != null, "successful guest lost its provider");
                 trace.append("launch-reentry launch-rollback fallback-resumed detail-result instant-result replay-rejected shared-claims ");
                 return;
