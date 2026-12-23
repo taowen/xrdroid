@@ -25,6 +25,7 @@ struct Layout {
   std::string external_files_root;
   std::string external_cache_root;
   std::string obb_root;
+  bool operator==(const Layout&) const = default;
 };
 
 // Create the package directory tree with the original modes (0700 for the
@@ -39,9 +40,13 @@ namespace desk {
 struct GuestTarget {
   venture::xr_guest_dirs::Layout layout;
   std::string apk, library, application, host_package, host_data, profile;
+  bool operator==(const GuestTarget&) const = default;
 };
 
-bool configure_guest_target(const GuestTarget& target);
+bool configure_guest_target(GuestTarget target);
+void bind_guest_target();
+// Internal commit steps, serialized by the target owner in engine_state.cpp.
+bool publish_guest_paths(const GuestTarget& target);
 bool engine_configure_target(const GuestTarget& target);
 
 }  // namespace desk

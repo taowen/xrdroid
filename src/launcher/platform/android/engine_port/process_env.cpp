@@ -7,7 +7,6 @@
 #include "xr_guest_dirs.h"
 
 #include <atomic>
-#include <mutex>
 #include <string>
 #include <string_view>
 
@@ -224,10 +223,7 @@ void add_xr_guest_mapping(XrGuestTable& table, const std::string& from,
 }
 }  // namespace
 
-std::mutex g_xr_guest_mutex;
-
-bool configure_guest_target(const GuestTarget& target) {
-  std::lock_guard<std::mutex> lock(g_xr_guest_mutex);
+bool publish_guest_paths(const GuestTarget& target) {
   const auto& layout = target.layout;
   const int slot = (g_xr_guest_writer + 1) % 2;
   XrGuestTable& table = g_xr_guest_tables[slot];

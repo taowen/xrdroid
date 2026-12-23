@@ -1,4 +1,5 @@
 #include "context.h"
+#include "xr_guest_dirs.h"
 #include <android/log.h>
 #include <atomic>
 #include <chrono>
@@ -551,7 +552,10 @@ jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
     if (!reuse) phase.store(InitPhase::idle);
     return nullptr;
   }
-  if (!reuse) worker_package = env->NewGlobalRef(loaded);
+  if (!reuse) {
+    bind_guest_target();
+    worker_package = env->NewGlobalRef(loaded);
+  }
   jobjectArray providers = nullptr;
   bool ok = worker_package && !env->ExceptionCheck();
   if (ok && !reuse && archive) {

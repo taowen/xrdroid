@@ -1714,6 +1714,41 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private void checkBoundTarget(File apk) throws Exception {
+        Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
+        Class<?> s = String.class;
+        Class<?>[] signature = {s,s,s,s,s,s,s,s,s,s,s,s};
+        File other = new File(host.getCacheDir(), "second-image");
+        String previous = android.system.Os.getenv("LD_LIBRARY_PATH");
+        Class<?> layoutType = host.getClassLoader().loadClass("com.xrdroid.venture.XrGuestLayout");
+        Object layout = call(layoutType, "resolve", new Class<?>[]{Context.class, s, File.class},
+                host, PKG, new File(host.getFilesDir(), "xrdroid/" + PKG));
+        Object[] original = {PKG, apk.getPath(), new File(host.getCacheDir(), "fixture-libs").getPath(),
+                PKG + ".Bootstrap", null, host.getPackageName(), host.getApplicationInfo().dataDir,
+                "default", null, null, null, null};
+        int index = 4;
+        for (String name : new String[]{"dataRoot", "deviceRoot", "externalFilesRoot",
+                "externalCacheRoot", "obbRoot"}) {
+            java.lang.reflect.Field field = layoutType.getDeclaredField(name);
+            field.setAccessible(true);
+            File path = (File) field.get(layout);
+            original[index] = path == null ? "" : path.getPath();
+            index = index == 4 ? 8 : index + 1;
+        }
+        require((boolean) call(runtime, "configureEngineTarget", signature, original),
+                "bound worker rejected identical target");
+        for (int i = 0; i < original.length; ++i) {
+            Object[] changed = original.clone();
+            changed[i] = i == 4 ? other.getPath() : original[i] + ".other";
+            require(!(boolean) call(runtime, "configureEngineTarget", signature, changed),
+                    "bound worker accepted changed target field " + i);
+        }
+        require(!other.exists(), "rejected target created storage");
+        require(java.util.Objects.equals(previous, android.system.Os.getenv("LD_LIBRARY_PATH")),
+                "bound worker changed library path");
+        trace.append("bound-target/12 ");
+    }
+
     private void launchFallback(File apk) throws Exception {
         publishFixture();
         String base = "com.sanbuff.stub.StubActivity";
@@ -1765,6 +1800,7 @@ public final class Run extends Instrumentation {
                     } catch (android.content.pm.PackageManager.NameNotFoundException expected) {}
                     require(primaryProvider() == null, "failed guest retained in mLocalProvidersByName");
                     require(!guestPublished(), "failed guest still published to ActivityManager");
+                    checkBoundTarget(apk);
                     trace.append("rollback-loader rollback-app rollback-packages rollback-provider rollback-manager ");
                     return;
                 }
@@ -1806,6 +1842,7 @@ public final class Run extends Instrumentation {
                         "successful Application lost its chosen loader");
                 trace.append("guest-loader ");
                 require(guestPublished(), "successful guest lost ActivityManager routing");
+                checkBoundTarget(apk);
                 Object primary = primaryProvider();
                 require(primary != null, "successful guest lost its provider");
                 checkProviderPublication(primary);
@@ -1972,6 +2009,11 @@ public final class Run extends Instrumentation {
             require(android.system.Os.stat(valid.getPath()).st_ino ==
                     android.system.Os.stat(root + "/valid/files").st_ino, "valid mapping lost");
             trace.append("rejected-mapping-clean ");
+            Class<?>[] dispatch = {int.class, Object.class, Object.class, Object.class};
+            call(app, "nativeExc", dispatch, 15, host, rejected, "different");
+            require(PKG.equals(call(app, "nativeExc", dispatch, 1, host, null, null)),
+                    "renderer replaced the worker package");
+            trace.append("renderer-role ");
             trace.append("apk-sibling explicit-lib invalid-lib retained-target ");
         } finally {
             if (saved == null) android.system.Os.unsetenv(key);
@@ -2019,7 +2061,15 @@ public final class Run extends Instrumentation {
             require((prefix + ":" + lib).equals(android.system.Os.getenv(key)), "wrong NC15 path");
             call(app, "nativeExc", signature, 15, host, PKG, "default");
             require((prefix + ":" + lib).equals(android.system.Os.getenv(key)), "duplicate NC15 path");
-            trace.append("renderer-retry ");
+            Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
+            Class<?> s = String.class;
+            String root = host.getCacheDir().getPath();
+            require(!(boolean) call(runtime, "configureEngineTarget",
+                    new Class<?>[]{s,s,s,s,s,s,s,s,s,s,s,s}, PKG, root + "/app.apk", root + "/lib",
+                    "android.app.Application", root + "/worker", host.getPackageName(),
+                    host.getApplicationInfo().dataDir, "default", "", "", "", ""),
+                    "renderer accepted worker target");
+            trace.append("worker-role renderer-retry ");
             StringBuilder longPath = new StringBuilder(prefix);
             while (longPath.length() < 1600) longPath.append(':').append(prefix);
             android.system.Os.setenv(key, longPath.toString(), true);

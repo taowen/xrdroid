@@ -805,6 +805,29 @@ XrStubRuntime and a file blocking the native directory setup. It checks
 the old package via NC1, the environment and the original data directory
 inode. The rejected package must have no visible guest mapping.
 
+### Binding a target to a worker
+
+The original ARM64 NC1 selects process-specific records and reaches the
+0x7eab4 helper. NC15 and NC16 reach that helper through 0x1bccf4. These
+call sites do not establish how the original handles a conflicting second
+launch. XRDroid uses the following ownership rules for its worker pool.
+
+The complete target includes the package, image, library, Application,
+profile, host identity and all storage roots. Before first binding the
+native configuration can select a new target. Once LoadedApk binding
+starts, the worker only accepts an identical configuration, including
+after a failed Application.onCreate. An identical call does not republish
+paths. The lock covers native selection and the binding transition.
+Application and provider callbacks run outside the lock. Intent-only
+bootstrap cannot replace an already configured target. The old Intent
+debug-property preload has been removed.
+
+NC15/16 renderer setup is scoped to the four private WebView processes.
+Worker target configuration is rejected there. The paths and renderer
+device suites exercise both directions. The fallback and rollback suites
+repeat the original request and change each of its twelve fields in turn.
+They do not simulate concurrent initial selection or process death.
+
 ### Library directory selection
 
 The reference NC16 bind path calls 0x1bbff4, then the same 0x1bccf4

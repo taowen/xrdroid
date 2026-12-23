@@ -5,6 +5,8 @@
 #include "engine_internal.h"
 #include "library_path.h"
 #include "xr_guest_dirs.h"
+#include <mutex>
+#include <optional>
 
 namespace desk {
 
@@ -187,6 +189,28 @@ void ensure_dir(const char* path) {
 // ---------------------------------------------------------------------------
 // Target application launch parameters (0x197b0c / 0x17eab4 / 0x198838)
 // ---------------------------------------------------------------------------
+namespace {
+std::mutex target_mutex;
+std::optional<GuestTarget> selected_target;
+bool target_bound = false;
+}  // namespace
+
+// Once binding starts, even failed Application code may retain the loader.
+// Never hold this lock across Application, provider or other Java callbacks.
+void bind_guest_target() {
+  std::lock_guard lock(target_mutex);
+  target_bound = true;
+}
+
+bool configure_guest_target(GuestTarget target) {
+  if (host_probe()) return false;
+  std::lock_guard lock(target_mutex);
+  if (selected_target && *selected_target == target) return true;
+  if (target_bound || !publish_guest_paths(target)) return false;
+  selected_target.emplace(std::move(target));
+  return true;
+}
+
 // Publish the APK and its library directory together. 0x7eab4 resolves
 // an absent directory beside the selected image, even for a private APK.
 static bool select_image(const char* package, const char* apk, const char* directory,
@@ -312,7 +336,7 @@ bool current_launch_intent(JNIEnv* env, jobject* out) {
 // TARGET_PACKAGE and TARGET_APK are mandatory.  The native library directory
 // defaults to <dirname(TARGET_APK)>/lib. Profile selection is metadata.
 bool engine_configure_from_intent(JNIEnv* env, jobject intent) {
-  if (!env || !intent)
+  if (!env || !intent || host_probe())
     return false;
   ensure_default_data_dir();
   char package[256] = {};
@@ -330,6 +354,10 @@ bool engine_configure_from_intent(JNIEnv* env, jobject intent) {
                                             native_dir, sizeof(native_dir));
   bool has_profile = intent_get_string_extra(env, intent, "TARGET_PROFILE",
                                              profile, sizeof(profile));
+  // An Intent is a bootstrap hint only. It cannot replace the complete
+  // target without also replacing its process-owned storage mapping.
+  std::lock_guard lock(target_mutex);
+  if (target_bound || selected_target) return false;
   if (!has_package || !has_apk || !select_image(package, apk, has_native ? native_dir : nullptr))
     return false;
   if (has_class && app_class[0]) {
@@ -347,18 +375,6 @@ bool engine_configure_from_intent(JNIEnv* env, jobject intent) {
   if (g_engine_root[0])
     engine_publish_cmdline_marker(g_target_package);
 
-  // debug.vdesk.preload may name an extra library placed in TARGET_NATIVE_DIR.
-  char preload[PROP_VALUE_MAX] = {};
-  int plen = __system_property_get("debug.vdesk.preload", preload);
-  if (plen > 0 && preload[0]) {
-    char lib_path[1024];
-    if (strchr(preload, '/'))
-      snprintf(lib_path, sizeof(lib_path), "%s", preload);
-    else
-      snprintf(lib_path, sizeof(lib_path), "%s/lib%s.so", g_target_lib,
-               preload);
-    (void)dlopen(lib_path, RTLD_NOW | RTLD_GLOBAL);
-  }
   return true;
 }
 

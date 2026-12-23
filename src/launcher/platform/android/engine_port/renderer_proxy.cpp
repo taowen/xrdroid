@@ -14,7 +14,9 @@ namespace desk {
 // label and initialise the host features.
 int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
                          const char* profile, const char* process_name) {
-  if (!env || !view || !package || !*package)
+  // NC15 and NC16 share process globals with NC1. Only a renderer
+  // process owns those globals for WebView initialization.
+  if (!env || !view || !package || !*package || !host_probe())
     return -1;
   char data_dir[512] = {};
   if (!context_get_data_dir(env, view, data_dir, sizeof(data_dir)) ||

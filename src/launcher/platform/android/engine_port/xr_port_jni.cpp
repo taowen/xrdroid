@@ -96,7 +96,7 @@ Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
       if (env->ExceptionCheck()) throw std::runtime_error("invalid target argument");
       return result;
     };
-    const desk::GuestTarget target{
+    desk::GuestTarget target{
         {value(package), value(guest_data), value(device_data), value(external_files),
          value(external_cache), value(obb)},
         value(apk), value(lib_dir), value(app_class), value(host_package), value(host_data),
@@ -110,7 +110,7 @@ Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
     desk::framework_cache_init(env);
     if (env->ExceptionCheck()) return JNI_FALSE;
     venture::log::info("xrdroid", "Framework cache {}", desk::framework_cache_status());
-    return desk::configure_guest_target(target) ? JNI_TRUE : JNI_FALSE;
+    return desk::configure_guest_target(std::move(target)) ? JNI_TRUE : JNI_FALSE;
   } catch (const std::exception& e) {
     if (env->ExceptionCheck()) env->ExceptionClear();
     if (auto type = env->FindClass("java/lang/IllegalStateException"))

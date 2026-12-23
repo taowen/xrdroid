@@ -638,7 +638,7 @@ def check_engine_exports(path):
     with ZipFile(path) as archive:
         # Earlier APKs also carried a DEX array inside the native engines.
         # Checking only classes.dex misses dormant Instrumentation overrides.
-        retired = (b"prepareArtNative", b"restrictProcess", b"configureGuest\x00",
+        retired = (b"debug.vdesk.preload", b"prepareArtNative", b"restrictProcess", b"configureGuest\x00",
                    b"com.sanbuff.renderer.IWebViewRenderer",
                    b"Lcom/sanbuff/stub/StubReceiverBase$Delivery;",
                    b"Lcom/sanbuff/stub/StubReceiverBase$DeliveryIntent;",
