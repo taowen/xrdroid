@@ -23,8 +23,8 @@ int stub_registry_ready() {
   return access(path, R_OK) == 0 ? 1 : 0;
 }
 
-// 0x250e80 - take a blocking write lock on .gen.lock; the fd is the slot id.
-int alloc_stub_slot() {
+// 0x250e80 - take a blocking write lock on .gen.lock.
+int acquire_generation_lock() {
   char path[604] = {};
   if (!build_private_path(".gen.lock", path, sizeof(path)))
     return -1;
@@ -47,16 +47,14 @@ int alloc_stub_slot() {
   return fd;
 }
 
-// 0x250f90 - unlock and close the slot fd.
-void select_stub_slot(int slot) {
-  if (slot < 0)
-    return;
+// 0x250f90 - release the generation lock and close its descriptor.
+void release_generation_lock(int fd) {
+  if (fd < 0) return;
   struct flock fl {};
   fl.l_type = F_UNLCK;
   fl.l_whence = SEEK_SET;
-  fl.l_pid = static_cast<pid_t>(slot);
-  fcntl(slot, F_SETLK, &fl);
-  close(slot);
+  fcntl(fd, F_SETLK, &fl);
+  close(fd);
 }
 
 // 0x24e378 - compat layer init; records the device API level when enabled.

@@ -15,7 +15,6 @@
 #include <unistd.h>
 
 namespace desk {
-std::string engine_init_status();
 VAppState g_vapp{};
 
 namespace {
@@ -83,14 +82,6 @@ bool prepare_private_dirs(const char* base) {
   return is_main;
 }
 
-void throw_engine_unavailable(JNIEnv* env) {
-  if (!env || env->ExceptionCheck())
-    return;
-  std::string message = "Native engine unavailable: " + engine_init_status();
-  if (jclass type = env->FindClass("java/lang/IllegalStateException"))
-    env->ThrowNew(type, message.c_str());
-}
-
 }  // namespace desk
 
 // --- exported JNI functions ---------------------------------------------------
@@ -102,10 +93,6 @@ JNIEXPORT jboolean JNICALL
 Java_com_sanbuff_virtual_VApp_nativePrepareDirs(JNIEnv* env, jclass, jstring dir) {
   if (!env || !dir)
     return JNI_FALSE;
-  if (!desk::ensure_engine_initialized(env)) {
-    desk::throw_engine_unavailable(env);
-    return JNI_FALSE;
-  }
   const char* utf = env->GetStringUTFChars(dir, nullptr);
   if (!utf)
     return JNI_FALSE;
@@ -168,10 +155,6 @@ Java_com_sanbuff_virtual_VApp_nativeSetFloatWindowMetrics(JNIEnv*, jclass,
 // 0x198d6c (36 bytes) -> 0x198d24
 JNIEXPORT void JNICALL
 Java_com_sanbuff_virtual_VApp_nativeStubReentry(JNIEnv* env, jclass) {
-  if (!desk::ensure_engine_initialized(env)) {
-    desk::throw_engine_unavailable(env);
-    return;
-  }
   // 0x197fa4 / 0x198838: reading the launch Intent arms the engine
   // (g_engine_armed = 1) when TARGET_PACKAGE / TARGET_APK are present.
   desk::g_vapp.reentry_active = 0;

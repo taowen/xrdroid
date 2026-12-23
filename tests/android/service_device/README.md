@@ -1,5 +1,10 @@
 # Android component lifecycle on a headset
 
+The `common-dispatch` event verifies reserved and out-of-range nativeExc
+commands, invalid name arguments and the missing-property response. Look
+for it before `host-dispatch` in service and `fallback-dispatch` in fallback
+to confirm the checks ran against both engine libraries.
+
 Install a development build of com.xrdroid.venture signed with the same keystore as the probe.
 Use an idle device. Android instrumentation starts a new target process and ends it after testing.
 The script requires ANDROID_HOME, JAVA_HOME, VENTURE_APK_KEYSTORE, VENTURE_APK_KEYSTORE_PASS,

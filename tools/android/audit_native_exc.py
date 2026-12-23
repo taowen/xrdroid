@@ -98,6 +98,63 @@ def inspect_activity_manager(elf, data, sizes):
         print(f"  ActivityManager[{i}] {name} handler {handler:#x}")
 
 
+def direct_calls(elf, data, start, length):
+    offset = next(elf.address_offsets(start))
+    for pos in range(0, length - 3, 4):
+        insn, = struct.unpack_from("<I", data, offset + pos)
+        if insn >> 26 != 0b100101:  # AArch64 BL, signed imm26 in words
+            continue
+        displacement = ((insn & 0x3ffffff) ^ 0x2000000) - 0x2000000
+        yield start + pos + displacement * 4
+
+
+def verify_calls(elf, data, start, length, expected):
+    found = [addr for addr in direct_calls(elf, data, start, length) if addr in expected]
+    if found != expected:
+        raise ValueError(f"reference calls at {start:#x} differ: {found}")
+    print(f"  ELF {start:#x} calls " + ", ".join(hex(addr) for addr in found))
+
+
+def check_bootstrap(archive, directory, library):
+    """Inspect direct call sites in the packaged ARM64 code using matching local symbols."""
+    data = archive.read("lib/arm64-v8a/" + library)
+    elf = ELFFile(io.BytesIO(data))
+    local = ELFFile(io.BytesIO((directory / library).read_bytes()))
+
+    def build_id(image):
+        return next(image.get_section_by_name(".note.gnu.build-id").iter_notes())["n_desc"]
+
+    if build_id(elf) != build_id(local):
+        raise ValueError(f"{library} symbol file build ID mismatch")
+    common = ["init_host_features", "enter_host_attach"]
+    worker = ["init_seccomp_arm_with_diag", "init_runtime", "stub_registry_ready",
+              "acquire_generation_lock", "stub_registry_ready", *common,
+              "release_generation_lock"]
+    helpers = {}
+    for symbol in local.get_section_by_name(".symtab").iter_symbols():
+        name = symbol.name
+        if "ensure_engine_initialized" in name:
+            raise ValueError(f"{library} still contains lazy engine initialization")
+        if name.startswith("_ZN4desk") and symbol["st_value"]:
+            for key in set(worker):
+                if name.startswith(f"_ZN4desk{len(key)}{key}E"):
+                    helpers[symbol["st_value"]] = key
+
+    def calls(entry):
+        sym = elf.get_section_by_name(".dynsym").get_symbol_by_name(entry)[0]
+        return [helpers[addr] for addr in direct_calls(elf, data, sym["st_value"], sym["st_size"])
+                if addr in helpers]
+
+    sites = calls("JNI_OnLoad")
+    expected = worker if library == "libnative.so" else ["init_runtime", *common]
+    # Clang may emit a separate lock release on the exceptional exit.
+    if sites != expected and not (expected == worker and sites == worker + ["release_generation_lock"]):
+        raise ValueError(f"{library} unexpected bootstrap sites {sites}")
+    if calls(SYMBOL):
+        raise ValueError(f"{library} nativeExc directly calls bootstrap helpers")
+    print(f"  {library} {build_id(elf)} JNI_OnLoad sites {sites}, nativeExc bootstrap sites []")
+
+
 def inspect_framework_calls(root, elf, data, delta, cases):
     """Cross-check Ghidra function extents against direct BL sites in the APK."""
     index = root / "native/decompiled/libnative/INDEX.tsv"
@@ -108,19 +165,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             sizes[int(address, 16) - delta] = int(size)
 
     def verify(start, length, expected):
-        offset = next(elf.address_offsets(start))
-        found = []
-        for pos in range(0, length - 3, 4):
-            insn, = struct.unpack_from("<I", data, offset + pos)
-            if insn >> 26 != 0b100101:  # AArch64 BL, signed imm26 in words
-                continue
-            displacement = ((insn & 0x3ffffff) ^ 0x2000000) - 0x2000000
-            target = start + pos + displacement * 4
-            if target in expected:
-                found.append(target)
-        if found != expected:
-            raise ValueError(f"reference Framework calls at {start:#x} differ: {found}")
-        print(f"  ELF {start:#x} calls " + ", ".join(hex(addr) for addr in found))
+        verify_calls(elf, data, start, length, expected)
 
     print("libnative Framework dispatch (direct calls in the reference only)")
     # Ghidra 0x28d300 registers ActivityResultItem.obtain and then the
@@ -638,6 +683,13 @@ def inspect_library(archive, name, exports):
         cases[op] = pc
         location = f"  Ghidra {pc + delta:#x}" if delta is not None else ""
         print(f"  {op:2}  ELF {pc:#x}{location}")
+    loader = elf.get_section_by_name(".dynsym").get_symbol_by_name("JNI_OnLoad")[0]
+    if name == "libvhost":
+        verify_calls(elf, data, loader["st_value"], loader["st_size"],
+                     [0xB758C, 0xADC9C, 0x35BB4, 0xAEEA8, 0xB01B4, 0xADEFC, 0x2E408])
+    else:
+        verify_calls(elf, data, loader["st_value"], loader["st_size"],
+                     [0x150DC0, 0x150E80, 0x150DC0, 0x150D8C, 0x14E378, 0x7C9FC, 0x150F90])
     if name == "libvhost":
         # The host table retains transaction names. Unlike libnative, its
         # finishReceiver row has no static handler pointer at +0x18.
@@ -662,19 +714,33 @@ def check_dispatch(branches):
     cpp = (src / "launcher/platform/android/engine_port/native_exc.cpp").read_text(encoding="utf8")
     java = (src / "android_app/java/com/sanbuff/virtual/VApp.java").read_text(encoding="utf8")
     dispatch = cpp.split("Java_com_sanbuff_virtual_VApp_nativeExc(", 1)[1]
-    common, conditional = dispatch.split("#ifndef XRDROID_VHOST")
-    worker, tail = conditional.split("#endif")
-    if "case " in tail or "case " in worker.split("switch (code) {")[0]:
-        raise ValueError("unexpected nativeExc cases outside the worker switch")
-    shared, stub = (body.split("switch (code) {", 1)[1].split("default:", 1)[0]
-                    for body in (common, worker))
+    if dispatch.count("switch (code)") != 1:
+        raise ValueError("expected one nativeExc command switch")
+    body = dispatch.split("switch (code) {", 1)[1]
+    cases, tail = body.split("default: return nullptr;", 1)
+    if tail.split() != ["}", "}"]:
+        raise ValueError("unexpected nativeExc default behavior")
     actual = []
-    for scope, block in (("shared", shared), ("stub", stub)):
-        for line in block.strip().splitlines():
-            entry = re.fullmatch(r"case (\d+): return invoke<dispatch_(\w+)>\(env, a, b, c\);", line.strip())
-            if not entry:
-                raise ValueError(f"unrecognized nativeExc case: {line}")
-            actual.append((int(entry[1]), scope, entry[2]))
+    scope = "shared"
+    for line in cases.strip().splitlines():
+        line = line.strip()
+        if line == "#ifndef XRDROID_VHOST" and scope == "shared":
+            scope = "stub"
+            continue
+        if line == "#endif" and scope == "stub":
+            scope = "shared"
+            continue
+        pattern = r"case (\d+): return "
+        if scope == "stub":
+            pattern += r"worker \? "
+        pattern += r"dispatch_(\w+)\(env, a, b, c\)"
+        pattern += " : nullptr;" if scope == "stub" else ";"
+        entry = re.fullmatch(pattern, line)
+        if not entry:
+            raise ValueError(f"unrecognized nativeExc case: {line}")
+        actual.append((int(entry[1]), scope, entry[2]))
+    if scope != "shared":
+        raise ValueError("unterminated worker guard")
     constants = re.findall(r"public static final int NC_(\w+)\s*=\s*(\d+);", java)
     native, host = branches["libnative"], branches["libvhost"]
     if not host <= native:
@@ -1002,7 +1068,15 @@ def main():
                         help="compare both ELF tables to local C++ entries and Java constants")
     parser.add_argument("--calls", action="store_true", help="print DEX call sites")
     parser.add_argument("--candidate", type=Path, help="also print this APK's DEX calls")
+    parser.add_argument("--candidate-symbols", type=Path,
+                        help="check APK bootstrap sites with matching unstripped engine libraries")
     args = parser.parse_args()
+    if args.candidate_symbols:
+        if not args.candidate:
+            parser.error("--candidate-symbols requires --candidate")
+        with ZipFile(args.candidate) as archive:
+            for library in ("libnative.so", "libvhost.so"):
+                check_bootstrap(archive, args.candidate_symbols, library)
     if hashlib.sha256(args.reference.read_bytes()).hexdigest() != REFERENCE_SHA256:
         parser.error("reference SHA-256 mismatch, cannot use version-specific jump tables")
     with ZipFile(args.reference) as archive:

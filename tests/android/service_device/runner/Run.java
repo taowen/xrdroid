@@ -1148,11 +1148,25 @@ public final class Run extends Instrumentation {
         trace.append("nc1-recovery ");
     }
 
+    private void checkCommonDispatch(Class<?> app, Class<?>[] signature) throws Exception {
+        for (int op : new int[]{Integer.MIN_VALUE, -1, 0, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 24, Integer.MAX_VALUE})
+            require(call(app, "nativeExc", signature, op, null, null, null) == null,
+                    "reserved command accepted " + op);
+        for (int op : new int[]{17, 18, 19, 21, 23})
+            require(call(app, "nativeExc", signature, op, 42, null, null) == null,
+                    "invalid name accepted " + op);
+        Object result = call(app, "nativeExc", signature, 21, "fixture.invalid", null, null);
+        require(result instanceof String && ((String) result).startsWith("ERR "),
+                "missing shared property guard");
+        trace.append("common-dispatch ");
+    }
+
     private void checkFallbackDispatch() throws Exception {
         String process = android.app.Application.getProcessName();
         require("com.xrdroid.fixturehost:stub1".equals(process), "wrong fallback process " + process);
         Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
         Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
+        checkCommonDispatch(app, signature);
         // Null Intent cannot create a service. Only the libnative branch boxes 2.
         Object result = call(app, "nativeExc", signature, 22, null, null, 7);
         require(Integer.valueOf(2).equals(result), "base stub selected host dispatcher");
@@ -2628,15 +2642,7 @@ public final class Run extends Instrumentation {
         // libvhost has no 22 branch. An accidental service dispatch would return 2.
         require(call(app, "nativeExc", signature, 22, null, null, 7) == null,
                 "service command accepted in host");
-        for (int op : new int[]{Integer.MIN_VALUE, -1, 0, 12, 24, Integer.MAX_VALUE})
-            require(call(app, "nativeExc", signature, op, null, null, null) == null,
-                    "reserved command accepted " + op);
-        for (int op : new int[]{17, 18, 19, 21, 23})
-            require(call(app, "nativeExc", signature, op, 42, null, null) == null,
-                    "invalid name accepted " + op);
-        Object result = call(app, "nativeExc", signature, 21, "fixture.invalid", null, null);
-        require(result instanceof String && ((String) result).startsWith("ERR "),
-                "missing shared property guard");
+        checkCommonDispatch(app, signature);
         trace.append("host-dispatch ");
     }
 

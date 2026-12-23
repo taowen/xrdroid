@@ -136,7 +136,6 @@ bool init_seccomp_arm_with_diag(char* out, size_t size);
 int init_capture_decoder(JNIEnv* env);
 int init_capture_recorder(JNIEnv* env);
 int init_host_hooks(JNIEnv* env);
-int init_art_bridge(JNIEnv* env);
 const char* jni_registration_error();
 void property_bridge_publish_pid(int pid);
 void init_property_bridge(JNIEnv* env);
@@ -164,8 +163,8 @@ jfieldID framework_get_field(JNIEnv* env, const char* class_name,
 // --- host_runtime.cpp -------------------------------------------------------
 void set_stub_registry_enabled(bool enabled);
 int stub_registry_ready();
-int alloc_stub_slot();
-void select_stub_slot(int slot);
+int acquire_generation_lock();
+void release_generation_lock(int fd);
 void init_host_features();
 void start_capture_thread();
 int check_virtual_permissions(JNIEnv* env);
@@ -194,8 +193,7 @@ void set_virtual_gid(int gid);
 void restore_zygote_state();
 int write_selinux_context(const char* context);
 
-bool ensure_engine_initialized(JNIEnv* env);
-void throw_engine_unavailable(JNIEnv* env);
+void configure_quota(int statfs_data_mb, int statfs_system_mb, int memory_mb);
 
 // --- stub_activity.cpp ------------------------------------------------------
 int engine_read_cmdline(char* out, size_t size);

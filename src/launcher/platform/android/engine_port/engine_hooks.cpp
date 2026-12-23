@@ -11,9 +11,8 @@ namespace desk {
 JavaVM* g_vm = nullptr;
 }
 
-// Common JavaVM and process metadata phase of the two engine loaders.
-// Keep guest-dependent work out of VApp class initialization, including
-// the :dex helper which returns before nativePrepareDirs and NC1.
+// Both role libraries finish process bootstrap before nativeExc is callable.
+// Guest image selection still belongs to NC1 or a validated launch envelope.
 extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   JNIEnv* env = nullptr;
   if (!vm || vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK || !env)
@@ -44,7 +43,38 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   }
 #endif
   desk::init_property_bridge(env);
-  return JNI_VERSION_1_6;
+  if (suffix == ":dex") return JNI_VERSION_1_6;
+
+  try {
+    desk::init_runtime();
+    (void)desk::register_vapp_agent_capture_jni(env);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+#ifdef XRDROID_VHOST
+    // libvhost sets the compatibility generation flag to zero at load.
+    desk::set_stub_registry_enabled(false);
+#else
+    // libnative 0x7ca50 holds .gen.lock through compatibility and
+    // Framework setup when the generation files are missing.
+    struct GenerationLock {
+      int fd = -1;
+      ~GenerationLock() { desk::release_generation_lock(fd); }
+    } generation;
+    bool missing = desk::stub_registry_ready() == 0;
+    if (missing) {
+      generation.fd = desk::acquire_generation_lock();
+      missing = desk::stub_registry_ready() == 0;
+    }
+    desk::set_stub_registry_enabled(missing);
+#endif
+    desk::init_host_features();
+    desk::enter_host_attach(env);
+    if (env->ExceptionCheck()) return JNI_ERR;
+    __android_log_print(ANDROID_LOG_INFO, "XrGame", "JNI_OnLoad bootstrap complete role=%s", label);
+    return JNI_VERSION_1_6;
+  } catch (const std::exception& failure) {
+    __android_log_print(ANDROID_LOG_ERROR, "XrGame", "Engine load failed: %s", failure.what());
+    return JNI_ERR;
+  }
 }
 
 namespace desk {
@@ -74,16 +104,6 @@ int init_host_hooks(JNIEnv* env) {
   if (!env)
     return -1;
   int rc = register_agent_gateway_jni(env);
-  if (env->ExceptionCheck())
-    env->ExceptionClear();
-  return rc;
-}
-
-// 0x19a038 - registers VApp.nativeAgentCapture(Intent).
-int init_art_bridge(JNIEnv* env) {
-  if (!env)
-    return -1;
-  int rc = register_vapp_agent_capture_jni(env);
   if (env->ExceptionCheck())
     env->ExceptionClear();
   return rc;

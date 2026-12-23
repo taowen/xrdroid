@@ -233,17 +233,6 @@ jobject dispatch_chromium_locate(JNIEnv* env, jobject a, jobject b, jobject) {
   return result;
 }
 
-// Keep initialization behind the switch. Reserved codes must have no
-// side effects, including when the process engine has not started yet.
-template <auto handler>
-jobject invoke(JNIEnv* env, jobject a, jobject b, jobject c) {
-  if (!ensure_engine_initialized(env)) {
-    throw_engine_unavailable(env);
-    return nullptr;
-  }
-  return handler(env, a, b, c);
-}
-
 }  // namespace
 }  // namespace desk
 
@@ -251,27 +240,26 @@ extern "C" JNIEXPORT jobject JNICALL
 Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
                                         jobject a, jobject b, jobject c) {
   using namespace desk;
-  switch (code) {
-    case 1: return invoke<dispatch_app_init>(env, a, b, c);
-    case 17: return invoke<dispatch_profile_summary>(env, a, b, c);
-    case 18: return invoke<dispatch_profile_webjs>(env, a, b, c);
-    case 19: return invoke<dispatch_profile_websummary>(env, a, b, c);
-    case 21: return invoke<dispatch_prop>(env, a, b, c);
-    case 23: return invoke<dispatch_chromium_locate>(env, a, b, c);
-    default: break;
-  }
 #ifndef XRDROID_VHOST
-  // Isolated inspection uses the worker installer but retains host dispatch.
-  if (strcmp(stub_role_from_cmdline(), "host") == 0) return nullptr;
-  switch (code) {
-    case 13: return invoke<dispatch_stub_activity_result>(env, a, b, c);
-    case 14: return invoke<dispatch_stub_lifecycle>(env, a, b, c);
-    case 15: return invoke<dispatch_renderer_init>(env, a, b, c);
-    case 16: return invoke<dispatch_renderer_bind>(env, a, b, c);
-    case 20: return invoke<dispatch_stub_permission_result>(env, a, b, c);
-    case 22: return invoke<dispatch_stub_svc_args>(env, a, b, c);
-    default: break;
-  }
+  // The isolated archive inspector loads libnative for its filter, but
+  // only receives shared commands. Process metadata is fixed at load time.
+  const bool worker = strcmp(stub_role_from_cmdline(), "host") != 0;
 #endif
-  return nullptr;
+  switch (code) {
+    case 1: return dispatch_app_init(env, a, b, c);
+#ifndef XRDROID_VHOST
+    case 13: return worker ? dispatch_stub_activity_result(env, a, b, c) : nullptr;
+    case 14: return worker ? dispatch_stub_lifecycle(env, a, b, c) : nullptr;
+    case 15: return worker ? dispatch_renderer_init(env, a, b, c) : nullptr;
+    case 16: return worker ? dispatch_renderer_bind(env, a, b, c) : nullptr;
+    case 20: return worker ? dispatch_stub_permission_result(env, a, b, c) : nullptr;
+    case 22: return worker ? dispatch_stub_svc_args(env, a, b, c) : nullptr;
+#endif
+    case 17: return dispatch_profile_summary(env, a, b, c);
+    case 18: return dispatch_profile_webjs(env, a, b, c);
+    case 19: return dispatch_profile_websummary(env, a, b, c);
+    case 21: return dispatch_prop(env, a, b, c);
+    case 23: return dispatch_chromium_locate(env, a, b, c);
+    default: return nullptr;
+  }
 }

@@ -849,12 +849,31 @@ the same helper through 0x1bccf4. These are conditional calls and neither
 command implies a successful ART change. The reference audit checks the
 direct branch sites against the original ELF and Ghidra function extents.
 
-Both XRDroid engine libraries publish their own JavaVM and process role
-in JNI_OnLoad. VApp.nativePrepareDirs normally triggers the first full
-engine initialization and Framework cache pass. The cache can retry missing
-entries during native target configuration. Java no longer calls separate
-engine and Framework preparation methods. The :dex helper still skips
-application initialization after the library loads.
+Both XRDroid libraries publish the VM and determine the role in JNI_OnLoad.
+The :dex helper returns after the property bridge. Other processes initialize
+the runtime, register agent capture and perform the first Framework cache
+pass before returning to Java. A C++ initialization exception now fails the
+load. Missing optional cache entries can still be retried during target
+configuration. Neither nativePrepareDirs nor nativeExc starts the engine.
+
+When generation files are missing, libnative attempts to lock .gen.lock,
+checks readiness again and holds any acquired descriptor through compatibility
+and Framework setup. libvhost disables generation and skips the lock.
+This checks ordering only. XRDroid still probes ART read-only and retains
+its own Framework cache and target recovery logic.
+
+To inspect packaged ARM64 call sites, add `--candidate-symbols build/windows-android-arm64/bin`
+to the audit command with `--candidate <apk>`. Both GNU build IDs must
+match the unstripped binaries. This checks the current NDK's direct BL
+sites in address order. Inlining or block reordering may require review.
+An extra release site can belong to exception cleanup.
+
+PICO run r225 used APK SHA-256
+`2cd61e51a36a3aa2db4cdd678362c9f6f7fe13cfaf0a9fe06a25aa295468553e`.
+Service PID 32164 reported TSYNC complete at 23:55:50.124, bootstrap
+complete at .127 and the NC1 package manager check at .128. The service,
+diagnostics, dex, fallback, ordered, renderer, immersive and quest suites
+passed. These fixture results do not establish third-party app compatibility.
 
 JNI_OnLoad installs the existing TSYNC filter for stub, act, svc and rcv
 before application initialization. The isolated inspector also requires
@@ -1185,9 +1204,10 @@ per-package route, which XRDroid does not implement.
 
 The two reference entry points select on the integer command. XRDroid
 compiles the worker-only switch cases out of libvhost. VApp selects the
-engine at load time. The JNI entry has no second process-name check or
-runtime operation table. Reserved codes return before lazy initialization.
-Initialization and JNI argument validation are local safeguards.
+engine at load time. A single switch dispatches shared commands 1, 17,
+18, 19, 21 and 23. Only libnative includes 13, 14, 15, 16, 20 and 22.
+It checks the cached role because XRDroid's archive inspector loads
+libnative but only accepts shared commands. Reserved codes return null.
 
 The table describes the JNI boundary only. A startActivity interception
 reaches the same-top decision through the ActivityTaskManager handler
