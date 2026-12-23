@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <functional>
 #include <string_view>
 
 namespace desk {
-enum class PathUpdate { skipped, appended, already_present, failed };
-PathUpdate append_library_path(std::string_view directory) noexcept;
+// Native directory setup only. Never call into Java while holding the writer lock.
+bool prepare_image_paths(std::string_view directory, const std::function<bool()>& prepare);
 }  // namespace desk

@@ -2181,7 +2181,7 @@ public final class Run extends Instrumentation {
 
     private void checkRendererBinding() throws Exception {
         Intent intent = new Intent().setClassName(host, "com.sanbuff.stub.WebViewRendererStub1")
-                .putExtra("TARGET_PACKAGE", PKG).putExtra("TARGET_PROFILE", "default");
+                .putExtra("TARGET_PACKAGE", PKG).putExtra("TARGET_PROFILE", "bound");
         CompletableFuture<IBinder> result = new CompletableFuture<>();
         ServiceConnection connection = new ServiceConnection() {
             public void onServiceConnected(ComponentName name, IBinder binder) { result.complete(binder); }
@@ -2197,6 +2197,7 @@ public final class Run extends Instrumentation {
             String descriptor = binder.getInterfaceDescriptor();
             require("org.chromium.base.process_launcher.IChildProcessService".equals(descriptor),
                     "unexpected renderer interface " + descriptor);
+            require(new File(host.getDataDir(), "virtual/bound").isDirectory(), "missing NC16 root");
             trace.append("renderer-bound/").append(descriptor).append(' ');
         } finally {
             host.unbindService(connection);
@@ -2213,10 +2214,46 @@ public final class Run extends Instrumentation {
         String saved = android.system.Os.getenv(key);
         String lib = new File(host.getFilesDir(), "target_apk/" + PKG + "/lib").getPath();
         try {
+            File base = new File(host.getDataDir(), "virtual");
+            require(base.isDirectory() || base.mkdir(), "renderer base");
+            File blocked = new File(base, "blocked");
+            require(blocked.createNewFile(), "renderer blocker");
+            for (String before : new String[]{null, "", "previous", lib}) {
+                if (before == null) android.system.Os.unsetenv(key);
+                else android.system.Os.setenv(key, before, true);
+                call(app, "nativeExc", signature, 15, host, PKG, "blocked");
+                require(java.util.Objects.equals(before, android.system.Os.getenv(key)),
+                        "renderer rollback changed path " + before);
+            }
+            Context missing = new android.content.ContextWrapper(host) {
+                @Override public File getDataDir() { return null; }
+            };
+            call(app, "nativeExc", signature, 15, missing, PKG + ".missing", "missing");
+            require(lib.equals(android.system.Os.getenv(key)), "used stale root after missing dataDir");
+            File nested = new File(host.getCacheDir(), "nested/files");
+            require(nested.mkdirs(), "nested renderer dataDir");
+            Context nestedContext = new android.content.ContextWrapper(host) {
+                @Override public File getDataDir() { return nested; }
+            };
+            android.system.Os.unsetenv(key);
+            call(app, "nativeExc", signature, 15, nestedContext, PKG, "");
+            require(new File(nested, "virtual").isDirectory() &&
+                    new File(nested, "files/target_apk/" + PKG + "/lib").getPath()
+                            .equals(android.system.Os.getenv(key)), "dataDir suffix stripped");
+            trace.append("renderer-data-dir ");
+            trace.append("renderer-rollback ");
             String prefix = lib + "-other";
             android.system.Os.setenv(key, prefix, true);
             call(app, "nativeExc", signature, 15, host, PKG, "default");
             require((prefix + ":" + lib).equals(android.system.Os.getenv(key)), "wrong NC15 path");
+            require(new File(base, "default").isDirectory(), "missing NC15 root");
+            call(app, "nativeExc", signature, 15, host, PKG, "second");
+            require(new File(base, "second").isDirectory(), "second NC15 root");
+            for (String invalid : new String[]{"../other", "a/b", "p".repeat(128)}) {
+                call(app, "nativeExc", signature, 15, host, PKG + ".invalid", invalid);
+                require((prefix + ":" + lib).equals(android.system.Os.getenv(key)), "invalid profile published");
+            }
+            trace.append("renderer-profile ");
             call(app, "nativeExc", signature, 15, host, PKG, "default");
             require((prefix + ":" + lib).equals(android.system.Os.getenv(key)), "duplicate NC15 path");
             Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");

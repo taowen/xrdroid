@@ -93,42 +93,20 @@ jstring jni_call_string(JNIEnv* env, jobject obj, const char* name,
   return nullptr;
 }
 
-// 0x2bcf38: Context.getDataDir().getPath(), falling back to
-// getFilesDir().getAbsolutePath() with the trailing "/files" stripped.
+// 0x1bcf38 uses the supplied Context's data directory verbatim. A
+// trailing "files" can be the actual directory name, not a filesDir suffix.
 bool context_get_data_dir(JNIEnv* env, jobject ctx, char* out, size_t size) {
-  if (!env || !ctx || !out || size == 0)
-    return false;
+  if (!env || !ctx || !out || size == 0) return false;
   out[0] = 0;
   jobject dir = jni_call_object(env, ctx, "getDataDir", "()Ljava/io/File;");
-  if (!dir) {
-    // Try application context (views/services are ContextWrappers).
-    jobject app_ctx = jni_call_object(env, ctx, "getApplicationContext",
-                                      "()Landroid/content/Context;");
-    if (app_ctx) {
-      dir = jni_call_object(env, app_ctx, "getDataDir", "()Ljava/io/File;");
-      if (!dir)
-        dir = jni_call_object(env, app_ctx, "getFilesDir",
-                              "()Ljava/io/File;");
-      env->DeleteLocalRef(app_ctx);
-    } else {
-      dir = jni_call_object(env, ctx, "getFilesDir", "()Ljava/io/File;");
-    }
-  }
-  if (!dir)
-    return false;
-  jstring jpath = jni_call_string(env, dir, "getAbsolutePath",
-                                  "()Ljava/lang/String;");
-  if (!jpath) {
-    env->DeleteLocalRef(dir);
-    return false;
-  }
-  jni_copy_string(env, jpath, out, size);
-  env->DeleteLocalRef(jpath);
+  if (!dir) return false;
+  jstring path = jni_call_string(env, dir, "getPath", "()Ljava/lang/String;");
   env->DeleteLocalRef(dir);
-  size_t len = strlen(out);
-  if (len > 6 && strcmp(out + len - 6, "/files") == 0)
-    out[len - 6] = 0;
-  return out[0] != 0;
+  if (!path) return false;
+  const bool copied = static_cast<size_t>(env->GetStringUTFLength(path)) < size &&
+                      jni_copy_string(env, path, out, size);
+  env->DeleteLocalRef(path);
+  return copied && out[0] != 0;
 }
 
 // 0x24de8c: Intent.getStringExtra(key).
@@ -230,8 +208,10 @@ static bool select_image(const char* package, const char* apk, const char* direc
     directory = sibling;
   }
   if (strlen(directory) >= sizeof(g_target_lib) || strchr(directory, ':')) return false;
-  if (layout) venture::xr_guest_dirs::prepare(*layout);
-  if (append_library_path(directory) == PathUpdate::failed) return false;
+  if (!prepare_image_paths(directory, [layout] {
+        if (layout) venture::xr_guest_dirs::prepare(*layout);
+        return true;
+      })) return false;
   snprintf(g_target_package, sizeof(g_target_package), "%s", package);
   snprintf(g_target_apk, sizeof(g_target_apk), "%s", apk);
   snprintf(g_target_lib, sizeof(g_target_lib), "%s", directory);

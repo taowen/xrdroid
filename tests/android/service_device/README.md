@@ -8,8 +8,11 @@ VENTURE_APK_KEY_ALIAS, SDK platform 36, build tools 36.0.0 and adb.
     ./tests/android/service_device/run.ps1 -Device <adb-serial>
 
 Use `-Suite renderer` to invoke NC15 in an isolated :wvr0 fixture process.
-It checks repeated setup, a similarly named directory and a long existing
-search path. It then binds the fixture's :wvr1 stub, which calls NC16.
+It checks profile roots, repeated setup, a similarly named directory and a
+long search path. A blocked profile exercises rollback for absent, empty,
+populated and already matching paths. Context fixtures cover a missing
+data directory and a legitimate data directory ending in /files.
+The :wvr1 stub uses a separate profile through NC16.
 This starts an isolated child of the current system WebView provider.
 The fixture requires Chromium's IChildProcessService descriptor and a
 Binder death notification after unbinding. No webpage is opened.

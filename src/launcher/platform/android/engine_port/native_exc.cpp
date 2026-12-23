@@ -69,15 +69,15 @@ jobject dispatch_renderer_init(JNIEnv* env, jobject a, jobject b, jobject c) {
   if (!string_args(env, b, c)) return nullptr;
   const char* package =
       b ? env->GetStringUTFChars(static_cast<jstring>(b), nullptr) : nullptr;
-  const char* service =
+  const char* profile =
       c ? env->GetStringUTFChars(static_cast<jstring>(c), nullptr) : nullptr;
   engine_renderer_init(
-      env, a, package, service,
+      env, a, package, profile,
       "com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0");
   if (package)
     env->ReleaseStringUTFChars(static_cast<jstring>(b), package);
-  if (service)
-    env->ReleaseStringUTFChars(static_cast<jstring>(c), service);
+  if (profile)
+    env->ReleaseStringUTFChars(static_cast<jstring>(c), profile);
   env->ExceptionClear();
   return nullptr;
 }

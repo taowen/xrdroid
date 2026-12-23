@@ -819,12 +819,14 @@ semantics on the reference device.
 
 XRDroid resolves scoped storage through the installed Android Context.
 A single configureEngineTarget call supplies the selected image and
-guest layout. Under the path writer lock C++ stages mappings in the
-unpublished table, validates image paths and prepares directories before
-appending to LD_LIBRARY_PATH. Only successful target selection publishes
-the new table. This order deliberately preserves the previous search
-path when directory creation fails. It does not undo directories already
-created or roll back failures later in Application initialization.
+guest layout. C++ stages mappings in the unpublished table and validates
+image paths. Both worker and renderer update LD_LIBRARY_PATH before native
+directory preparation. The common writer lock covers preparation and
+restoration of an absent, empty or populated value on failure. A directory
+already on the path still requires preparation. The lock serializes engine
+writers only. Other readers may observe the provisional environment value.
+Only success publishes the mapping table. Rollback does not remove created
+directories or undo later Application initialization failures.
 
 The PICO paths probe exercises a rejected library directory via
 XrStubRuntime and a file blocking the native directory setup. It checks
@@ -901,11 +903,24 @@ The native target setter and Activity Intent parser now select one image
 and library directory together. An explicit directory wins. Otherwise a
 private image keeps its sibling lib when process paths are refreshed.
 Implicit renderer images retain files/target_apk/<package>/lib.
+The ARM64 renderer at 0x1bccf4 calls 0x1bcf38 for Context.getDataDir()
+and File.getPath(). The format string and strings at ELF 0x24dd5 and
+0x1fc5f select virtual/<profile> for a nonempty profile and virtual
+otherwise. NC15 and NC16 now use this root without changing the worker
+storage layout. Invalid components and overlong paths are rejected before
+publication. A missing renderer data directory no longer reuses the last
+context. The reference does not establish these failure safeguards.
 Renderer and target selection share a single LD_LIBRARY_PATH
 writer. It compares whole components and preserves a long existing value.
 These are deliberate robustness improvements over the reference's bounded
 append. A successful update only establishes the environment value. It
 does not establish dynamic linker namespace resolution or ART availability.
+
+PICO B3110 passed renderer, paths, selection and diagnostics using the APK
+with SHA256 a9b2386767dcee6c784a815bd531eb136c91bc69d3926c59457e197de8d19bec.
+The renderer test used separate NC15 and NC16 profiles, confirmed Chromium
+IChildProcessService and observed child death after unbinding. This covers
+fixture binding and path state, not page rendering in a guest application.
 
 ### Renderer binding
 

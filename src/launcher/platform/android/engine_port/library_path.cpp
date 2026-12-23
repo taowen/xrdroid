@@ -9,31 +9,40 @@
 
 namespace desk {
 
-// All engine writers use this lock. Preserve existing entries and compare
-// entire components so that e.g. lib64 never suppresses a sibling lib.
-PathUpdate append_library_path(std::string_view directory) noexcept {
-  if (directory.empty()) return PathUpdate::skipped;
-  if (directory.find(':') != directory.npos) return PathUpdate::failed;
-  try {
-    static std::mutex mutex;
-    std::lock_guard lock(mutex);
-    const char* old = std::getenv("LD_LIBRARY_PATH");
-    std::string next(old ? old : "");
-    std::string_view remaining(next);
-    while (!remaining.empty()) {
-      auto end = remaining.find(':');
-      if (remaining.substr(0, end) == directory) return PathUpdate::already_present;
-      if (end == remaining.npos) break;
-      remaining.remove_prefix(end + 1);
-    }
-    if (!next.empty()) next += ':';
-    next.append(directory);
-    if (setenv("LD_LIBRARY_PATH", next.c_str(), 1) == 0) return PathUpdate::appended;
-    __android_log_print(ANDROID_LOG_WARN, "XrGame", "Library path update failed errno=%d", errno);
-  } catch (const std::exception& error) {
-    __android_log_print(ANDROID_LOG_WARN, "XrGame", "Library path update failed: %s", error.what());
+// 0x7eab4 updates the path before preparing directories. Keep engine
+// writers serialized through rollback, including exceptions from prepare.
+bool prepare_image_paths(std::string_view directory, const std::function<bool()>& prepare) {
+  if (directory.empty() || directory.find(':') != directory.npos) return false;
+  static std::mutex mutex;
+  std::lock_guard lock(mutex);
+  constexpr auto key = "LD_LIBRARY_PATH";
+  const char* old = std::getenv(key);
+  const bool existed = old != nullptr;
+  const std::string previous(old ? old : "");
+  std::string_view remaining(previous);
+  while (!remaining.empty()) {
+    const auto end = remaining.find(':');
+    if (remaining.substr(0, end) == directory) return prepare();
+    if (end == remaining.npos) break;
+    remaining.remove_prefix(end + 1);
   }
-  return PathUpdate::failed;
+  std::string next(previous);
+  if (!next.empty()) next += ':';
+  next.append(directory);
+  if (setenv(key, next.c_str(), 1) != 0) return false;
+  auto restore = [&] {
+    const int rc = existed ? setenv(key, previous.c_str(), 1) : unsetenv(key);
+    if (rc != 0)
+      __android_log_print(ANDROID_LOG_ERROR, "XrGame", "Library path rollback failed errno=%d", errno);
+  };
+  try {
+    if (prepare()) return true;
+  } catch (...) {
+    restore();
+    throw;
+  }
+  restore();
+  return false;
 }
 
 }  // namespace desk
