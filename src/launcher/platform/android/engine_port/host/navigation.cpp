@@ -642,8 +642,11 @@ bool pop_target_activity(JNIEnv* env, HostState* st, jint result_code,
   if (cur && old_instr && cur_resumed) {
     jvalue a[1];
     a[0].l = cur;
-    if (!call_void(env, old_instr, icls, "callActivityOnPause",
-                   "(Landroid/app/Activity;)V", a)) {
+    st->retiring_callback = true;
+    bool paused = call_void(env, old_instr, icls, "callActivityOnPause",
+                            "(Landroid/app/Activity;)V", a);
+    st->retiring_callback = false;
+    if (!paused) {
       host_log("pop: pause failed, keeping current activity depth=%d",
                st->prev_count);
       env->DeleteLocalRef(icls);
@@ -821,12 +824,16 @@ bool pop_target_activity(JNIEnv* env, HostState* st, jint result_code,
   if (cur && old_instr) {
     jvalue a[1];
     a[0].l = cur;
+    // The previous page is already current, but these callbacks still
+    // belong to the outgoing Activity. Both share the same system token.
+    st->retiring_callback = true;
     if (cur_started)
       call_void(env, old_instr, icls, "callActivityOnStop",
                 "(Landroid/app/Activity;)V", a);
     if (cur_created)
       call_void(env, old_instr, icls, "callActivityOnDestroy",
                 "(Landroid/app/Activity;)V", a);
+    st->retiring_callback = false;
   }
   engine_retire_page_requests(old_page);
   if (old_instr)

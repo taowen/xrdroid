@@ -711,13 +711,16 @@ public final class Run extends Instrumentation {
         while (SystemClock.elapsedRealtime() < deadline) {
             String state = System.getProperty(key);
             if (state != null) {
-                require("ready".equals(state), "incorrect Activity Application");
-                trace.append("fallback-resumed ");
+                require("ready".equals(state), "Activity round trip failed " + state);
+                waitForIdleSync();
+                SystemClock.sleep(500);
+                require("ready".equals(System.getProperty(key)), "lost root " + System.getProperty(key));
+                trace.append("fallback-resumed detail-result ");
                 return;
             }
             SystemClock.sleep(80);
         }
-        throw new AssertionError("base Activity did not resume its guest");
+        throw new AssertionError("Activity round trip timed out " + System.getProperty(key));
     }
 
     private void checkHostDispatch() throws Exception {

@@ -13,129 +13,79 @@ enum HostFinishStatus {
   kHostFinishFailed = 3,
 };
 
-void queue_deferred_action(JNIEnv* env, HostState* st, int action,
-                           jint result_code, jobject result_data,
-                           jint finish_task) {
-  if (!env || !st)
-    return;
-  if (st->deferred_action)
-    host_log("deferred action overwritten old=%d new=%d", st->deferred_action,
-             action);
-  st->deferred_action = action;
-  st->deferred_result_code = result_code;
-  st->deferred_finish_task = finish_task;
-  delete_global(env, st->deferred_result_data);
-  st->deferred_result_data =
-      (action == 1 && result_data) ? env->NewGlobalRef(result_data) : nullptr;
+enum FinishAction { kFinish = 1, kBackRoot = 2 };
+
+static bool finish_host(JNIEnv* env, HostState* st) {
+  jclass cls = env->FindClass("android/app/Activity");
+  if (!cls)
+    return false;
+  bool ok = call_void(env, st->host, cls, "finish", "()V");
+  env->DeleteLocalRef(cls);
+  return ok;
 }
 
-jint drain_deferred_actions(JNIEnv* env, HostState* st) {
-  if (!env || !st)
-    return kHostFinishFailed;
-  jint result = kHostFinishHandled;
-  int guard = 0;
-  while (st->deferred_action && !st->transition && guard++ < 8) {
-    int action = st->deferred_action;
-    jint result_code = st->deferred_result_code;
-    jobject result_data = st->deferred_result_data;
-    st->deferred_action = 0;
-    st->deferred_result_data = nullptr;
-    if (st->prev_count <= 0) {
-      if (action == 1) {
-        // A re-entrant finish of the root page closes the host through the
-        // normal Activity.finish() delegate path.
-        jclass act_cls = env->FindClass("android/app/Activity");
-        bool ok = false;
-        if (act_cls) {
-          ok = call_void(env, st->host, act_cls, "finish", "()V");
-          env->DeleteLocalRef(act_cls);
-        }
-        if (!ok)
-          host_log("deferred root finish failed");
-        result = ok ? kHostFinishHandled : kHostFinishFailed;
-      } else {
-        // Root back during a transition: do not silently finish the host.
-        host_log("deferred root back recorded at root");
-        result = kHostFinishHandled;
-      }
-    } else {
-      st->transition = true;
-      bool ok = pop_target_activity(
-          env, st, action == 1 ? result_code : 0,
-          action == 1 ? result_data : nullptr);
-      st->transition = false;
-      if (!ok)
-        host_log("deferred %s pop failed depth=%d",
-                 action == 1 ? "finish" : "back", st->prev_count);
-      result = ok ? kHostFinishHandled : kHostFinishFailed;
-    }
-    if (result_data)
-      env->DeleteGlobalRef(result_data);
+static jint dispatch_finish(JNIEnv* env, HostState* st, FinishAction action,
+                            jint code, jobject data) {
+  if (!st || !st->activity)
+    return kHostFinishNotHandled;
+  if (st->retiring_callback)
+    return kHostFinishHandled;
+  if (st->transition) {
+    // Only the restored page can request another pop. Keep its explicit
+    // result if a back notification also arrives during the same callback.
+    if (st->deferred_action == kFinish && st->deferred_page == st->page_index)
+      return kHostFinishDeferred;
+    jobject saved = data ? env->NewGlobalRef(data) : nullptr;
+    if (data && !saved)
+      return kHostFinishFailed;
+    delete_global(env, st->deferred_result_data);
+    st->deferred_action = action;
+    st->deferred_page = st->page_index;
+    st->deferred_result_code = code;
+    st->deferred_result_data = saved;
+    return kHostFinishDeferred;
   }
-  if (st->deferred_action)
-    result = kHostFinishDeferred;
-  return result;
+  if (st->prev_count <= 0)
+    return kHostFinishNotHandled;
+
+  jobject owned = nullptr;
+  for (int n = 0; n < kMaxPrevActivities; ++n) {
+    st->transition = true;
+    bool ok = pop_target_activity(env, st, code, data);
+    st->transition = false;
+    delete_global(env, owned);
+    int pending = st->deferred_action;
+    st->deferred_action = 0;
+    owned = st->deferred_result_data;
+    st->deferred_result_data = nullptr;
+    bool replay = ok && pending && st->deferred_page == st->page_index;
+    if (!replay || st->prev_count <= 0) {
+      delete_global(env, owned);
+      if (replay && pending == kFinish)
+        ok = finish_host(env, st);
+      return ok ? kHostFinishHandled : kHostFinishFailed;
+    }
+    code = st->deferred_result_code;
+    data = owned;
+  }
+  delete_global(env, owned);
+  host_log("finish exceeded activity stack capacity");
+  return kHostFinishFailed;
 }
 
 jint JNICALL host_ac_finish(JNIEnv* env, jclass, jobject token,
                             jint result_code, jobject result_data,
-                            jint finish_task) {
+                            jint /*finish_task*/) {
   if (!env || !token)
     return kHostFinishNotHandled;
-  HostState* st = host_state_for_token(env, token);
-  if (!st || !st->activity)
-    return kHostFinishNotHandled;
-  if (st->transition) {
-    queue_deferred_action(env, st, 1, result_code, result_data, finish_task);
-    host_log("activity client finish deferred during transition");
-    return kHostFinishDeferred;
-  }
-  if (st->prev_count <= 0) {
-    // Explicit finish of the root page: delegate to the real ActivityClient.
-    host_log("activity client finish root forwarded finishTask=%d",
-             static_cast<int>(finish_task));
-    return kHostFinishNotHandled;
-  }
-  st->transition = true;
-  bool ok = pop_target_activity(env, st, result_code, result_data);
-  st->transition = false;
-  jint status = ok ? kHostFinishHandled : kHostFinishFailed;
-  if (st->deferred_action) {
-    jint drained = drain_deferred_actions(env, st);
-    if (!ok || drained != kHostFinishHandled)
-      status = ok ? drained : kHostFinishFailed;
-  }
-  host_log("activity client finish popped=%d depth=%d finishTask=%d status=%d",
-           ok ? 1 : 0, st->prev_count, static_cast<int>(finish_task),
-           static_cast<int>(status));
-  return status;
+  return dispatch_finish(env, host_state_for_token(env, token), kFinish,
+                         result_code, result_data);
 }
 
 jint JNICALL host_ac_back_root(JNIEnv* env, jclass, jobject token) {
   if (!env || !token)
     return kHostFinishNotHandled;
-  HostState* st = host_state_for_token(env, token);
-  if (!st || !st->activity)
-    return kHostFinishNotHandled;
-  if (st->transition) {
-    queue_deferred_action(env, st, 2, 0, nullptr, 0);
-    host_log("activity client back-root deferred during transition");
-    return kHostFinishDeferred;
-  }
-  if (st->prev_count <= 0)
-    return kHostFinishNotHandled;
-  st->transition = true;
-  bool ok = pop_target_activity(env, st, 0, nullptr);
-  st->transition = false;
-  jint status = ok ? kHostFinishHandled : kHostFinishFailed;
-  if (st->deferred_action) {
-    jint drained = drain_deferred_actions(env, st);
-    if (!ok || drained != kHostFinishHandled)
-      status = ok ? drained : kHostFinishFailed;
-  }
-  host_log("activity client back-root popped=%d depth=%d status=%d",
-           ok ? 1 : 0, st->prev_count, static_cast<int>(status));
-  return status;
+  return dispatch_finish(env, host_state_for_token(env, token), kBackRoot, 0, nullptr);
 }
 
 jboolean JNICALL host_instr_start_activity(JNIEnv* env, jclass,
@@ -237,17 +187,9 @@ jboolean JNICALL host_instr_finish_activity(JNIEnv* env, jclass,
     if (field_data)
       result_data = field_data;
   }
-  bool ok = false;
-  if (st->prev_count > 0) {
-    ok = pop_target_activity(env, st, result_code, result_data);
-  } else {
-    jclass act_cls = env->FindClass("android/app/Activity");
-    if (act_cls) {
-      ok = call_void(env, host, act_cls, "finish", "()V");
-      env->DeleteLocalRef(act_cls);
-    }
-    host_log("finish root host result=%d", static_cast<int>(result_code));
-  }
+  jint status = dispatch_finish(env, st, kFinish, result_code, result_data);
+  bool ok = status == kHostFinishNotHandled ? finish_host(env, st)
+                                            : status != kHostFinishFailed;
   if (field_data)
     env->DeleteLocalRef(field_data);
   env->DeleteLocalRef(host);

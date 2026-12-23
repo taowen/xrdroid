@@ -24,6 +24,7 @@ struct HostState {
   bool started = false;
   bool resumed = false;
   bool transition = false;
+  bool retiring_callback = false;
   char pkg[256] = {};
   char cls[256] = {};
   char apk_path[1024] = {};
@@ -49,7 +50,7 @@ struct HostState {
   // transition is running.  action: 1=finishActivity, 2=backRoot.
   int deferred_action = 0;
   jint deferred_result_code = 0;
-  jint deferred_finish_task = 0;
+  int deferred_page = 0;
   jobject deferred_result_data = nullptr;
 };
 

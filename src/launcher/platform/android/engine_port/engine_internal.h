@@ -255,8 +255,6 @@ bool target_host_on_activity_result(JNIEnv* env, int page_index, int request_cod
 bool target_host_on_permission_result(JNIEnv* env, int page_index,
                                       int request_code, jobject permissions,
                                       jobject grants);
-jobject target_host_on_touch(JNIEnv* env, jobject host, jobject event);
-jobject target_host_on_back(JNIEnv* env, jobject host);
 
 // --- device_profile.cpp -----------------------------------------------------
 int engine_profile_metrics(const char* name, int* width, int* height,

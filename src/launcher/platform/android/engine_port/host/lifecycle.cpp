@@ -144,53 +144,6 @@ void target_host_on_pause(JNIEnv* env, jobject host) {
   update_record_paused(env, st, JNI_TRUE);
   env->DeleteLocalRef(icls);
 }
-jobject target_host_on_touch(JNIEnv* env, jobject host, jobject event) {
-  HostState* st = host_state_for(env, host);
-  if (!env || !st || !st->activity || !event)
-    return nullptr;
-  jclass cls = env->GetObjectClass(st->activity);
-  if (!cls)
-    return nullptr;
-  jmethodID mid =
-      env->GetMethodID(cls, "dispatchTouchEvent", "(Landroid/view/MotionEvent;)Z");
-  jobject result = nullptr;
-  if (mid) {
-    jboolean handled = env->CallBooleanMethod(st->activity, mid, event);
-    if (env->ExceptionCheck()) {
-      clear_exception(env, "dispatchTouchEvent");
-    } else if (handled) {
-      result = box_bool(env, JNI_TRUE);
-    }
-  } else {
-    clear_exception(env, "dispatchTouchEvent lookup");
-  }
-  env->DeleteLocalRef(cls);
-  return result;
-}
-
-jobject target_host_on_back(JNIEnv* env, jobject host) {
-  HostState* st = host_state_for(env, host);
-  if (!env || !st || !st->activity)
-    return nullptr;
-  jclass cls = env->GetObjectClass(st->activity);
-  if (!cls)
-    return nullptr;
-  jmethodID mid = env->GetMethodID(cls, "onBackPressed", "()V");
-  jobject result = nullptr;
-  if (mid) {
-    env->CallVoidMethod(st->activity, mid);
-    if (env->ExceptionCheck()) {
-      clear_exception(env, "onBackPressed");
-    } else {
-      result = box_bool(env, JNI_TRUE);
-    }
-  } else {
-    clear_exception(env, "onBackPressed lookup");
-  }
-  env->DeleteLocalRef(cls);
-  return result;
-}
-
 jclass target_load_helper_class(JNIEnv* env, jobject host,
                                 const char* dotted_name) {
   return helper_load_class(env, host, dotted_name);

@@ -165,3 +165,6 @@ a separate fixture package in :stub1. Verify nativeExc(22) returns the
 boxed non-sticky result for a null Intent, reject non-Integer arguments,
 and launch the unnumbered StubActivity. A final guest Activity records
 onResume only after validating its Application and Provider order.
+It launches a final detail Activity for result. The detail finishes again
+from onPause during the pop. The probe checks the returned request, code
+and Intent, one detail destruction and survival of the resumed root.

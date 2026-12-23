@@ -25,6 +25,27 @@ In 1.6 there are ten direct calls, versus six in XRDroid 0.3.1.1. The missing
 direct callers are DeviceProfileEditActivity (17 and 19), WebFpInjector (18)
 and ChromiumSslDb (23). Neither listing proves functional equivalence.
 
+## Activity completion
+
+Operation 14 reports resume (1) and pause (2). Do not add a finish opcode.
+For the 1.6 ARM64 export, follow these functions in the libnative Ghidra
+output produced by sanbuff-cpp/tools/ghidra/DecompileAll.java. Addresses
+below include the Ghidra image base.
+
+- 00182460 resolves StubActivity.finishHost into DAT_00358960.
+- 002c92e0 reads a strong Binder, obtains a positive ID via 00256684 and
+  calls 00258a60. It calls the cached finishHost method when the returned
+  value is below one and the class and method are available.
+- 00258a60 leads through 002576d4 and 00256758 to 00255c04. The last
+  function counts entries with a nonzero first word at a 24-byte stride.
+
+This identifies a count check on that path. It does not establish that a
+record corresponds one-to-one to an XR page. XRDroid shares a system token
+across guest pages. ActivityClient and Instrumentation use dispatch_finish
+to consume duplicate requests during outgoing lifecycle callbacks. Requests
+from the restored page can be replayed only while its page ID remains current
+after a successful pop. Explicit root finish still delegates to Android.
+
 ## Process loading
 
 The original EngineSoLoader skips the dex helper, loads vhost in the main

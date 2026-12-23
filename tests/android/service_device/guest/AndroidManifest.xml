@@ -1,6 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.xrdroid.fixture">
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
   <application android:name=".Bootstrap" android:hasCode="true">
+    <activity android:name=".Entry$Detail" android:exported="false"/>
     <activity android:name=".Entry" android:exported="false"/>
     <provider android:name=".Bootstrap$Last" android:authorities="com.xrdroid.fixture.last"
         android:process=":worker" android:exported="false" android:initOrder="1"/>
