@@ -534,6 +534,8 @@ public final class XrStubRuntime {
     /** Records first draw, then main-thread round trips; only a responsive
      * UI marks the launch successful and clears the startup record. */
     public static void afterReentry(final Activity stub, boolean ok) {
+        final XrLaunchStatus launch = XrLaunchStatus.active();
+        if (launch == null) return;
         if (!ok) {
             XrLaunchStatus.failed(new IllegalStateException("原生宿主创建目标组件失败"));
             return;
@@ -542,30 +544,31 @@ public final class XrStubRuntime {
         if (stub == null || stub.getWindow() == null) return;
         final View decor = stub.getWindow().getDecorView();
         if (decor == null) return;
-        final boolean[] handled = {false};
         final ViewTreeObserver.OnDrawListener listener = new ViewTreeObserver.OnDrawListener() {
+            private boolean handled;
+
+            private boolean active() {
+                return XrLaunchStatus.active() == launch && !stub.isFinishing() && !stub.isDestroyed();
+            }
+
             @Override public void onDraw() {
-                if (handled[0]) return;
-                handled[0] = true;
+                if (handled) return;
+                handled = true;
                 final Handler main = new Handler(Looper.getMainLooper());
-                main.post(new Runnable() {
-                    @Override public void run() {
-                        if (stub.isFinishing() || stub.isDestroyed()) return;
-                        XrLaunchStatus.enter("等待界面响应");
-                        main.postDelayed(new Runnable() {
-                            @Override public void run() {
-                                if (stub.isFinishing() || stub.isDestroyed()) return;
-                                XrLaunchStatus.enter("界面可交互");
-                                main.postDelayed(new Runnable() {
-                                    @Override public void run() {
-                                        if (stub.isFinishing() || stub.isDestroyed()) return;
-                                        XrLaunchStatus.ready();
-                                        Log.i(TAG, "Stub launch ready");
-                                    }
-                                }, 1500);
-                            }
-                        }, 500);
-                    }
+                main.post(() -> {
+                    // Android forbids removing this listener inside onDraw.
+                    decor.getViewTreeObserver().removeOnDrawListener(this);
+                    if (!active()) return;
+                    XrLaunchStatus.enter("等待界面响应");
+                    main.postDelayed(() -> {
+                        if (!active()) return;
+                        XrLaunchStatus.enter("界面可交互");
+                        main.postDelayed(() -> {
+                            if (!active()) return;
+                            launch.ready();
+                            Log.i(TAG, "Stub launch ready");
+                        }, 1500);
+                    }, 500);
                 });
             }
         };

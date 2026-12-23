@@ -49,7 +49,7 @@ def export_delta(root, name, data, symbol):
     raise ValueError(f"missing {SYMBOL} in {index}")
 
 
-def inspect_activity_manager(elf, data, sizes):
+def inspect_interface_tables(elf, data, sizes):
     """Resolve the reference interface registry independently of nativeExc."""
     def at(address):
         return next(elf.address_offsets(address))
@@ -70,6 +70,25 @@ def inspect_activity_manager(elf, data, sizes):
     reloc = {row["r_offset"]: row["r_addend"]
              for row in elf.get_section_by_name(".rela.dyn").iter_relocations()
              if row["r_info_type"] == 1027}  # R_AARCH64_RELATIVE
+    # NC1 AppOps registration copies 0x50 bytes and visits five name / handler
+    # pairs. Do not infer device-specific methods from the descriptor alone.
+    for pc, words in ((0x1428D0, "410800d0 21000591 020a80d2"),
+                      (0x1428EC, "081500f1"),
+                      (0x142930, "880800f0 007140f9"),
+                      (0x142958, "890800f0 207540f9")):
+        if not data.startswith(bytes.fromhex(words), at(pc)):
+            raise ValueError(f"unexpected AppOps registration at {pc:#x}")
+    if (string(reloc[0x2550E0]) != "android.app.IAppOpsService" or
+            string(reloc[0x2550E8]) != "com.android.internal.app.IAppOpsService"):
+        raise ValueError("unexpected AppOps descriptors")
+    for i, name in enumerate(("checkOperation", "noteOperation", "startOperation",
+                              "finishOperation", "checkPackage")):
+        row = 0x24C140 + i * 16
+        handler = reloc[row + 8]
+        if (string(reloc[row]) != "TRANSACTION_" + name or
+                handler != (0x142BB8 if name == "checkPackage" else 0x142994)):
+            raise ValueError(f"unexpected AppOps row at {row:#x}")
+        print(f"  AppOps {name} handler {handler:#x}")
     interfaces = {}
     for row in range(0x24CB88, 0x24CC38, 16):
         descriptor, registrar = string(reloc[row]), reloc[row + 8]
@@ -355,7 +374,9 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x140FE4, sizes[0x140FE4], [0x14C30C] * 2 + [0x13CAF8] * 2)
     verify(0x1411E4, sizes[0x1411E4], [0x14BF50, 0x141398, 0x243260])
     # getContentProvider registration and ContentProviderHolder decoding.
-    inspect_activity_manager(elf, data, sizes)
+    verify(0x13D118, sizes[0x13D118], [0x1428B4])
+    verify(0x1428B4, sizes[0x1428B4], [0x242DE0, 0x14C30C, 0x13CAF8, 0x13CAF8])
+    inspect_interface_tables(elf, data, sizes)
     verify(0x1C5428, sizes[0x1C5428], [0x1BD3BC, 0x14C30C, 0x150448, 0x1B0EA0])
     verify(0x1BEA34, sizes[0x1BEA34], [0x984F8] * 3)
     # Resolve the actual parcel imports instead of treating a transaction
@@ -589,6 +610,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x1C5450, 1, b"TRANSACTION_getContentProvider"),
             (0x1C547C, 1, b"TRANSACTION_getContentProvider"),
             (0x1C54A8, 0, b"android.app.IActivityManager"),
+            (0x1428C0, 8, b"com/android/internal/app/IAppOpsService$Stub"),
             (0x144D8C, 8, b"android/net/IConnectivityManager$Stub"),
             (0x144D9C, 1, b"TRANSACTION_getActiveNetworkInfo"),
             (0x144DDC, 1, b"TRANSACTION_getAllNetworkInfo"),

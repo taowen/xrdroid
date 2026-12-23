@@ -100,7 +100,11 @@ restore the original environment before leaving.
 Use `-Suite diagnostics` after one minute of device uptime. It runs in a
 fresh fixture host, forwards a synthetic crash to a test delegate and
 blocks only the fixture main looper for 12.5 seconds with no Activity.
-It checks both private reports before fixture removal. `-Suite dex` checks
+It checks both private reports before fixture removal. It also injects a
+bootstrap IOException followed by failed and late successful reentry.
+The original stage and cause must be reported once. A stale draw must
+leave the new launch pending and a successful restart must preserve the
+previous process's failure. `-Suite dex` checks
 that the :dex process publishes the Application and skips directory setup,
 crash handler installation and watchdog startup.
 

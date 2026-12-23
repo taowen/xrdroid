@@ -1111,6 +1111,48 @@ error. The two AppOps package errors occurred at startup. No matching
 Service.onCreate exception was captured in Douyin. The earlier token
 wait and native SIGBUS remain unconfirmed by this regression.
 
+### AppOps registration and PICO startup
+
+The 1.6 NC1 registrar at 0x13d118 calls 0x1428b4. The latter copies
+80 bytes from 0x24c140 and resolves five transaction IDs. The audit
+checks the two descriptor pointers, the loop bound, the relative
+relocations and both registration calls. checkOperation, noteOperation,
+startOperation and finishOperation share 0x142994. checkPackage points
+to 0x142bb8. XRDroid's Framework member names alone provide no evidence
+of equivalent dispatch. This table contains no checkOperationRawForDevice,
+the method in the B3110 system-server stack at 04:39:13.733. The
+04:39:12.962 warning has no corresponding caller stack. Neither identifies
+the client call site or demonstrates a connection to the comment failure.
+No AppOps result or system permission decision is changed.
+
+### Launch record ownership
+
+The startup file and draw checkpoints are XRDroid diagnostics. On B3110
+the r259 instrumentation fixture recorded an IOException during setup.
+The subsequent failed reentry replaced it with IllegalStateException
+and a late successful reentry moved the stage to first page created.
+In r260 failure closes the pending launch. The first draw listener
+removes itself outside draw dispatch, and queued checkpoints must still
+own the active launch. Successful completion removes only the matching
+PID and start time within its session. The library can still report an
+earlier process's failure after an automatic restart. This fixes reporting
+and callback lifetime, not the cause of a guest ANR.
+
+B3110 r260 installed SHA-256
+`deab7ce944c77ccf7267aa600d4e74080b5ed5ba8c3f468fb174cc2d6bae3531`.
+The diagnostics fixture passed startup-first-error and startup-restart.
+The activity and panel suites passed. On r259 Douyin PID 820 logged
+three ready events for feed, search and return. With r260 PID 10852
+logged one at 04:50:37.890 across records 241053500 → 50171825 →
+241053500. Comments still showed a network error and two startup AppOps
+warnings remained. No crash or ANR was observed through 04:51:30.
+
+Bilibili HD PID 10500 also logged one ready event across 151746443 →
+137036127 → 151746443. The video process (11369) used Qualcomm HEVC
+for ten seconds. Following the feed resume at 04:49:15.413, the queue
+was abandoned at .493 and MediaCodec reported UNKNOWN_ERROR at .495.
+The feed stayed responsive. The cause of this teardown error is open.
+
 ### Package queries
 
 ApplicationPackageManager.getPackageInfoAsUserCached reaches the process

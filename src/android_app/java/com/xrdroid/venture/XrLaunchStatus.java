@@ -150,12 +150,20 @@ final class XrLaunchStatus {
         Log.e(TAG, "Failed during " + pending.current.stage, error);
         pending.current.error = cause.getClass().getSimpleName();
         pending.write();
+        // A later generic reentry failure must not replace the bootstrap cause.
+        pending = null;
     }
 
-    static void ready() {
-        if (pending == null) return;
-        pending.file.delete();
+    static XrLaunchStatus active() { return pending; }
+
+    void ready() {
+        if (pending != this) return;
         pending = null;
+        List<Record> saved = load(file, session);
+        if (saved == null || !saved.removeIf(r -> r.pid == current.pid && r.started == current.started))
+            return;
+        if (saved.isEmpty()) file.delete();
+        else store(file, session, saved);
     }
 
     private static String describeExit(Context host, Record record) {

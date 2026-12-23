@@ -3219,6 +3219,58 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private void checkStartupFailure() throws Exception {
+        ClassLoader loader = host.getClassLoader();
+        Class<?> status = loader.loadClass("com.xrdroid.venture.XrLaunchStatus");
+        Method begin = status.getDeclaredMethod("begin", File.class, String.class);
+        Method enter = status.getDeclaredMethod("enter", String.class);
+        Method failed = status.getDeclaredMethod("failed", Throwable.class);
+        Method take = status.getDeclaredMethod("take", Context.class, String.class);
+        for (Method method : new Method[]{begin, enter, failed, take}) method.setAccessible(true);
+        Method after = loader.loadClass("com.xrdroid.venture.XrStubRuntime")
+                .getMethod("afterReentry", android.app.Activity.class, boolean.class);
+        String session = "fixture-startup";
+        begin.invoke(null, host.getFilesDir(), session);
+        enter.invoke(null, "fixture-stage");
+        failed.invoke(null, new IllegalStateException(new IOException("fixture")));
+        after.invoke(null, null, false);
+        after.invoke(null, null, true);
+        require(take.invoke(null, host, "other") == null, "other session read launch error");
+        String message = (String) take.invoke(null, host, session);
+        require("fixture-stage失败 · IOException".equals(message), "lost bootstrap cause " + message);
+        require(take.invoke(null, host, session) == null, "launch error reported twice");
+        trace.append("startup-first-error ");
+
+        // Seed the v2 record left by a previous process before Android restarts it.
+        File file = new File(host.getFilesDir(), "xr-startup");
+        try (DataOutputStream out = new DataOutputStream(new FileOutputStream(file))) {
+            out.writeInt(2);
+            out.writeUTF(session);
+            out.writeInt(1);
+            out.writeInt(0);
+            out.writeLong(1);
+            out.writeUTF("fixture:previous");
+            out.writeUTF("previous-stage");
+            out.writeUTF("LinkageError");
+        }
+        Method active = status.getDeclaredMethod("active");
+        Method ready = status.getDeclaredMethod("ready");
+        active.setAccessible(true);
+        ready.setAccessible(true);
+        begin.invoke(null, host.getFilesDir(), session);
+        Object first = active.invoke(null);
+        begin.invoke(null, host.getFilesDir(), session);
+        Object restart = active.invoke(null);
+        ready.invoke(first);
+        require(active.invoke(null) == restart && file.isFile(), "stale draw consumed restart");
+        ready.invoke(restart);
+        require(active.invoke(null) == null, "restart still pending");
+        require("previous-stage失败 · LinkageError".equals(take.invoke(null, host, session)),
+                "successful restart erased prior failure");
+        require(!file.exists(), "consumed launch record remained");
+        trace.append("startup-restart ");
+    }
+
     private void checkStartup() throws Exception {
         Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
         require(app.getMethod("getAppContext").invoke(null) == host, "application not published");
@@ -3236,6 +3288,7 @@ public final class Run extends Instrumentation {
             return;
         }
         require(installed && monitors == 1 && output.isDirectory(), "missing startup diagnostics");
+        checkStartupFailure();
         Client inspector = new Client();
         Intent request = new Intent().setClassName(host, "com.xrdroid.venture.XrInspector");
         require(host.bindIsolatedService(request, Context.BIND_AUTO_CREATE, "probe",
