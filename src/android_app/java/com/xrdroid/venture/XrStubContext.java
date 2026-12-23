@@ -100,9 +100,9 @@ public final class XrStubContext extends ContextWrapper {
     }
 
     // ActivityThread creates a separate ContextImpl for a Service. Its
-    // ConnectivityManager can report the archive package to AppOps even
+    // managers can report the archive package to Android even
     // when the Application already has the installed operation package.
-    static void prepareServiceConnectivity(Context base, Context application, Context host) {
+    static void prepareServiceManagers(Context base, Context application, Context host) {
         if (base == null || application == null || base == application) return;
         try {
             Class<?> impl = Class.forName("android.app.ContextImpl");
@@ -110,11 +110,16 @@ public final class XrStubContext extends ContextWrapper {
                     || !base.getPackageName().equals(application.getPackageName())
                     || !host.getOpPackageName().equals(application.getOpPackageName())
                     || application.getOpPackageName().equals(base.getOpPackageName())) return;
-            if (android.os.Build.VERSION.SDK_INT >= 30 && base.getAttributionTag() != null)
-                application = application.createAttributionContext(base.getAttributionTag());
-            useInstalledManager(serviceCache(impl, base), base, application, android.net.ConnectivityManager.class);
+            Context installed = host.getApplicationContext();
+            if (installed == null || !host.getOpPackageName().equals(installed.getPackageName())) return;
+            Object[] cache = serviceCache(impl, base);
+            Context network = XrServiceManagers.source(Context.CONNECTIVITY_SERVICE, base, application, installed);
+            Context system = XrServiceManagers.source(Context.NOTIFICATION_SERVICE, base, application, installed);
+            useInstalledManager(cache, base, network, android.net.ConnectivityManager.class);
+            useInstalledManager(cache, base, system, android.app.NotificationManager.class);
+            useInstalledManager(cache, base, system, android.app.AlarmManager.class);
         } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
-            android.util.Log.w("XrGame", "Service connectivity manager unavailable", error);
+            android.util.Log.w("XrGame", "Service managers unavailable", error);
         }
     }
 

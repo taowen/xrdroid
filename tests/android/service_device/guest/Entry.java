@@ -17,6 +17,7 @@ public final class Entry extends android.app.Activity {
     // The connectivity suite observes the device network without making a request.
     private static Network panelNetwork;
     static ConnectivityManager checkServiceNetwork(android.app.Service service, ConnectivityManager retained) {
+        checkServiceNotifications(service);
         ConnectivityManager actual = service.getSystemService(ConnectivityManager.class);
         if (Bootstrap.networkHost == null || Bootstrap.hostManager == null
                 || Bootstrap.networkHost.getSystemService(ConnectivityManager.class) != Bootstrap.hostManager
@@ -25,6 +26,21 @@ public final class Entry extends android.app.Activity {
             throw new AssertionError("service network owner mismatch");
         android.util.Log.i("XrServiceProbe", "service network " + (retained == null ? "created" : "retained"));
         return actual;
+    }
+
+    private static void checkServiceNotifications(android.app.Service service) {
+        android.app.NotificationManager owner =
+                service.getApplication().getSystemService(android.app.NotificationManager.class);
+        android.app.NotificationManager manager = service.getSystemService(android.app.NotificationManager.class);
+        String id = "service." + android.os.Process.myPid();
+        owner.createNotificationChannel(new android.app.NotificationChannel(
+                id, "Service fixture", android.app.NotificationManager.IMPORTANCE_LOW));
+        if (manager.getNotificationChannel(id) == null)
+            throw new AssertionError("service cannot see application channel");
+        if (manager != owner || service.getSystemService(android.app.AlarmManager.class)
+                != service.getApplication().getSystemService(android.app.AlarmManager.class))
+            throw new AssertionError("service retained uninstalled manager owner");
+        android.util.Log.i("XrServiceProbe", "service manager owner " + service.getClass().getName());
     }
 
     @SuppressWarnings("deprecation")

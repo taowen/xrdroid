@@ -165,6 +165,12 @@ first start or bind. The installed Application in each process must keep
 its separate manager. Look for XrServiceProbe's service network created
 and retained messages in each PID. No server is contacted.
 
+The same test creates a low-importance channel in the isolated fixture
+Application and queries it through each Service during onCreate and
+the first start or bind. Check for `service manager owner` in both PIDs.
+Notification and alarm managers must match the Application managers.
+The fixture does not post a notification or schedule an alarm.
+
 Use `-Suite retryregistration -HostApk <apk>` and `-Suite retryservice -HostApk <apk>`
 to interrupt the initial receiver publication. The isolated fixture makes
 its own pool file read-only in Application.onCreate. The first component

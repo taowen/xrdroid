@@ -2690,3 +2690,75 @@ The thread warning also occurred in runs without this crash. The logs
 do not identify the root instance for both stacks or establish a
 concurrent mutation of that particular set. No guest or vendor code
 was changed.
+
+### Framework Service manager ownership
+
+The 1.6 registrar at ELF 0x140fe4 references enqueueToast and
+cancelAllNotifications. These registrations do not establish how the
+reference resolves getNotificationChannel. B3110's separate Service
+ContextImpl requires a local adaptation even when Application queries
+already succeed. The r269 Bilibili HD download worker PID 26891 reported
+that UID 10175 could not post for the private package.
+
+On f890ab5 the connectivity fixture created a channel through the
+Application. PanelWorker PID 24102 crashed during onCreate when reading
+the same channel. The remote exception came from
+NotificationManagerService.checkCallerIsSameApp. Passing the Application
+wrapper to the registry also failed in r270 because the fetcher accepts
+ContextImpl. The adapter now checks the installed Application base and
+the guest LoadedApk before using the installed context for notification
+and alarm lookups. Connectivity keeps the guest Application base with
+the installed operation package. The service's package and component
+identity are unchanged. The fallback updates a service cache after
+CREATE and cannot repair lookups already made in onCreate.
+
+These are process-local registry changes. The installed Application's
+notification channels and alarm namespace are shared. Android still
+checks all permissions. Attribution tags are forwarded where supported
+but the tagged case has no device coverage.
+
+The B3110 connectivity test on r271 checked channel reads in the
+started panel Service (26689) and bound worker Service (29846) at
+creation and again at first delivery. Both reused the Application's
+notification and alarm managers. Network queries and callbacks still
+matched the installed Application. The test did not schedule an alarm
+or post a notification.
+
+Keep the startup AppOps warning separate from the Service crash.
+In B3110 framework.jar, AppOpsManager.checkOpNoThrow can use the
+AppOpModeQuery cache and its raw check. Settings.canDrawOverlays and
+Environment.isExternalStorageLegacy read getOpPackageName, whereas
+Environment.isExternalStorageManager reads getPackageName and the
+ApplicationInfo UID. This means a server stack ending in
+checkOperationRawForDevice cannot identify the originating caller.
+No AppOps service, permission result or package ownership check was
+modified.
+
+### B3110 r271 device checks, December 24
+
+The installed APK matched the build SHA-256
+`9f7f0b63781eff9cbd6bb7550d835ec1bc2430d36ffc98b6e82c06140a4e2ca9`.
+The connectivity, panel, ordered and panelrollback device suites passed.
+
+Bilibili HD 2050200 used panel 29905 and player 31284. The QTI HEVC
+low-latency decoder allocated output at 06:19:27 and Back returned to
+the feed. VideoDownloadServiceV2 in 31565 received two starts and a
+bind. No package posting exception appeared through 06:19:46. No
+download was requested and posting itself remains unverified.
+
+The panel missed the non-exported StorageProvider at 06:19:09.048,
+before the download worker initialized two local providers at
+06:19:10.950. It also missed the exported VideoDownloadProvider at
+06:19:11.195, after initialization. Both belong to the download process
+in the installed manifest. PICO refused the system copy's launch.
+Worker initialization alone does not publish holders back to the panel.
+The secure settings query at 06:19:09.368 also failed package validation.
+
+Douyin 410101 stayed in panel PID 30769 from launch readiness at
+06:21:12 through 06:22:45. Framework accepted both search widget
+receiver requests at 06:22:05, which only proves scheduling. Comments
+opened with a network error. Search opened, two Back events returned
+to the feed and a swipe changed the video. No ANR or fatal crash was
+observed in this interval. Startup AppOps warnings remained. This
+short run does not resolve the earlier coroutine wait, libalog SIGBUS
+or hover race.
