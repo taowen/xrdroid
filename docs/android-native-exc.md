@@ -2180,6 +2180,39 @@ singleton is replaced. This is a compatibility adaptation. Channel IDs,
 notification tags and cancelAll scope are shared with the host. Separate
 derived contexts and posting guest resource icons remain unverified.
 
+### Private content observer batching
+
+The 1.6 ARM64 NC1 path through 0x13d118 calls 0x1419d8. The APK audit
+checks the IContentService descriptor, registerContentObserver lookup,
+wildcard handler 0x141a1c and the URI reader 0x141adc. The reader tests
+the com.vdesk. authority prefix. This registration path provides no
+evidence that Sanbuff implements an in-process notification collector.
+
+On B3110 the installed /system/framework/services.jar SHA-256 was
+`4000d43af39ef65c0eb9ae9c210b1fc63c558f2dcc27066eb530e05489f4137d`.
+ContentService.ObserverCollector.collect appends a URI to a list keyed
+by observer, UID, self-change, flags and user. Dispatch uses the collected
+list. In a private local notification the UID, user and flags are fixed
+and self-change follows the observer transport. XRDroid now groups
+matches per observer in input URI order, keeping repeated matches.
+This adaptation covers local private authorities only. It does not
+provide cross-process observer transport or system scheduling delays.
+
+In r262 PID 17320 the fixture registered a then b and notified b then a.
+The observer saw separate callbacks a and b, then two more callbacks
+for a single b matching both a subtree and an exact registration. On
+r263 PID 18614 and restored PID 18615 each saw one ba batch, one bb
+batch and an aa batch with skip-descendant flags. An independent observer
+received one self notification. Neither got callbacks after removal.
+Installed APK SHA-256 was
+`3b5f51aa589d1dd0c485e6945ef22584dddce328d52e688fa4060470890794e2`.
+
+The r230 ANR dump does not implicate this path. Matching the first
+PID 2438 thread dump to its waiting channels shows futex_wait.cold for
+all eight X.1aeM.LJJJJLL stacks. The only BinderProxy.transactNative
+stack belonged to #AnrOptThread (6976) querying process memory. The
+two watchdogs were sleeping. No wait owner follows from these samples.
+
 ### Provider ownership on failed startup
 
 The 1.6 ARM64 registrar at ELF 0x1c5428 resolves getContentProvider and

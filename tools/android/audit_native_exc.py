@@ -70,6 +70,8 @@ def inspect_interface_tables(elf, data, sizes):
     reloc = {row["r_offset"]: row["r_addend"]
              for row in elf.get_section_by_name(".rela.dyn").iter_relocations()
              if row["r_info_type"] == 1027}  # R_AARCH64_RELATIVE
+    if string(reloc[0x2550C0]) != "android.content.IContentService":
+        raise ValueError("unexpected content service descriptor")
     # NC1 AppOps registration copies 0x50 bytes and visits five name / handler
     # pairs. Do not infer device-specific methods from the descriptor alone.
     for pc, words in ((0x1428D0, "410800d0 21000591 020a80d2"),
@@ -385,6 +387,19 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     first = elf.get_section_by_name(".plt")["sh_addr"] + 32
     imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    # NC1 resolves registerContentObserver but registers a wildcard callback.
+    # Follow its URI check independently of the transaction name.
+    verify(0x13D118, sizes[0x13D118], [0x1419D8])
+    verify(0x1419D8, sizes[0x1419D8], [0x14C30C, 0x13CAF8])
+    if not data.startswith(bytes.fromhex("01008012 1f2003d5 82000010"),
+                           next(elf.address_offsets(0x141A04))):
+        raise ValueError("review IContentService wildcard and callback")
+    verify(0x141A1C, sizes[0x141A1C], [
+        0x141ADC, imports["AParcel_writeInt32"], imports["AParcel_setDataPosition"]])
+    verify(0x141ADC, sizes[0x141ADC], [imports["AParcel_setDataPosition"],
+           imports["AParcel_readInt32"], imports["AParcel_readInt32"], imports["AParcel_readString"],
+           imports["AParcel_readInt32"], imports["AParcel_readString"], imports["strstr"],
+           imports["strcspn"], imports["strncmp"]])
     # The reference edits legacy NetworkInfo replies. Neither handler
     # establishes coverage of the modern getNetworkCapabilities query.
     verify(0x13D118, sizes[0x13D118], [0x144D80])
@@ -610,6 +625,11 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x1C5450, 1, b"TRANSACTION_getContentProvider"),
             (0x1C547C, 1, b"TRANSACTION_getContentProvider"),
             (0x1C54A8, 0, b"android.app.IActivityManager"),
+            (0x1419E0, 0, b"android/content/IContentService$Stub"),
+            (0x1419E8, 1, b"TRANSACTION_registerContentObserver"),
+            (0x141BA0, 1, b"://"),
+            (0x141BEC, 1, b"/?"),
+            (0x141C24, 1, b"com.vdesk"),
             (0x1428C0, 8, b"com/android/internal/app/IAppOpsService$Stub"),
             (0x144D8C, 8, b"android/net/IConnectivityManager$Stub"),
             (0x144D9C, 1, b"TRANSACTION_getActiveNetworkInfo"),

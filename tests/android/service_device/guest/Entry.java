@@ -284,7 +284,48 @@ public final class Entry extends android.app.Activity {
                     .putExtra("pid", android.os.Process.myPid()));
         }
 
+        private String checkObserverBatch() {
+            android.content.ContentResolver resolver = getContentResolver();
+            android.net.Uri root = android.net.Uri.parse("content://com.xrdroid.fixture.primary");
+            android.net.Uri a = root.buildUpon().appendPath("a").build();
+            android.net.Uri b = root.buildUpon().appendPath("b").build();
+            java.util.List<String> calls = new java.util.ArrayList<>();
+            java.util.List<String> independent = new java.util.ArrayList<>();
+            android.database.ContentObserver second = new android.database.ContentObserver(null) {
+                @Override public boolean deliverSelfNotifications() { return true; }
+                @Override public void onChange(boolean self, java.util.Collection<android.net.Uri> uris, int flags) {
+                    independent.add((self ? "self" : "other") + "/" + uris.size());
+                }
+            };
+            android.database.ContentObserver observer = new android.database.ContentObserver(null) {
+                @Override public void onChange(boolean self, java.util.Collection<android.net.Uri> uris, int flags) {
+                    StringBuilder paths = new StringBuilder();
+                    for (android.net.Uri uri : uris) paths.append(uri.getLastPathSegment());
+                    calls.add((self ? "self" : "other") + flags + "/" + paths);
+                }
+            };
+            try {
+                resolver.registerContentObserver(a, false, observer);
+                resolver.registerContentObserver(b, false, observer);
+                resolver.notifyChange(java.util.Arrays.asList(b, a), null, android.content.ContentResolver.NOTIFY_UPDATE);
+                resolver.notifyChange(a, observer, 0);
+                resolver.registerContentObserver(root, true, observer);
+                resolver.notifyChange(b, null, 0);
+                resolver.registerContentObserver(a, false, second);
+                resolver.notifyChange(a, second, android.content.ContentResolver.NOTIFY_SKIP_NOTIFY_FOR_DESCENDANTS);
+            } finally {
+                resolver.unregisterContentObserver(observer);
+                resolver.unregisterContentObserver(second);
+            }
+            resolver.notifyChange(a, null, 0);
+            android.util.Log.i("XrServiceProbe", "observer batches " + calls + " independent=" + independent);
+            return calls.equals(java.util.Arrays.asList("other" + android.content.ContentResolver.NOTIFY_UPDATE
+                    + "/ba", "other0/bb", "other2/aa")) && independent.equals(java.util.Arrays.asList("self/1"))
+                    ? "" : "/observer=" + calls + independent;
+        }
+
         private void checkPanelBroadcasts() {
+            String observerFailure = checkObserverBatch();
             String action = "com.xrdroid.fixture.PRIMARY_MAIL";
             BroadcastReceiver listener = new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
@@ -329,7 +370,7 @@ public final class Entry extends android.app.Activity {
                     sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
                             .setPackage("com.xrdroid.fixturehost")
                             .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
-                            .putExtra("series", results));
+                            .putExtra("series", results + observerFailure));
                 }
             }
             new Series().start();

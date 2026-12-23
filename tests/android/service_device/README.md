@@ -180,6 +180,12 @@ channel without posting a notification. The Application sets fr-CA, the Activity
 checks the returned list and guest resource configuration, and the
 Application restores the original setting. The runner checks its own
 installed package's locale list after this round trip.
+Inbox also registers two paths on its private Primary provider, notifies
+them in reverse order and checks one ContentObserver batch in input order.
+Overlapping path and subtree registrations retain both matches. The
+fixture checks self suppression, independent self delivery and removal.
+Look for `observer batches [other8/ba, other0/bb, other2/aa] independent=[self/1]`
+in both the initial and restored panel processes.
 On the second direct send Inbox launches an ordinary host Activity for
 result 98. Inbox records its PID in guest instance state and asks Android
 to release its stopped record before terminating its own fixture process.

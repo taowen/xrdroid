@@ -138,20 +138,29 @@ final class XrLocalObservers implements InvocationHandler {
             throws Throwable {
         List<Entry> snapshot;
         synchronized (observers) { snapshot = new ArrayList<>(observers); }
+        // ContentService collects in notification order. UID, flags and user
+        // are fixed for this private send. Overlapping registrations append
+        // multiple matches to the same observer's single callback.
+        IBinder source = origin == null ? null : origin.asBinder();
+        Map<IInterface, List<Uri>> batches = new LinkedHashMap<>();
+        for (Uri uri : uris) {
+            for (Entry entry : snapshot) {
+                if (!entry.matches(uri, user, flags)) continue;
+                if (!includeSelf && source != null && source == entry.observer.asBinder()) continue;
+                batches.computeIfAbsent(entry.observer, ignored -> new ArrayList<>()).add(uri);
+            }
+        }
         int delivered = 0;
-        for (Entry entry : snapshot) {
+        for (Map.Entry<IInterface, List<Uri>> batch : batches.entrySet()) {
             if (retired) return;
-            boolean self = origin != null && origin.asBinder() == entry.observer.asBinder();
-            if (self && !includeSelf) continue;
-            List<Uri> matches = new ArrayList<>();
-            for (Uri uri : uris) if (entry.matches(uri, user, flags)) matches.add(uri);
-            if (matches.isEmpty()) continue;
+            IInterface observer = batch.getKey();
+            boolean self = source != null && source == observer.asBinder();
             try {
-                changed.invoke(entry.observer, self, matches.toArray(new Uri[0]), flags, user);
+                changed.invoke(observer, self, batch.getValue().toArray(new Uri[0]), flags, user);
                 delivered++;
             } catch (InvocationTargetException e) {
                 if (!(e.getCause() instanceof android.os.RemoteException)) throw e.getCause();
-                synchronized (observers) { observers.remove(entry); }
+                synchronized (observers) { observers.removeIf(entry -> entry.observer == observer); }
             }
         }
         if (delivered != 0 && firstDelivery.compareAndSet(false, true))
