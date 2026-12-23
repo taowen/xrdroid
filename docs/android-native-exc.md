@@ -871,6 +871,26 @@ system ActivityRecord and token. Android owns the task order, finish, Back
 and caller relationship. The C++ registry associates a live host with its
 guest and keeps no previous page, decor or synthetic ActivityClientRecord.
 
+The 1.6 ARM64 task manager table has startActivity at 0x24cf08
+(handler 0x1c6204, including a branch to 0x18c324) and getActivityOptions
+at 0x24cf40 (0x1c6080 writes two zero words and rewinds the reply on
+success). The lookup of startActivityAsUser in 0x1c9920 alone does not
+establish a third row. XRDroid retains that launch extension. The six
+DEX files in the tested PICO API 36 framework.jar lacked getActivityOptions,
+so this build has no equivalent reply adapter for that operation.
+
+Install the launch adapter once on the main looper. Only successful JNI
+registration and Java installation latch process state. Reinstalling on
+each stub creation could wrap a guest forwarding delegate around another
+copy of our adapter. On B3110 the forwarding fixture failed on 217ca14
+with "nested ActivityTaskManager adapter after relaunch". Both fallback
+and provider runs preserved the two delegates after the fix. Panel and
+activity recreation also passed. In the r253 Douyin run, search records
+4f8be7e and 3e999d7 both returned to 9200ebb in PID 7829. The second
+visit included live and hot ranking tab selections. No am_anr or am_crash
+appeared during that run. This does not establish the cause of earlier
+TTTokenManager waits or the libalog SIGBUS.
+
 StubActivity selects the receiving instance for nativeExc(14).
 Result delivery does not change the lifecycle owner. A new child can finish
 before its caller is stopped. When the caller resumes, the outgoing child

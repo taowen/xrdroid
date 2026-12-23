@@ -404,6 +404,12 @@ static jobject JNICALL forward_launch(JNIEnv* env, jclass, jobject system, jobje
 }
 
 bool host::install_activity_launch(JNIEnv* env, jclass cls) {
+  // StubActivity.onCreate serializes launch on the main looper. The host
+  // class and task manager live for the process, including guest recreation.
+  // A guest may install a forwarding delegate above us after the first page.
+  static bool installed = false;
+  if (!cls) return false;
+  if (installed) return true;
   JNINativeMethod methods[] = {
       {const_cast<char*>("slotForToken"), const_cast<char*>("(Landroid/os/IBinder;)I"),
        reinterpret_cast<void*>(slot_for_token)},
@@ -415,11 +421,13 @@ bool host::install_activity_launch(JNIEnv* env, jclass cls) {
       {const_cast<char*>("forward"), const_cast<char*>(
           "(Ljava/lang/Object;Ljava/lang/reflect/Method;[Ljava/lang/Object;Landroid/os/IBinder;II)Ljava/lang/Object;"),
        reinterpret_cast<void*>(forward_launch)}};
-  if (!cls || env->RegisterNatives(cls, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK) return false;
+  if (env->RegisterNatives(cls, methods, sizeof(methods) / sizeof(methods[0])) != JNI_OK) return false;
   auto install = env->GetStaticMethodID(cls, "install", "()V");
   if (!install) return false;
   env->CallStaticVoidMethod(cls, install);
-  return !env->ExceptionCheck();
+  if (env->ExceptionCheck()) return false;
+  installed = true;
+  return true;
 }
 
 bool engine_select_stub(JNIEnv* env, jobject activity) {

@@ -62,7 +62,8 @@ def inspect_activity_manager(elf, data, sizes):
     # pointer. The selected registrar passes a 12-row table to 0x1bd3bc.
     for pc, expected in ((0x1BD8D0, "c8954710 0811098b"),
                          (0x1BD8DC, "00013fd6"),
-                         (0x1C5438, "00c04310 81018052")):
+                         (0x1C5438, "00c04310 81018052"),
+                         (0x1C99E4, "20a94110 41008052")):  # ADR 0x24cf08, two rows
         raw = bytes.fromhex(expected)
         if not data.startswith(raw, at(pc)):
             raise ValueError(f"unexpected interface lookup at {pc:#x}")
@@ -76,6 +77,15 @@ def inspect_activity_manager(elf, data, sizes):
             raise ValueError(f"invalid registrar for {descriptor}")
         interfaces[descriptor] = registrar
         print(f"  interface {descriptor} registrar {registrar:#x}")
+    task = "android.app.IActivityTaskManager"
+    if interfaces[task] != 0x1C9920:
+        raise ValueError("unexpected IActivityTaskManager registrar")
+    for row, operation, handler in ((0x24CF08, "startActivity", 0x1C6204),
+                                    (0x24CF40, "getActivityOptions", 0x1C6080)):
+        if (string(reloc[row]) != task or string(reloc[row + 8]) != "android/app/IActivityTaskManager$Stub"
+                or string(reloc[row + 16]) != "TRANSACTION_" + operation or reloc[row + 32] != handler):
+            raise ValueError(f"unexpected task manager row at {row:#x}")
+        print(f"  ActivityTaskManager {operation} handler {handler:#x}")
     manager = "android.app.IActivityManager"
     if interfaces[manager] != 0x1C5428:
         raise ValueError("unexpected IActivityManager registrar")
@@ -354,6 +364,13 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     first = elf.get_section_by_name(".plt")["sh_addr"] + 32
     imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    verify(0x1C9920, sizes[0x1C9920], [0x1C9ACC, 0x150448, 0x150B28, 0x150448,
+                                      0x150B28, 0x1BD3BC, 0x150448, 0x150B28])
+    verify(0x1C6080, sizes[0x1C6080], [0x1AD87C, imports["AParcel_writeInt32"],
+                                      imports["AParcel_writeInt32"], imports["AParcel_setDataPosition"]])
+    for pc, words in ((0x1C6110, "e1031f2a e10700b9"), (0x1C611C, "e10740b9"), (0x1C6128, "e10740b9")):
+        if not data.startswith(bytes.fromhex(words), next(elf.address_offsets(pc))):
+            raise ValueError(f"review getActivityOptions reply at {pc:#x}")
     # The IAM reply registrar looks up a descriptor/code pair. A hit
     # returns the existing entry without falling through to allocation.
     verify(0x1B0EA0, sizes[0x1B0EA0], [0x1B0BDC])
@@ -706,7 +723,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x157FA0, [0x8CF4C, 0x157084, 0x15720C]),
             (0x15766C, [0x8CF4C, 0x1573DC, 0x8D420]),
             (0x191C54, [0x191C1C, 0x19201C, 0x190F04, 0x191290]),
-            (0x1C6204, [0x1C5BD8, 0x156684, 0x18AD84, 0x1C5BD8, 0x156684]),
+            (0x1C6204, [0x1C5BD8, 0x156684, 0x18AD84, 0x1C5BD8, 0x156684, 0x18C324]),
             (0x18AD84, [0x1586C8]), (0x1586C8, [0x156DB4, 0x1580C0]),
             (0x18AD70, [0x15865C]), (0x15865C, [0x156DB4, 0x158078]),
             (0x158078, [0x8CF4C, 0x8D420]),

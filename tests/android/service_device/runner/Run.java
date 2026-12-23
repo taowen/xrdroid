@@ -1700,12 +1700,12 @@ public final class Run extends Instrumentation {
         trace.append(covered ? "covered-recovery " : "result-recovery ");
     }
 
-    // Model an application that decorates the process IAM after its first page.
+    // Model an application that decorates both process managers after its first page.
     // The remaining Activity launches must leave that outer delegate intact.
-    private Object decorateActivityManager() throws Exception {
-        Class<?> api = Class.forName("android.app.IActivityManager");
-        java.lang.reflect.Field slot = android.app.ActivityManager.class
-                .getDeclaredField("IActivityManagerSingleton");
+    private Object decorateManager(Class<?> manager, String adapter) throws Exception {
+        String name = "I" + manager.getSimpleName();
+        Class<?> api = Class.forName("android.app." + name);
+        java.lang.reflect.Field slot = manager.getDeclaredField(name + "Singleton");
         slot.setAccessible(true);
         Object singleton = slot.get(null);
         java.lang.reflect.Field instance = Class.forName("android.util.Singleton").getDeclaredField("mInstance");
@@ -1713,7 +1713,7 @@ public final class Run extends Instrumentation {
         synchronized (singleton) {
             Object original = instance.get(singleton);
             require(java.lang.reflect.Proxy.getInvocationHandler(original).getClass().getName()
-                    .equals("com.xrdroid.venture.XrActivityManager"), "missing process observer");
+                    .equals("com.xrdroid.venture." + adapter), "missing process observer " + name);
             Object delegate = java.lang.reflect.Proxy.newProxyInstance(api.getClassLoader(),
                     new Class<?>[]{api}, (proxy, method, args) -> {
                         try {
@@ -2299,9 +2299,14 @@ public final class Run extends Instrumentation {
                 .putExtra("TARGET_PANEL", true).putExtra("TARGET_PROFILE", "default"));
         long deadline = SystemClock.elapsedRealtime() + 10000;
         Object delegate = null;
+        Class<?> taskManager = Class.forName("android.app.ActivityTaskManager");
+        Object taskDelegate = null;
         while (SystemClock.elapsedRealtime() < deadline) {
             if ("detail".equals(System.getProperty("com.xrdroid.fixture.cross"))) {
-                if (delegate == null) delegate = decorateActivityManager();
+                if (delegate == null) {
+                    delegate = decorateManager(android.app.ActivityManager.class, "XrActivityManager");
+                    taskDelegate = decorateManager(taskManager, "XrActivityLaunch");
+                }
                 checkBackgroundResults();
             }
             String state = System.getProperty(key);
@@ -2338,6 +2343,9 @@ public final class Run extends Instrumentation {
                 require(delegate != null && delegate == call(android.app.ActivityManager.class,
                         "getService", new Class<?>[0]), "nested ActivityManager observer after relaunch");
                 trace.append("single-iam-observer ");
+                require(taskDelegate != null && taskDelegate == call(taskManager, "getService", new Class<?>[0]),
+                        "nested ActivityTaskManager adapter after relaunch");
+                trace.append("single-atm-adapter ");
                 String ownerState = System.clearProperty(PKG + ".activityOwner");
                 require(ownerState != null && ownerState.startsWith("shared/"),
                         "Activity metadata owner mismatch " + ownerState);
