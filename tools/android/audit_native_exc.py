@@ -208,6 +208,8 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x1A6728, sizes[0x1A6728], [0x7F4AC, 0x1E0A5C, 0x1AF380, 0x183E68])
     verify(0x7F4AC, sizes[0x7F4AC], [0x7EAB4])
     verify(cases[15], cases[23] - cases[15], [0x1BCCF4])
+    verify(cases[16], cases[15] - cases[16], [0x1BBFF4])
+    verify(0x1BBFF4, sizes[0x1BBFF4], [0x1BCCF4, 0x1BCA38])
     verify(0x1BCCF4, sizes[0x1BCCF4], [0x7EAB4])
     verify(0x7EAB4, sizes[0x7EAB4], [0x80D50, 0x7EFEC])
     # Ghidra names the ApplicationPackageManager field DAT_00124b3e.
@@ -238,6 +240,9 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     first = elf.get_section_by_name(".plt")["sh_addr"] + 32
     imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    # The shared rebind helper derives a library directory from the APK
+    # when needed and extends the process environment.
+    verify(0x7EAB4, sizes[0x7EAB4], [imports["strrchr"], imports["getenv"], imports["setenv"]])
     # Both paths resolve ActivityInfo through the same JNI cache.
     verify(0x193F4C, sizes[0x193F4C], [0x190308])
     verify(0x190308, sizes[0x190308], [0x18E57C, 0x193EB4])

@@ -16,6 +16,7 @@
 //                 to LD_LIBRARY_PATH, and finally an optional
 //                 debug.vdesk.preload library dlopen'd from inside it.
 #include "xr_art.h"
+#include "library_path.h"
 
 #include "common/log.h"
 #include "common/platform/android/jni.h"
@@ -25,7 +26,6 @@
 #include <link.h>
 #include <sys/system_properties.h>
 
-#include <cerrno>
 #include <cstdint>
 #include <cstdlib>
 #include <cstdio>
@@ -254,42 +254,6 @@ int disable_verification(const Symbols& symbols) {
   return 4;
 }
 
-// Status of the LD_LIBRARY_PATH update.  Retries are idempotent: a directory
-// already present is not appended twice.
-enum class PathUpdate { skipped = 0, appended = 1, already_present = 2, failed = 3 };
-
-PathUpdate append_library_path(const std::string& directory) {
-  if (directory.empty()) return PathUpdate::skipped;
-  const char* current = std::getenv("LD_LIBRARY_PATH");
-  std::string combined;
-  if (current && current[0] != '\0') {
-    // Check for an existing exact component before adding a duplicate when a
-    // previous partial attempt already updated the environment.
-    const char* begin = current;
-    for (const char* p = current;; ++p) {
-      if (*p == ':' || *p == '\0') {
-        if (static_cast<size_t>(p - begin) == directory.size() &&
-            std::memcmp(begin, directory.data(), directory.size()) == 0)
-          return PathUpdate::already_present;
-        if (*p == '\0') break;
-        begin = p + 1;
-      }
-    }
-    combined.reserve(std::strlen(current) + 1 + directory.size());
-    combined.append(current);
-    combined.push_back(':');
-    combined.append(directory);
-  } else {
-    combined = directory;
-  }
-  if (setenv("LD_LIBRARY_PATH", combined.c_str(), 1) != 0) {
-    const int error = errno;
-    log::warn("xrdroid", "ART rebind: LD_LIBRARY_PATH update failed: {}", std::strerror(error));
-    return PathUpdate::failed;
-  }
-  return PathUpdate::appended;
-}
-
 // FUN_0017eab4 tail: debug.vdesk.preload names a library inside the target
 // lib directory loaded with RTLD_NOW right after the rebind stage.
 // Returns 0 when not requested, 1 when loaded, 2 when dlopen failed.
@@ -322,11 +286,11 @@ std::string prepare_runtime(const std::string& library_directory) {
   const bool debuggable = debug_symbols && apply_java_debuggable(symbols);
   int verification = 0;  // 0 not requested, 1 patched, 2 already off, 3 unavailable, 4 failed
   if (request_noverify) verification = disable_verification(symbols);
-  const PathUpdate path = append_library_path(library_directory);
+  const auto path = desk::append_library_path(library_directory);
   const int preload = load_preload_library(library_directory);
 
   const bool noverify_ok = !request_noverify || verification == 1 || verification == 2;
-  const bool path_ok = path != PathUpdate::failed;
+  const bool path_ok = path != desk::PathUpdate::failed;
   const bool symbols_missing = !debug_symbols || (request_noverify && !verify_symbols);
   const char* state;
   if (symbols_missing) {

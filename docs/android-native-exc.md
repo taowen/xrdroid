@@ -777,6 +777,23 @@ isolated inspector has a separate restriction call. Early VM publication
 does not prove either runtime operation occurred. The XR launcher retains
 its own library and process ownership.
 
+### Library directory selection
+
+The reference NC16 bind path calls 0x1bbff4, then the same 0x1bccf4
+renderer initialization used by NC15 before binding through 0x1bca38.
+The audit checks these calls and the strrchr, getenv and setenv imports
+in 0x7eab4. The reference can derive lib beside the APK.
+
+The native target setter and Activity Intent parser now select one image
+and library directory together. An explicit directory wins. Otherwise a
+private image keeps its sibling lib when process paths are refreshed.
+Implicit renderer images retain files/target_apk/<package>/lib.
+Renderer, target selection and ART setup share a single LD_LIBRARY_PATH
+writer. It compares whole components and preserves a long existing value.
+These are deliberate robustness improvements over the reference's bounded
+append. A successful update only establishes the environment value. It
+does not establish dynamic linker namespace resolution or ART availability.
+
 ## Dispatch boundaries
 
 The two reference entry points select on the integer command. XRDroid

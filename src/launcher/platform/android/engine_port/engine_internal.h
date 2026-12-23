@@ -75,7 +75,6 @@ extern int g_renderer_ready;
 extern jclass g_svc_args_class;
 extern jmethodID g_svc_args_method;
 extern bool g_target_apk_explicit;
-extern bool g_target_lib_explicit;
 extern bool g_target_app_class_explicit;
 
 // --- engine_state.cpp: JNI / path helpers -----------------------------------
@@ -92,7 +91,6 @@ void refresh_target_paths();
 void ensure_dir(const char* path);
 void ensure_default_data_dir();
 bool current_launch_intent(JNIEnv* env, jobject* out);
-void apply_target_library_path();
 bool engine_configure_from_intent(JNIEnv* env, jobject intent);
 bool engine_configure_target(const char* package, const char* apk,
                              const char* lib_dir, const char* app_class,

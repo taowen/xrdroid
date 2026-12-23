@@ -3,16 +3,16 @@
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
 #include "engine_internal.h"
+#include "library_path.h"
 #include <cstdio>
 
 namespace desk {
 
 // root `<dataDir>/virtual`, derive the target APK and lib paths,
-// prepend the lib path to LD_LIBRARY_PATH, switch the SELinux bookkeeping
+// append the lib path to LD_LIBRARY_PATH, switch the SELinux bookkeeping
 // label and initialise the host features.
 int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
                          const char* profile, const char* process_name) {
-  (void)process_name;
   if (!env || !view || !package || !*package)
     return -1;
   char data_dir[512] = {};
@@ -29,24 +29,9 @@ int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
            profile ? profile : "");
   refresh_target_paths();
 
-  char sandbox[700];
-  // Same resolved root as refresh_target_paths(): the profile id is carried
-  // as metadata, not as an additional directory level.
-  snprintf(sandbox, sizeof(sandbox), "%s", g_engine_root);
   ensure_dir(g_data_dir);
   ensure_dir(g_engine_root);
-  ensure_dir(sandbox);
-
-  // 0x17eab4: extend LD_LIBRARY_PATH with `<dataDir>/.../lib`.
-  if (g_target_lib[0]) {
-    const char* old = getenv("LD_LIBRARY_PATH");
-    char combined[1400];
-    if (old && *old)
-      snprintf(combined, sizeof(combined), "%s:%s", old, g_target_lib);
-    else
-      snprintf(combined, sizeof(combined), "%s", g_target_lib);
-    setenv("LD_LIBRARY_PATH", combined, 1);
-  }
+  if (append_library_path(g_target_lib) == PathUpdate::failed) return -1;
 
   // 0x2bd2a4 timestamp + 0x2bd2ec `.cmdline` marker in the private dir.
   if (process_name && *process_name)

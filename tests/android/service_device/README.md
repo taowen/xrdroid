@@ -7,6 +7,13 @@ VENTURE_APK_KEY_ALIAS, SDK platform 36, build tools 36.0.0 and adb.
 
     ./tests/android/service_device/run.ps1 -Device <adb-serial>
 
+Use `-Suite renderer` to invoke NC15 in an isolated :wvr0 fixture process.
+It checks repeated setup, a similarly named directory and a long existing
+search path. It does not start Chromium. `-Suite paths` checks APK-relative
+and explicit library paths in :stub1, rejects oversized or multi-component
+values, and queries the selected package through NC1 after rejection.
+Both suites restore the original environment before leaving.
+
 Use `-Suite diagnostics` after one minute of device uptime. It runs in a
 fresh fixture host, forwards a synthetic crash to a test delegate and
 blocks only the fixture main looper for 12.5 seconds with no Activity.

@@ -3,6 +3,7 @@
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
 #include "engine_internal.h"
+#include "library_path.h"
 
 namespace desk {
 
@@ -37,7 +38,6 @@ jobject g_agent_controller = nullptr;
 // the launch Intent (0x197b0c).  Explicit values are not overwritten by the
 // directory-scan fallback or by recomputed default paths.
 bool g_target_apk_explicit = false;
-bool g_target_lib_explicit = false;
 bool g_target_app_class_explicit = false;
 
 // ---------------------------------------------------------------------------
@@ -168,16 +168,11 @@ void refresh_target_paths() {
   // profile lookups and slot keys rather than a second path segment, so the
   // existing guest data directory stays stable across profile-capable builds.
   snprintf(g_engine_root, sizeof(g_engine_root), "%s/virtual", g_data_dir);
-  if (g_target_package[0]) {
-    if (!g_target_apk_explicit) {
-      snprintf(g_target_apk, sizeof(g_target_apk),
-               "%s/files/target_apk/%s/base.apk", g_data_dir,
-               g_target_package);
-    }
-    if (!g_target_lib_explicit) {
-      snprintf(g_target_lib, sizeof(g_target_lib),
-               "%s/files/target_apk/%s/lib", g_data_dir, g_target_package);
-    }
+  if (g_target_package[0] && !g_target_apk_explicit) {
+    snprintf(g_target_apk, sizeof(g_target_apk), "%s/files/target_apk/%s/base.apk",
+             g_data_dir, g_target_package);
+    snprintf(g_target_lib, sizeof(g_target_lib), "%s/files/target_apk/%s/lib",
+             g_data_dir, g_target_package);
   }
 }
 
@@ -192,6 +187,30 @@ void ensure_dir(const char* path) {
 // ---------------------------------------------------------------------------
 // Target application launch parameters (0x197b0c / 0x17eab4 / 0x198838)
 // ---------------------------------------------------------------------------
+// Publish the APK and its library directory together. 0x7eab4 resolves
+// an absent directory beside the selected image, even for a private APK.
+static bool select_image(const char* package, const char* apk, const char* directory) {
+  if (!package || !*package || strlen(package) >= sizeof(g_target_package) ||
+      !apk || !*apk || strlen(apk) >= sizeof(g_target_apk)) return false;
+  char sibling[sizeof(g_target_lib)];
+  if (!directory || !*directory) {
+    const auto* slash = strrchr(apk, '/');
+    if (!slash) return false;
+    const auto prefix = static_cast<size_t>(slash - apk + 1);
+    if (prefix + sizeof("lib") > sizeof(sibling)) return false;
+    memcpy(sibling, apk, prefix);
+    memcpy(sibling + prefix, "lib", sizeof("lib"));
+    directory = sibling;
+  }
+  if (strlen(directory) >= sizeof(g_target_lib) ||
+      append_library_path(directory) == PathUpdate::failed) return false;
+  snprintf(g_target_package, sizeof(g_target_package), "%s", package);
+  snprintf(g_target_apk, sizeof(g_target_apk), "%s", apk);
+  snprintf(g_target_lib, sizeof(g_target_lib), "%s", directory);
+  g_target_apk_explicit = true;
+  return true;
+}
+
 // XRDroid Session -> engine target state.  The Java launcher knows the
 // private package image (<pkg>/.runtime/game.apk and .runtime/lib) and the
 // guest data root; publish them with explicit flags so refresh_target_paths()
@@ -202,19 +221,8 @@ bool engine_configure_target(const char* package, const char* apk,
                              const char* host_package,
                              const char* host_data_dir,
                              const char* profile) {
-  if (!package || !*package || !apk || !*apk)
-    return false;
+  if (!select_image(package, apk, lib_dir)) return false;
   cache_self_cmdline();
-  snprintf(g_target_package, sizeof(g_target_package), "%s", package);
-  snprintf(g_target_apk, sizeof(g_target_apk), "%s", apk);
-  g_target_apk_explicit = true;
-  if (lib_dir && *lib_dir) {
-    snprintf(g_target_lib, sizeof(g_target_lib), "%s", lib_dir);
-    g_target_lib_explicit = true;
-  } else {
-    g_target_lib[0] = '\0';
-    g_target_lib_explicit = false;
-  }
   if (app_class && *app_class) {
     snprintf(g_app_class, sizeof(g_app_class), "%s", app_class);
     g_target_app_class_explicit = true;
@@ -241,9 +249,6 @@ bool engine_configure_target(const char* package, const char* apk,
     // .cmdline marker; publish the identity before seccomp is armed.
     engine_publish_cmdline_marker(g_target_package);
   }
-  // Original 0x197b0c path: the target native library directory is added to
-  // LD_LIBRARY_PATH before any guest/preload library is loaded.
-  apply_target_library_path();
   return true;
 }
 
@@ -291,38 +296,12 @@ bool current_launch_intent(JNIEnv* env, jobject* out) {
   return intent != nullptr;
 }
 
-void apply_target_library_path() {
-  if (!g_target_lib[0])
-    return;
-  const char* old = getenv("LD_LIBRARY_PATH");
-  if (old && *old) {
-    const char* begin = old;
-    for (const char* p = old;; ++p) {
-      if (*p == ':' || *p == '\0') {
-        if (static_cast<size_t>(p - begin) == strlen(g_target_lib) &&
-            memcmp(begin, g_target_lib, static_cast<size_t>(p - begin)) == 0)
-          return;
-        if (*p == '\0') break;
-        begin = p + 1;
-      }
-    }
-  }
-  char combined[1400];
-  if (old && *old)
-    snprintf(combined, sizeof(combined), "%s:%s", old, g_target_lib);
-  else
-    snprintf(combined, sizeof(combined), "%s", g_target_lib);
-  setenv("LD_LIBRARY_PATH", combined, 1);
-}
-
 // 0x197b0c / 0x17eab4 - consume the target launch parameters carried by the
 // StubActivity Intent:
 //   TARGET_PACKAGE, TARGET_APK, TARGET_APP_CLASS, TARGET_NATIVE_DIR,
 //   TARGET_PROFILE.
 // TARGET_PACKAGE and TARGET_APK are mandatory.  The native library directory
-// defaults to <dirname(TARGET_APK)>/lib, the profile directory appends the
-// profile segment to <dataDir>/virtual and LD_LIBRARY_PATH is extended with
-// the native library directory before any preload library is loaded.
+// defaults to <dirname(TARGET_APK)>/lib. Profile selection is metadata.
 bool engine_configure_from_intent(JNIEnv* env, jobject intent) {
   if (!env || !intent)
     return false;
@@ -330,7 +309,7 @@ bool engine_configure_from_intent(JNIEnv* env, jobject intent) {
   char package[256] = {};
   char apk[1024] = {};
   char app_class[256] = {};
-  char native_dir[512] = {};
+  char native_dir[sizeof(g_target_lib) + 1] = {};
   char profile[128] = {};
   bool has_package = intent_get_string_extra(env, intent, "TARGET_PACKAGE",
                                              package, sizeof(package));
@@ -342,24 +321,8 @@ bool engine_configure_from_intent(JNIEnv* env, jobject intent) {
                                             native_dir, sizeof(native_dir));
   bool has_profile = intent_get_string_extra(env, intent, "TARGET_PROFILE",
                                              profile, sizeof(profile));
-  if (!has_package || !package[0] || !has_apk || !apk[0])
+  if (!has_package || !has_apk || !select_image(package, apk, has_native ? native_dir : nullptr))
     return false;
-
-  snprintf(g_target_package, sizeof(g_target_package), "%s", package);
-  snprintf(g_target_apk, sizeof(g_target_apk), "%s", apk);
-  g_target_apk_explicit = true;
-  if (has_native && native_dir[0]) {
-    snprintf(g_target_lib, sizeof(g_target_lib), "%s", native_dir);
-    g_target_lib_explicit = true;
-  } else {
-    char apk_dir[1024];
-    snprintf(apk_dir, sizeof(apk_dir), "%s", apk);
-    char* slash = strrchr(apk_dir, '/');
-    if (slash)
-      *slash = '\0';
-    snprintf(g_target_lib, sizeof(g_target_lib), "%s/lib", apk_dir);
-    g_target_lib_explicit = false;
-  }
   if (has_class && app_class[0]) {
     snprintf(g_app_class, sizeof(g_app_class), "%s", app_class);
     g_target_app_class_explicit = true;
@@ -372,14 +335,8 @@ bool engine_configure_from_intent(JNIEnv* env, jobject intent) {
   refresh_target_paths();
   ensure_dir(g_data_dir);
   ensure_dir(g_engine_root);
-  if (g_target_profile[0]) {
-    char virtual_root[700];
-    snprintf(virtual_root, sizeof(virtual_root), "%s/virtual", g_data_dir);
-    ensure_dir(virtual_root);
-  }
   if (g_engine_root[0])
     engine_publish_cmdline_marker(g_target_package);
-  apply_target_library_path();
 
   // debug.vdesk.preload may name an extra library placed in TARGET_NATIVE_DIR.
   char preload[PROP_VALUE_MAX] = {};
@@ -411,7 +368,7 @@ bool engine_prepare_stub_reentry(JNIEnv* env) {
   if (current_launch_intent(env, &intent)) {
     char pkg[256] = {};
     char apk[1024] = {};
-    char native_dir[512] = {};
+    char native_dir[sizeof(g_target_lib) + 1] = {};
     char profile[128] = {};
     char app_class[256] = {};
     bool has_pkg =
@@ -428,8 +385,12 @@ bool engine_prepare_stub_reentry(JNIEnv* env) {
          (apk[0] && strcmp(apk, g_target_apk) != 0) ||
          (native_dir[0] && strcmp(native_dir, g_target_lib) != 0) ||
          (profile[0] && strcmp(profile, g_target_profile) != 0) ||
-         (app_class[0] && strcmp(app_class, g_app_class) != 0)))
-      engine_configure_from_intent(env, intent);
+         (app_class[0] && strcmp(app_class, g_app_class) != 0))) {
+      if (!engine_configure_from_intent(env, intent)) {
+        env->DeleteLocalRef(intent);
+        return false;
+      }
+    }
     env->DeleteLocalRef(intent);
   }
   if (!g_target_package[0])

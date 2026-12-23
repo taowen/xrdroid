@@ -20,10 +20,12 @@ public final class Run extends Instrumentation {
         }
     };
     private final StringBuilder trace = new StringBuilder();
-    private boolean diagnostics, dexHelper;
+    private boolean diagnostics, dexHelper, renderer, paths;
     private boolean activityProbe, orderedProbe, fallbackProbe, rollbackProbe, providerProbe;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        paths = args != null && "paths".equals(args.getString("suite"));
+        renderer = args != null && "renderer".equals(args.getString("suite"));
         diagnostics = args != null && "diagnostics".equals(args.getString("suite"));
         dexHelper = args != null && "dex".equals(args.getString("suite"));
         rollbackProbe = args != null && "rollback".equals(args.getString("suite"));
@@ -1895,6 +1897,68 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private void checkImagePaths() throws Exception {
+        require(android.app.Application.getProcessName().endsWith(":stub1"), "wrong image worker");
+        Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
+        Class<?> s = String.class;
+        Class<?>[] signature = {s, s, s, s, s, s, s, s};
+        String root = host.getCacheDir().getPath();
+        String image = root + "/image/game.apk";
+        String key = "LD_LIBRARY_PATH";
+        String saved = android.system.Os.getenv(key);
+        try {
+            android.system.Os.setenv(key, root, true);
+            String expected = root;
+            for (String dir : new String[]{"", root + "/explicit", root + "/explicit",
+                    root + ":invalid", root + new String(new char[700]).replace('\0', 'x')}) {
+                boolean accepted = (boolean) call(runtime, "configureEngineTarget", signature,
+                        dir.contains(":") ? PKG + ".rejected" : PKG, image, dir,
+                        "android.app.Application", root,
+                        host.getPackageName(), host.getApplicationInfo().dataDir, "default");
+                require(accepted == (dir.length() < 700 && !dir.contains(":")), "invalid path decision");
+                if (dir.isEmpty()) expected += ":" + root + "/image/lib";
+                else if (accepted && !expected.endsWith(":" + dir)) expected += ":" + dir;
+                require(expected.equals(android.system.Os.getenv(key)), "unexpected image library path");
+            }
+            Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
+            Object selected = call(app, "nativeExc",
+                    new Class<?>[]{int.class, Object.class, Object.class, Object.class},
+                    1, host, null, null);
+            require(PKG.equals(selected), "rejected path changed the selected package");
+            trace.append("apk-sibling explicit-lib invalid-lib retained-target ");
+        } finally {
+            if (saved == null) android.system.Os.unsetenv(key);
+            else android.system.Os.setenv(key, saved, true);
+        }
+    }
+
+    private void checkRendererPaths() throws Exception {
+        require(android.app.Application.getProcessName().endsWith(":wvr0"), "wrong renderer process");
+        Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
+        Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
+        String key = "LD_LIBRARY_PATH";
+        String saved = android.system.Os.getenv(key);
+        String lib = new File(host.getFilesDir(), "target_apk/" + PKG + "/lib").getPath();
+        try {
+            String prefix = lib + "-other";
+            android.system.Os.setenv(key, prefix, true);
+            call(app, "nativeExc", signature, 15, host, PKG, "default");
+            require((prefix + ":" + lib).equals(android.system.Os.getenv(key)), "wrong NC15 path");
+            call(app, "nativeExc", signature, 15, host, PKG, "default");
+            require((prefix + ":" + lib).equals(android.system.Os.getenv(key)), "duplicate NC15 path");
+            trace.append("renderer-retry ");
+            StringBuilder longPath = new StringBuilder(prefix);
+            while (longPath.length() < 1600) longPath.append(':').append(prefix);
+            android.system.Os.setenv(key, longPath.toString(), true);
+            call(app, "nativeExc", signature, 15, host, PKG, "default");
+            require((longPath + ":" + lib).equals(android.system.Os.getenv(key)), "truncated NC15 path");
+            trace.append("renderer-long-path ");
+        } finally {
+            if (saved == null) android.system.Os.unsetenv(key);
+            else android.system.Os.setenv(key, saved, true);
+        }
+    }
+
     private void checkStartup() throws Exception {
         Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
         require(app.getMethod("getAppContext").invoke(null) == host, "application not published");
@@ -1967,8 +2031,10 @@ public final class Run extends Instrumentation {
             // Instrumentation starts before Application.onCreate on the same bind message.
             runOnMainSync(() -> {});
             host = getTargetContext().getApplicationContext();
-            if (diagnostics || dexHelper) {
-                checkStartup();
+            if (diagnostics || dexHelper || renderer || paths) {
+                if (paths) checkImagePaths();
+                else if (renderer) checkRendererPaths();
+                else checkStartup();
                 report.putString("status", "PASS");
                 result = -1;
                 return;
