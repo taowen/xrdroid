@@ -507,6 +507,39 @@ select a recipient. In 1.6, operation 20 resolves the positive owner via
 0x158c30 and calls onRequestPermissionsResult. It does not schedule an
 ActivityResultItem.
 
+Stopped Activity release on B3110 (r241). On the previous APK, Android
+destroyed stopped caller 15197059 without finishing it at 01:56:35.280.
+After the cover finished, Android resumed 15197059 at 01:56:35.348 but
+request 97 timed out. The native teardown had retired the pair with the
+instance. This differs from configuration recreation, where the guest
+and its request owner already survived.
+
+When Android releases a non-finishing instance outside a configuration
+change, XRDroid now frees the session and slot but keeps the Binder in
+the affected entries of the same eight-pair table. A detached entry has
+no selectable owner. Only binding that token again can reconnect it.
+An abandoned token can stay until replacement or eviction. There is no
+process-death persistence. This is an XRDroid lifecycle adaptation.
+The 1.6 DEX traces for NC13/14/20 and the native pair lookup do not
+establish how 1.6 handles a released caller.
+
+On the fixed APK, Android destroyed 143897879 at 01:58:45.761 and resumed
+it at 01:58:45.829. The returned action and result code matched. The
+extended fallback run also verified NC13 replay rejection and a single
+NC20 permission callback after release. The fixture explicitly requests
+release. The low-memory destroy during Douyin search motivates this case
+but does not prove Douyin had a pending result or that it caused an ANR.
+
+Installed SHA-256 `a53c239b0e26d5207be57b841c8f92aa158c6257778395d0145a89b1d797d9f8`.
+The fallback, provider and activity suites passed. In Douyin PID 998
+the system destroyed record 203501214 for low memory at 02:03:44.664.
+Search finished at 02:04:03.176 and 203501214 resumed at 02:04:03.572.
+The return was checked using system events and the live view hierarchy
+because the accessibility dump timed out. Bilibili HD used
+c2.qti.hevc.decoder.low_latency in PID 13675 and returned from detail
+13751020 to the recommendation window. No XRDroid am_anr or am_crash
+events appeared during these two runs.
+
 The reference resolves the transaction token via 0x158b08 and 0x1566bc.
 Ghidra's INDEX.tsv counts body bytes, including non-contiguous blocks.
 Check the fallback BL at 0x158bf4 directly against the APK.

@@ -1455,6 +1455,66 @@ public final class Run extends Instrumentation {
                 "incorrect shared result table " + System.getProperty(key));
     }
 
+    private void checkReleasedCaller(Method dispatch) throws Exception {
+        Class<?> adapter = host.getClassLoader().loadClass("com.xrdroid.venture.XrActivityLaunch");
+        java.lang.reflect.Field target = host.getClassLoader().loadClass("com.sanbuff.stub.StubActivity")
+                .getDeclaredField("inputTarget");
+        target.setAccessible(true);
+        String key = "com.xrdroid.fixture.resumed.release";
+        String claims = "com.xrdroid.fixture.claims";
+        System.clearProperty(claims);
+        System.setProperty(key, "waiting");
+        FutureTask<android.app.Activity> open = new FutureTask<>(() -> {
+            android.app.Activity root = (android.app.Activity) call(adapter, "resolveHost", new Class[]{int.class}, 1);
+            launch(adapter, 1, 87, null);
+            ((android.app.Activity) target.get(root)).startActivityForResult(
+                    new Intent("cover").setClassName(PKG, PKG + ".Entry$Instant"), 97);
+            return root;
+        });
+        runOnMainSync(open);
+        android.app.Activity root = open.get();
+        java.lang.reflect.Field stopped = android.app.Activity.class.getDeclaredField("mStopped");
+        stopped.setAccessible(true);
+        Method method = android.app.Activity.class.getDeclaredMethod("releaseInstance");
+        method.setAccessible(true);
+        long deadline = SystemClock.elapsedRealtime() + 10000;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            FutureTask<Boolean> release = new FutureTask<>(() -> {
+                return root.isDestroyed() || (stopped.getBoolean(root) && (Boolean) method.invoke(root));
+            });
+            runOnMainSync(release);
+            if (release.get()) break;
+            SystemClock.sleep(100);
+        }
+        while (!"root-destroyed".equals(System.getProperty("com.xrdroid.fixture.resumed"))
+                && SystemClock.elapsedRealtime() < deadline) SystemClock.sleep(50);
+        FutureTask<Void> close = new FutureTask<>(() -> {
+            require(root.isDestroyed() && !root.isFinishing(), "system did not release stopped caller");
+            require(call(adapter, "resolveHost", new Class[]{int.class}, 1) == null, "released host retained");
+            Object cover = call(adapter, "resolveHost", new Class[]{int.class}, 2);
+            ((android.app.Activity) target.get(cover)).finish();
+            return null;
+        });
+        runOnMainSync(close);
+        close.get();
+        deadline = SystemClock.elapsedRealtime() + 6000;
+        while ("waiting".equals(System.getProperty(key)) && SystemClock.elapsedRealtime() < deadline)
+            SystemClock.sleep(50);
+        waitForIdleSync();
+        FutureTask<Void> replay = new FutureTask<>(() -> {
+            dispatch.invoke(null, 13, 97, -1, new Intent("duplicate"));
+            for (int i = 0; i < 2; i++)
+                dispatch.invoke(null, 20, 87, new String[]{"fixture"}, new int[]{-1});
+            return null;
+        });
+        runOnMainSync(replay);
+        replay.get();
+        waitForIdleSync();
+        require("P87 ".equals(System.getProperty(claims)), "released permission " + System.getProperty(claims));
+        require("waiting/-1/restored".equals(System.getProperty(key)), "released result " + System.getProperty(key));
+        trace.append("released-result ");
+    }
+
     private void checkRecreatedToken(Method dispatch) throws Exception {
         Class<?> adapter = host.getClassLoader().loadClass("com.xrdroid.venture.XrActivityLaunch");
         String claims = "com.xrdroid.fixture.claims";
@@ -2144,7 +2204,10 @@ public final class Run extends Instrumentation {
                         host, worker)), "provider worker stop rejected");
                 expect("destroy", instance);
                 require(primaryProvider() == primary, "remote stop changed local provider");
-                if (!providerProbe) checkRecreatedToken(dispatch);
+                if (!providerProbe) {
+                    checkRecreatedToken(dispatch);
+                    checkReleasedCaller(dispatch);
+                }
                 trace.append("launch-reentry launch-rollback fallback-resumed single-top detail-result instant-result replay-rejected shared-claims ");
                 return;
             }

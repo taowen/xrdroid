@@ -200,7 +200,7 @@ int engine_read_cmdline(char* out, size_t size);
 void engine_stub_reentry();
 bool engine_register_stub(JNIEnv* env, jobject activity);
 bool engine_select_stub(JNIEnv* env, jobject activity);
-int engine_unregister_stub(JNIEnv* env, jobject activity);
+int engine_unregister_stub(JNIEnv* env, jobject activity, bool preserve_requests = false);
 jobject engine_app_init(JNIEnv* env, jobject app);
 void engine_stub_activity_result(JNIEnv* env, int request_code,
                                  int result_code, jobject data);

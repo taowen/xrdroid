@@ -279,7 +279,10 @@ bool engine_bind_activity(JNIEnv* env, jobject activity, jobject token, int inde
   auto* slot = find_activity_slot_locked(index);
   bool match = slot && slot->ref && env->IsSameObject(slot->ref, activity) &&
                slot->token == binder.get();
-  if (match) slot->bound = true;
+  if (match) {
+    slot->bound = true;
+    host::activity_owners.rebind(index, slot->token);
+  }
   pthread_mutex_unlock(&g_stub_activity_mutex);
   return match;
 }
@@ -406,7 +409,7 @@ bool engine_select_stub(JNIEnv* env, jobject activity) {
 
 // Reserve a bound token through teardown or configuration recreation.
 // Retirement removes requests before making the hole available for reuse.
-int engine_unregister_stub(JNIEnv* env, jobject activity) {
+int engine_unregister_stub(JNIEnv* env, jobject activity, bool preserve_requests) {
   BinderRef released;
   jobject detached = nullptr;
   pthread_mutex_lock(&g_stub_activity_mutex);
@@ -414,7 +417,7 @@ int engine_unregister_stub(JNIEnv* env, jobject activity) {
   if (auto* slot = find_activity_slot_locked(index)) {
     detached = slot->ref;
     slot->ref = nullptr;
-    host::activity_owners.detach(index);
+    host::activity_owners.detach(index, preserve_requests && slot->bound ? slot->token : nullptr);
     if (!slot->bound) {
       released.reset(slot->token);
       *slot = {};

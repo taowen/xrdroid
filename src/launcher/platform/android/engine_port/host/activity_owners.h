@@ -3,6 +3,7 @@
 
 #include <mutex>
 #include <cstdint>
+#include "../binder_identity.h"
 
 namespace desk::host {
 
@@ -15,6 +16,7 @@ class ActivityOwners {
     int owner = 0;
     int code = 0;
     uint64_t generation = 0;
+    std::shared_ptr<AIBinder> released;
   };
 
  public:
@@ -30,10 +32,33 @@ class ActivityOwners {
     return current_;
   }
 
-  // Configuration changes may keep the requests for a replacement host.
-  void detach(int slot) {
+  // A stopped instance may be destroyed without finishing its task record.
+  // Keep only the token in pending requests, never the guest or its window.
+  void detach(int slot, AIBinder* released) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (current_ == slot) current_ = -1;
+    if (!released) return;
+    std::shared_ptr<AIBinder> pin;
+    for (int i = 0; i < count_; ++i) {
+      auto& entry = entries_[i];
+      if (entry.owner != slot) continue;
+      if (!pin) {
+        AIBinder_incStrong(released);
+        pin.reset(released, ReleaseBinder{});
+      }
+      entry.owner = -1;
+      entry.released = pin;
+    }
+  }
+
+  void rebind(int slot, AIBinder* token) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (int i = 0; i < count_; ++i) {
+      auto& entry = entries_[i];
+      if (entry.released.get() != token) continue;
+      entry.owner = slot;
+      entry.released.reset();
+    }
   }
 
   // Stack-owned by forward_launch until finish(). These links only
@@ -51,7 +76,7 @@ class ActivityOwners {
 
   void begin(Change& change, int owner, int code) {
     std::lock_guard<std::mutex> lock(mutex_);
-    Entry next{owner, code, ++sequence_};
+    Entry next{owner, code, ++sequence_, {}};
     int pos = find(code);
     change.generation = next.generation;
     if (pos >= 0) {
@@ -78,7 +103,8 @@ class ActivityOwners {
     for (int i = 0; i < count_; ++i) {
       if (entries_[i].generation != change.generation) continue;
       // Preserve a reentrant consumption, replacement or retirement.
-      Entry old = owner_live && !change.consumed ? change.displaced : Entry{};
+      Entry old = (owner_live || change.displaced.released) && !change.consumed
+          ? change.displaced : Entry{};
       if (old.owner && old.code == entries_[i].code) {
         entries_[i] = old;
       } else {
@@ -96,7 +122,7 @@ class ActivityOwners {
   int take(int code) {
     std::lock_guard<std::mutex> lock(mutex_);
     int pos = find(code);
-    if (pos < 0) return -1;
+    if (pos < 0 || entries_[pos].released) return -1;
     // A nested launch can reuse a code while its previous entry is
     // temporarily evicted. Neither NC13 nor NC20 may revive that entry.
     for (auto* change = pending_; change; change = change->next)
@@ -124,7 +150,7 @@ class ActivityOwners {
   Entry remove(int pos) {
     Entry old = entries_[pos];
     for (int i = pos + 1; i < count_; ++i) entries_[i - 1] = entries_[i];
-    --count_;
+    entries_[--count_] = {};
     return old;
   }
 

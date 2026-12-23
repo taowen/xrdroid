@@ -86,8 +86,8 @@ Java_com_sanbuff_stub_StubActivity_selectRegisteredHost(JNIEnv* env, jobject hos
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_sanbuff_stub_StubActivity_releaseRegisteredHost(JNIEnv* env, jobject host,
-                                                        jboolean changing) {
-  int index = engine_unregister_stub(env, host);
+                                                        jboolean changing, jboolean finishing) {
+  int index = engine_unregister_stub(env, host, !changing && !finishing);
   if (!index) return;
   auto* state = host_state_for(env, host);
   bool retain = changing && state && state->token && state->created;

@@ -86,7 +86,7 @@ public class StubActivity extends Activity {
     // Select only a live owner. Keep the original nativeExc(14) arguments.
     private native boolean selectRegisteredHost();
     private native void setRegisteredStarted(boolean started);
-    private native void releaseRegisteredHost(boolean changing);
+    private native void releaseRegisteredHost(boolean changing, boolean finishing);
 
     public static void nativeStubLifecycle(int event) {
         VApp.nativeExc(VApp.NC_STUB_LIFECYCLE, Integer.valueOf(event), null, null);
@@ -428,7 +428,7 @@ public class StubActivity extends Activity {
             sLaunchIntent = null;
         }
         try {
-            releaseRegisteredHost(isChangingConfigurations());
+            releaseRegisteredHost(isChangingConfigurations(), isFinishing());
         } finally {
             try {
                 int count = com.xrdroid.venture.XrServiceConnection.releaseHost(this);

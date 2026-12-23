@@ -317,6 +317,7 @@ public final class Entry extends android.app.Activity {
         traceTransition("Resume");
         if (throwingResults > 0) recoveryResumes++;
         resumes++;
+        if (System.getProperty(KEY + ".release") != null) return;
         if (!Bootstrap.owns(getApplication())) {
             System.setProperty(KEY, "bad-owner");
         } else if (!launched) {
@@ -454,6 +455,11 @@ public final class Entry extends android.app.Activity {
 
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
+        if (request == 97) {
+            String key = KEY + ".release";
+            System.setProperty(key, System.getProperty(key) + "/" + code + "/" + data.getAction());
+            return;
+        }
         if (request == 89 || request == 94) {
             if (request == 94) coveredFailures++;
             else throwingResults++;
@@ -583,6 +589,9 @@ public final class Entry extends android.app.Activity {
         @Override protected void onResume() {
             super.onResume();
             callbacks.append('R');
+            if ("cover".equals(getIntent().getAction())) {
+                setResult(RESULT_OK, new Intent("restored"));
+            }
         }
 
         @Override protected void onStop() {

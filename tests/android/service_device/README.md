@@ -564,6 +564,14 @@ window token into a Parcel. Only the Activity token must resolve. Its
 round-tripped value and the replacement host token must both resolve
 to 1 after recreation. Two NC20 submissions must produce exactly one P86 callback.
 
+The released-result check then registers request 87 and launches a real
+cover Activity for result 97. Once Android stops the caller, the probe asks
+Activity.releaseInstance() to destroy it without finishing its record.
+The old host must disappear before the cover finishes. The replacement
+must receive RESULT_OK with action restored exactly once, even after an
+NC13 replay. Two NC20 submissions for 87 must produce just one P87.
+This API 36 probe does not force memory pressure or kill the app process.
+
 The nc14-rejected-stub check publishes a second StubActivity with an
 empty Intent on the main looper, arms reentry and requires the launch
 to fail. After restoring the Java fields it sends NC14 pause and resume
