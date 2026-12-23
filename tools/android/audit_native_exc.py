@@ -232,6 +232,7 @@ def check_service_start(method):
 
 ACTIVITY = "Lcom/sanbuff/stub/StubActivity"
 ACTIVITY_EDGES = {
+    (ACTIVITY + ";", "onActivityResult"): "StubActivity;->nativeStubActivityResult(",
     (ACTIVITY + ";", "nativeStubActivityResult"): "VApp;->nativeExc(",
     (ACTIVITY + ";", "nativeStubLifecycle"): "VApp;->nativeExc(",
     (ACTIVITY + ";", "onRequestPermissionsResult"): "View;->post(",

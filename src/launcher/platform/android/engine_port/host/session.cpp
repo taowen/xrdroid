@@ -56,7 +56,6 @@ void clear_host_state(JNIEnv* env, HostState* st) {
   if (!st)
     return;
   if (st->host) engine_bind_launch_page(env, st->host, 0);
-  clear_result_receipts(env, st);
   engine_retire_page_requests(st->page_index);
   delete_global(env, st->activity);
   delete_global(env, st->instr);
@@ -93,19 +92,6 @@ HostState* alloc_host_state(JNIEnv*) {
   auto& st = g_hosts.emplace_back();
   st.used = true;
   return &st;
-}
-
-void prepare_result_methods(JNIEnv* env, HostState* state) {
-  state->tx_schedule = framework_get_method(
-      env, "android/app/servertransaction/ClientTransaction", "schedule",
-      "()V", false);
-  state->tx_obtain = framework_get_method(
-      env, "android/app/servertransaction/ClientTransaction", "obtain",
-      "(Landroid/app/IApplicationThread;Landroid/os/IBinder;)Landroid/app/servertransaction/ClientTransaction;",
-      true);
-  state->tx_add_callback = framework_get_method(
-      env, "android/app/servertransaction/ClientTransaction", "addCallback",
-      "(Landroid/app/servertransaction/ClientTransactionItem;)V", false);
 }
 
 bool host_is_changing_configurations(JNIEnv* env, jobject host) {

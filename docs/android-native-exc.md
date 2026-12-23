@@ -33,8 +33,8 @@ With both --candidate and --check-dispatch, the audit compares DEX argument
 origins for 13, 14 and 20, including the permission constructor, decor-view
 post and Runnable.run. It follows straight-line setup through the call and
 allows D8 to reuse parameter registers. It does not compare exception paths,
-subsequent instructions or every caller of the wrappers. In particular,
-XRDroid still checks scheduled Activity result receipts ahead of command 13.
+subsequent instructions or every caller of the wrappers. The stub calls
+nativeStubActivityResult unconditionally after super.onActivityResult.
 The stub forwards permission results in a static task without a reference to
 its originating Activity. Command 20 consumes the shared request table.
 
@@ -141,17 +141,19 @@ The reference resolves the transaction token via 0x158b08 and 0x1566bc.
 Ghidra's INDEX.tsv counts body bytes, including non-contiguous blocks.
 Check the fallback BL at 0x158bf4 directly against the APK.
 
-Operation 13 queues delivery even for the foreground caller. A Framework
-receipt belongs to its registered stub and completes a pending delivery
-without consuming a new request. On PICO API 36, ActivityResultItem may
-request RESUMED as its post-execution state (compatibility change 78294732).
-For that case XRDroid posts ActivityThread.deliverResults on the main looper
-after checking the original token, stub and guest. The synchronous
-Framework callback consumes a scoped page and request pair. No global
-delivery table or Intent serialization is needed on this path. This is a platform
-adaptation. The regular ClientTransaction path remains for items that do
-not force a resume. Only that asynchronous path retains per-session
-receipts for a potential parcel round trip. Teardown releases them.
+Operation 13 consumes the request once and posts the original ResultInfo
+on the main looper. At delivery the page, stub, token and system record
+must still agree. ActivityThread.deliverResults receives a separate
+ActivityClientRecord containing the live guest, its ActivityInfo, Intent
+and token. Framework selects the guest loader for extras and performs
+Activity.dispatchActivityResult including Fragment state and caller handling.
+There is no lookup by Intent, retained result receipt or second stub callback.
+
+The original 0x193500 builds and submits a ClientTransaction. XRDroid still
+owns a registered Android stub at that token. Targeting it again would
+re-enter NC13 and can force RESUMED on PICO API 36. The local delivery
+record is a platform adaptation. It is never inserted into mActivities.
+Other ROMs need verification of the record constructor and deliverResults.
 
 ## Activity lifecycle
 

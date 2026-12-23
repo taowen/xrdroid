@@ -550,7 +550,6 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   snprintf(state->pkg, sizeof(state->pkg), "%s", launch_pkg);
   snprintf(state->cls, sizeof(state->cls), "%s", launch_cls);
   if (!engine_bind_launch_page(env, host, page_index)) goto done;
-  prepare_result_methods(env, state);
 
   created_ok = false;
   {

@@ -166,16 +166,18 @@ public final class Entry extends android.app.Activity {
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
         if (request >= 91 && request <= 93) {
-            // The stub itself has an outer Framework dispatch frame. Require
-            // the guest's own frame before reaching that stub callback.
-            boolean dispatched = false;
+            boolean dispatched = false, framework = false, stub = false;
             for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
-                if ("com.sanbuff.stub.StubActivity".equals(frame.getClassName())) break;
-                if ("android.app.Activity".equals(frame.getClassName())
-                        && "dispatchActivityResult".equals(frame.getMethodName())) {
-                    dispatched = true;
-                    break;
-                }
+                String type = frame.getClassName();
+                String method = frame.getMethodName();
+                stub |= "com.sanbuff.stub.StubActivity".equals(type) && "onActivityResult".equals(method);
+                dispatched |= "android.app.Activity".equals(type) && "dispatchActivityResult".equals(method);
+                framework |= "android.app.ActivityThread".equals(type) && "deliverResults".equals(method);
+            }
+            dispatched &= framework && !stub;
+            if (data != null && data.hasExtra("request")) {
+                dispatched &= data.getIntExtra("request", -1) == request
+                        && data.getExtras().getClassLoader() == getClassLoader();
             }
             android.util.Log.i("XrServiceProbe", "guest dispatchActivityResult " + request + "=" + dispatched);
             if (!dispatched) {

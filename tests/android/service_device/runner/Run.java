@@ -981,8 +981,10 @@ public final class Run extends Instrumentation {
                         "missing live caller or detail " + code);
                 launch(adapter, 1, code, null);
                 Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
-                Intent data = new Intent("cross");
-                call(app, "nativeExc", signature, 13, code, -1, data);
+                Intent data = new Intent("cross").putExtra("request", code);
+                Method callback = stub.getDeclaredMethod("onActivityResult", int.class, int.class, Intent.class);
+                callback.setAccessible(true);
+                callback.invoke(root, code, -1, data);
                 call(app, "nativeExc", signature, 20, code, new String[]{"fixture"}, new int[]{-1});
                 call(app, "nativeExc", signature, 13, code, -1, data);
                 require(before.equals(System.getProperty(key)),
@@ -1006,7 +1008,7 @@ public final class Run extends Instrumentation {
             call(app, "nativeExc", signature, 13, 93, -1, new Intent("cross"));
             call(app, "nativeExc", signature, 20, 93, new String[]{"fixture"}, new int[]{-1});
             launch(adapter, 2, 87, null);
-            // Re-register while the first receipt is queued, with identical data.
+            // Re-register while the first delivery is queued, with identical data.
             Intent same = new Intent("cross") {
                 @Override public String toUri(int flags) {
                     System.setProperty(key, "serialized-local-result");

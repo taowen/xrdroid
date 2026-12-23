@@ -88,12 +88,11 @@ Java_com_sanbuff_stub_StubActivity_releaseRegisteredHost(JNIEnv* env, jobject ho
   int index = engine_unregister_stub(env, host);
   if (!index) return;
   auto* state = host_state_for(env, host);
-  if (state) clear_result_receipts(env, state);
   bool retain = changing && state && state->token && state->created;
   host_log("retire stub slot=%d retained=%d", index, int(retain));
   if (!state || retain) return;
   // Detach first so guest teardown cannot recursively destroy this session.
-  HostState retired = std::move(*state);
+  HostState retired = *state;
   *state = HostState{};
   destroy_session(env, &retired);
 }

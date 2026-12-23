@@ -1,12 +1,12 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-
 #include "session.h"
 
 namespace desk::host {
 
-void deliver_framework_results(JNIEnv* env, jobject host, jobject token, jobject results);
-bool schedule_activity_result_transaction(JNIEnv* env, jobject host,
-                                          HostState* st, int request_code,
-                                          int result_code, jobject data);
+bool schedule_activity_result_transaction(JNIEnv* env, HostState* state,
+                                          int request, int result, jobject data);
+bool deliver_framework_results(JNIEnv* env, jobject host, jobject target,
+                               jobject token, jobject results);
 
 }  // namespace desk::host

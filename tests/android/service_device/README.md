@@ -244,7 +244,10 @@ identifiers. Permission arrays are synthetic and no device permission
 is requested.
 
 The detail page also stays in the foreground while the probe registers
-91–93 for the background caller. Results 91 and 92 must arrive after the
+91–93 for the background caller. Requests 91 and 92 enter through the
+actual StubActivity callback. The guest checks ActivityThread.deliverResults,
+its own Activity.dispatchActivityResult, the extras loader and absence of
+any enclosing StubActivity.onActivityResult frame. Results 91 and 92 must arrive after the
 JNI call returns. Permission 93 consumes its request before a replay of 13.
 Two identical queued results for 91 must leave a third registration for
 20 intact. A leftover registration for 87 on Detail must disappear when

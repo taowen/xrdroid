@@ -4,14 +4,12 @@ package com.xrdroid.results;
 import android.content.Intent;
 import android.os.Binder;
 import android.os.IBinder;
-import android.os.Parcel;
 import android.os.RemoteException;
 import java.lang.reflect.Proxy;
 import java.util.List;
 
 public final class Run {
     private static native boolean schedule(Object tx);
-    private static native int rank(Intent incoming, Intent saved);
     private static native boolean deliverTwice(Recipient recipient, Intent data, boolean throwsOnce);
     public static final class Recipient extends android.app.Activity {
         int count;
@@ -92,21 +90,7 @@ public final class Run {
             calls = 0;
             check(schedule(new Legacy()) == !fail && calls == 1);
         }
-        check(rank(null,null) == 2 && rank(data,data) == 2);
-        check(rank(null,data) < 0 && rank(data,null) < 0);
-        String prefix = "a".repeat(17000);
-        Intent large = new Intent("result").putExtra("payload",prefix + "x");
-        Parcel parcel = Parcel.obtain();
-        try {
-            large.writeToParcel(parcel, 0);
-            parcel.setDataPosition(0);
-            Intent recreated = Intent.CREATOR.createFromParcel(parcel);
-            check(recreated != large && rank(recreated,large) == 1);
-        } finally {
-            parcel.recycle();
-        }
-        check(rank(new Intent("result").putExtra("payload",prefix + "y"),large) < 0);
-        System.out.println("PASS Framework dispatchActivityResult on final Activity once including throw, empty result isolation, identity, URI parcel round-trip and long shared prefix");
+        System.out.println("PASS Framework dispatchActivityResult on final Activity once including throw");
         System.out.println("PASS Framework ClientTransaction, result identity at enqueue, RemoteException and void schedule once");
     }
 }
