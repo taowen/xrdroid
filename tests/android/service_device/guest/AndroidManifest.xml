@@ -1,6 +1,14 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.xrdroid.fixture">
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
-  <application android:hasCode="true">
+  <application android:name=".Bootstrap" android:hasCode="true">
+    <provider android:name=".Bootstrap$Last" android:authorities="com.xrdroid.fixture.last"
+        android:process=":worker" android:exported="false" android:initOrder="1"/>
+    <provider android:name=".Bootstrap$First" android:authorities="com.xrdroid.fixture.first"
+        android:process=":worker" android:exported="false" android:initOrder="100"/>
+    <provider android:name=".Bootstrap$Primary" android:authorities="com.xrdroid.fixture.primary"
+        android:exported="false"/>
+    <provider android:name=".Bootstrap$Disabled" android:authorities="com.xrdroid.fixture.disabled"
+        android:process=":worker" android:enabled="false" android:exported="false"/>
     <service android:name=".Probe$Primary" android:exported="false"/>
     <service android:name=".Probe$Direct1" android:exported="false"/>
     <service android:name=".Probe$Direct2" android:exported="false"/>

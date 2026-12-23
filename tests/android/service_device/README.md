@@ -147,3 +147,7 @@ For cross-process clients Android publishes the actual target Binder or
 null through publishService. Test both positive-ID and no-ID stops on
 bound-only services. A positive ID must consume an eligible token once,
 and cannot stop the ninth service outside the direct stop index.
+
+The guest records Application attachment, provider initialization order and
+Application.onCreate per process. Service and Receiver callbacks check the
+same Application and class loader, including warm delivery to the worker.

@@ -36,7 +36,7 @@ public class Probe extends Service {
                     && "com.xrdroid.fixture".equals(context.getPackageName());
             Context app = context.getApplicationContext();
             String process = context.getApplicationInfo().processName;
-            boolean owner = app != null && context.getApplicationInfo() == app.getApplicationInfo()
+            boolean owner = Bootstrap.owns(app) && context.getApplicationInfo() == app.getApplicationInfo()
                     && (!intent.getBooleanExtra("requireService",false) || app == boundApplication)
                     && context.getClassLoader() == app.getClassLoader()
                     && context.getClassLoader() == Mail.class.getClassLoader()
@@ -80,7 +80,7 @@ public class Probe extends Service {
                     && "handleMessage".equals(frame.getMethodName())) queued = true;
         }
         String value = event + "/" + id + "/" + creates + "/" + handler + "/" + startId
-                + "/" + (Looper.myLooper() == Looper.getMainLooper()) + "/" + registered + "/" + createdByFramework + "/" + android.os.Process.myPid() + "/" + queuedCreate + "/" + queued;
+                + "/" + (Looper.myLooper() == Looper.getMainLooper()) + "/" + registered + "/" + createdByFramework + "/" + android.os.Process.myPid() + "/" + queuedCreate + "/" + queued + "/" + Bootstrap.owns(getApplication());
         Log.i("XrServiceProbe", value);
         if (receiver != null) {
             Bundle data = new Bundle();

@@ -89,7 +89,7 @@ public class StubService extends Service {
 
     private native void unbindTarget(Intent request);
     private native void retireOwner(IBinder registration);
-    private native IBinder beginBinding(Intent envelope);
+    private native IBinder beginBinding(Intent envelope, IBinder registration);
     private native boolean finishBinding(Intent envelope, IBinder token,
             java.util.function.Consumer<IBinder> reply);
     private static native void bindingBarrier(IBinder token, Intent request);
@@ -98,12 +98,17 @@ public class StubService extends Service {
     }
 
     private Intent pendingPublication;
-    private final java.util.HashSet<String> bindings = new java.util.HashSet<>();
+    // Only covers cancellation between CREATE and the posted BIND.
+    // BindingTable owns all client membership once the queue accepts BIND.
+    private final java.util.HashSet<String> pendingBinds = new java.util.HashSet<>();
 
     @Override public IBinder onBind(Intent intent) {
-        if (destroyed || intent == null || intent.getIdentifier() == null ||
-                Looper.myLooper() != Looper.getMainLooper()) return null;
         pendingPublication = null;
+        if (destroyed || intent == null || intent.getIdentifier() == null
+                || intent.getIdentifier().isEmpty() || intent.getComponent() == null
+                || !getClass().getName().equals(intent.getComponent().getClassName())
+                || !getPackageName().equals(intent.getComponent().getPackageName())
+                || Looper.myLooper() != Looper.getMainLooper()) return null;
         if (XrStubRuntime.prepareService(this, intent) && XrStubRuntime.usesFrameworkPublication())
             pendingPublication = intent;
         return null;
@@ -111,28 +116,29 @@ public class StubService extends Service {
 
     // Complete Android's original publishService once the guest BIND returns.
     // The client receives the actual guest Binder, including a null result.
-    public boolean publishBinding(Intent request, java.util.function.Consumer<IBinder> publish) {
-        if (destroyed || request == null || request != pendingPublication) return false;
+    public boolean publishBinding(IBinder registration, Intent request,
+            java.util.function.Consumer<IBinder> publish) {
+        if (destroyed || registration == null || request == null || request != pendingPublication
+                || Looper.myLooper() != Looper.getMainLooper()) return false;
         pendingPublication = null;
         String key = request.getIdentifier();
         Intent copy = new Intent(request);
-        IBinder token = beginBinding(copy);
+        IBinder token = beginBinding(copy, registration);
         if (token == null) return false;
-        bindings.add(key);
+        registeredToken = registration;
+        pendingBinds.add(key);
         if (new Handler(Looper.getMainLooper()).post(() -> {
-            boolean live = !destroyed && bindings.contains(key);
-            if (!finishBinding(copy, token, live ? publish : null)) {
-                bindings.remove(key);
-                publish.accept(null);
-            }
+            boolean live = pendingBinds.remove(key) && !destroyed;
+            if (!finishBinding(copy, token, live ? publish : null)) publish.accept(null);
         })) return true;
-        bindings.remove(key);
+        pendingBinds.remove(key);
         finishBinding(copy, token, null);
         return false;
     }
 
     @Override public boolean onUnbind(Intent intent) {
-        if (!destroyed && intent != null && bindings.remove(intent.getIdentifier())) {
+        String key = intent == null ? null : intent.getIdentifier();
+        if (!destroyed && key != null && !key.isEmpty() && !pendingBinds.remove(key)) {
             try {
                 unbindTarget(intent);
             } catch (RuntimeException | LinkageError error) {
@@ -176,7 +182,7 @@ public class StubService extends Service {
     @Override public void onDestroy() {
         destroyed = true;
         pendingPublication = null;
-        bindings.clear();
+        pendingBinds.clear();
         try {
             // ActivityThread reports STOP after onDestroy. Give that transaction
             // the first chance to retire the actual registration.

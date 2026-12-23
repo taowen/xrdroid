@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package com.xrdroid.fixture;
+
+import android.app.Application;
+import android.content.ContentProvider;
+import android.content.ContentValues;
+import android.content.Context;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.Looper;
+import android.util.Log;
+
+public final class Bootstrap extends Application {
+    private static Bootstrap instance;
+    private static String sequence = "";
+
+    @Override protected void attachBaseContext(Context base) {
+        super.attachBaseContext(base);
+        instance = this;
+        sequence += "attach/";
+    }
+
+    @Override public void onCreate() {
+        super.onCreate();
+        sequence += "app";
+        Log.i("XrServiceProbe", "bootstrap " + getApplicationInfo().processName + " " + sequence);
+    }
+
+    static boolean owns(Context app) {
+        if (app == null || app != instance || app.getClassLoader() != Bootstrap.class.getClassLoader())
+            return false;
+        String process = app.getApplicationInfo().processName;
+        if ("com.xrdroid.fixture:worker".equals(process)) return sequence.equals("attach/First/Last/app");
+        return "com.xrdroid.fixture".equals(process) && sequence.equals("attach/Primary/app");
+    }
+
+    public static final class First extends Marker {}
+    public static final class Last extends Marker {}
+    public static final class Primary extends Marker {}
+    public static final class Disabled extends Marker {}
+
+    public abstract static class Marker extends ContentProvider {
+        @Override public boolean onCreate() {
+            Context context = getContext();
+            boolean valid = context != null && context == instance && context.getApplicationContext() == instance
+                    && context.getClassLoader() == getClass().getClassLoader()
+                    && Looper.myLooper() == Looper.getMainLooper();
+            sequence += (valid ? getClass().getSimpleName() : "wrong-owner") + "/";
+            return true;
+        }
+
+        @Override public Cursor query(Uri uri, String[] projection, String selection, String[] args,
+                                      String sortOrder) { return null; }
+        @Override public String getType(Uri uri) { return null; }
+        @Override public Uri insert(Uri uri, ContentValues values) { return null; }
+        @Override public int delete(Uri uri, String selection, String[] args) { return 0; }
+        @Override public int update(Uri uri, ContentValues values, String selection, String[] args) { return 0; }
+    }
+}

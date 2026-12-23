@@ -287,7 +287,7 @@ static bool observes_start_receipts(JNIEnv* env) {
 }
 
 void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
-                           jobject* binding_token, jobject local_owner) {
+                    jobject* binding_token, jobject registration_token) {
   // 0x1981c8: check engine initialization and process role ("svc") before
   // processing the request fields.  Original 0x1981c8 also rejects a null
   // Intent payload, so a missing-Intent restart dispatches nothing and
@@ -322,9 +322,12 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
   jobject at = nullptr;
   jclass at_cls = nullptr;
   if (!get_current_activity_thread(env, &at, &at_cls)) return;
-  jobject owner_token = local_owner;
-  jobject owner = local_owner ? registered_target(env, at, at_cls, local_owner)
-                              : find_service_owner(env, at, at_cls, args, owner_token);
+  jobject owner_token = registration_token;
+  // Both local and system binds already prepared the worker. Check the
+  // exact registration after preparation, even if the slot was recycled.
+  jobject owner = registration_token
+      ? registered_target(env, at, at_cls, registration_token)
+      : find_service_owner(env, at, at_cls, args, owner_token);
   if (env->ExceptionCheck()) return;
   if (binding_host && (!owner || stopping || !env->IsSameObject(binding_host, owner))) return;
   if (stopping) {

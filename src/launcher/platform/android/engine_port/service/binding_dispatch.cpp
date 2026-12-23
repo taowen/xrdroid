@@ -198,9 +198,11 @@ Java_com_xrdroid_venture_XrServiceConnection_dispatchLocal(JNIEnv* env, jclass, 
 }
 
 extern "C" JNIEXPORT jobject JNICALL
-Java_com_sanbuff_stub_StubService_beginBinding(JNIEnv* env, jobject host, jobject intent) {
+Java_com_sanbuff_stub_StubService_beginBinding(JNIEnv* env, jobject host, jobject intent,
+                                              jobject registration) {
+  if (!registration) return nullptr;
   jobject token = nullptr;
-  desk::submit_service(env, intent, 0, host, &token);
+  desk::submit_service(env, intent, 0, host, &token, registration);
   return token;
 }
 

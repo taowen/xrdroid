@@ -65,6 +65,7 @@ public final class Run extends Instrumentation {
         String[] f = event.split("/");
         require(f[0].equals(name) && (id == null || f[1].equals(id)) && f[2].equals("1")
                 && f[5].equals("true") && f[6].equals("true") && f[7].equals("true"), "wrong event " + event);
+        require(f.length >= 12 && f[11].equals("true"), "incorrect Application or Provider order " + event);
         require(f.length >= 10 && f[9].equals("true"), "CREATE bypassed ActivityThread$H " + event);
         if (name.equals("bind") || name.equals("rebind") || name.equals("unbind") || name.startsWith("release"))
             require(f.length >= 11 && f[10].equals("true"), "binding bypassed ActivityThread$H " + event);
@@ -127,7 +128,7 @@ public final class Run extends Instrumentation {
         Class<?> s = String.class, list = String[].class;
         Object selected = call(runtime, "select", new Class[]{s,s,s,s,s,s,s,boolean.class,
                 int.class,s,list,list,list,s,s,s}, host.getFilesDir().getPath(), PKG,
-                PKG+".Entry", PKG+".Entry", "android.app.Application", Intent.CATEGORY_LAUNCHER,
+                PKG+".Entry", PKG+".Entry", PKG+".Bootstrap", Intent.CATEGORY_LAUNCHER,
                 "fixture", true, 0, PKG, new String[0], new String[]{PKG+":worker"},
                 new String[0], "", "default", "");
         java.lang.reflect.Field field = selected.getClass().getDeclaredField("id");
@@ -670,7 +671,7 @@ public final class Run extends Instrumentation {
             }
             Class<?> s = String.class;
             call(routes,"setConfig",new Class[]{s,s,s,s,s,s,s,s},PKG,apk.getPath(),
-                    "android.app.Application","","default",host.getPackageName(),PKG,
+                    PKG+".Bootstrap","","default",host.getPackageName(),PKG,
                     orderedProbe ? publishFixture() : java.util.UUID.randomUUID().toString());
             if (orderedProbe) {
                 orderedWorker();

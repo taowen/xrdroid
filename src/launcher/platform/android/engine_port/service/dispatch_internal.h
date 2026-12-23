@@ -13,7 +13,7 @@ extern std::mutex framework_queue_mutex;
 bool get_current_activity_thread(JNIEnv* env, jobject* out_at, jclass* out_cls);
 jobject original_service_intent(JNIEnv* env, jobject envelope);
 void submit_service(JNIEnv* env, jobject envelope, int start_id, jobject binding_host,
-                    jobject* binding_token = nullptr, jobject local_owner = nullptr);
+                    jobject* binding_token = nullptr, jobject registration_token = nullptr);
 
 // Requires framework_queue_mutex. Unlocked callers use stop_service_by_name.
 bool stop_framework_service(JNIEnv* env, jobject at, jclass at_cls,

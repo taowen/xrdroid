@@ -162,7 +162,7 @@ final class XrExitHistory implements InvocationHandler {
                 StubService owner = publicationOwner((IBinder) args[0]);
                 if (owner != null) {
                     Object[] publication = args.clone();
-                    if (owner.publishBinding((Intent) args[1], binder -> {
+                    if (owner.publishBinding((IBinder) args[0], (Intent) args[1], binder -> {
                         publication[2] = binder;
                         try {
                             method.invoke(system, publication);
