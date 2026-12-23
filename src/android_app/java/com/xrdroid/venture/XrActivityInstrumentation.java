@@ -22,7 +22,8 @@ public final class XrActivityInstrumentation extends Instrumentation {
         this.delegate = delegate;
     }
 
-    private static native Activity resolveHost(int owner, int request);
+    private static native Activity resolveHost(int owner);
+    private static native void recordRequest(int owner, int request);
 
     private Intent route(Activity host, Intent intent) {
         ComponentName target = intent.getComponent();
@@ -76,7 +77,7 @@ public final class XrActivityInstrumentation extends Instrumentation {
 
     private ActivityResult start(IBinder thread, IBinder token, Object target, Class<?> type,
                                  Intent intent, int request, Bundle options, UserHandle user) {
-        Activity host = resolveHost(owner, request);
+        Activity host = resolveHost(owner);
         if (host == null) throw new IllegalStateException("Activity already destroyed");
         Intent launch = route(host, intent);
         Class<?>[] types = {Context.class, IBinder.class, IBinder.class, type,
@@ -91,7 +92,11 @@ public final class XrActivityInstrumentation extends Instrumentation {
         try {
             java.lang.reflect.Method method = Instrumentation.class.getDeclaredMethod("execStartActivity", types);
             method.setAccessible(true);
-            return (ActivityResult) method.invoke(delegate, args);
+            ActivityResult result = (ActivityResult) method.invoke(delegate, args);
+            // Register only after Android accepted the start. An exception
+            // must not replace a valid request with the same code.
+            if (request >= 0) recordRequest(owner, request);
+            return result;
         } catch (InvocationTargetException error) {
             Throwable cause = error.getCause();
             if (cause instanceof RuntimeException) throw (RuntimeException) cause;

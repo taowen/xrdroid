@@ -200,8 +200,8 @@ bool consume_result(JNIEnv* env, jobject owner, int code, int result, jobject da
 }
 }  // namespace
 
-bool target_host_on_activity_result(JNIEnv* env, int page_index, int request_code,
-                                    int result_code, jobject data) {
+bool target_host_on_activity_result(JNIEnv* env, jobject receiver, int page_index,
+                                    int request_code, int result_code, jobject data) {
   if (!env) return false;
   jobject target = nullptr;
   HostState* st = page_owner(page_index, &target);
@@ -212,6 +212,16 @@ bool target_host_on_activity_result(JNIEnv* env, int page_index, int request_cod
   if (!recipient) {
     env->DeleteLocalRef(host);
     return false;
+  }
+  // Android has already scheduled a result transaction for this token.
+  // Sending another ActivityResultItem would pause and resume the caller
+  // a second time. Never substitute this host for the recorded recipient.
+  if (receiver && env->IsSameObject(receiver, host)) {
+    bool ok = deliver_activity_result(env, recipient, request_code, result_code, data, [](jint) {});
+    if (!ok) clear_exception(env, "onActivityResult");
+    env->DeleteLocalRef(recipient);
+    env->DeleteLocalRef(host);
+    return ok;
   }
   auto ticket = pending_result_store_slot(env, host, recipient, request_code, result_code, data);
   // Intent serialization may re-enter the host and retire the recipient.

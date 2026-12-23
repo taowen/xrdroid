@@ -4,8 +4,7 @@
 
 #include "engine_internal.h"
 #include "service/process_slots.h"
-#include "host/session.h"
-#include "host/activity_result.h"
+#include <mutex>
 #include <android/log.h>
 
 namespace desk {
@@ -215,16 +214,51 @@ int g_stub_lifecycle_current = 0;
 // (1..10) and every other hosted Activity receives a monotonic index from 16.
 int g_next_activity_index = 16;
 
-struct StubPermRequest {
-  int activity_index;
-  int request_code;
+// ARM64 1.6, 0x1580c0 and 0x157bf8. Operations 13 and 20 share
+// eight {instance, request} pairs. Lookups consume the pair before JNI.
+class ActivityRequests {
+ public:
+  void record(int index, int code) {
+    if (index <= 0 || code < 0) return;
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (int i = 0; i < count_; ++i) {
+      if (entries_[i].code == code) {
+        entries_[i].owner = index;
+        return;
+      }
+    }
+    if (count_ == kCapacity) remove(0);
+    entries_[count_++] = {index, code};
+  }
+
+  int take(int code) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (int i = 0; i < count_; ++i)
+      if (entries_[i].code == code) return remove(i);
+    return -1;
+  }
+
+  void retire(int index) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (int i = count_ - 1; i >= 0; --i)
+      if (entries_[i].owner == index) remove(i);
+  }
+
+ private:
+  int remove(int pos) {
+    int owner = entries_[pos].owner;
+    for (int i = pos + 1; i < count_; ++i) entries_[i - 1] = entries_[i];
+    --count_;
+    return owner;
+  }
+
+  static constexpr int kCapacity = 8;
+  struct Entry { int owner, code; };
+  Entry entries_[kCapacity]{};
+  int count_ = 0;
+  std::mutex mutex_;
 };
-// Original request table (0x1580c0 / 0x157bf8): eight slots, matched by
-// request_code, newest owner replaces an existing code, oldest evicted when
-// full.  There is no secondary consumed table.
-StubPermRequest g_stub_perm_requests[8] = {};
-int g_stub_perm_count = 0;
-pthread_mutex_t g_stub_perm_mutex = PTHREAD_MUTEX_INITIALIZER;
+ActivityRequests requests;
 
 // --- g_stub_activities helpers (callers hold g_stub_activity_mutex) --------
 
@@ -462,38 +496,25 @@ void engine_stub_activity_result(JNIEnv* env, int request_code,
                                  int result_code, jobject data) {
   if (!env)
     return;
-  {
-    jobject current = current_stub_activity(env);
-    bool pending = current
-                       ? target_host_deliver_pending_result_for(
-                             env, current, request_code, result_code, data)
-                       : target_host_deliver_pending_result(
-                             env, request_code, result_code, data);
-    // The system has already delivered this result to its caller token.
-    // Never enqueue a second ActivityResultItem for that same host.
-    if (!pending && current) {
-      if (auto* state = host::host_state_for(env, current)) {
-        engine_discard_page_request(state->page_index, request_code);
-        if (!host::deliver_activity_result(env, state->activity, request_code, result_code,
-                                           data, [](jint) {}))
-          env->ExceptionClear();
-        pending = true;
-      }
-    }
-    if (current) env->DeleteLocalRef(current);
-    if (pending) return;
+  // StubActivity selects its own registered instance before nativeExc(13).
+  // An ActivityThread foreground scan can select the departing child.
+  jobject receiver = engine_stub_find_activity(env, engine_stub_lifecycle_index());
+  bool pending = receiver
+      ? target_host_deliver_pending_result_for(env, receiver, request_code, result_code, data)
+      : target_host_deliver_pending_result(env, request_code, result_code, data);
+  if (!pending) {
+    const int index = requests.take(request_code);
+    if (index > 0)
+      target_host_on_activity_result(env, receiver, index, request_code, result_code, data);
   }
-  int index = engine_stub_permission_index(request_code);
-  if (index < 1)
-    return;
-  target_host_on_activity_result(env, index, request_code, result_code, data);
+  if (receiver) env->DeleteLocalRef(receiver);
 }
 
 void engine_stub_permission_result(JNIEnv* env, int request_code,
                                    jobject permissions, jobject grants) {
   if (!env)
     return;
-  int index = engine_stub_permission_index(request_code);
+  const int index = requests.take(request_code);
   if (index < 1)
     return;
   target_host_on_permission_result(env, index, request_code, permissions, grants);
@@ -504,74 +525,12 @@ int engine_stub_lifecycle_index() {
   return current_lifecycle_index();
 }
 
-// 0x1580c0 - record a pending request {activity_index, request_code}.  A code
-// already present updates that entry's activity index in place; only a new
-// code appends, evicting the oldest entry when the eight slots are full.
-void engine_stub_permission_record(int activity_index, int request_code) {
-  if (activity_index < 1)
-    return;
-  pthread_mutex_lock(&g_stub_perm_mutex);
-  for (int i = 0; i < g_stub_perm_count; i++) {
-    if (g_stub_perm_requests[i].request_code == request_code) {
-      g_stub_perm_requests[i].activity_index = activity_index;
-      pthread_mutex_unlock(&g_stub_perm_mutex);
-      return;
-    }
-  }
-  if (g_stub_perm_count >= 8) {
-    for (int i = 1; i < g_stub_perm_count; i++)
-      g_stub_perm_requests[i - 1] = g_stub_perm_requests[i];
-    g_stub_perm_count = 7;
-  }
-  g_stub_perm_requests[g_stub_perm_count].activity_index = activity_index;
-  g_stub_perm_requests[g_stub_perm_count].request_code = request_code;
-  g_stub_perm_count++;
-  pthread_mutex_unlock(&g_stub_perm_mutex);
-}
-
-// 0x157bf8 / 0x18adb0 - take the first entry matching request_code, remove it
-// and return its activity index, or -1 when none exists.
-int engine_stub_permission_index(int request_code) {
-  pthread_mutex_lock(&g_stub_perm_mutex);
-  for (int i = 0; i < g_stub_perm_count; i++) {
-    if (g_stub_perm_requests[i].request_code == request_code) {
-      const int index = g_stub_perm_requests[i].activity_index;
-      for (int j = i; j + 1 < g_stub_perm_count; j++)
-        g_stub_perm_requests[j] = g_stub_perm_requests[j + 1];
-      g_stub_perm_count--;
-      pthread_mutex_unlock(&g_stub_perm_mutex);
-      return index;
-    }
-  }
-  pthread_mutex_unlock(&g_stub_perm_mutex);
-  return -1;
-}
-
-// Removing an internal navigation request must not consume a newer
-// registration of the same code by a different page.
-void engine_discard_page_request(int index, int request_code) {
-  if (index < 1 || request_code < 0) return;
-  pthread_mutex_lock(&g_stub_perm_mutex);
-  for (int i = 0; i < g_stub_perm_count; ++i) {
-    const auto& entry = g_stub_perm_requests[i];
-    if (entry.activity_index != index || entry.request_code != request_code) continue;
-    for (int j = i; j + 1 < g_stub_perm_count; ++j)
-      g_stub_perm_requests[j] = g_stub_perm_requests[j + 1];
-    --g_stub_perm_count;
-    break;
-  }
-  pthread_mutex_unlock(&g_stub_perm_mutex);
+void engine_record_page_request(int index, int code) {
+  requests.record(index, code);
 }
 
 void engine_retire_page_requests(int index) {
-  if (index < 1) return;
-  pthread_mutex_lock(&g_stub_perm_mutex);
-  int kept = 0;
-  for (int n = 0; n < g_stub_perm_count; ++n)
-    if (g_stub_perm_requests[n].activity_index != index)
-      g_stub_perm_requests[kept++] = g_stub_perm_requests[n];
-  g_stub_perm_count = kept;
-  pthread_mutex_unlock(&g_stub_perm_mutex);
+  requests.retire(index);
 }
 
 // 0x158c30 - resolve a stub activity object by index.

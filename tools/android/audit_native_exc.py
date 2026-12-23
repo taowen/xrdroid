@@ -39,6 +39,41 @@ def export_delta(root, name, data, entry):
     raise ValueError(f"missing {SYMBOL} in {index}")
 
 
+def inspect_result_calls(root, elf, data, delta, cases):
+    """Cross-check Ghidra function extents against direct BL sites in the APK."""
+    index = root / "native/decompiled/libnative/INDEX.tsv"
+    sizes = {}
+    for row in index.read_text(encoding="utf-8").splitlines():
+        address, _, size, status = row.split("\t")
+        if status == "ok":
+            sizes[int(address, 16) - delta] = int(size)
+
+    def verify(start, length, expected):
+        offset = next(elf.address_offsets(start))
+        found = []
+        for pos in range(0, length - 3, 4):
+            insn, = struct.unpack_from("<I", data, offset + pos)
+            if insn >> 26 != 0b100101:  # AArch64 BL, signed imm26 in words
+                continue
+            displacement = ((insn & 0x3ffffff) ^ 0x2000000) - 0x2000000
+            target = start + pos + displacement * 4
+            if target in expected:
+                found.append(target)
+        if found != expected:
+            raise ValueError(f"reference result calls at {start:#x} differ: {found}")
+        print(f"  ELF {start:#x} calls " + ", ".join(hex(addr) for addr in found))
+
+    print("libnative result dispatch (direct calls in the reference only)")
+    verify(cases[13], cases[20] - cases[13], [0x15892C])
+    verify(cases[20], 0x20, [0x18ADB0])
+    for start, expected in (
+            (0x15892C, [0x157A98]), (0x157A98, [0x157BF8, 0x157368, 0x1569F8]),
+            (0x1569F8, [0x1934B8]), (0x1934B8, [0x193500]),
+            (0x193500, [0x190F04, 0x191290]), (0x18ADB0, [0x15872C]),
+            (0x15872C, [0x157BF8])):
+        verify(start, sizes[start], expected)
+
+
 def inspect_library(archive, name, exports):
     data = archive.read(f"lib/arm64-v8a/{name}.so")
     elf = ELFFile(io.BytesIO(data))
@@ -47,15 +82,17 @@ def inspect_library(archive, name, exports):
     offsets = struct.unpack_from("<23i", data, next(elf.address_offsets(table)))
     print(f"{name} nativeExc ELF {entry:#x}")
     delta = export_delta(exports, name, data, entry) if exports else None
-    codes = set()
+    cases = {}
     for op, offset in enumerate(offsets, 1):
         pc = base + offset
         if pc == default:
             continue
-        codes.add(op)
+        cases[op] = pc
         location = f"  Ghidra {pc + delta:#x}" if delta is not None else ""
         print(f"  {op:2}  ELF {pc:#x}{location}")
-    return codes
+    if name == "libnative" and exports:
+        inspect_result_calls(exports, elf, data, delta, cases)
+    return set(cases)
 
 
 def check_dispatch(branches):

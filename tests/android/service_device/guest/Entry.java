@@ -63,8 +63,32 @@ public final class Entry extends android.app.Activity {
         super.onDestroy();
     }
 
+    private static void noteResult(String event) {
+        String key = "com.xrdroid.fixture.claims";
+        System.setProperty(key, System.getProperty(key, "") + event + " ");
+    }
+
+    @Override public void onRequestPermissionsResult(int request, String[] names, int[] grants) {
+        if (request >= 80 && request <= 88) {
+            noteResult(names.length == 1 && "fixture".equals(names[0])
+                    && grants.length == 1 && grants[0] == -1 ? "P" + request : "bad-permission");
+            return;
+        }
+        super.onRequestPermissionsResult(request, names, grants);
+    }
+
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
+        if (request >= 80 && request <= 88) {
+            noteResult(code == RESULT_OK && data != null && "probe".equals(data.getAction())
+                    ? "A" + request : "bad-activity");
+            return;
+        }
+        if (results >= 3) {
+            android.util.Log.e("XrServiceProbe", "unexpected result " + request);
+            System.setProperty(KEY, "unexpected-result-" + request);
+            return;
+        }
         String expected = request == 42 ? "detail" : request == 43 ? "create" : "start";
         if (code == RESULT_OK && data != null && request == 42 + results
                 && expected.equals(data.getAction()))

@@ -25,6 +25,32 @@ In 1.6 there are ten direct calls, versus six in XRDroid 0.3.1.1. The missing
 direct callers are DeviceProfileEditActivity (17 and 19), WebFpInjector (18)
 and ChromiumSslDb (23). Neither listing proves functional equivalence.
 
+## Result request ownership
+
+With `--exports`, the audit reads function lengths from the output of
+`sanbuff-cpp/tools/ghidra/DecompileAll.java` and checks selected direct
+AArch64 calls against the original libnative bytes. These are ELF addresses.
+The check establishes the presence and order of direct call sites, without
+claiming every branch executes or that the candidate uses identical code.
+
+- Operation 13 reaches 0x15892c and 0x157a98. The latter calls 0x157bf8
+  before resolving the owner at 0x157368 and dispatching at 0x1569f8.
+  Through 0x1934b8 and 0x193500 the result reaches transaction construction
+  and submission at 0x190f04 and 0x191290.
+- Operation 20 reaches 0x18adb0 and 0x15872c, then the same 0x157bf8.
+- The 1.6 record function at 0x1580c0 stores eight owner and request-code
+  pairs. A duplicate code updates in place. A ninth distinct code evicts
+  the first record. A missing code returns -1 from the consuming lookup.
+
+XRDroid registers after the system launch call returns successfully. Both
+operations use one C++ table. A delivered Framework transaction can finish
+an existing pending ticket without consuming another request. All new
+results must first claim their owner. A result delivered to that same stub
+can run immediately. On PICO sending a second transaction to the same token
+caused an extra resume. A different registered owner still receives a
+Framework transaction. As in the reference table, the latest registration
+wins when two live callers reuse the same request code.
+
 ## Activity completion
 
 Operation 14 reports resume (1) and pause (2). Do not add a finish opcode.

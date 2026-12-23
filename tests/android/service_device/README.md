@@ -175,6 +175,15 @@ produce CD and finishing in onStart must produce CSTD. The trace uses C for
 create, S for start, R for resume, T for stop and D for destroy. Neither
 launch may resume the finished page. Each must return its own result.
 
+### Activity and permission results
+
+The fallback probe replays a completed request and submits an unknown code.
+It also registers codes 80–87, updates 80 and inserts 88. Code 80 must be
+evicted. The probe sends incompatible payloads before valid results and
+then alternates commands 13 and 20. It checks exactly one guest callback
+per surviving code. Permission arrays are synthetic and no device permission
+is requested.
+
 ### Application bootstrap and rollback
 
 The fixture checks that the context class loader of the main thread resolves

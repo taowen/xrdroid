@@ -31,9 +31,21 @@ bool integer_arg(JNIEnv* env, jobject arg, jint& value) {
   return !env->ExceptionCheck();
 }
 
+// nativeExc has an Object signature. Reject an incompatible payload before
+// taking the request or invoking a strongly typed guest callback.
+bool nullable_arg(JNIEnv* env, jobject value, const char* name) {
+  if (!value) return true;
+  jclass type = env->FindClass(name);
+  if (!type) return false;
+  bool valid = env->IsInstanceOf(value, type);
+  env->DeleteLocalRef(type);
+  return valid;
+}
+
 jobject dispatch_stub_activity_result(JNIEnv* env, jobject a, jobject b, jobject c) {
   jint request, result;
-  if (integer_arg(env, a, request) && integer_arg(env, b, result))
+  if (integer_arg(env, a, request) && integer_arg(env, b, result) &&
+      nullable_arg(env, c, "android/content/Intent"))
     engine_stub_activity_result(env, request, result, c);
   return nullptr;
 }
@@ -115,7 +127,8 @@ jobject dispatch_profile_websummary(JNIEnv* env, jobject a, jobject, jobject) {
 #ifndef XRDROID_VHOST
 jobject dispatch_stub_permission_result(JNIEnv* env, jobject a, jobject b, jobject c) {
   jint request;
-  if (integer_arg(env, a, request))
+  if (integer_arg(env, a, request) && nullable_arg(env, b, "[Ljava/lang/String;") &&
+      nullable_arg(env, c, "[I"))
     engine_stub_permission_result(env, request, b, c);
   return nullptr;
 }

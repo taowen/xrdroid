@@ -243,21 +243,24 @@ done:
   return invoked;
 }
 
-static jobject JNICALL resolve_launch_host(JNIEnv* env, jclass, jint index, jint request) {
+static jobject JNICALL resolve_launch_host(JNIEnv* env, jclass, jint index) {
   auto* state = page_owner(index, nullptr);
-  if (!state) return nullptr;
-  auto host = env->NewLocalRef(state->host);
-  if (host && request >= 0) engine_stub_permission_record(index, request);
-  return host;
+  return state ? env->NewLocalRef(state->host) : nullptr;
+}
+
+static void JNICALL record_launch_request(JNIEnv*, jclass, jint index, jint request) {
+  if (page_owner(index, nullptr)) engine_record_page_request(index, request);
 }
 
 jobject create_host_instrumentation(JNIEnv* env, jobject delegate, jint index) {
   auto cls = env->FindClass("com/xrdroid/venture/XrActivityInstrumentation");
   if (!cls) return nullptr;
-  JNINativeMethod method = {const_cast<char*>("resolveHost"),
-      const_cast<char*>("(II)Landroid/app/Activity;"),
-      reinterpret_cast<void*>(resolve_launch_host)};
-  if (env->RegisterNatives(cls, &method, 1) != JNI_OK) return nullptr;
+  JNINativeMethod methods[] = {
+      {const_cast<char*>("resolveHost"), const_cast<char*>("(I)Landroid/app/Activity;"),
+       reinterpret_cast<void*>(resolve_launch_host)},
+      {const_cast<char*>("recordRequest"), const_cast<char*>("(II)V"),
+       reinterpret_cast<void*>(record_launch_request)}};
+  if (env->RegisterNatives(cls, methods, 2) != JNI_OK) return nullptr;
   auto ctor = env->GetMethodID(cls, "<init>", "(ILandroid/app/Instrumentation;)V");
   return ctor ? env->NewObject(cls, ctor, index, delegate) : nullptr;
 }

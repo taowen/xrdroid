@@ -696,6 +696,32 @@ public final class Run extends Instrumentation {
         }
         trace.append("fallback-dispatch ");
     }
+    private void checkResultClaims(Class<?> app, Method dispatch) throws Exception {
+        ClassLoader loader = host.getClassLoader();
+        Class<?> adapter = loader.loadClass("com.xrdroid.venture.XrActivityInstrumentation");
+        Object current = loader.loadClass("com.sanbuff.stub.StubActivity").getField("sInstance").get(null);
+        // A fresh fixture process allocates instance 1 to Entry. Verify its
+        // identity before exercising the production registration method.
+        require(current != null && call(adapter, "resolveHost", new Class[]{int.class}, 1) == current,
+                "root registration missing");
+        Method record = adapter.getDeclaredMethod("recordRequest", int.class, int.class);
+        record.setAccessible(true);
+        String key = "com.xrdroid.fixture.claims";
+        System.clearProperty(key);
+        for (int code = 80; code < 88; code++) record.invoke(null, 1, code);
+        record.invoke(null, 1, 80); // update in place, no change to eviction order
+        record.invoke(null, 1, 88);
+        for (int code = 80; code <= 88; code++) {
+            dispatch.invoke(null, 13, code, -1, "wrong-type");
+            dispatch.invoke(null, 20, code, new int[0], new String[0]);
+            if ((code & 1) == 0) dispatch.invoke(null, 13, code, -1, new Intent("probe"));
+            dispatch.invoke(null, 20, code, new String[]{"fixture"}, new int[]{-1});
+            dispatch.invoke(null, 13, code, -1, new Intent("probe"));
+        }
+        require("P81 A82 P83 A84 P85 A86 P87 A88 ".equals(System.getProperty(key)),
+                "incorrect shared result table " + System.getProperty(key));
+    }
+
     private void launchFallback(File apk) throws Exception {
         publishFixture();
         String base = "com.sanbuff.stub.StubActivity";
@@ -730,7 +756,21 @@ public final class Run extends Instrumentation {
                 waitForIdleSync();
                 SystemClock.sleep(500);
                 require("ready".equals(System.getProperty(key)), "lost root " + System.getProperty(key));
-                trace.append("fallback-resumed detail-result instant-result ");
+                Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
+                Method dispatch = app.getDeclaredMethod("nativeExc", int.class, Object.class,
+                        Object.class, Object.class);
+                dispatch.setAccessible(true);
+                java.util.concurrent.FutureTask<Void> replay = new java.util.concurrent.FutureTask<>(() -> {
+                    dispatch.invoke(null, 13, 44, -1, new Intent("start"));
+                    dispatch.invoke(null, 13, 1741, -1, new Intent("unknown"));
+                    checkResultClaims(app, dispatch);
+                    return null;
+                });
+                runOnMainSync(replay);
+                replay.get();
+                waitForIdleSync();
+                require("ready".equals(System.getProperty(key)), "unclaimed callback " + System.getProperty(key));
+                trace.append("fallback-resumed detail-result instant-result replay-rejected shared-claims ");
                 return;
             }
             SystemClock.sleep(80);
