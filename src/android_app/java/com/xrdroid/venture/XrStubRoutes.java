@@ -9,6 +9,7 @@ import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.content.res.XmlResourceParser;
 import android.os.PatternMatcher;
@@ -177,12 +178,23 @@ final class XrStubRoutes {
         }
     }
 
-    // Reads the target manifest intent-filters through the archive resources,
-    // mirroring com.sanbuff.stub resolution for implicit service/broadcast intents.
+    // AssetManager also contains framework and runtime-added APKs. A
+    // name-only lookup can select a different AndroidManifest.xml.
+    private static int archiveCookie(AssetManager assets, String path) {
+        try {
+            return (Integer) AssetManager.class.getMethod("findCookieForPath", String.class)
+                    .invoke(assets, path);
+        } catch (ReflectiveOperationException | SecurityException unavailable) {
+            return 0;
+        }
+    }
+
     private static void parseFilters(Context host, String apk) {
         Resources resources = loadResources(host, apk, archive);
         if (resources == null) return;
-        try (XmlResourceParser xml = resources.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
+        AssetManager assets = resources.getAssets();
+        int cookie = archiveCookie(assets, apk);
+        try (XmlResourceParser xml = assets.openXmlResourceParser(cookie, "AndroidManifest.xml")) {
             parseManifest(resources, xml);
         } catch (Throwable error) {
             Log.w(TAG, "Target manifest filter parse failed: " + error);
@@ -213,6 +225,12 @@ final class XrStubRoutes {
                 continue;
             }
             if (event != XmlResourceParser.START_TAG) continue;
+            if (depth == 1 && (!"manifest".equals(tag)
+                    || !pkg.equals(xml.getAttributeValue(null, "package")))) {
+                Log.w(TAG, "Unexpected manifest package=" + xml.getAttributeValue(null, "package")
+                        + " expected=" + pkg);
+                return;
+            }
             if ("application".equals(tag) && depth == 2) { outer = depth; continue; }
             if (outer == 0) continue;
             if (depth == outer + 1) {
@@ -327,8 +345,11 @@ final class XrStubRoutes {
         if (!selectArchive(host, pkg, apk.getPath())) return null;
         PackageInfo resolved = host.getPackageManager().getPackageInfo(pkg, PackageManager.GET_RECEIVERS);
         if (!pkg.equals(resolved.packageName)) throw new IllegalStateException("NC1 package mismatch");
-        Log.i(TAG, "nativeExc(1) archive lookup package=" + pkg);
-        return panel > 0 ? receiverRows(pkg) : null;
+        String[][] rows = panel > 0 ? receiverRows(pkg) : null;
+        Log.i(TAG, "nativeExc(1) archive lookup package=" + pkg + " panel=" + panel
+                + " receivers=" + receivers.size() + " filters=" + receiverFilters.size()
+                + " rows=" + (rows == null ? -1 : rows.length));
+        return rows;
     }
 
     private static String[][] receiverRows(String process) {

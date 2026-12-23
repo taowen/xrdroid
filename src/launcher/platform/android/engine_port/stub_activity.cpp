@@ -56,6 +56,29 @@ int allocate_activity_index(JNIEnv* env, const char* pkg, const char* profile) {
   return service::reserve_activity(dir, pkg, profile ? profile : "", false);
 }
 
+static void register_panel(JNIEnv* env, jobject app, const std::string& package, int slot) {
+  auto rows = service::startup_receivers(env, app, package, slot);
+  service::stage_registrations(host::register_process_receivers(env, app, slot, "act", std::move(rows)));
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_xrdroid_venture_XrRuntime_confirmActivitySlot(JNIEnv* env, jclass, jstring root,
+                                                      jint slot, jstring package, jstring profile,
+                                                      jstring session, jboolean panel) {
+  std::string late_package;
+  if (!service::confirm_activity(env, root, slot, package, profile, session, panel, late_package))
+    return false;
+  // Task restoration has no fresh reservation at NC1. Only a newly
+  // acquired, validated panel needs registration. All pool locks are gone.
+  if (!late_package.empty()) {
+    auto app = zygote_current_application(env);
+    if (!app) return false;
+    register_panel(env, app, late_package, slot);
+    env->DeleteLocalRef(app);
+  }
+  return !env->ExceptionCheck();
+}
+
 static jstring startup_package(JNIEnv* env, jobject app, const char* role) {
   const int slot = parse_stub_pid_from_cmdline();
   if (slot <= 0) return nullptr;
@@ -66,9 +89,10 @@ static jstring startup_package(JNIEnv* env, jobject app, const char* role) {
   auto package = activity ? service::claim_activity(dir, slot)
       : service::claim_startup(dir, slot, receiver ? service::Worker::receiver
                                                   : service::Worker::service, rows);
-  if (!package.empty()) {
-    auto primary = service::startup_receivers(env, app, package, activity ? slot : 0);
-    if (activity) rows = std::move(primary);
+  if (activity && !package.empty()) {
+    register_panel(env, app, package, slot);
+  } else if (!package.empty()) {
+    service::startup_receivers(env, app, package, 0);
     auto registered = host::register_process_receivers(env, app, slot, role, std::move(rows));
     if (!receiver) service::stage_registrations(std::move(registered));
   }

@@ -1855,6 +1855,7 @@ public final class Run extends Instrumentation {
         BlockingQueue<Integer> ready = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> visual = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> panelService = new LinkedBlockingQueue<>();
+        BlockingQueue<Integer> previous = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> panelMail = new LinkedBlockingQueue<>();
         BlockingQueue<String> panelSeries = new LinkedBlockingQueue<>();
         BroadcastReceiver listener = new BroadcastReceiver() {
@@ -1867,7 +1868,10 @@ public final class Run extends Instrumentation {
                     panelService.offer(message.getIntExtra("pid", -1));
                 else if (message.getBooleanExtra("visual", false))
                     visual.offer(message.getIntExtra("pid", -1));
-                else ready.offer(message.getIntExtra("pid", -1));
+                else {
+                    previous.offer(message.getIntExtra("previousPid", -1));
+                    ready.offer(message.getIntExtra("pid", -1));
+                }
             }
         };
         host.registerReceiver(listener, new IntentFilter(PKG + ".PRIMARY_READY"), Context.RECEIVER_NOT_EXPORTED);
@@ -1910,6 +1914,7 @@ public final class Run extends Instrumentation {
             if (panelProbe) return;
             for (int i = 0; i < 2; i++) {
                 host.sendOrderedBroadcast(new Intent(PKG + ".PRIMARY_MAIL").setPackage(host.getPackageName())
+                        .putExtra("releaseProcess", !webProbe && i == 1)
                         .putExtra("loadPage", webProbe && i == 0)
                         .putExtra("pid", pid).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY
                                 | Intent.FLAG_RECEIVER_FOREGROUND), null, new BroadcastReceiver() {
@@ -1924,6 +1929,30 @@ public final class Run extends Instrumentation {
                     trace.append("guest-webview-visual/").append(pid).append(' ');
                 }
                 trace.append(result).append(' ');
+            }
+            if (!webProbe) {
+                require(Integer.valueOf(0).equals(previous.poll()), "unexpected restored panel");
+                android.app.Activity cover = startActivitySync(new Intent()
+                        .setClassName(host, "android.app.Activity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                try {
+                    long until = SystemClock.elapsedRealtime() + 8000;
+                    while (panelOwner(session, "default", slot, false) == pid
+                            && SystemClock.elapsedRealtime() < until) SystemClock.sleep(50);
+                    require(panelOwner(session, "default", slot, false) == 0, "panel did not exit");
+                } finally {
+                    runOnMainSync(cover::finish);
+                }
+                Integer restored = ready.poll(15, TimeUnit.SECONDS);
+                require(restored != null && restored > 0 && !restored.equals(pid)
+                        && pid.equals(previous.poll()), "task lost guest state " + restored);
+                require(panelOwner(session, "default", slot, false) == restored
+                        && restored.equals(panelService.poll(6, TimeUnit.SECONDS))
+                        && restored.equals(panelMail.poll(6, TimeUnit.SECONDS)), "restored components " + restored);
+                String again = panelSeries.poll(8, TimeUnit.SECONDS);
+                require(expected.equals(again) && panelOwner(session, "default", slot, true) == restored,
+                        "restored panel filters " + restored + " " + again);
+                notifications.deleteNotificationChannel("fixture." + restored);
+                trace.append("restored-panel/").append(restored).append(' ');
             }
         } finally {
             host.unregisterReceiver(listener);

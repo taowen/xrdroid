@@ -22,6 +22,7 @@
             </intent-filter>
         </activity>
     <activity android:name="com.vdesk.DeviceProfileEditActivity" android:exported="false"/>
+    <activity android:name="android.app.Activity" android:exported="false"/>
     <activity android:name="com.sanbuff.stub.StubActivityAct1" android:exported="false" android:process=":actstub1"/>
     <activity android:name="com.sanbuff.stub.StubActivity" android:exported="false" android:process=":stub1"/>
     <service android:name="com.xrdroid.venture.XrInspector" android:exported="false"

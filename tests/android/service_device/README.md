@@ -144,6 +144,15 @@ channel without posting a notification. The Application sets fr-CA, the Activity
 checks the returned list and guest resource configuration, and the
 Application restores the original setting. The runner checks its own
 installed package's locale list after this round trip.
+After both direct sends the runner covers Inbox with an ordinary host
+Activity. Inbox records its PID in guest instance state and asks Android
+to release its stopped record before terminating its own fixture process.
+The runner waits for the kernel lease to clear, finishes the cover and
+requires Android to restore the task without another slot reservation.
+The replacement must return the old PID from the Bundle, report a new
+PID shared by its Activity, Service and explicit receiver, publish the
+primary filter and reproduce the six ordered results. Look for restored-panel.
+The WebView probe shares the initial sends but keeps its renderer alive.
 Two direct registered-only sends must both return 54 from asynchronous
 completion. The receiver checks the Activity PID, Application identity,
 stable ContextImpl, class loader, host operation package, guest package,

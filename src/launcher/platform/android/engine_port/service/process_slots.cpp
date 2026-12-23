@@ -533,7 +533,9 @@ int desk::service::reserve_activity(const std::string& dir, const std::string& p
 }
 
 std::string desk::service::claim_activity(const std::string& dir, int slot,
-                                         const std::string& pkg, const std::string& profile) {
+                                         const std::string& pkg, const std::string& profile,
+                                         bool* acquired) {
+  if (acquired) *acquired = false;
   if (dir.empty() || slot < 1 || slot > kSlots) return {};
   const bool startup = pkg.empty();
   File gate(dir + "/pool.ipc");
@@ -562,6 +564,7 @@ std::string desk::service::claim_activity(const std::string& dir, int slot,
   row.timestamp = now;
   if (ftruncate(lease.fd, 0) || !publish_at(gate.fd, pos, row)) return {};
   owned = slot;
+  if (acquired) *acquired = true;
   pending_registrations.claim(dir, lease.fd);
   lease.fd = -1;  // keep the kernel lease until process death
   return row.package;
@@ -854,22 +857,24 @@ Java_com_xrdroid_venture_XrRuntime_reserveImmersiveSlot(JNIEnv* env, jclass, jst
   return desk::service::reserve_activity(utf(env, root), utf(env, package), utf(env, profile), true);
 }
 
-extern "C" JNIEXPORT jboolean JNICALL
-Java_com_xrdroid_venture_XrRuntime_confirmActivitySlot(JNIEnv* env, jclass, jstring root,
-                                                      jint slot, jstring package, jstring profile,
-                                                      jstring session, jboolean panel) {
+bool desk::service::confirm_activity(JNIEnv* env, jstring root, int slot, jstring package,
+                                     jstring profile, jstring session, bool panel,
+                                     std::string& late_package) {
   auto dir = utf(env, root);
   auto pkg = utf(env, package);
   auto id = utf(env, session);
+  bool acquired = false;
   if (pkg.empty() || id.empty() || id.size() >= sizeof(Session::id) ||
-      desk::service::claim_activity(dir, slot, pkg, utf(env, profile)) != pkg) return false;
+      claim_activity(dir, slot, pkg, utf(env, profile), &acquired) != pkg) return false;
   if (!panel) return true;  // Immersive sessions retain their separate worker route.
   File gate(dir + "/pool.ipc");
   if (gate.fd < 0 || flock(gate.fd, LOCK_EX)) return false;
   File lease(activity_lease(dir, slot));
   Session owner{};
   strcpy(owner.id, id.c_str());
-  return lease.fd >= 0 && pwrite(lease.fd, &owner, sizeof(owner), 0) == sizeof(owner);
+  if (lease.fd < 0 || pwrite(lease.fd, &owner, sizeof(owner), 0) != sizeof(owner)) return false;
+  if (acquired) late_package = pkg;
+  return true;
 }
 
 extern "C" JNIEXPORT jint JNICALL

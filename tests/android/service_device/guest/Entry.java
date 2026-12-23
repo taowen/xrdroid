@@ -39,6 +39,36 @@ public final class Entry extends android.app.Activity {
         private static android.app.Application owner;
         private static Inbox current;
         private android.webkit.WebView browser;
+        private boolean releaseProcess;
+        private int previousPid;
+
+        @Override protected void onCreate(android.os.Bundle state) {
+            super.onCreate(state);
+            if (state != null) previousPid = state.getInt("previousPid");
+        }
+
+        @Override protected void onSaveInstanceState(android.os.Bundle state) {
+            super.onSaveInstanceState(state);
+            if (!releaseProcess) return;
+            releaseProcess = false;
+            state.putInt("previousPid", android.os.Process.myPid());
+            // Detach the stopped instance before exiting. PICO otherwise
+            // removes a recently launched task on process death.
+            android.os.Handler handler = new android.os.Handler(getMainLooper());
+            handler.postDelayed(() -> {
+                try {
+                    java.lang.reflect.Method release = android.app.Activity.class.getDeclaredMethod("releaseInstance");
+                    release.setAccessible(true);
+                    if (!isDestroyed() && !Boolean.TRUE.equals(release.invoke(this)))
+                        throw new AssertionError("cannot release stopped panel");
+                } catch (ReflectiveOperationException e) {
+                    throw new AssertionError(e);
+                }
+                handler.postDelayed(() -> {
+                    if (isDestroyed() && !isFinishing()) android.os.Process.killProcess(android.os.Process.myPid());
+                }, 500);
+            }, 500);
+        }
 
         private void loadLocalPage() {
             browser = new android.webkit.WebView(this);
@@ -124,6 +154,7 @@ public final class Entry extends android.app.Activity {
             sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
                     .setPackage("com.xrdroid.fixturehost")
                     .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
+                    .putExtra("previousPid", previousPid)
                     .putExtra("pid", android.os.Process.myPid()));
         }
 
@@ -204,6 +235,7 @@ public final class Entry extends android.app.Activity {
                 PendingResult pending = goAsync();
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
                     if (valid && intent.getBooleanExtra("loadPage", false)) current.loadLocalPage();
+                    if (valid && intent.getBooleanExtra("releaseProcess", false)) current.releaseProcess = true;
                     pending.setResultCode(valid && owner.getBaseContext() == Bootstrap.base ? 54 : 99);
                     pending.finish();
                 });

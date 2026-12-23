@@ -566,6 +566,45 @@ Bilibili HD played with c2.qti.hevc.decoder.low_latency in PID 19191
 and returned from 83892768 to recommendations. Neither run logged
 an XRDroid am_anr or am_crash. Only the fixture forced instance release.
 
+Numbered panel process restart (B3110 r243). The fixture first stops
+and releases the guest Activity, then its own isolated test process exits.
+Android restarts the same task when the covering host Activity finishes.
+An earlier attempt to exit immediately after saving without releasing
+the Activity removed the record on this device. The test covers only
+the retained-task path, not a force-stop or arbitrary process death.
+
+On r242 the restored process 19326 received its previous PID in the
+saved Bundle, started the service and handled explicit mail. Both
+implicit manifest deliveries were absent (42 instead of 54). The old
+process had held the slot, so NC1 correctly declined the stale reservation.
+Registering after the validated claim alone was insufficient. On r243b
+both PIDs saw five receiver declarations but the second found zero
+filter groups instead of four when opening AndroidManifest.xml by name.
+
+The startup and validated late claim now share the C++ panel registration
+path. Confirmation only triggers registration on first lease acquisition,
+outside the pool lock. The existing Application-ready publication still
+applies. The Java archive reader selects the APK by its AssetManager cookie
+and checks the manifest package. Where findCookieForPath is unavailable,
+the name lookup still has to match that package and can miss filters.
+These lease and resource handling choices are XRDroid adaptations. The
+1.6 NC1 receiver table audit verifies class/action layout, not this recovery policy.
+
+Installed SHA-256 `e18029fa6ab3a1c0826cf5a35c21537c97041b58e8baeadf5168fc6fae811f93`.
+Android released record 258403883 in task 736 at 02:23:27.931, reported
+PID 21805 dead at 02:23:28.445 and restarted that record at 02:23:28.485.
+PID 22290 reported claimed=0 at NC1, then four filter groups and one
+registered row at confirmation. Both PIDs passed the ordered sequence
+42/54/42/42/54/42 with local Service and receiver ownership.
+
+The repeat passed from PID 23107 to 23387. The zero-filter panel,
+WebView visual callback and ordered broadcast suites passed as well.
+Douyin PID 24209 registered 53/53 primary rows and returned from search
+to its original feed window. Bilibili HD PID 24303 registered 18/18,
+played via c2.qti.hevc.decoder.low_latency in PID 26815 and returned
+to recommendations. Neither application logged an XRDroid am_anr or
+am_crash during these interactions. Only the fixture exited mid-task.
+
 The reference resolves the transaction token via 0x158b08 and 0x1566bc.
 Ghidra's INDEX.tsv counts body bytes, including non-contiguous blocks.
 Check the fallback BL at 0x158bf4 directly against the APK.
