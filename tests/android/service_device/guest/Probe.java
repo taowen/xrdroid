@@ -687,10 +687,13 @@ public class Probe extends Service {
                     && reply != null && owner > 0 && owner != android.os.Process.myPid()
                     && reply.getInt("pid") == owner && reply.getBoolean("application");
             if (panel) {
+                boolean initial = owner == 0 && reply == null && (i.getBooleanExtra("emptyWorker", false)
+                        ? Bootstrap.startedWithoutProviders(getApplication()) : Bootstrap.owns(getApplication()));
+                String result = initial ? "absent" : String.valueOf(valid ? owner : -1);
                 sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
                         .setPackage("com.xrdroid.fixturehost")
                         .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
-                        .putExtra("provider", (valid ? owner : -1) + "/" + android.os.Process.myPid() + "/" + this.id));
+                        .putExtra("provider", result + "/" + android.os.Process.myPid() + "/" + this.id));
             } else signal(valid ? "provider-owner" : "wrong-provider", i, id);
             return START_NOT_STICKY;
         }

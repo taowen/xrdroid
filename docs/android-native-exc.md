@@ -1891,6 +1891,29 @@ c2.qti.hevc.decoder.low_latency and returned to recommendations. Neither
 run logged an XRDroid am_anr or am_crash. Only the fixture exercised
 transport replacement.
 
+Late first publication (B3110 r246). On 3aec884 worker PID 8866
+initialized two local providers and imported none. The first private
+lookup correctly missed. The panel published Primary in PID 722 at
+02:45:42.248. The same Service got a second start at 02:45:42.318 but
+still reported Unknown authority. Refresh could replace a dead Binder
+but had no record for a remote provider that had never been imported.
+
+An enabled, non-multiprocess provider declared for another process now
+keeps a copy of its declaration without a holder in the session batch.
+This also covers a worker with zero local providers. Outgoing transfers
+skip these entries. Incoming holders must match the declaration and
+session before Framework installation. A first import skips dead-Binder
+removal. A later replacement uses the ordinary death handling above.
+This path still needs an incoming worker request carrying the holder.
+The 1.6 getContentProvider and publishContentProviders audit establishes
+the holder format but not an equivalent protocol for late publication.
+
+Installed SHA-256 `98323581e4dc5e285bf9767eef5b47a446a08a77198a6baa9271554207086f25`.
+Worker 9383 imported Primary at 02:47:10.749 from PID 3946 and replaced
+it at 02:47:11.950 with PID 5182. The empty-worker run logged attach/app
+in PID 10160, then resolved PID 8984 followed by 9566. In both runs the
+same Service UUID survived the initial miss, import and replacement.
+
 ### NC1 and the Framework interface registry
 
 The reference and candidate each have ten direct nativeExc calls. In

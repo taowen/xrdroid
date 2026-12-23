@@ -161,6 +161,10 @@ public final class Bootstrap extends Application {
         Log.i("XrServiceProbe", "bootstrap " + getApplicationInfo().processName + " " + sequence);
     }
 
+    static boolean startedWithoutProviders(Context app) {
+        return app == instance && mainLoaderValid && sequence.equals("attach/app");
+    }
+
     static boolean owns(Context app) {
         if (app != null) verifyLoader(app, "component");
         if (!mainLoaderValid || app == null || app != instance || app.getClassLoader() != Bootstrap.class.getClassLoader())

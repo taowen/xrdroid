@@ -23,6 +23,7 @@ public final class Run extends Instrumentation {
     private boolean leaseSeed, lease, panelReleased;
     private boolean diagnostics, dexHelper, renderer, paths, selection;
     private boolean panelProbe, webProbe, routeProbe, questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, displaced, providerProbe;
+    private boolean lateProvider, emptyWorker;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         leaseSeed = args != null && "leaseSeed".equals(args.getString("suite"));
@@ -42,7 +43,9 @@ public final class Run extends Instrumentation {
         routeProbe = args != null && "webroute".equals(args.getString("suite"));
         webProbe = routeProbe || (args != null && "webview".equals(args.getString("suite")));
         panelProbe = args != null && "panel".equals(args.getString("suite"));
-        activityProbe = panelProbe || webProbe || (args != null && "activity".equals(args.getString("suite")));
+        emptyWorker = args != null && "lateempty".equals(args.getString("suite"));
+        lateProvider = emptyWorker || (args != null && "lateprovider".equals(args.getString("suite")));
+        activityProbe = lateProvider || panelProbe || webProbe || (args != null && "activity".equals(args.getString("suite")));
         orderedProbe = args != null && "ordered".equals(args.getString("suite"));
         start();
     }
@@ -1894,6 +1897,25 @@ public final class Run extends Instrumentation {
         };
         host.registerReceiver(listener, new IntentFilter(PKG + ".PRIMARY_READY"), Context.RECEIVER_NOT_EXPORTED);
         try {
+            String worker = null;
+            if (lateProvider) {
+                Class<?> s = String.class;
+                call(routes, "setConfig", new Class[]{s,s,s,s,s,s,s,s}, PKG, apk.getPath(),
+                        PKG + ".Bootstrap", libs.getPath(), "default", host.getPackageName(), PKG, session);
+                android.app.Activity foreground = startActivitySync(new Intent()
+                        .setClassName(host, "android.app.Activity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                try {
+                    launch(new Intent().setClassName(PKG, PKG + ".Probe")
+                            .putExtra("providerOwner", 0).putExtra("panelProvider", true)
+                            .putExtra("emptyWorker", emptyWorker));
+                    String cold = provider.poll(8, TimeUnit.SECONDS);
+                    require(cold != null && cold.startsWith("absent/"), "unexpected early provider " + cold);
+                    worker = cold.substring(cold.indexOf('/'));
+                    trace.append("early-worker").append(worker).append(' ');
+                } finally {
+                    runOnMainSync(foreground::finish);
+                }
+            }
             host.startActivity(new Intent().setClassName(host, "com.sanbuff.stub.StubActivityAct1")
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("TARGET_NATIVE_DIR", libs.getPath())
                     .putExtra("TARGET_PACKAGE", PKG).putExtra("TARGET_CLASS", PKG+".Entry$Inbox")
@@ -1931,7 +1953,6 @@ public final class Run extends Instrumentation {
             trace.append("panel-broadcast").append(series).append(' ');
             if (panelProbe) return;
             ActivityMonitor monitor = webProbe ? null : addMonitor("android.app.Activity", null, false);
-            String worker = null;
             for (int i = 0; i < 2; i++) {
                 host.sendOrderedBroadcast(new Intent(PKG + ".PRIMARY_MAIL").setPackage(host.getPackageName())
                         .putExtra("releaseProcess", !webProbe && i == 1)
@@ -1948,6 +1969,7 @@ public final class Run extends Instrumentation {
                 if (!webProbe && i == 0) {
                     String first = provider.poll(8, TimeUnit.SECONDS);
                     require(first != null && first.startsWith(pid + "/"), "initial panel provider " + first);
+                    if (lateProvider) require(first.equals(pid + worker), "replaced early worker " + first);
                     worker = first.substring(first.indexOf('/'));
                     trace.append("panel-provider/").append(first).append(' ');
                 }

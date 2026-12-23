@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","displaced","provider","activity","panel","webview","webroute","diagnostics","dex","renderer","paths","selection","lease","immersive","quest")][string]$Suite="service",
+param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","displaced","provider","lateprovider","lateempty","activity","panel","webview","webroute","diagnostics","dex","renderer","paths","selection","lease","immersive","quest")][string]$Suite="service",
     [string]$HostApk)
 $ErrorActionPreference = 'Stop'
 $tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
@@ -43,6 +43,13 @@ function Build-ProbeApk([string]$Name) {
                 $source.GetEntry('assets/quest_layer/venture_quest_layer.json'), "$layers/venture_quest_layer.json")
         } finally { $source.Dispose() }
         $assets = @('-A', "$stage/assets")
+    }
+    if ($Name -eq 'guest' -and $Suite -eq 'lateempty') {
+        $xml = (Get-Content -Raw $manifest).Replace(
+            'android:process=":worker" android:exported="false" android:initOrder=',
+            'android:process=":worker" android:exported="false" android:enabled="false" android:initOrder=')
+        $manifest = "$stage/AndroidManifest.xml"
+        [IO.File]::WriteAllText($manifest, $xml)
     }
     if ($Name -eq 'guest' -and $Suite -eq 'panel') {
         # Keep explicit main-process components but no primary NC1 action.

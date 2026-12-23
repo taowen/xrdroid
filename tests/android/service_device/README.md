@@ -132,6 +132,17 @@ another profile and another slot cannot claim this owner. The second phase
 stops only the isolated fixture host, verifies the session header remains
 on disk and rejects that stale owner after its kernel lock disappears.
 
+Use `-Suite lateprovider -HostApk <apk>` to reverse the launch order.
+A normal foreground host Activity starts Probe before the guest panel
+exists. The first private authority lookup must miss. The panel then
+starts the same Probe, which must see its newly published Primary. After
+the panel process exits, Probe must resolve the replacement Primary.
+The PID and UUID in early-worker, panel-provider and restored-provider
+must identify the same worker and Service across all three lookups.
+Use `-Suite lateempty -HostApk <apk>` to disable both local worker
+providers. This requires attach/app instead of attach/First/Last/app
+before any remote holder arrives.
+
 Use `-Suite activity -HostApk <apk>` for the numbered panel probe. It
 publishes a fixture in a separate UID, reserves slot 1, launches
 StubActivityAct1 and waits for the guest Activity to report its PID.

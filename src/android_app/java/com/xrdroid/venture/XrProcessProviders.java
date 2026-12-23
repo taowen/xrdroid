@@ -36,6 +36,16 @@ final class XrProcessProviders {
         final ProviderInfo info;
         final IBinder binder;
 
+        // Keep an enabled remote declaration even when its process has
+        // not published a holder yet. It is never sent to another worker.
+        Entry(ProviderInfo declaration) {
+            info = new ProviderInfo(declaration);
+            holder = null;
+            binder = null;
+        }
+
+        boolean live() { return binder != null && binder.isBinderAlive(); }
+
         Entry(Object value, Field metadata, Field provider) throws IllegalAccessException {
             holder = (Parcelable) value;
             info = (ProviderInfo) metadata.get(value);
@@ -83,7 +93,7 @@ final class XrProcessProviders {
         // probing remote transports or creating a Framework parcel slice.
         ArrayList<Parcelable> live = new ArrayList<>();
         for (Entry entry : batch)
-            if (!entry.info.multiprocess && entry.binder.isBinderAlive()) live.add(entry.holder);
+            if (!entry.info.multiprocess && entry.live()) live.add(entry.holder);
         if (live.isEmpty()) return;
         try {
             // ProviderInfo can include large ApplicationInfo and metadata.
@@ -116,8 +126,8 @@ final class XrProcessProviders {
         owner = null;
     }
 
-    // A reused worker keeps its Application and local providers. Only the
-    // sender's previously imported transport can have died in the meantime.
+    // The worker can predate the sender, or outlive a previous sender.
+    // Never reconstruct its Application or replace a live transport.
     static boolean refresh(Intent envelope, String id) {
         if (!envelope.hasExtra(EXTRA)) return true;
         List<Entry> before;
@@ -134,19 +144,20 @@ final class XrProcessProviders {
             List<Entry> next = null;
             for (int i = 0; i < before.size(); ++i) {
                 Entry old = before.get(i);
-                if (old.binder.isBinderAlive() || old.info.multiprocess) continue;
+                if (old.live() || old.info.multiprocess) continue;
                 if (incoming == null) incoming = Framework.read(envelope.getParcelableExtra(EXTRA));
                 Entry candidate = incoming.get(old.info.name);
-                if (candidate == null || !candidate.binder.isBinderAlive()) continue;
+                if (candidate == null || !candidate.live()) continue;
                 if (!candidate.matches(old.info, context))
                     throw new IllegalStateException("Provider replacement mismatch " + old.info.name);
                 if (framework == null) {
                     framework = new Framework(true);
                     next = new ArrayList<>(before);
                 }
-                framework.removeDead(old.binder);
+                if (old.binder != null) framework.removeDead(old.binder);
                 next.set(i, framework.install(context.mApp, candidate.info, candidate));
-                Log.i("XrGame", "Replaced dead provider " + old.info.name);
+                Log.i("XrGame", (old.binder == null ? "Imported late provider " : "Replaced dead provider ")
+                        + old.info.name);
             }
             if (next != null) {
                 synchronized (XrProcessProviders.class) {
@@ -176,6 +187,7 @@ final class XrProcessProviders {
                 && sessionId.equals(envelope.getStringExtra("TARGET_SESSION")) && envelope.hasExtra(EXTRA))
             incoming = Framework.read(envelope.getParcelableExtra(EXTRA));
         Set<String> reserved = new HashSet<>();
+        List<Entry> batch = new ArrayList<>();
         List<ProviderInfo> local = new ArrayList<>();
         List<Entry> remote = new ArrayList<>();
         for (ProviderInfo info : providers) {
@@ -189,29 +201,35 @@ final class XrProcessProviders {
             // A service worker can share the logical process name with the activity
             // while running in another PID. Prefer the session's existing owner.
             Entry existing = incoming.get(info.name);
-            if (!info.multiprocess && existing != null && existing.binder.isBinderAlive()) {
+            if (!info.multiprocess && existing != null && existing.live()) {
                 if (!existing.matches(info, context))
                     throw new IllegalStateException("Provider does not match archive " + info.name);
                 remote.add(existing);
             } else if (info.multiprocess || process.equals(owner))
                 local.add(new ProviderInfo(info));
+            else
+                batch.add(new Entry(info));
         }
         reserve(context, reserved);
-        if (local.isEmpty() && remote.isEmpty()) return;
+        if (local.isEmpty() && remote.isEmpty()) {
+            if (!batch.isEmpty()) publish(context, sessionId, batch);
+            return;
+        }
         // ActivityThread installs providers with the attached Application before
         // Application.onCreate. Provider.getContext() must expose that same object.
         android.app.Application application = context.mApp;
         if (application == null) throw new IllegalStateException("Provider installation before Application.attach");
-        List<Entry> batch = new ArrayList<>();
         Framework framework = new Framework(!remote.isEmpty());
         context.pendingProviders = framework;
         // A local provider may query another process during its own onCreate.
         int imported = 0;
         for (Entry entry : remote) {
             ProviderInfo info = entry.info;
-            if (!entry.binder.isBinderAlive()) {
+            if (!entry.live()) {
                 if (process.equals(info.processName == null ? pkg : info.processName))
                     local.add(new ProviderInfo(info));
+                else
+                    batch.add(new Entry(info));
                 continue;
             }
             batch.add(framework.install(application, info, entry));
