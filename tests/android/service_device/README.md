@@ -55,6 +55,13 @@ The :wvr1 stub uses a separate profile through NC16.
 This starts an isolated child of the current system WebView provider.
 The fixture requires Chromium's IChildProcessService descriptor and a
 Binder death notification after unbinding. No webpage is opened.
+
+`-Suite webview` runs the guest Activity and loads local HTML on the first
+ordered delivery. It waits for the same Activity process to report an
+attached WebView with the expected title, positive content height and a
+visual state callback before sending the second delivery. It does not
+invoke the renderer stub directly or require a network connection.
+
 `-Suite paths` checks APK-relative
 and explicit library paths in :stub1, rejects oversized or multi-component
 values, and queries the selected package through NC1 after rejection.

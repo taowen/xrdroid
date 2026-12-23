@@ -8,8 +8,43 @@ public final class Entry extends android.app.Activity {
     private static final String CROSS = "com.xrdroid.fixture.cross";
     public static final class Inbox extends android.app.Activity {
         private static android.app.Application owner;
+        private static Inbox current;
+        private android.webkit.WebView browser;
+
+        private void loadLocalPage() {
+            browser = new android.webkit.WebView(this);
+            setContentView(browser);
+            browser.setWebViewClient(new android.webkit.WebViewClient() {
+                @Override public void onPageFinished(android.webkit.WebView view, String url) {
+                    if (!"fixture-ready".equals(view.getTitle())) return;
+                    view.postVisualStateCallback(17, new android.webkit.WebView.VisualStateCallback() {
+                        @Override public void onComplete(long id) {
+                            if (id != 17 || !view.isAttachedToWindow() ||
+                                    view.getContentHeight() <= 0 || view != browser) return;
+                            sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
+                                    .setPackage("com.xrdroid.fixturehost")
+                                    .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
+                                    .putExtra("pid", android.os.Process.myPid()).putExtra("visual", true));
+                        }
+                    });
+                }
+            });
+            browser.loadData("<title>fixture-ready</title><p>Guest WebView</p>", "text/html", "utf-8");
+        }
+
+        @Override protected void onDestroy() {
+            if (current == this) current = null;
+            if (browser != null) {
+                if (browser.getParent() instanceof android.view.ViewGroup)
+                    ((android.view.ViewGroup) browser.getParent()).removeView(browser);
+                browser.destroy();
+                browser = null;
+            }
+            super.onDestroy();
+        }
         @Override protected void onResume() {
             super.onResume();
+            current = this;
             owner = getApplication();
             android.app.NotificationManager notifications =
                     owner.getSystemService(android.app.NotificationManager.class);
@@ -65,6 +100,7 @@ public final class Entry extends android.app.Activity {
                         && !intent.hasExtra("TARGET_SESSION") && isOrderedBroadcast() && getResultCode() == 42;
                 PendingResult pending = goAsync();
                 new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                    if (valid && intent.getBooleanExtra("loadPage", false)) current.loadLocalPage();
                     pending.setResultCode(valid && owner.getBaseContext() == Bootstrap.base ? 54 : 99);
                     pending.finish();
                 });

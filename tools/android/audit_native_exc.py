@@ -248,6 +248,17 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x7F4AC, sizes[0x7F4AC], [0x7EAB4])
     verify(cases[15], cases[23] - cases[15], [0x1BCCF4])
     verify(cases[16], cases[15] - cases[16], [0x1BBFF4])
+    # The incoming Framework bind can take the numbered renderer route
+    # only when the per-package WebView option is set. NC16 itself is
+    # downstream of that choice. Verify the config reset, parser and read.
+    verify(0x1C1A78, sizes[0x1C1A78], [0x1BB5E0])
+    verify(0x1BB5E0, sizes[0x1BB5E0], [0x1BBED0, 0x1BBEE8])
+    verify(0x1BBED0, sizes[0x1BBED0], [0x1884FC])
+    verify(0x1887E8, sizes[0x1887E8], [0x188950, 0x1889A4, 0x188A74])
+    for pc, opcode in ((0x188D2C, "280901b9"), (0x1BBEDC, "000841b9")):
+        if not data.startswith(bytes.fromhex(opcode), next(elf.address_offsets(pc))):
+            raise ValueError(f"unexpected renderer option access at {pc:#x}")
+    print("  ELF renderer config +0x108 store/read verified")
     verify(0x1BBFF4, sizes[0x1BBFF4], [0x1BCCF4, 0x1BCA38])
     verify(0x1BCCF4, sizes[0x1BCCF4], [0x7EAB4])
     verify(0x7EAB4, sizes[0x7EAB4], [0x80D50, 0x7EFEC, 0x7E238])

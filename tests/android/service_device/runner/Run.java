@@ -22,7 +22,7 @@ public final class Run extends Instrumentation {
     private final StringBuilder trace = new StringBuilder();
     private boolean leaseSeed, lease;
     private boolean diagnostics, dexHelper, renderer, paths, selection;
-    private boolean questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, providerProbe;
+    private boolean webProbe, questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, providerProbe;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         leaseSeed = args != null && "leaseSeed".equals(args.getString("suite"));
@@ -37,7 +37,8 @@ public final class Run extends Instrumentation {
         fallbackProbe = providerProbe || rollbackProbe || (args != null && "fallback".equals(args.getString("suite")));
         questProbe = args != null && "quest".equals(args.getString("suite"));
         immersiveProbe = questProbe || (args != null && "immersive".equals(args.getString("suite")));
-        activityProbe = args != null && "activity".equals(args.getString("suite"));
+        webProbe = args != null && "webview".equals(args.getString("suite"));
+        activityProbe = webProbe || (args != null && "activity".equals(args.getString("suite")));
         orderedProbe = args != null && "ordered".equals(args.getString("suite"));
         start();
     }
@@ -1696,9 +1697,12 @@ public final class Run extends Instrumentation {
         File libs = new File(apk.getParentFile(), "lib");
         require(libs.isDirectory() || libs.mkdirs(), "fixture native directory");
         BlockingQueue<Integer> ready = new LinkedBlockingQueue<>();
+        BlockingQueue<Integer> visual = new LinkedBlockingQueue<>();
         BroadcastReceiver listener = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent message) {
-                ready.offer(message.getIntExtra("pid", -1));
+                if (message.getBooleanExtra("visual", false))
+                    visual.offer(message.getIntExtra("pid", -1));
+                else ready.offer(message.getIntExtra("pid", -1));
             }
         };
         host.registerReceiver(listener, new IntentFilter(PKG + ".PRIMARY_READY"), Context.RECEIVER_NOT_EXPORTED);
@@ -1723,6 +1727,7 @@ public final class Run extends Instrumentation {
             trace.append("local-locale actstub1/").append(pid).append(' ');
             for (int i = 0; i < 2; i++) {
                 host.sendOrderedBroadcast(new Intent(PKG + ".PRIMARY_MAIL").setPackage(host.getPackageName())
+                        .putExtra("loadPage", webProbe && i == 0)
                         .putExtra("pid", pid).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY
                                 | Intent.FLAG_RECEIVER_FOREGROUND), null, new BroadcastReceiver() {
                     @Override public void onReceive(Context owner, Intent received) {
@@ -1731,6 +1736,10 @@ public final class Run extends Instrumentation {
                 }, new Handler(Looper.getMainLooper()), 42, null, null);
                 String result = events.poll(6, TimeUnit.SECONDS);
                 require("activity-mail/54".equals(result), "NC1 Activity receiver " + result);
+                if (webProbe && i == 0) {
+                    require(pid.equals(visual.poll(12, TimeUnit.SECONDS)), "no guest WebView visual callback");
+                    trace.append("guest-webview-visual/").append(pid).append(' ');
+                }
                 trace.append(result).append(' ');
             }
         } finally {

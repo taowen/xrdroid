@@ -1081,6 +1081,25 @@ destruction releases the connection. The fixture checks binding and
 release directly. It does not prove that guest browser requests use the
 stub, that a page renders, or that another provider is compatible.
 
+### Guest WebView routing before NC16
+
+In the reference APK the Framework bind handler at 0x1c1a78 calls
+0x1bb5e0. That helper checks 0x1bbed0 before choosing a numbered stub
+through 0x1bbee8. The option at config offset 0x108 starts clear after
+0x188950. The config parser writes it at 0x188d2c and the routing helper
+reads it at 0x1bbedc. AppRepository.load defaults webFp to false and
+AppConfigFile.write serializes webFpEnabled as web_fp. A declared stub
+or a direct NC16 test cannot establish that every guest uses this route.
+
+On PICO B3110 with com.android.webview 138.70.18-rc.g723b1361 the
+webview suite started the guest Activity in :actstub1. System service
+logs show that process binding Chromium SandboxedProcessService0 directly.
+The guest loaded local HTML, observed its title, positive content height
+and a visual state callback on an attached view. Both ordered deliveries
+returned 54. This verifies page readiness with the default system route.
+It does not establish displayed pixels or parity with the optional
+per-package route, which XRDroid does not implement.
+
 ## Dispatch boundaries
 
 The two reference entry points select on the integer command. XRDroid
