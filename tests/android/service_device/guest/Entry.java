@@ -106,6 +106,7 @@ public final class Entry extends android.app.Activity {
     @Override protected void onResume() {
         super.onResume();
         traceTransition("Resume");
+        if (throwingResults > 0) recoveryResumes++;
         resumes++;
         if (!Bootstrap.owns(getApplication())) {
             System.setProperty(KEY, "bad-owner");
@@ -192,6 +193,15 @@ public final class Entry extends android.app.Activity {
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] names, int[] grants) {
+        if (request == 90 || request == 95) {
+            boolean covered = request == 95;
+            String status = (covered ? coveredFailures : throwingResults) + "/" + recoveryResumes
+                    + "/" + (registeredActivity() == initialStub) + "/" + fragment.isResumed()
+                    + "/" + (resumes == pauses + 1);
+            System.setProperty("com.xrdroid.fixture.recovery", status);
+            android.util.Log.i("XrServiceProbe", "result recovery " + status);
+            return;
+        }
         if (request >= 91 && request <= 93) {
             System.setProperty(CROSS, System.getProperty(CROSS) + "/P" + request);
             return;
@@ -204,6 +214,9 @@ public final class Entry extends android.app.Activity {
         super.onRequestPermissionsResult(request, names, grants);
     }
 
+    private int coveredFailures;
+    private int throwingResults;
+    private int recoveryResumes;
     private android.app.Activity initialStub;
 
     private android.app.Activity registeredActivity() {
@@ -227,6 +240,11 @@ public final class Entry extends android.app.Activity {
 
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
+        if (request == 89 || request == 94) {
+            if (request == 94) coveredFailures++;
+            else throwingResults++;
+            throw new IllegalStateException("fixture result callback failure");
+        }
         if (request >= 91 && request <= 93) {
             boolean dispatched = false, framework = false, stub = false;
             boolean item = false, send = false, background = false;

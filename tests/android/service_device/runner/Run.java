@@ -964,6 +964,39 @@ public final class Run extends Instrumentation {
                 "incorrect shared result table " + System.getProperty(key));
     }
 
+    private void checkResultRecovery(Method dispatch, boolean covered) throws Exception {
+        int code = covered ? 94 : 89;
+        Class<?> adapter = host.getClassLoader().loadClass("com.xrdroid.venture.XrActivityLaunch");
+        String key = "com.xrdroid.fixture.recovery";
+        System.clearProperty(key);
+        FutureTask<Void> fail = new FutureTask<>(() -> {
+            launch(adapter, 1, code, null);
+            dispatch.invoke(null, 13, code, -1, new Intent("throw"));
+            return null;
+        });
+        runOnMainSync(fail);
+        fail.get();
+        waitForIdleSync();
+        FutureTask<Void> replay = new FutureTask<>(() -> {
+            dispatch.invoke(null, 13, code, -1, new Intent("replay"));
+            return null;
+        });
+        runOnMainSync(replay);
+        replay.get();
+        waitForIdleSync();
+        FutureTask<Void> probe = new FutureTask<>(() -> {
+            launch(adapter, 1, code + 1, null);
+            dispatch.invoke(null, 20, code + 1, new String[]{"fixture"}, new int[]{-1});
+            return null;
+        });
+        runOnMainSync(probe);
+        probe.get();
+        waitForIdleSync();
+        String expected = covered ? "1/0/true/false/false" : "1/1/true/true/true";
+        require(expected.equals(System.getProperty(key)), "result recovery " + System.getProperty(key));
+        trace.append(covered ? "covered-recovery " : "result-recovery ");
+    }
+
     private void checkBackgroundResults() throws Exception {
         Class<?> at = Class.forName("android.app.ActivityThread");
         Object thread = call(at, "currentActivityThread", new Class<?>[0]);
@@ -978,6 +1011,10 @@ public final class Run extends Instrumentation {
         Class<?> app = loader.loadClass("com.sanbuff.virtual.VApp");
         Class<?> adapter = loader.loadClass("com.xrdroid.venture.XrActivityLaunch");
         Class<?> stub = loader.loadClass("com.sanbuff.stub.StubActivity");
+        Method dispatch = app.getDeclaredMethod("nativeExc", int.class, Object.class, Object.class, Object.class);
+        dispatch.setAccessible(true);
+        checkResultRecovery(dispatch, true);
+        require(callbackField.get(handler) == initialCallback, "failed result scope retained");
         String received = "detail";
         for (int code : new int[]{91, 92}) {
             String before = received;
@@ -1133,6 +1170,7 @@ public final class Run extends Instrumentation {
                 String claims = System.getProperty("com.xrdroid.fixture.claims");
                 require("P81 P83 P85 P87 A82 A84 A86 A88 ".equals(claims), "queued claims " + claims);
                 require("ready".equals(System.getProperty(key)), "unclaimed callback " + System.getProperty(key));
+                checkResultRecovery(dispatch, false);
                 trace.append("launch-reentry launch-rollback fallback-resumed detail-result instant-result replay-rejected shared-claims ");
                 return;
             }

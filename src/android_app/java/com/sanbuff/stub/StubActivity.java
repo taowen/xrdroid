@@ -338,6 +338,15 @@ public class StubActivity extends Activity {
 
     private static native boolean submitTransaction(Object transaction);
 
+    // Only recover from the Framework wrapper around a failed result.
+    // A failure inside onPause or onResume must not replay that callback.
+    private static boolean interruptedResult(Throwable error) {
+        if (!(error instanceof RuntimeException)) return false;
+        StackTraceElement[] frames = error.getStackTrace();
+        return frames.length > 0 && "android.app.ActivityThread".equals(frames[0].getClassName())
+                && "deliverResults".equals(frames[0].getMethodName());
+    }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         try {

@@ -322,10 +322,26 @@ static bool dispatch_activity(JNIEnv* env, jobject host, jobject token, jint eve
   if (failure) env->ExceptionClear();
   env->SetObjectField(live, activity, registered);
   env->CallVoidMethod(live, set_state, previous);
-  if (failure) env->Throw(failure);
+  // A throwing result can leave the foreground guest paused even after
+  // the registered stub has been restored. Never retry the result itself.
   if (foreground && !env->ExceptionCheck() && page_owner(page, nullptr) == state &&
-      generation == state->lifecycle_generation && env->IsSameObject(state->activity, target))
-    state->resumed = env->GetBooleanField(target, resumed);
+      generation == state->lifecycle_generation && env->IsSameObject(state->activity, target) &&
+      env->IsSameObject(state->host, host) && env->IsSameObject(state->token, token)) {
+    const bool actual = env->GetBooleanField(target, resumed);
+    if (failure && !event && before == on_resume && !actual && !env->ExceptionCheck()) {
+      auto stub = env->GetObjectClass(host);
+      auto interrupted = stub ? env->GetStaticMethodID(stub, "interruptedResult",
+          "(Ljava/lang/Throwable;)Z") : nullptr;
+      if (interrupted && env->CallStaticBooleanMethod(stub, interrupted, failure) &&
+          !env->ExceptionCheck() && !schedule_lifecycle_transaction(env, state, 1))
+        host_log("Could not schedule result recovery page=%d", page);
+    }
+    state->resumed = actual;
+  }
+  if (failure) {
+    if (env->ExceptionCheck()) clear_exception(env, "Activity transaction cleanup");
+    env->Throw(failure);
+  }
   return delivered && !env->ExceptionCheck();
 }
 

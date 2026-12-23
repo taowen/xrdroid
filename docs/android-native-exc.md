@@ -184,6 +184,19 @@ On older transactions that expose getCallbacks instead of getTransactionItems,
 the covered-page path uses ActivityThread.handleSendResult on the registered
 record. Older platform signatures still need real-device coverage.
 
+### Interrupted result delivery
+
+On PICO API 36, a throwing foreground onActivityResult can interrupt
+the pause/result/resume sequence. Restoring the registered record alone
+leaves the guest Fragment paused. After restoring the stub, the port
+checks the same page, generation, target, token and Activity.mResumed.
+If the previously resumed guest is now paused and the Framework exception
+originates in ActivityThread.deliverResults, it queues a resume through
+the NC14 scheduler. The request remains consumed. The recovery excludes
+covered recipients and exceptions from lifecycle methods. The exception
+origin check is platform-dependent. This is an observed port fix, with
+no proof that Sanbuff uses this exception policy.
+
 ## Activity lifecycle
 
 In the reference, case 14 at ELF 0x7df8c resolves the current owner and

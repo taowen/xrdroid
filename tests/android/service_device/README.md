@@ -278,6 +278,16 @@ recipient must be the caller. Both it and its Fragment must still be paused
 during the callback. The resumed-state checks after return detect a second
 resume from the pending lifecycle event.
 
+### Result callback failures
+
+The fixture deliberately throws on results 94 (covered caller) and 89
+(foreground). The corresponding Framework exceptions are expected. Each
+request is replayed after the queue drains, then a synthetic permission
+result checks the original stub, callback count, recovery resume count,
+Fragment and Activity. The covered page must stay paused and the foreground
+page must recover exactly once. The runner also verifies that the original
+Handler callback is restored after the covered failure.
+
 ### Application bootstrap and rollback
 
 The fixture checks that the context class loader of the main thread resolves
