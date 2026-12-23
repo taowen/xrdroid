@@ -514,12 +514,14 @@ public final class XrStubContext extends ContextWrapper {
 
     private void ordered(Intent source, BroadcastReceiver result, int code, String data,
             Bundle extras, OrderedSender sender) {
-        java.util.List<Intent> targets = broadcastTargets(source, true);
+        boolean implicit = source.getComponent() == null && source.getPackage() == null;
+        Intent original = implicit || XrStubRoutes.isGuestTarget(source)
+                ? XrStubRoutes.snapshotIntent(source) : source;
+        java.util.List<Intent> targets = broadcastTargets(original, true);
         if (targets.isEmpty()) {
             sender.send(source, result, code, data, extras);
             return;
         }
-        Intent original = new Intent(source);
         // Android owns each delivery, including async completion. Only after
         // its result callback may another private receiver see the new state.
         class Chain extends BroadcastReceiver {

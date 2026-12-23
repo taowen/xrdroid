@@ -339,14 +339,19 @@ public final class Run extends Instrumentation {
         trace.append("worker-fanout ");
         Intent direct = new Intent(PKG + ".CROSS").setPackage(PKG)
                 .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("fromContext", true);
+        Bundle nested = new Bundle();
+        nested.putInt("sequence", 1);
+        direct.putExtra("nested", nested);
         CompletableFuture<Boolean> halted = new CompletableFuture<>();
         guest.sendOrderedBroadcast(direct, null, new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent received) {
                 halted.complete(getResultCode() == 47 && "context".equals(getResultData())
+                        && received.getBundleExtra("nested").getInt("sequence") == 1
                         && getResultExtras(false) == null && direct.filterEquals(received)
                         && !received.hasExtra("XR_ORDERED_ABORT"));
             }
         }, null, 41, "initial", null);
+        nested.putInt("sequence", 2);
         require(halted.get(7, TimeUnit.SECONDS), "context abort lost");
         trace.append("context-abort ");
         for (String mode : new String[]{"explicit", "missing", "staleOwner", "throwManager",

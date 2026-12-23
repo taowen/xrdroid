@@ -101,6 +101,7 @@ public class Probe extends Service {
     public static final class OtherMail extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {
             boolean valid = isOrderedBroadcast() && getResultCode() == 43 && "first".equals(getResultData())
+                    && originalPayload(intent)
                     && payload(getResultExtras(false), 43) && getResultExtras(true).getInt("seed") == 9
                     && intent.getIntExtra("origin", 0) != android.os.Process.myPid()
                     && !intent.hasExtra("firstOnly") && !intent.hasExtra("TARGET_SESSION");
@@ -109,6 +110,13 @@ public class Probe extends Service {
             result.putParcelable("payload", new Payload(42));
             setResult(valid ? 42 : 99, "delivered", result);
         }
+    }
+
+    private static boolean originalPayload(Intent intent) {
+        String mode = intent.getStringExtra("mode");
+        if (!"crossPass".equals(mode) && !"chain".equals(mode)) return true;
+        Bundle nested = intent.getBundleExtra("nested");
+        return nested != null && nested.getInt("sequence") == 1;
     }
 
     // Declared after Mail, but with higher priority and two matching filters.
@@ -125,6 +133,7 @@ public class Probe extends Service {
                 return;
             }
             boolean valid = Looper.myLooper() == Looper.getMainLooper()
+                    && originalPayload(intent)
                     && !intent.hasExtra("XR_ORDERED_ABORT")
                     && isOrderedBroadcast() && getResultCode() == 41
                     && new ComponentName(context, FirstMail.class).equals(intent.getComponent())
@@ -133,6 +142,7 @@ public class Probe extends Service {
                     && intent.getIntExtra("origin", 0) == android.os.Process.myPid()
                     && !intent.hasExtra("TARGET_SESSION") && Bootstrap.owns(context.getApplicationContext());
             // Mutations belong to this receiver only.
+            if (intent.hasExtra("nested")) intent.getBundleExtra("nested").putInt("sequence", 3);
             intent.setComponent(null).putExtra("firstOnly", true);
             PendingResult pending = goAsync();
             boolean metadata = receiverMetadata(context, pending, null);
@@ -294,7 +304,7 @@ public class Probe extends Service {
                     boolean component = new ComponentName(context, Mail.class).equals(intent.getComponent());
                     if (!component) Log.e("XrServiceProbe", "Mail received " + intent.getComponent());
                     boolean valid = Looper.myLooper() == Looper.getMainLooper()
-                            && component && !intent.hasExtra("firstOnly")
+                            && component && !intent.hasExtra("firstOnly") && originalPayload(intent)
                             && isOrderedBroadcast() && getResultCode() == (chain ? 43 : 41)
                             && payload(intent.getExtras(), 40) && payload(getResultExtras(false), chain ? 43 : 41)
                             && (chain ? "first" : "initial").equals(getResultData())
@@ -341,10 +351,14 @@ public class Probe extends Service {
                 seed.putInt("seed", 7);
                 seed.putParcelable("payload", new Payload(41));
                 original.putExtra("payload", new Payload(40));
+                Bundle nested = new Bundle();
+                nested.putInt("sequence", 1);
+                if ("crossPass".equals(mode) || "chain".equals(mode)) original.putExtra("nested", nested);
                 Intent expected = new Intent(original);
                 app.sendOrderedBroadcast(original, null, new BroadcastReceiver() {
                     @Override public void onReceive(Context owner, Intent result) {
                         boolean valid = payload(result.getExtras(), 40) && payload(getResultExtras(false), miss ? 41 : stopAfterFirst ? 43 : 42)
+                                && originalPayload(result)
                                 && expected.filterEquals(result) && !result.hasExtra("firstOnly")
                                 && !result.hasExtra("XR_ORDERED_ABORT")
                                 && (!"crossNull".equals(mode) || getResultData() == null)
@@ -369,6 +383,7 @@ public class Probe extends Service {
                     }
                 }, new Handler(thread.getLooper()), 41, "initial", seed);
                 original.putExtra("origin", -1);
+                nested.putInt("sequence", 2);
                 return;
             }
             if ("com.xrdroid.fixture.RELAY".equals(intent.getAction())) {

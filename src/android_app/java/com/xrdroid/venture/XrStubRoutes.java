@@ -562,9 +562,10 @@ final class XrStubRoutes {
         return doBind(host, source, connection, 0, executor, flags);
     }
 
-    // A connection can be delivered long after bindService returns. A shallow
-    // copy still shares nested Bundles and parcelables with the caller.
-    private static Intent snapshotBind(Intent source) {
+    // Deferred binds and ordered broadcasts outlive the sending call.
+    // Parcel once before dispatch so later hops cannot see caller mutations.
+    // Keep guest Parcelables opaque until the recipient supplies its loader.
+    static Intent snapshotIntent(Intent source) {
         android.os.Parcel parcel = android.os.Parcel.obtain();
         try {
             source.writeToParcel(parcel, 0);
@@ -580,7 +581,7 @@ final class XrStubRoutes {
             Context.BindServiceFlags bindFlags) {
         String service = resolveServiceClass(host, source);
         if (service == null) return false;
-        Intent snapshot = snapshotBind(source);
+        Intent snapshot = snapshotIntent(source);
         String process = guestProcess(service);
         XrServiceConnection registration = new XrServiceConnection(host, connection, config.pkg, service);
         boolean accepted = false;
@@ -761,9 +762,8 @@ final class XrStubRoutes {
             matched.addAll(priorities.keySet());
             matched.sort((a, b) -> Integer.compare(priorities.get(b), priorities.get(a)));
         }
-        // Ordered receivers can run after the sender has reused its Intent.
-        // Freeze the nested payload before any asynchronous continuation.
-        Intent payload = new Intent(source);
+        // Ordered callers already captured the payload used for final delivery.
+        Intent payload = ordered ? source : new Intent(source);
         List<Intent> targets = new ArrayList<>();
         List<String> tail = new ArrayList<>();
         Intent head = null;

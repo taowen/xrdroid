@@ -228,8 +228,28 @@ A private component miss with a final callback uses a registered-only
 send addressed to a host class with no manifest entry. Android returns
 the initial result without resolving a separately installed guest.
 For package-scoped sends the resolver keeps each manifest receiver once
-at its highest matching filter priority. Ties retain manifest order. A copy of
-the Intent protects later deliveries from a sender replacing its extras.
+at its highest matching filter priority. Ties retain manifest order.
+
+On B3110 r251pre (1023fce), the sender changed a nested Bundle immediately
+after sendOrderedBroadcast returned. A shallow Intent copy retained the
+same Bundle. The cross-process receiver returned 99 instead of 42 and the
+final callback also failed its original-payload check. The sender-side
+Context and ActivityManager paths now take a Parcel snapshot before
+deferring delivery, using the same helper as delayed binds. The original
+payload stays separate from the mutable result code, data and extras.
+This addresses the time between system sends in XRDroid's private chain.
+It does not change the native receiver claim described above. The 1.6
+finishReceiver handler at ELF 0x1c4124 reads and writes Binder and result
+fields. That evidence alone does not establish a private relay in 1.6.
+
+Installed SHA-256 `711d4b75302e71051f527c462f5e2747f35e0894a7bf2b8db62f24d151fff888`.
+The r251b ordered fixture writes sequence 1 before sending, 2 on return
+and 3 inside the first receiver. Both receivers and the final callback
+must independently see 1. The same-worker chain and cross-process chain
+returned 42/delivered/8 from both dedicated and service workers. The
+Context abort case returned 47 with the original nested value. Service
+and Activity suites passed on this build as well.
+
 For ordered sends, consecutive manifest entries with the same stub, worker
 lease and guest process share one system delivery. A separate system send
 per entry used to lose abortBroadcast because a final result callback

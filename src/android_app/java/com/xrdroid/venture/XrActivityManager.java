@@ -308,6 +308,7 @@ final class XrActivityManager implements InvocationHandler {
         Object endpoint = args[index + 2];
         if (!XrStubRoutes.isGuestTarget(source) || (!ordered && endpoint != null))
             return method.invoke(system, args);
+        if (ordered) source = XrStubRoutes.snapshotIntent(source);
         List<Intent> targets = XrStubRoutes.broadcastTargets(worker, source, ordered);
         String scope = receiverScope(guest);
         String registeredAbort = null;
@@ -325,7 +326,7 @@ final class XrActivityManager implements InvocationHandler {
         }
         Object[] routed = args.clone();
         if (endpoint != null) {
-            routed[index + 2] = XrRuntime.orderedDispatcher(endpoint, new Intent(source));
+            routed[index + 2] = XrRuntime.orderedDispatcher(endpoint, source);
             if (routed[index + 2] == null)
                 throw new IllegalStateException("No private ordered broadcast dispatcher");
         }
