@@ -264,7 +264,13 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x1C547C, 1, b"TRANSACTION_getContentProvider"),
             (0x1C54A8, 0, b"android.app.IActivityManager"),
             # x2 and x3 supply the method name and descriptor to the JNI cache.
+            (0x84718, 2, b"sLastStub"),
+            (0x84720, 3, b"Lcom/sanbuff/stub/StubReceiverBase;"),
             (0x84740, 2, b"sLastIntent"),
+            (0x829EC, 3, b"(Landroid/content/Intent;)V"),
+            (0x8270C, 3, b"(Ljava/lang/String;Ljava/lang/String;)V"),
+            (0x82820, 2, b"setComponent"),
+            (0x82828, 3, b"(Landroid/content/ComponentName;)Landroid/content/Intent;"),
             (0x82C14, 2, b"getClassLoader"),
             (0x82C1C, 3, b"()Ljava/lang/ClassLoader;"),
             (0x834F4, 2, b"writeBundle"),
@@ -287,6 +293,34 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         if not data.startswith(value + b"\0", pos):
             raise ValueError(f"unexpected Framework string at {address:#x}")
         print(f"  ELF {pc:#x} loads {value.decode()}")
+    # sLastIntent gets stored through x8. A non-null value branches to
+    # 0x17cbb8, otherwise the function returns zero via 0x17d198.
+    for pc, words in (
+            (0x17CB58, "a459fc97 e81b40f9 000100f9 000940f9 5959fc97 e81b40f9 "
+                       "080140f9 080100f1 e8079f1a e8010037"),
+            (0x17CBB0, "bfc31fb8 79010014"),
+            (0x17CBCC, "e3031faa e31700f9 6759fc97 e81f40f9 e31740f9"),
+            (0x17CBF0, "6059fc97")):
+        if not data.startswith(bytes.fromhex(words), next(elf.address_offsets(pc))):
+            raise ValueError(f"review receiver pending Intent condition at {pc:#x}")
+    print("  receiver requires non-null sLastIntent before clearing sLastStub and sLastIntent")
+    # Receiver field reads, clears and method calls all load the cached
+    # JNI ID in x2. Match the store in the cache initializer to each use.
+    for label, store, slot, uses in (
+            ("sLastStub", 0x84738, 0x14A0, [(0x17CB2C, 8), (0x17CBC8, 8)]),
+            ("sLastIntent", 0x84750, 0x14A8, [(0x17CB54, 8), (0x17CBEC, 8)]),
+            ("Intent copy", 0x82A08, 0x1038, [(0x17CE5C, 9)]),
+            ("ComponentName", 0x82724, 0xA48, [(0x17CFA0, 8)]),
+            ("setComponent", 0x8283C, 0xA88, [(0x17CFFC, 8)])):
+        displacement = (slot // 8) << 10
+        saved, = struct.unpack_from("<I", data, next(elf.address_offsets(store)))
+        if saved != (0xF9000100 | displacement):  # str x0, [x8, #slot]
+            raise ValueError(f"review {label} JNI cache store")
+        for pc, base in uses:
+            load, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
+            if load != (0xF9400002 | base << 5 | displacement):
+                raise ValueError(f"review {label} JNI cache load at {pc:#x}")
+        print(f"  receiver {label} cache {slot:#x} used at", *(hex(pc) for pc, _ in uses))
     verify(cases[13], cases[20] - cases[13], [0x15892C])
     verify(cases[14], 0xF0, [0x18AD70, 0x158C30, 0x191C54, 0x19151C])
     verify(cases[20], cases[22] - cases[20], [0x18ADB0, 0x158C30])
@@ -298,7 +332,8 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     for start, expected in (
             (0x1A6728, [0x1A3B50, 0x1A3DC0, 0x1A3E18, 0x1A3E70]),
             (0x17CA9C, [0x931E8, 0x931E8, 0x93170, 0x93170, 0x14DE8C,
-                        0x17E794, 0x197F74, 0x15BC68, 0x15BC68, 0x17C034]),
+                        0x93CAC, 0x17E794, 0x197F74, 0x15BC68, 0x15BC68,
+                        0x93CAC, 0x93CAC, 0x17C034]),
             # Linear code order, including the constructor-miss scheduleReceiver branch.
             (0x17C034, [0x17C560, 0x193F4C, 0x1948E0, 0x17C6C0, 0x193F4C,
                         0x94184, 0x15BF40, 0x94184, 0x156558, 0x17C84C]),

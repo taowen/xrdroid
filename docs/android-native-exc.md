@@ -55,7 +55,9 @@ ELF jump offsets establish the branch set, not identical object layouts.
 ## Receiver dispatch
 
 The reference ELF reader at 0x17ca9c first reads the stub and Intent
-fields and clears the pair before dispatch. It reads TARGET_RECEIVER_CLASS
+fields. The non-null Intent branch at 0x17cb7c reaches the two clears
+in owner-then-Intent order. Without an Intent it releases a local reference
+and returns zero. It reads TARGET_RECEIVER_CLASS
 and falls back to getAction and the first matching manifest entry at
 0x17e794. The method cache at Ghidra 0x182460 identifies getAction,
 ComponentName construction and Intent.setComponent. The copied Intent
@@ -71,7 +73,14 @@ XRDroid resolves a missing class in the already assigned process. It
 searches enabled receiver filters in manifest order and never reserves a
 new slot during lookup. A sender must still name the primary receiver
 when reserving a dedicated worker. Native code sets the component on a
-private copy before the factory and callback. The ordered result retains
+private copy before the factory and callback. This step runs on every
+scheduleReceiver call using the validated ActivityInfo package and target
+class. Saving the continuation before setting the component prevents a
+later target from inheriting the previous receiver's identity. The original
+loads JNI cache entries for Intent copy, ComponentName construction and
+setComponent at ELF 0x17ce5c, 0x17cfa0 and 0x17cffc respectively. The audit
+links these reads to the initializer stores and method descriptors.
+The ordered result retains
 the caller's original filter. XR normally nests the payload. Flat input
 preserves application extras while removing XR routing and provider keys.
 XRDroid calls ApplicationThread.scheduleReceiver through the same native

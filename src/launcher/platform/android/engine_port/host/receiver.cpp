@@ -130,6 +130,17 @@ bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_in
   args.activity_info = env->CallStaticObjectMethod(runtime, prepare, thread, app, app_info, name, intent,
                                                    args.flag ? remaining : nullptr);
   if (!args.activity_info || env->ExceptionCheck()) return false;
+  // Each hop owns an Intent copy. Bind it to the validated ActivityInfo
+  // after saving the continuation, including when resuming from goAsync.
+  auto info = env->GetObjectClass(args.activity_info);
+  auto package = get_obj_field(env, args.activity_info, info, "packageName", "Ljava/lang/String;");
+  if (!package) return false;
+  auto intent_type = env->FindClass("android/content/Intent");
+  auto set_class = intent_type ? env->GetMethodID(intent_type, "setClassName",
+      "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;") : nullptr;
+  if (!set_class) return false;
+  env->CallObjectMethod(intent, set_class, package, name);
+  if (env->ExceptionCheck()) return false;
   auto status = framework::schedule(env, thread, at, "scheduleReceiver", args, compat, &result);
   return status == framework::ScheduleResult::queued;
 }
@@ -341,14 +352,6 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
     receiver_name = env->NewStringUTF((std::string(pkg) + cls).c_str());
     if (!receiver_name || !jni_copy_string(env, receiver_name, cls, sizeof(cls))) return false;
   }
-  // The factory and receiver must see the same explicit guest component.
-  auto type = env->FindClass("android/content/Intent");
-  auto set_class = type ? env->GetMethodID(type, "setClassName",
-      "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;") : nullptr;
-  auto package = set_class ? env->NewStringUTF(pkg) : nullptr;
-  if (!package) return false;
-  env->CallObjectMethod(original_intent, set_class, package, receiver_name);
-  if (env->ExceptionCheck()) return false;
   if (access(apk, R_OK) != 0) {
     host_log("receiver: apk missing %s", apk);
     return false;

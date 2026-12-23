@@ -60,10 +60,13 @@ public class Probe extends Service {
         @Override public void onReceive(Context context, Intent intent) {
             if (fanout(context, intent, isOrderedBroadcast())) return;
             boolean valid = isOrderedBroadcast() && getResultCode() == 41
+                    && new ComponentName(context, FirstMail.class).equals(intent.getComponent())
                     && payload(intent.getExtras(), 40) && payload(getResultExtras(false), 41)
                     && "initial".equals(getResultData()) && getResultExtras(true).getInt("seed") == 7
                     && intent.getIntExtra("origin", 0) == android.os.Process.myPid()
                     && !intent.hasExtra("TARGET_SESSION") && Bootstrap.owns(context.getApplicationContext());
+            // Mutations belong to this receiver only.
+            intent.setComponent(null).putExtra("firstOnly", true);
             PendingResult pending = goAsync();
             new Handler(Looper.getMainLooper()).post(() -> {
                 Bundle extras = new Bundle();
@@ -171,7 +174,10 @@ public class Probe extends Service {
             if ("com.xrdroid.fixture.ORDERED_RELAY".equals(intent.getAction()) || chain) {
                 Context app = context.getApplicationContext();
                 if (intent.hasExtra("origin")) {
-                    boolean valid = isOrderedBroadcast() && getResultCode() == (chain ? 43 : 41)
+                    boolean component = new ComponentName(context, Mail.class).equals(intent.getComponent());
+                    if (!component) Log.e("XrServiceProbe", "Mail received " + intent.getComponent());
+                    boolean valid = component && !intent.hasExtra("firstOnly")
+                            && isOrderedBroadcast() && getResultCode() == (chain ? 43 : 41)
                             && payload(intent.getExtras(), 40) && payload(getResultExtras(false), chain ? 43 : 41)
                             && (chain ? "first" : "initial").equals(getResultData())
                             && getResultExtras(true).getInt("seed") == (chain ? 9 : 7)
@@ -216,7 +222,8 @@ public class Probe extends Service {
                 app.sendOrderedBroadcast(original, null, new BroadcastReceiver() {
                     @Override public void onReceive(Context owner, Intent result) {
                         boolean valid = payload(result.getExtras(), 40) && payload(getResultExtras(false), miss ? 41 : abort ? 43 : 42)
-                                && expected.filterEquals(result) && !result.hasExtra("TARGET_SESSION")
+                                && expected.filterEquals(result) && !result.hasExtra("firstOnly")
+                                && !result.hasExtra("TARGET_SESSION")
                                 && result.getIntExtra("origin", 0) == android.os.Process.myPid();
                         state.putString("event", "ordered-relay/" + (app == boundApplication)
                                 + "/" + getResultCode() + "/" + getResultData() + "/"
