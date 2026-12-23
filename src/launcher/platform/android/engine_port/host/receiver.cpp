@@ -1,5 +1,6 @@
 #include "context.h"
 #include <android/log.h>
+#include <string>
 #include "engine_internal.h"
 #include "framework_bridge.h"
 #include "jni_support.h"
@@ -166,14 +167,26 @@ bool load_receiver_package(JNIEnv* env, jobject host_context, const char* pkg, c
 bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
                                    jstring receiver_name, jobject original_intent,
                                    jobject envelope, jobject stub) {
-  if (!env || !host_context || !receiver_name || !envelope || !stub)
+  if (!env || !host_context || !original_intent || !envelope || !stub)
     return false;
   patch_hidden_api_checks();
   engine_exempt_hidden_api(env);
-  char cls[256] = {};
-  jni_copy_string(env, receiver_name, cls, sizeof(cls));
-  if (!cls[0])
-    return false;
+  // 0x17ca9c uses the explicit class first and consults 0x17e794 only
+  // when it is missing. Resolve once in this worker's manifest order.
+  if (!receiver_name || !env->GetStringLength(receiver_name)) {
+    auto action = jni_call_string(env, envelope, "getAction", "()Ljava/lang/String;");
+    if (!action || env->ExceptionCheck()) return false;
+    auto routes = env->FindClass("com/xrdroid/venture/XrStubRoutes");
+    auto lookup = routes ? env->GetStaticMethodID(routes, "receiverForAction",
+        "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;") : nullptr;
+    if (!lookup) return false;
+    receiver_name = static_cast<jstring>(
+        env->CallStaticObjectMethod(routes, lookup, host_context, action));
+    if (env->ExceptionCheck() || !receiver_name) return false;
+  }
+  char cls[512] = {};
+  if (env->GetStringUTFLength(receiver_name) >= static_cast<jsize>(sizeof(cls)) ||
+      !jni_copy_string(env, receiver_name, cls, sizeof(cls)) || !cls[0]) return false;
   char pkg[256] = {};
   char apk[1024] = {};
   char native_dir[512] = {};
@@ -188,11 +201,19 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
     host_log("receiver: missing target package/apk");
     return false;
   }
-  if (cls[0] == '.' && pkg[0]) {
-    char expanded[512];
-    snprintf(expanded, sizeof(expanded), "%s%s", pkg, cls);
-    snprintf(cls, sizeof(cls), "%s", expanded);
+  if (cls[0] == '.') {
+    if (strlen(pkg) + strlen(cls) >= sizeof(cls)) return false;
+    receiver_name = env->NewStringUTF((std::string(pkg) + cls).c_str());
+    if (!receiver_name || !jni_copy_string(env, receiver_name, cls, sizeof(cls))) return false;
   }
+  // The factory and receiver must see the same explicit guest component.
+  auto type = env->FindClass("android/content/Intent");
+  auto set_class = type ? env->GetMethodID(type, "setClassName",
+      "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;") : nullptr;
+  auto package = set_class ? env->NewStringUTF(pkg) : nullptr;
+  if (!package) return false;
+  env->CallObjectMethod(original_intent, set_class, package, receiver_name);
+  if (env->ExceptionCheck()) return false;
   if (access(apk, R_OK) != 0) {
     host_log("receiver: apk missing %s", apk);
     return false;
@@ -267,8 +288,8 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
   const char* completion = "none";
   bool ok = deliver_broadcast(env, stub, receiver, target_ctx, original_intent, completion);
   if (env->ExceptionCheck()) clear_exception(env, "receiver result transfer");
-  __android_log_print(ANDROID_LOG_INFO, "XrGame", "Receiver callback delivered=%d completion=%s",
-                      int(ok), completion);
+  __android_log_print(ANDROID_LOG_INFO, "XrGame", "Receiver callback delivered=%d completion=%s class=%s",
+                      int(ok), completion, cls);
   return ok;
 }
 

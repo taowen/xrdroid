@@ -488,6 +488,20 @@ final class XrStubRoutes {
         return 0;
     }
 
+    // Receiver-side fallback for an already assigned worker. Never reserve
+    // another process or fan out a second time while consuming the envelope.
+    private static synchronized String receiverForAction(Context host, String action) {
+        if (action == null || action.isEmpty()) return null;
+        ensureArchive(host);
+        for (Map.Entry<String, List<IntentFilter>> entry : receiverFilters.entrySet()) {
+            Component receiver = receivers.get(entry.getKey());
+            if (receiver == null || !receiver.process.equals(config.process)) continue;
+            for (IntentFilter filter : entry.getValue())
+                if (filter.hasAction(action)) return receiver.name;
+        }
+        return null;
+    }
+
     static List<Intent> broadcastTargets(Context host, Intent source) {
         if (source == null || !config.valid()) return java.util.Collections.emptyList();
         ensureArchive(host);

@@ -25,6 +25,8 @@
     <service android:name=".Probe" android:process=":worker" android:exported="false"/>
     <service android:name=".Probe$EarlyStop" android:process=":worker" android:exported="false"/>
     <service android:name=".Probe$Sibling" android:process=":worker" android:exported="false"/>
-    <receiver android:name=".Probe$Mail" android:process=":worker" android:exported="false"/>
+    <receiver android:name=".Probe$Mail" android:process=":worker" android:exported="false">
+      <intent-filter><action android:name="com.xrdroid.fixture.MAIL"/></intent-filter>
+    </receiver>
   </application>
 </manifest>

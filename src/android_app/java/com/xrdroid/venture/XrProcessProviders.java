@@ -21,7 +21,7 @@ import java.util.Set;
 /** Private provider transports travel only on explicit, non-exported service
  * routes. The receiving worker takes metadata from its own archive. */
 final class XrProcessProviders {
-    private static final String EXTRA = "com.xrdroid.venture.PROVIDERS";
+    static final String EXTRA = "com.xrdroid.venture.PROVIDERS";
     private static Bundle published = new Bundle();
     private static XrStubContext owner;
     private static String session;

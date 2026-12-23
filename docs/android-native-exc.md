@@ -25,6 +25,27 @@ In 1.6 there are ten direct calls, versus six in XRDroid 0.3.1.1. The missing
 direct callers are DeviceProfileEditActivity (17 and 19), WebFpInjector (18)
 and ChromiumSslDb (23). Neither listing proves functional equivalence.
 
+## Receiver dispatch
+
+The reference ELF reader at 0x17ca9c first reads the stub and Intent
+fields and clears the pair before dispatch. It reads TARGET_RECEIVER_CLASS
+and falls back to getAction and the first matching manifest entry at
+0x17e794. The method cache at Ghidra 0x182460 identifies getAction,
+ComponentName construction and Intent.setComponent. The copied Intent
+reaches 0x17c034. That routine obtains ActivityThread's handler and
+uses the cached sendMessage method via 0x156558. A successful return
+reaches 0x17c84c. The audit checks selected direct calls in the APK.
+Those calls alone cannot prove the exact Android handler state.
+
+XRDroid resolves a missing class in the already assigned process. It
+searches enabled receiver filters in manifest order and never reserves a
+new slot during lookup. A sender must still name the primary receiver
+when reserving a dedicated worker. Native code sets the component on a
+private copy before the factory and callback. The ordered result retains
+the caller's original filter. XR normally nests the payload. Flat input
+preserves application extras while removing XR routing and provider keys.
+PendingResult transfer and direct callback delivery remain XR adaptations.
+
 ## Result request ownership
 
 With `--exports`, the audit reads function lengths from the output of

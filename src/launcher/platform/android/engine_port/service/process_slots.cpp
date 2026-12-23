@@ -136,10 +136,6 @@ bool publish_at(int fd, off_t pos, Record& row, int lease = -1, const char* id =
          pwrite(fd, &state, sizeof(state), pos) == sizeof(state);
 }
 
-bool publish(int fd, int slot, Record& row, int lease = -1, const char* id = nullptr) {
-  return publish_at(fd, service_offset(slot), row, lease, id);
-}
-
 std::string utf(JNIEnv* env, jstring s) {
   if (!s || env->ExceptionCheck()) return {};
   const char* chars = env->GetStringUTFChars(s, nullptr);
@@ -250,7 +246,10 @@ int allocate(const std::string& dir, const std::string& id,
   if (dir.empty() || id.empty() || pkg.empty() || name.empty() ||
       count <= 0 || count > kSlots || profile.size() >= sizeof(Record::profile) || id.size() >= sizeof(Session::id) ||
       name.size() >= sizeof(Record::process) || pkg.size() >= sizeof(Record::package) ||
-      cls.empty() || cls.size() >= sizeof(Record::primary)) return 0;
+      // A receiver may resolve its class from the action after claiming
+      // the assigned process. Senders still need a concrete primary class.
+      (cls.empty() && !(role == Worker::receiver && claim)) ||
+      cls.size() >= sizeof(Record::primary)) return 0;
   File gate(dir + "/pool.ipc");
   if (gate.fd < 0 || flock(gate.fd, LOCK_EX) || !prepare_pool(gate.fd)) return 0;
   int fallback = 0;

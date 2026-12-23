@@ -30,7 +30,11 @@ public class Probe extends Service {
             Bundle state = new Bundle();
             boolean ordered = isOrderedBroadcast();
             boolean async = intent.getBooleanExtra("async", false);
-            boolean valid = ordered && getResultCode() == 32 && "initial".equals(getResultData())
+            boolean valid = new ComponentName(context, Mail.class).equals(intent.getComponent())
+                    && !intent.hasExtra("TARGET_SESSION") && !intent.hasExtra("TARGET_APK")
+                    && !intent.hasExtra("XR_RECEIVER_WORKER")
+                    && !intent.hasExtra("com.xrdroid.venture.PROVIDERS")
+                    && ordered && getResultCode() == 32 && "initial".equals(getResultData())
                     && getResultExtras(false) != null && getResultExtras(false).getInt("seed") == 7
                     && Looper.myLooper() == Looper.getMainLooper()
                     && "com.xrdroid.fixture".equals(context.getPackageName());

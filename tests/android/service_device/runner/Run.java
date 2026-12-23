@@ -143,8 +143,9 @@ public final class Run extends Instrumentation {
     }
     private void orderedWorker() throws Exception {
         trace.append("dedicated-receiver ");
-        orderedMail(false, false);
-        orderedMail(true, false);
+        orderedMail(true, false, true);
+        orderedMail(false, false, false);
+        orderedMail(true, false, false);
         trace.append("ordered-worker ");
         Client client = new Client();
         client.bind(new Intent("com.xrdroid.fixture.BROADCAST").setClassName(PKG,PKG+".Probe")
@@ -153,8 +154,9 @@ public final class Run extends Instrumentation {
         try {
             id = expect("bind", null);
             trace.append("service-receiver ");
-            orderedMail(false, true);
-            orderedMail(true, true);
+            orderedMail(true, true, true);
+            orderedMail(false, true, false);
+            orderedMail(true, true, false);
         } finally {
             client.release();
         }
@@ -162,24 +164,39 @@ public final class Run extends Instrumentation {
         expect("destroy", id);
         expectStub(false);
     }
-    private void orderedMail(boolean async, boolean serviceWorker) throws Exception {
+    private void orderedMail(boolean async, boolean serviceWorker, boolean actionOnly) throws Exception {
         Context guest = (Context) host.getClassLoader().loadClass("com.xrdroid.venture.XrStubContext")
                 .getConstructor(Context.class).newInstance(host);
         Intent request = new Intent("com.xrdroid.fixture.MAIL").addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
                 .setClassName(PKG, PKG+".Probe$Mail").putExtra("async", async)
                 .putExtra("observer", endpoint());
+        if (async) request.setComponent(null).setPackage(PKG);
         Bundle seed = new Bundle();
         seed.putInt("seed", 7);
         request.putExtra("requireService",serviceWorker);
+        Intent sent;
+        if (actionOnly) {
+            java.util.List<?> targets = (java.util.List<?>) call(routes, "broadcastTargets",
+                    new Class[]{Context.class, Intent.class}, host, request);
+            require(targets.size() == 1, "unexpected receiver match count");
+            sent = (Intent) targets.get(0);
+            sent.removeExtra("TARGET_RECEIVER_CLASS");
+            sent.removeExtra("VDSK_ORIG_INTENT");
+            sent.putExtras(request);
+            trace.append("action-only ");
+        } else {
+            sent = request;
+        }
+        Intent expected = new Intent(sent);
         BroadcastReceiver result = new BroadcastReceiver() {
             public void onReceive(Context context, Intent intent) {
                 Bundle extras = getResultExtras(false);
                 events.offer("final/" + getResultCode() + "/" + getResultData() + "/"
                         + (extras == null ? -1 : extras.getInt("reply")) + "/"
-                        + request.filterEquals(intent) + "/" + (Looper.myLooper() == Looper.getMainLooper()));
+                        + expected.filterEquals(intent) + "/" + (Looper.myLooper() == Looper.getMainLooper()));
             }
         };
-        guest.sendOrderedBroadcast(request, null, result,
+        (actionOnly ? host : guest).sendOrderedBroadcast(sent, null, result,
                 new Handler(Looper.getMainLooper()),32,"initial",seed);
         String event = events.poll(10, TimeUnit.SECONDS);
         trace.append(event).append(' ');
@@ -193,6 +210,18 @@ public final class Run extends Instrumentation {
         trace.append(reply).append(' ');
         require((async ? "final/34/async/8/true/true" : "final/33/sync/8/true/true").equals(reply),
                 "lost ordered result " + reply);
+        if (actionOnly) {
+            // A miss after a hit must not reuse either receiver or result.
+            Intent miss = new Intent(sent).setAction(PKG + ".NO_SUCH_RECEIVER");
+            host.sendOrderedBroadcast(miss, null, new BroadcastReceiver() {
+                @Override public void onReceive(Context context, Intent intent) {
+                    events.offer("miss/" + getResultCode() + "/" + getResultData());
+                }
+            }, new Handler(Looper.getMainLooper()), 35, "untouched", null);
+            String untouched = events.poll(8, TimeUnit.SECONDS);
+            require("miss/35/untouched".equals(untouched), "stale receiver " + untouched);
+            trace.append(untouched).append(' ');
+        }
         require(events.poll(200,TimeUnit.MILLISECONDS) == null, "duplicate broadcast callback");
     }
     // Reject a cold publication before preparing any target application.

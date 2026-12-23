@@ -321,26 +321,31 @@ public final class XrStubRuntime {
         return true;
     }
 
+    // The reference copies the routed Intent. A flat delivery must retain
+    // application extras, but never the private XR routing and provider data.
+    private static Intent receiverPayload(Intent envelope) {
+        Object nested = envelope.getParcelableExtra("VDSK_ORIG_INTENT");
+        if (nested != null) return nested instanceof Intent ? new Intent((Intent) nested) : null;
+        Intent payload = new Intent(envelope);
+        for (String key : new String[]{"TARGET_PACKAGE", "TARGET_APK", "TARGET_APP_CLASS",
+                "TARGET_NATIVE_DIR", "TARGET_PROFILE", "TARGET_SESSION", "TARGET_RECEIVER_CLASS",
+                "TARGET_GUEST_PROCESS", "XR_RECEIVER_WORKER", "VDSK_ORIG_INTENT", XrProcessProviders.EXTRA})
+            payload.removeExtra(key);
+        return payload;
+    }
+
     /** Prepares StubReceiverRcvN/SvcN and dispatches the target receiver. */
     public static void receive(Context context, Intent envelope,
                                android.content.BroadcastReceiver stub) {
         if (context == null || envelope == null) return;
         String receiver = extra(envelope, "TARGET_RECEIVER_CLASS");
-        Object original = null;
-        try { original = envelope.getParcelableExtra("VDSK_ORIG_INTENT"); }
-        catch (RuntimeException error) { Log.w(TAG, "Cannot read VDSK_ORIG_INTENT: " + error); }
+        if ((receiver == null || receiver.isEmpty())
+                && (envelope.getAction() == null || envelope.getAction().isEmpty())) return;
         if (!prepareReceiver(context, envelope)) return;
-        if (receiver == null || receiver.isEmpty()) {
-            Log.w(TAG, "Stub receiver without TARGET_RECEIVER_CLASS action="
-                    + envelope.getAction());
-            return;
-        }
-        Intent originalIntent = original instanceof Intent ? (Intent) original
-                : new Intent(envelope.getAction());
         try {
-            boolean delivered = XrRuntime.dispatchStubReceiver(context, receiver,
-                    originalIntent, envelope, stub);
-            Log.i(TAG, "Stub receiver " + receiver + " delivered=" + delivered);
+            Intent original = receiverPayload(envelope);
+            if (original == null) return;
+            XrRuntime.dispatchStubReceiver(context, receiver, original, envelope, stub);
         } catch (RuntimeException | LinkageError error) {
             Log.w(TAG, "Stub receiver dispatch failed for " + receiver, error);
         }
