@@ -60,6 +60,27 @@ transition owns its pending result reference. The device probe checks
 onCreate → onDestroy and onCreate → onStart → onStop → onDestroy, with
 distinct request codes and result Intents for the two cases.
 
+## Application and thread class loaders
+
+On PICO API 36, LoadedApk.makeApplicationInner calls
+initializeJavaContextClassLoader before Instrumentation.newApplication.
+The ordinary package case binds the current thread to mClassLoader. A
+shared user ID or non-default application process selects Android's
+WarningContextClassLoader. The check uses the declared application process,
+which can differ from the process hosting an individual service.
+
+XRDroid now keeps the archive unchanged and passes it to the shared native
+bootstrap for Activity, Service and cold Receiver launches. A worker gets
+its own ApplicationInfo and ActivityInfo. The stub context binds the loader
+before the application factory runs and restores the previous value on
+failure if the guest did not independently replace it. Reuse does not
+rebind the thread. Immersive, shared-UID and custom application process
+cases keep the host thread policy, including any existing warning loader.
+
+This is a Framework compatibility change. The reference APK DEX and both
+ARM64 engines have no literal setContextClassLoader method name. That
+does not rule out an indirect call through Framework code.
+
 ## Process loading
 
 The original EngineSoLoader skips the dex helper, loads vhost in the main

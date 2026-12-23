@@ -19,7 +19,7 @@ jobject make_activity_info(JNIEnv* env, jobject archive_ai, const char* pkg,
 jobject ready_worker_package(JNIEnv* env);
 // Main-looper only. On success loader is the post-attach class loader.
 jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
-                                   jobject& loader, const char* name, jobjectArray providers,
+                                   jobject& loader, const char* name, jobject archive,
                                    jobject envelope = nullptr, bool immersive = false);
 jobject instantiate_component(JNIEnv* env, jobject loaded, jobject loader, const char* name,
                               jobject intent, bool receiver);

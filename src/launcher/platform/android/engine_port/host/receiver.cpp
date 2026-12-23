@@ -52,7 +52,7 @@ bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject cont
 
 bool load_receiver_package(JNIEnv* env, jobject host_context, const char* pkg, const char* apk,
                            const char* native_dir, const char* process, char (&app_class)[256],
-                           jobject& app_info, jobjectArray& providers, jobject& loaded_apk) {
+                           jobject& app_info, jobject& archive, jobject& loaded_apk) {
   jclass context_cls = env->FindClass("android/content/Context");
   jclass pm_cls = env->FindClass("android/content/pm/PackageManager");
   jclass pkg_cls = env->FindClass("android/content/pm/PackageInfo");
@@ -63,7 +63,6 @@ bool load_receiver_package(JNIEnv* env, jobject host_context, const char* pkg, c
   }
   jobject pm = call_obj(env, host_context, context_cls, "getPackageManager",
                         "()Landroid/content/pm/PackageManager;");
-  jobject archive = nullptr;
   jobject archive_app = nullptr;
   if (pm) {
     jmethodID get_archive = env->GetMethodID(
@@ -86,9 +85,6 @@ bool load_receiver_package(JNIEnv* env, jobject host_context, const char* pkg, c
   if (archive) {
     archive_app = get_obj_field(env, archive, pkg_cls, "applicationInfo",
                                 "Landroid/content/pm/ApplicationInfo;");
-    providers = static_cast<jobjectArray>(
-        get_obj_field(env, archive, pkg_cls, "providers",
-                      "[Landroid/content/pm/ProviderInfo;"));
   }
   if (!app_class[0] && archive_app) {
     jclass acls = env->GetObjectClass(archive_app);
@@ -210,7 +206,7 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
   intent_get_string_extra(env, envelope, "TARGET_GUEST_PROCESS", process, sizeof(process));
   if (!process[0]) snprintf(process, sizeof(process), "%s", pkg);
   jobject app_info = nullptr;
-  jobjectArray providers = nullptr;
+  jobject archive = nullptr;
   if (loaded_apk) {
     // Rebuilding from the archive resets processName to the package and
     // loses worker-specific data paths. Use the active LoadedApk's metadata.
@@ -230,7 +226,7 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
       return false;
     }
   } else if (!load_receiver_package(env, host_context, pkg, apk, native_dir, process,
-                                    app_class, app_info, providers, loaded_apk)) {
+                                    app_class, app_info, archive, loaded_apk)) {
     return false;
   }
   jclass loaded_cls = env->GetObjectClass(loaded_apk);
@@ -248,7 +244,7 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
     host_log("receiver: TargetContext failed");
     return false;
   }
-  if (!prepare_target_application(env, loaded_apk, target_ctx, loader, app_class, providers, envelope))
+  if (!prepare_target_application(env, loaded_apk, target_ctx, loader, app_class, archive, envelope))
     return false;
   if (original_intent) {
     jclass intent_cls = env->FindClass("android/content/Intent");

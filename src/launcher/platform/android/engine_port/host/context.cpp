@@ -174,16 +174,15 @@ jobject make_application_info(JNIEnv* env, jobject host, jobject archive_app,
   jclass ai_cls = env->FindClass("android/content/pm/ApplicationInfo");
   if (!ai_cls)
     return nullptr;
-  jobject info = archive_app ? env->NewLocalRef(archive_app) : nullptr;
-  if (!info) {
-    jmethodID ctor = env->GetMethodID(ai_cls, "<init>", "()V");
-    if (ctor) {
-      info = env->NewObject(ai_cls, ctor);
-      if (env->ExceptionCheck()) {
-        clear_exception(env, "ApplicationInfo.<init>");
-        info = nullptr;
-      }
-    }
+  // Runtime paths and process identity belong to the worker. Preserve
+  // the manifest declaration for class loader and provider decisions.
+  auto ctor = env->GetMethodID(ai_cls, "<init>", archive_app
+      ? "(Landroid/content/pm/ApplicationInfo;)V" : "()V");
+  jobject info = ctor ? (archive_app ? env->NewObject(ai_cls, ctor, archive_app)
+                                     : env->NewObject(ai_cls, ctor)) : nullptr;
+  if (env->ExceptionCheck()) {
+    clear_exception(env, "ApplicationInfo.<init>");
+    info = nullptr;
   }
   if (info) {
     set_string_field(env, info, ai_cls, "packageName", pkg);
@@ -256,34 +255,24 @@ jobject make_activity_info(JNIEnv* env, jobject archive_ai, const char* pkg,
   jclass ai_cls = env->FindClass("android/content/pm/ActivityInfo");
   if (!ai_cls)
     return nullptr;
-  jobject info = archive_ai ? env->NewLocalRef(archive_ai) : nullptr;
-  if (!info) {
-    jmethodID ctor = env->GetMethodID(ai_cls, "<init>", "()V");
-    if (ctor) {
-      info = env->NewObject(ai_cls, ctor);
-      if (env->ExceptionCheck()) {
-        clear_exception(env, "ActivityInfo.<init>");
-        info = nullptr;
-      }
-      if (info) {
-        set_string_field(env, info, ai_cls, "packageName", pkg);
-        set_string_field(env, info, ai_cls, "name", cls);
-        set_boolean_field(env, info, ai_cls, "enabled", JNI_TRUE);
-        set_boolean_field(env, info, ai_cls, "exported", JNI_TRUE);
-      }
-    }
+  auto ctor = env->GetMethodID(ai_cls, "<init>", archive_ai
+      ? "(Landroid/content/pm/ActivityInfo;)V" : "()V");
+  jobject info = ctor ? (archive_ai ? env->NewObject(ai_cls, ctor, archive_ai)
+                                    : env->NewObject(ai_cls, ctor)) : nullptr;
+  if (env->ExceptionCheck()) {
+    clear_exception(env, "ActivityInfo.<init>");
+    info = nullptr;
   }
   if (info) {
+    if (!archive_ai) {
+      set_boolean_field(env, info, ai_cls, "enabled", JNI_TRUE);
+      set_boolean_field(env, info, ai_cls, "exported", JNI_TRUE);
+    }
     set_string_field(env, info, ai_cls, "packageName", pkg);
     set_string_field(env, info, ai_cls, "name", cls);
-    jobject cur_app = get_obj_field(env, info, ai_cls, "applicationInfo",
-                                    "Landroid/content/pm/ApplicationInfo;");
-    if (cur_app) {
-      env->DeleteLocalRef(cur_app);
-    } else if (app_info) {
-      set_obj_field(env, info, ai_cls, "applicationInfo",
-                    "Landroid/content/pm/ApplicationInfo;", app_info);
-    }
+    if (app_info && !set_obj_field(env, info, ai_cls, "applicationInfo",
+                                    "Landroid/content/pm/ApplicationInfo;", app_info))
+      info = nullptr;
   }
   env->DeleteLocalRef(ai_cls);
   return info;
@@ -594,7 +583,7 @@ jobject ready_worker_package(JNIEnv* env) {
 }
 
 jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
-                                   jobject& loader, const char* name, jobjectArray providers,
+                                   jobject& loader, const char* name, jobject archive,
                                    jobject envelope, bool immersive) {
   if (!loaded || !context || !loader) return nullptr;
   InitPhase observed = InitPhase::idle;
@@ -609,11 +598,35 @@ jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
     return nullptr;
   }
   if (!reuse) worker_package = env->NewGlobalRef(loaded);
-  auto app = worker_package ? prepare_application_impl(
+  jobjectArray providers = nullptr;
+  jclass ctx = nullptr;
+  bool bound = false;
+  bool ok = worker_package && !env->ExceptionCheck();
+  if (ok && !reuse && archive) {
+    jclass pkg = env->GetObjectClass(archive);
+    auto field = pkg ? env->GetFieldID(pkg, "providers", "[Landroid/content/pm/ProviderInfo;") : nullptr;
+    if (field) providers = static_cast<jobjectArray>(env->GetObjectField(archive, field));
+    ok = field && !env->ExceptionCheck();
+    if (ok && !immersive) {
+      ctx = env->GetObjectClass(context);
+      jvalue arg[1]{};
+      arg[0].l = archive;
+      bound = ctx && call_void(env, context, ctx, "enterApplicationLoader",
+                              "(Landroid/content/pm/PackageInfo;)V", arg);
+      ok = bound;
+    }
+  }
+  auto app = ok ? prepare_application_impl(
       env, loaded, context, loader, name, providers, envelope, immersive, reuse) : nullptr;
   if (env->ExceptionCheck()) {
     clear_exception(env, "application initialization");
     app = nullptr;
+  }
+  if (bound) {
+    jvalue arg[1]{};
+    arg[0].z = app != nullptr;
+    if (!call_void(env, context, ctx, "finishApplicationLoader", "(Z)V", arg))
+      app = nullptr;
   }
   app = env->PopLocalFrame(app);
   if (app) {
@@ -668,14 +681,14 @@ jobject instantiate_component(JNIEnv* env, jobject loaded, jobject loader, const
 extern "C" JNIEXPORT jobject JNICALL
 Java_com_xrdroid_venture_XrStubServiceHost_prepareApplication(
     JNIEnv* env, jclass, jobject loaded, jobject context, jobject loader,
-    jstring name, jobjectArray providers, jobject envelope) {
+    jstring name, jobject archive, jobject envelope) {
   if (!loaded || !context || !loader || !name) return nullptr;
   auto local = env->NewLocalRef(loader);
   if (!local) return nullptr;
   auto chars = env->GetStringUTFChars(name, nullptr);
   if (!chars) return nullptr;
   auto app = desk::host::prepare_target_application(env, loaded, context, local,
-                                                     chars, providers, envelope);
+                                                     chars, archive, envelope);
   env->ReleaseStringUTFChars(name, chars);
   env->DeleteLocalRef(local);
   return app;

@@ -20,10 +20,11 @@ public final class Run extends Instrumentation {
         }
     };
     private final StringBuilder trace = new StringBuilder();
-    private boolean orderedProbe, fallbackProbe;
+    private boolean orderedProbe, fallbackProbe, rollbackProbe;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
-        fallbackProbe = args != null && "fallback".equals(args.getString("suite"));
+        rollbackProbe = args != null && "rollback".equals(args.getString("suite"));
+        fallbackProbe = rollbackProbe || (args != null && "fallback".equals(args.getString("suite")));
         orderedProbe = args != null && "ordered".equals(args.getString("suite"));
         start();
     }
@@ -700,6 +701,9 @@ public final class Run extends Instrumentation {
         String base = "com.sanbuff.stub.StubActivity";
         String key = "com.xrdroid.fixture.resumed";
         System.clearProperty(key);
+        Thread main = Looper.getMainLooper().getThread();
+        ClassLoader before = main.getContextClassLoader();
+        if (rollbackProbe) System.setProperty("com.xrdroid.fixture.failCreate", "true");
         File libs = new File(host.getCacheDir(), "fixture-libs");
         require(libs.isDirectory() || libs.mkdirs(), "fixture native directory");
         host.startActivity(new Intent().setClassName(host, base).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -711,6 +715,17 @@ public final class Run extends Instrumentation {
         while (SystemClock.elapsedRealtime() < deadline) {
             String state = System.getProperty(key);
             if (state != null) {
+                if (rollbackProbe) {
+                    require("throwing-onCreate".equals(state), "rollback setup failed " + state);
+                    runOnMainSync(() -> {});
+                    require(main.getContextClassLoader() == before, "guest loader retained on failure");
+                    Class<?> thread = Class.forName("android.app.ActivityThread");
+                    require(call(thread, "currentApplication", new Class<?>[0]) == host,
+                            "failed guest still owns ActivityThread");
+                    require("throwing-onCreate".equals(System.getProperty(key)), "failed guest resumed");
+                    trace.append("rollback-loader rollback-app ");
+                    return;
+                }
                 require("ready".equals(state), "Activity round trip failed " + state);
                 waitForIdleSync();
                 SystemClock.sleep(500);
@@ -803,6 +818,7 @@ public final class Run extends Instrumentation {
         } catch (Throwable t) {
             report.putString("failure",android.util.Log.getStackTraceString(t));
         } finally {
+            if (rollbackProbe) System.clearProperty("com.xrdroid.fixture.failCreate");
             if (apk != null) apk.delete();
             report.putString("events",trace.toString());
             finish(result,report);

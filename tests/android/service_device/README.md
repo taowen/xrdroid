@@ -172,3 +172,13 @@ It then launches another final Activity twice. Finishing in onCreate must
 produce CD and finishing in onStart must produce CSTD. The trace uses C for
 create, S for start, R for resume, T for stop and D for destroy. Neither
 launch may resume the finished page. Each must return its own result.
+
+### Application bootstrap and rollback
+
+The fixture checks that the context class loader of the main thread resolves
+the same guest class during attach, provider installation, Application.onCreate
+and component callbacks in the default process. Run with `-Suite rollback`
+to use a fresh fixture host and throw from Application.onCreate after the
+primary provider runs. The probe verifies the original thread loader and
+ActivityThread.currentApplication after the main loop processes the failure.
+This test does not check Android's internal provider caches.

@@ -16,6 +16,7 @@ import android.os.Handler;
 import java.util.concurrent.Executor;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ProviderInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.Resources;
 import android.database.DatabaseErrorHandler;
@@ -54,6 +55,31 @@ public final class XrStubContext extends ContextWrapper {
 
     public XrStubContext(Context base) {
         super(base);
+    }
+
+    private ClassLoader priorLoader;
+    private ClassLoader bootstrapLoader;
+
+    // LoadedApk normally does this before Instrumentation.newApplication.
+    // Consult the manifest, not the worker-specific ApplicationInfo copy.
+    public void enterApplicationLoader(PackageInfo archive) {
+        ApplicationInfo declared = archive.applicationInfo;
+        if (archive.sharedUserId != null || declared == null || mLoader == null
+                || !archive.packageName.equals(declared.processName)
+                || !archive.packageName.equals(mPkg)) return;
+        Thread thread = Thread.currentThread();
+        priorLoader = thread.getContextClassLoader();
+        bootstrapLoader = mLoader;
+        thread.setContextClassLoader(bootstrapLoader);
+    }
+
+    public void finishApplicationLoader(boolean success) {
+        if (bootstrapLoader == null) return;
+        Thread thread = Thread.currentThread();
+        // Respect a loader deliberately installed by the application.
+        if (thread.getContextClassLoader() == bootstrapLoader)
+            thread.setContextClassLoader(success ? mLoader : priorLoader);
+        bootstrapLoader = priorLoader = null;
     }
 
     // Activity, receiver and service hosts call this between attach and onCreate.

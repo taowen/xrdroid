@@ -123,7 +123,6 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   jclass ai_cls = nullptr;
   jobject archive_app = nullptr;
   jobjectArray activities = nullptr;
-  jobjectArray providers = nullptr;
   jobject matched_ai = nullptr;
   jobject app_info = nullptr;
   jobject target_ai = nullptr;
@@ -222,9 +221,6 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
     activities = static_cast<jobjectArray>(
         get_obj_field(env, archive, pkg_cls, "activities",
                       "[Landroid/content/pm/ActivityInfo;"));
-    providers = static_cast<jobjectArray>(
-        get_obj_field(env, archive, pkg_cls, "providers",
-                      "[Landroid/content/pm/ProviderInfo;"));
   }
   if (activities) {
     jsize n = env->GetArrayLength(activities);
@@ -397,7 +393,7 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
       bool immersive = env->IsInstanceOf(host, xr);
       env->DeleteLocalRef(xr);
       target_app = prepare_target_application(env, loaded_apk, target_ctx, loader,
-                                               app_class, providers, nullptr, immersive);
+                                               app_class, archive, nullptr, immersive);
     } else {
       clear_exception(env, "resolve immersive host");
     }
@@ -769,8 +765,6 @@ done:
     env->DeleteLocalRef(app_info);
   if (matched_ai)
     env->DeleteLocalRef(matched_ai);
-  if (providers)
-    env->DeleteLocalRef(providers);
   if (activities)
     env->DeleteLocalRef(activities);
   if (archive_app)

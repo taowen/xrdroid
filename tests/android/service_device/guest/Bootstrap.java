@@ -14,20 +14,41 @@ public final class Bootstrap extends Application {
     private static Bootstrap instance;
     private static String sequence = "";
 
+    private static boolean mainLoaderValid = true;
+
+    private static void verifyLoader(Context context, String stage) {
+        if (!"com.xrdroid.fixture".equals(context.getApplicationInfo().processName)) return;
+        ClassLoader loader = Thread.currentThread().getContextClassLoader();
+        boolean valid = false;
+        try {
+            valid = loader != null && loader.loadClass(Bootstrap.class.getName()) == Bootstrap.class;
+        } catch (ClassNotFoundException ignored) {}
+        Log.i("XrServiceProbe", "thread-loader " + stage + " resolvesGuest=" + valid);
+        mainLoaderValid &= valid;
+    }
+
     @Override protected void attachBaseContext(Context base) {
         super.attachBaseContext(base);
+        verifyLoader(base, "attach");
         instance = this;
         sequence += "attach/";
     }
 
     @Override public void onCreate() {
         super.onCreate();
+        verifyLoader(this, "create");
         sequence += "app";
+        if (Boolean.getBoolean("com.xrdroid.fixture.failCreate")) {
+            System.setProperty("com.xrdroid.fixture.resumed",
+                    owns(this) ? "throwing-onCreate" : "bad-owner");
+            throw new IllegalStateException("fixture onCreate failure");
+        }
         Log.i("XrServiceProbe", "bootstrap " + getApplicationInfo().processName + " " + sequence);
     }
 
     static boolean owns(Context app) {
-        if (app == null || app != instance || app.getClassLoader() != Bootstrap.class.getClassLoader())
+        if (app != null) verifyLoader(app, "component");
+        if (!mainLoaderValid || app == null || app != instance || app.getClassLoader() != Bootstrap.class.getClassLoader())
             return false;
         String process = app.getApplicationInfo().processName;
         if ("com.xrdroid.fixture:worker".equals(process)) return sequence.equals("attach/First/Last/app");
@@ -42,6 +63,7 @@ public final class Bootstrap extends Application {
     public abstract static class Marker extends ContentProvider {
         @Override public boolean onCreate() {
             Context context = getContext();
+            if (context != null) verifyLoader(context, "provider");
             boolean valid = context != null && context == instance && context.getApplicationContext() == instance
                     && context.getClassLoader() == getClass().getClassLoader()
                     && Looper.myLooper() == Looper.getMainLooper();
