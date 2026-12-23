@@ -143,13 +143,40 @@ bool enqueue_receiver(JNIEnv* env, jobject thread, jobject pending, jobject inte
 
 // Keep guest class loading and the initial Handler observer installation
 // on the owning thread. No caller-local reference may reach XRReceiver.
+// ELF 0x190308 clears the JNI exception after each optional package
+// lookup. A missing manager or failed query still has an Application path.
+jobject lookup_receiver_application(JNIEnv* env, jobject owner, jobject app_info) {
+  auto context = env->FindClass("android/content/Context");
+  if (!context) return nullptr;
+  auto manager = call_obj(env, owner, context, "getPackageManager",
+                          "()Landroid/content/pm/PackageManager;");
+  if (manager) {
+    auto type = env->GetObjectClass(app_info);
+    if (!type) return nullptr;
+    jvalue args[2]{};
+    args[0].l = get_obj_field(env, app_info, type, "packageName", "Ljava/lang/String;");
+    auto pm = env->FindClass("android/content/pm/PackageManager");
+    if (!pm) return nullptr;
+    if (args[0].l) {
+      auto selected = call_obj(env, manager, pm, "getApplicationInfo",
+                               "(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;", args);
+      if (selected) return selected;
+    }
+  }
+  return call_obj(env, owner, context, "getApplicationInfo", "()Landroid/content/pm/ApplicationInfo;");
+}
+
 // ELF 0x190308 builds a fresh ActivityInfo. The process identity stays on
 // the LoadedApk, while the receiver descriptor uses the package as process.
 jobject receiver_info(JNIEnv* env, jclass runtime, jobject owner, jobject app_info, jstring name) {
-  auto resolve = env->GetStaticMethodID(runtime, "receiverApplication",
-      "(Landroid/app/Application;Landroid/content/pm/ApplicationInfo;)Landroid/content/pm/ApplicationInfo;");
-  if (!resolve || !name) return nullptr;
-  auto delivery = env->CallStaticObjectMethod(runtime, resolve, owner, app_info);
+  if (!name) return nullptr;
+  auto selected = lookup_receiver_application(env, owner, app_info);
+  if (!selected || env->ExceptionCheck()) return nullptr;
+  auto copy = env->GetStaticMethodID(runtime, "copyReceiverApplication",
+      "(Landroid/content/pm/ApplicationInfo;Landroid/content/pm/ApplicationInfo;)"
+      "Landroid/content/pm/ApplicationInfo;");
+  if (!copy) return nullptr;
+  auto delivery = env->CallStaticObjectMethod(runtime, copy, selected, app_info);
   if (env->ExceptionCheck() || !delivery || env->IsSameObject(delivery, app_info)) return nullptr;
   auto app_type = env->GetObjectClass(delivery);
   auto flags = app_type ? env->GetFieldID(app_type, "flags", "I") : nullptr;

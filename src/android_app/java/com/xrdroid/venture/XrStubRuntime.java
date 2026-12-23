@@ -397,18 +397,11 @@ public final class XrStubRuntime {
         }
     }
 
-    private static android.content.pm.ApplicationInfo receiverApplication(android.app.Application app,
-            android.content.pm.ApplicationInfo owner) {
-        android.content.pm.ApplicationInfo selected;
-        try {
-            selected = app.getPackageManager().getApplicationInfo(owner.packageName, 0);
-        } catch (android.content.pm.PackageManager.NameNotFoundException | SecurityException missing) {
-            selected = null;
-        }
-        if (selected == null) selected = app.getApplicationInfo();
+    private static android.content.pm.ApplicationInfo copyReceiverApplication(
+            android.content.pm.ApplicationInfo selected, android.content.pm.ApplicationInfo owner) {
         // The installed package can coexist with a private import. Never use
         // its UID or paths for a delivery in the imported worker.
-        if (selected == null || selected.uid != owner.uid || !owner.packageName.equals(selected.packageName)
+        if (selected.uid != owner.uid || !owner.packageName.equals(selected.packageName)
                 || !owner.sourceDir.equals(selected.sourceDir) || !owner.processName.equals(selected.processName)
                 || !java.util.Objects.equals(owner.dataDir, selected.dataDir)) selected = owner;
         return new android.content.pm.ApplicationInfo(selected);

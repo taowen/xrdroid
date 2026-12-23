@@ -221,6 +221,17 @@ the distinct delivery ApplicationInfo keeps the worker process, UID and
 APK path and adds only FLAG_HARDWARE_ACCELERATED. The live Application
 must still have that bit clear.
 
+FirstMail also shares its name with an activity alias. Its actual
+ReceiverData must carry the target, theme, portrait orientation and
+configuration mask. Mail has no alias and must not inherit that target.
+The fixture overrides Application accessors only during the first
+PendingResult.finish. throwManager and nullManager must both deliver
+the description marker 12345 from Application.getApplicationInfo.
+foreignInfo also changes the UID and must lose the marker. bothMissing
+returns no fallback and must complete once with 43/first/9. The next
+ordinary chain must still reach Mail. Run these in both worker roles.
+The fixtures do not inject an exception inside a live PackageManager.
+
 The staleOwner case temporarily clears the fixture Application's
 mLoadedApk only during PendingResult.finish and restores it in finally.
 It never calls abortBroadcast. The detached owner must end the chain

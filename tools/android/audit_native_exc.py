@@ -329,6 +329,12 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         print(f"  ELF {pc:#x} selects callback {handler:#x} in x{reg}")
     for pc, reg, value in (
             (0x194924, 1, b"scheduleReceiver"),
+            (0x84764, 2, b"getPackageManager"),
+            (0x8476C, 3, b"()Landroid/content/pm/PackageManager;"),
+            (0x84CB4, 2, b"getApplicationInfo"),
+            (0x84CBC, 3, b"(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;"),
+            (0x8447C, 2, b"getApplicationInfo"),
+            (0x84488, 3, b"()Landroid/content/pm/ApplicationInfo;"),
             (0x84944, 2, b"theme"),
             (0x84960, 2, b"packageName"),
             (0x84990, 2, b"processName"),
@@ -383,8 +389,23 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         if not data.startswith(bytes.fromhex(words), next(elf.address_offsets(pc))):
             raise ValueError(f"review receiver pending Intent condition at {pc:#x}")
     print("  receiver requires non-null sLastIntent before clearing sLastStub and sLastIntent")
-    # ActivityInfo IDs pass through a second cache before Set*Field.
+    # Check CallObjectMethod followed by ExceptionClear for all three
+    # lookups. Only a non-null package result skips the Application call.
+    for call in (0x190414, 0x19048C, 0x1904DC):
+        for pc, expected in ((call, 0xD63F0100), (call + 16, 0xF9404508), (call + 24, 0xD63F0100)):
+            word, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
+            if word != expected:
+                raise ValueError(f"review receiver lookup at {pc:#x}")
+    for pc, words in ((0x190488, "e4031f2a"),  # mov w4, wzr
+                      (0x1904AC, "a8835bf8 080100f1 e8079f1a 28020037")):
+        if not data.startswith(bytes.fromhex(words), next(elf.address_offsets(pc))):
+            raise ValueError(f"review receiver ApplicationInfo fallback at {pc:#x}")
+    print("  Receiver package query uses zero flags and falls back on null after ExceptionClear")
+    # Receiver method and field IDs pass through a second cache.
     for field, store, slot, copy, dest, use in (
+            ("getPackageManager", 0x84780, 0xBE8, 0x18E750, 0xD08, 0x190410),
+            ("package info lookup", 0x84CD0, 0xC58, 0x18E780, 0xD80, 0x190480),
+            ("application fallback", 0x84574, 0xBD8, 0x18E75C, 0xD78, 0x1904D8),
             ("flags", 0x8491C, 0x1318, 0x18E9C0, 0xE48, 0x190740),
             ("packageName", 0x84988, 0x1330, 0x18E990, 0xE28, 0x1907A8),
             ("processName", 0x849AC, 0x1338, 0x18E9A8, 0xE38, 0x190964),

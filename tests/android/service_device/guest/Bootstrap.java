@@ -16,6 +16,41 @@ import android.util.Log;
 
 public final class Bootstrap extends Application {
     private static Bootstrap instance;
+    private static String lookup;
+    private static boolean managerCalled, fallbackCalled;
+
+    // Scope the failure to the synchronous scheduling of the second hop.
+    static void finishWithLookup(String mode, android.content.BroadcastReceiver.PendingResult pending) {
+        managerCalled = fallbackCalled = false;
+        lookup = mode;
+        try {
+            pending.finish();
+        } finally {
+            lookup = null;
+        }
+    }
+
+    @Override public android.content.pm.PackageManager getPackageManager() {
+        if (lookup == null) return super.getPackageManager();
+        managerCalled = true;
+        if ("nullManager".equals(lookup)) return null;
+        throw new IllegalStateException("fixture manager unavailable");
+    }
+
+    @Override public android.content.pm.ApplicationInfo getApplicationInfo() {
+        android.content.pm.ApplicationInfo live = super.getApplicationInfo();
+        if (lookup == null || !managerCalled) return live;
+        fallbackCalled = true;
+        Log.i("XrServiceProbe", "receiver fallback " + lookup);
+        if ("bothMissing".equals(lookup)) return null;
+        android.content.pm.ApplicationInfo copy = new android.content.pm.ApplicationInfo(live);
+        copy.descriptionRes = 12345;
+        if ("foreignInfo".equals(lookup)) copy.uid++;
+        return copy;
+    }
+
+    static boolean checkedLookup() { return managerCalled && fallbackCalled; }
+
     private static final class GuestLoader extends ClassLoader {
         GuestLoader(ClassLoader parent) { super(parent); }
     }

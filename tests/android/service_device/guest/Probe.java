@@ -55,7 +55,13 @@ public class Probe extends Service {
         return true;
     }
 
-    private static boolean receiverMetadata(Context context, BroadcastReceiver.PendingResult pending) {
+    public static final class MetadataTarget extends android.app.Activity {}
+
+    private static boolean lookupMode(String mode) {
+        return "nullManager".equals(mode) || "throwManager".equals(mode) || "foreignInfo".equals(mode);
+    }
+
+    private static boolean receiverMetadata(Context context, BroadcastReceiver.PendingResult pending, String mode) {
         try {
             java.lang.reflect.Field field = pending.getClass().getDeclaredField("info");
             field.setAccessible(true);
@@ -65,7 +71,21 @@ public class Probe extends Service {
             Log.i("XrServiceProbe", "receiver metadata " + info.name + " flags=" + info.flags
                     + " process=" + info.processName + " appFlags=" + Integer.toHexString(delivery.flags)
                     + " liveFlags=" + Integer.toHexString(live.flags) + " shared=" + (live == delivery));
-            return FirstMail.class.getName().equals(info.name) && info.flags == 0x200
+            int expectedChanges = android.content.pm.ActivityInfo.CONFIG_KEYBOARD_HIDDEN
+                    | android.content.pm.ActivityInfo.CONFIG_ORIENTATION;
+            boolean first = mode == null;
+            boolean attributes = first
+                    ? MetadataTarget.class.getName().equals(info.targetActivity)
+                        && info.theme == android.R.style.Theme_Light
+                        && info.screenOrientation == android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                        && (info.configChanges & expectedChanges) == expectedChanges
+                    : info.targetActivity == null && Bootstrap.checkedLookup()
+                        && delivery.descriptionRes == ("foreignInfo".equals(mode) ? live.descriptionRes : 12345);
+            Log.i("XrServiceProbe", "metadata attributes " + mode + " target=" + info.targetActivity
+                    + " theme=" + info.theme + " orientation=" + info.screenOrientation
+                    + " changes=" + info.configChanges + " description=" + delivery.descriptionRes
+                    + " valid=" + attributes);
+            return attributes && (first ? FirstMail.class : Mail.class).getName().equals(info.name) && info.flags == 0x200
                     && live.packageName.equals(info.packageName) && live.packageName.equals(info.processName)
                     && (live.flags & android.content.pm.ApplicationInfo.FLAG_HARDWARE_ACCELERATED) == 0
                     && delivery != live && delivery.flags == (live.flags | 0x20000000)
@@ -94,7 +114,7 @@ public class Probe extends Service {
             // Mutations belong to this receiver only.
             intent.setComponent(null).putExtra("firstOnly", true);
             PendingResult pending = goAsync();
-            boolean metadata = receiverMetadata(context, pending);
+            boolean metadata = receiverMetadata(context, pending, null);
             new Handler(Looper.getMainLooper()).post(() -> {
                 Bundle extras = new Bundle();
                 extras.putInt("seed", 9);
@@ -102,6 +122,10 @@ public class Probe extends Service {
                 pending.setResult(valid && metadata ? 43 : 99, "first", extras);
                 String mode = intent.getStringExtra("mode");
                 if ("abort".equals(mode) || "noAbort".equals(mode)) pending.abortBroadcast();
+                if (lookupMode(mode) || "bothMissing".equals(mode)) {
+                    Bootstrap.finishWithLookup(mode, pending);
+                    return;
+                }
                 if (!"staleOwner".equals(mode)) {
                     pending.finish();
                     return;
@@ -235,11 +259,13 @@ public class Probe extends Service {
                             && intent.getIntExtra("origin", 0) == android.os.Process.myPid()
                             && !intent.hasExtra("TARGET_SESSION") && Bootstrap.owns(app);
                     PendingResult pending = goAsync();
+                    String mode = intent.getStringExtra("mode");
+                    boolean metadata = !lookupMode(mode) || receiverMetadata(context, pending, mode);
                     new Handler(Looper.getMainLooper()).post(() -> {
                         Bundle extras = new Bundle();
                         extras.putInt("reply", 8);
                         extras.putParcelable("payload", new Payload(42));
-                        pending.setResult(valid ? 42 : 99, "delivered", extras);
+                        pending.setResult(valid && metadata ? 42 : 99, "delivered", extras);
                         pending.finish();
                     });
                     return;
@@ -253,9 +279,10 @@ public class Probe extends Service {
                 thread.start();
                 Intent original = new Intent(intent).putExtra("origin", android.os.Process.myPid());
                 String mode = intent.getStringExtra("mode");
-                boolean stopAfterFirst = "abort".equals(mode) || "staleOwner".equals(mode);
+                boolean stopAfterFirst = "abort".equals(mode) || "staleOwner".equals(mode)
+                        || "bothMissing".equals(mode);
                 boolean miss = !"explicit".equals(mode) && !"chain".equals(mode)
-                        && !stopAfterFirst && !"noAbort".equals(mode);
+                        && !stopAfterFirst && !lookupMode(mode) && !"noAbort".equals(mode);
                 if ("noAbort".equals(mode)) original.addFlags(Intent.FLAG_RECEIVER_NO_ABORT);
                 if ("missing".equals(mode)) {
                     original.setClassName("com.xrdroid.fixture", "com.xrdroid.fixture.Absent");

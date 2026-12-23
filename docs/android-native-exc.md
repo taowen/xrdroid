@@ -116,8 +116,14 @@ PackageInfo.activities (0x358c70 in Ghidra), so XrStubRoutes validates the
 receiver against the receiver index and uses a same-name activity only
 for theme, targetActivity, screenOrientation and configChanges.
 
-The Java package lookup requests zero flags and falls back to the
-Application's info on a miss. XRDroid additionally rejects metadata from
+The native package lookup uses the published target Application. The
+reference calls getPackageManager at ELF 0x190414, requests ApplicationInfo
+with zero flags at 0x19048c when possible, and falls back to the Application
+at 0x1904dc. Each JNI call is followed by ExceptionClear. The audit checks
+the IDs, descriptors, exception clears and branch at 0x1904b8. If both
+sources fail, no receiver is scheduled. The ordered result returns to
+Android once. This is distinct from the local identity check for a
+non-null result. XRDroid additionally rejects metadata from
 a different UID, package, source, data directory or worker and uses the
 published owner instead. C++ applies 0x20000000 to a delivery copy and
 sets ActivityInfo.flags to 0x200. The observer consumes only the exact

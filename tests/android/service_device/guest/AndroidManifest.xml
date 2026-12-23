@@ -8,6 +8,11 @@
     <activity android:name=".Entry$Instant" android:exported="false"/>
     <activity android:name=".Entry$Detail" android:exported="false"/>
     <activity android:name=".Entry" android:exported="false"/>
+    <activity android:name=".Probe$MetadataTarget" android:exported="false"
+        android:theme="@android:style/Theme.Light" android:screenOrientation="portrait"
+        android:configChanges="orientation|keyboardHidden"/>
+    <activity-alias android:name=".Probe$FirstMail" android:targetActivity=".Probe$MetadataTarget"
+        android:exported="false"/>
     <provider android:name=".Bootstrap$Last" android:authorities="com.xrdroid.fixture.last"
         android:process=":worker" android:exported="false" android:initOrder="1"/>
     <provider android:name=".Bootstrap$First" android:authorities="com.xrdroid.fixture.first"
