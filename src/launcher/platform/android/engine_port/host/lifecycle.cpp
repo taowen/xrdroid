@@ -191,9 +191,5 @@ void target_host_on_pause(JNIEnv* env, jobject host) {
   st->resumed = false;
   env->DeleteLocalRef(icls);
 }
-jclass target_load_helper_class(JNIEnv* env, jobject host,
-                                const char* dotted_name) {
-  return helper_load_class(env, host, dotted_name);
-}
 
 }  // namespace desk

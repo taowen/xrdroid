@@ -63,7 +63,7 @@ def inspect_result_calls(root, elf, data, delta, cases):
             raise ValueError(f"reference result calls at {start:#x} differ: {found}")
         print(f"  ELF {start:#x} calls " + ", ".join(hex(addr) for addr in found))
 
-    print("libnative result dispatch (direct calls in the reference only)")
+    print("libnative Framework dispatch (direct calls in the reference only)")
     verify(cases[13], cases[20] - cases[13], [0x15892C])
     verify(cases[14], 0xF0, [0x18AD70, 0x158C30, 0x191C54, 0x19151C])
     verify(cases[20], cases[22] - cases[20], [0x18ADB0, 0x158C30])
@@ -72,6 +72,10 @@ def inspect_result_calls(root, elf, data, delta, cases):
     verify(0x158B08, min(addr for addr in sizes if addr > 0x158B08) - 0x158B08,
            [0x157314, 0x156BE4, 0x1566BC])
     for start, expected in (
+            (0x13D118, [0x141400]),
+            (0x141400, [0x14C30C, 0x14C30C, 0x13CAF8, 0x13CAF8]),
+            (0x1414AC, [0x14BF50, 0x141970]),
+            (0x141610, [0x14D598, 0x14BF50]),
             (0x19151C, [0x191B14, 0x191C1C, 0x190F04, 0x1910C8, 0x191290]),
             (0x191C54, [0x191C1C, 0x19201C, 0x190F04, 0x191290]),
             (0x1C6204, [0x1C5BD8, 0x156684, 0x18AD84, 0x1C5BD8, 0x156684]),
@@ -130,6 +134,20 @@ def check_engine_exports(path):
     reply = "Java_com_xrdroid_venture_XrStubContext_deliverOrderedResult"
     binding = "Java_com_sanbuff_stub_StubService_beginBinding"
     with ZipFile(path) as archive:
+        # Earlier APKs also carried a DEX array inside the native engines.
+        # Checking only classes.dex misses dormant Instrumentation overrides.
+        retired = (b"Lcom/sanbuff/stub/HostInstrumentation;",
+                   b"Lcom/sanbuff/stub/HostActivityClientProxy;",
+                   b"Lcom/sanbuff/stub/HostWindowCallbackProxy;",
+                   b"Lcom/xrdroid/venture/XrActivityInstrumentation;")
+        for name in archive.namelist():
+            if not name.endswith((".dex", "/libnative.so", "/libvhost.so", "/libventure.so")):
+                continue
+            blob = archive.read(name)
+            for descriptor in retired:
+                if descriptor in blob:
+                    raise ValueError(f"{name} contains retired adapter {descriptor!r}")
+        print("No retired launch or window adapters in DEX or engine libraries")
         for lib in ("venture", "native", "vhost"):
             data = archive.read(f"lib/arm64-v8a/lib{lib}.so")
             elf = ELFFile(io.BytesIO(data))

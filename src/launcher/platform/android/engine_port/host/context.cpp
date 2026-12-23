@@ -4,98 +4,17 @@
 #include <chrono>
 #include "engine_internal.h"
 #include "jni_support.h"
-#include "target_context_dex.h"
 
 namespace desk::host {
-
-// Load a class from the embedded host-support dex with an
-// InMemoryDexClassLoader parented to the host ClassLoader.
-jclass helper_load_class(JNIEnv* env, jobject host, const char* dotted_name) {
-  if (!env || !dotted_name)
-    return nullptr;
-  static jobject g_helper_loader = nullptr;
-  jclass class_loader_cls = env->FindClass("java/lang/ClassLoader");
-  if (!class_loader_cls)
-    return nullptr;
-  if (!g_helper_loader) {
-    if (!host) {
-      env->DeleteLocalRef(class_loader_cls);
-      return nullptr;
-    }
-    jclass bb_cls = env->FindClass("java/nio/ByteBuffer");
-    jclass ctx_cls = env->FindClass("android/content/Context");
-    jclass loader_cls = env->FindClass("dalvik/system/InMemoryDexClassLoader");
-    if (!bb_cls || !ctx_cls || !loader_cls) {
-      clear_exception(env, "helper dex classes");
-      if (bb_cls) env->DeleteLocalRef(bb_cls);
-      if (ctx_cls) env->DeleteLocalRef(ctx_cls);
-      if (loader_cls) env->DeleteLocalRef(loader_cls);
-      env->DeleteLocalRef(class_loader_cls);
-      return nullptr;
-    }
-    jobject buffer = env->NewDirectByteBuffer(
-        const_cast<unsigned char*>(kHelperDex),
-        static_cast<jlong>(kHelperDexSize));
-    jobject parent = call_obj(env, host, ctx_cls, "getClassLoader",
-                              "()Ljava/lang/ClassLoader;");
-    jmethodID ctor = env->GetMethodID(
-        loader_cls, "<init>",
-        "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V");
-    jobject loader = nullptr;
-    if (ctor)
-      loader = env->NewObject(loader_cls, ctor, buffer, parent);
-    if (env->ExceptionCheck()) {
-      clear_exception(env, "InMemoryDexClassLoader");
-      loader = nullptr;
-    }
-    if (loader) {
-      g_helper_loader = env->NewGlobalRef(loader);
-      env->DeleteLocalRef(loader);
-    }
-    if (parent)
-      env->DeleteLocalRef(parent);
-    if (buffer)
-      env->DeleteLocalRef(buffer);
-    env->DeleteLocalRef(loader_cls);
-    env->DeleteLocalRef(ctx_cls);
-    env->DeleteLocalRef(bb_cls);
-    if (!g_helper_loader) {
-      env->DeleteLocalRef(class_loader_cls);
-      return nullptr;
-    }
-  }
-  jclass result = nullptr;
-  jmethodID load_class = env->GetMethodID(
-      class_loader_cls, "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
-  if (load_class) {
-    jstring name = static_cast<jstring>(new_jstring(env, dotted_name));
-    result = static_cast<jclass>(
-        env->CallObjectMethod(g_helper_loader, load_class, name));
-    if (env->ExceptionCheck()) {
-      clear_exception(env, dotted_name);
-      result = nullptr;
-    }
-    env->DeleteLocalRef(name);
-  } else {
-    clear_exception(env, "ClassLoader.loadClass lookup");
-  }
-  env->DeleteLocalRef(class_loader_cls);
-  return result;
-}
 
 jobject create_target_context(JNIEnv* env, jobject host, jobject resources,
                               jobject target_loader, jobject app_info,
                               const char* pkg) {
-  // XRDroid host context: same TargetContext overrides plus the private
-  // storage roots resolved by XrGuestLayout (the native path table maps the
-  // same roots).  Fall back to the original helper class if unavailable.
-  jclass cls = helper_load_class(env, host, "com.xrdroid.venture.XrStubContext");
+  auto cls = env->FindClass("com/xrdroid/venture/XrStubContext");
   if (!cls) {
     clear_exception(env, "XrStubContext");
-    cls = helper_load_class(env, host, "com.sanbuff.stub.TargetContext");
-  }
-  if (!cls)
     return nullptr;
+  }
   jmethodID ctor = env->GetMethodID(cls, "<init>", "(Landroid/content/Context;)V");
   jobject ctx = nullptr;
   if (ctor) {
@@ -122,52 +41,16 @@ jobject create_target_context(JNIEnv* env, jobject host, jobject resources,
   return ctx;
 }
 
-void install_host_support(JNIEnv* env, jobject host) {
-  static bool installed = false;
-  if (installed || !env || !host)
-    return;
-  installed = true;
-  jclass cls = helper_load_class(env, host, "com.sanbuff.stub.HostSupport");
-  if (!cls)
-    return;
-  jmethodID filter = env->GetStaticMethodID(cls, "installUncaughtFilter", "()V");
-  if (filter) {
-    env->CallStaticVoidMethod(cls, filter);
-    if (env->ExceptionCheck())
-      clear_exception(env, "installUncaughtFilter");
-  } else {
-    clear_exception(env, "installUncaughtFilter lookup");
-  }
-  jmethodID proxy = env->GetStaticMethodID(
-      cls, "installContentServiceProxy", "(Landroid/app/Activity;)V");
-  if (proxy) {
-    env->CallStaticVoidMethod(cls, proxy, host);
-    if (env->ExceptionCheck())
-      clear_exception(env, "installContentServiceProxy");
-  } else {
-    clear_exception(env, "installContentServiceProxy lookup");
-  }
+bool bind_input_target(JNIEnv* env, jobject host, jobject target) {
+  auto cls = env->FindClass("com/sanbuff/stub/StubActivity");
+  if (!cls) return false;
+  jvalue args[1]{};
+  args[0].l = target;
+  bool ok = call_void(env, host, cls, "bindInputTarget", "(Landroid/app/Activity;)V", args);
   env->DeleteLocalRef(cls);
+  return ok;
 }
 
-void install_window_callback(JNIEnv* env, jobject host, jobject target) {
-  if (!env || !host || !target)
-    return;
-  jclass cls = helper_load_class(env, host, "com.sanbuff.stub.HostSupport");
-  if (!cls)
-    return;
-  jmethodID mid = env->GetStaticMethodID(
-      cls, "installWindowCallback",
-      "(Landroid/app/Activity;Landroid/app/Activity;)V");
-  if (mid) {
-    env->CallStaticVoidMethod(cls, mid, host, target);
-    if (env->ExceptionCheck())
-      clear_exception(env, "installWindowCallback");
-  } else {
-    clear_exception(env, "installWindowCallback lookup");
-  }
-  env->DeleteLocalRef(cls);
-}
 jobject make_application_info(JNIEnv* env, jobject host, jobject archive_app,
                               const char* pkg, const char* apk,
                               const char* native_dir, const char* app_class) {

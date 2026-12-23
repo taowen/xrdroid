@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.util.DisplayMetrics;
 import android.util.Log;
+import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.WindowManager;
 import com.sanbuff.virtual.VApp;
 import com.xrdroid.venture.XrStubRuntime;
@@ -25,6 +27,51 @@ public class StubActivity extends Activity {
     public static volatile StubActivity sInstance;
     public static volatile Intent sLaunchIntent;
     private SplashView mSplash;
+    private Activity inputTarget;
+    private Runnable releaseBack;
+
+    // Each system stub owns one guest. Rebinding after a configuration
+    // change must not leave a callback pointing at the previous window.
+    private void bindInputTarget(Activity target) {
+        inputTarget = target;
+        if (android.os.Build.VERSION.SDK_INT >= 33 && releaseBack == null)
+            releaseBack = BackApi33.register(this);
+    }
+
+    private static final class BackApi33 {
+        static Runnable register(StubActivity host) {
+            android.window.OnBackInvokedDispatcher dispatcher = host.getOnBackInvokedDispatcher();
+            android.window.OnBackInvokedCallback callback = host::onBackPressed;
+            dispatcher.registerOnBackInvokedCallback(
+                    android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, callback);
+            return () -> dispatcher.unregisterOnBackInvokedCallback(callback);
+        }
+    }
+
+    @Override public void onBackPressed() {
+        Activity target = inputTarget;
+        if (target == null) super.onBackPressed();
+        else if (!target.isFinishing() && !target.isDestroyed()) target.onBackPressed();
+    }
+
+    @Override public boolean dispatchKeyEvent(KeyEvent event) {
+        Activity target = inputTarget;
+        if (target == null) return super.dispatchKeyEvent(event);
+        if (target.isFinishing() || target.isDestroyed()) return true;
+        if (target.dispatchKeyEvent(event)) return true;
+        if (event.getKeyCode() == KeyEvent.KEYCODE_BACK) {
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) onBackPressed();
+            return true;
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override public boolean dispatchTouchEvent(MotionEvent event) {
+        Activity target = inputTarget;
+        if (target == null) return super.dispatchTouchEvent(event);
+        return target.isFinishing() || target.isDestroyed() || target.dispatchTouchEvent(event)
+                || super.dispatchTouchEvent(event);
+    }
     private static final HideTask HIDE_TASK = new HideTask();
     private static final FinishTask FINISH_TASK = new FinishTask();
     private static final BgClear BG_CLEAR = new BgClear();
@@ -281,6 +328,11 @@ public class StubActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        inputTarget = null;
+        if (releaseBack != null) {
+            releaseBack.run();
+            releaseBack = null;
+        }
         Log.i(TAG, "onDestroy: isFinishing=" + isFinishing()
                 + " changingConfigurations=" + isChangingConfigurations());
         if (sInstance == this) {

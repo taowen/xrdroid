@@ -385,7 +385,6 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
     host_log("launch: TargetContext creation failed");
     goto done;
   }
-  install_host_support(env, host);
   apply_process_identity(env, at_cls, at, launch_pkg, &backup);
   {
     jclass xr = env->FindClass("com/xrdroid/venture/XrImmersiveActivity");
@@ -622,7 +621,7 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
     }
     env->DeleteLocalRef(act_cls);
   }
-  install_window_callback(env, host, target_activity);
+  if (!bind_input_target(env, host, target_activity)) goto done;
   host_log("hosted target activity %s (%s)", launch_impl, launch_pkg);
   ok = true;
 

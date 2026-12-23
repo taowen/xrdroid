@@ -771,6 +771,49 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private void checkWidgetRoutes() throws Exception {
+        ClassLoader loader = host.getClassLoader();
+        Class<?> ctx = loader.loadClass("com.xrdroid.venture.XrStubContext");
+        Object guest = ctx.getConstructor(Context.class).newInstance(host);
+        ctx.getField("mPkg").set(guest, PKG);
+        Class<?> api = Class.forName("com.android.internal.appwidget.IAppWidgetService");
+        android.content.ComponentName other = new ComponentName("com.xrdroid.other", "Widget");
+        java.util.List<String> filters = new java.util.ArrayList<>();
+        Object service = java.lang.reflect.Proxy.newProxyInstance(api.getClassLoader(),
+                new Class<?>[]{api}, (proxy, method, args) -> {
+                    if ("getAppWidgetIds".equals(method.getName())) {
+                        require(other.equals(args[0]), "guest widget leaked to delegate");
+                        return new int[]{41};
+                    }
+                    if ("getInstalledProvidersForProfile".equals(method.getName())
+                            && Integer.valueOf(37).equals(args[0])) {
+                        require(Integer.valueOf(12).equals(args[1]), "changed widget profile");
+                        filters.add((String) args[2]);
+                    }
+                    return method.getReturnType() == int.class ? Integer.valueOf(0) : null;
+                });
+        Class<android.appwidget.AppWidgetManager> type = android.appwidget.AppWidgetManager.class;
+        java.lang.reflect.Constructor<?> ctor = type.getDeclaredConstructor(Context.class, api);
+        ctor.setAccessible(true);
+        Object base = ctor.newInstance(host, service);
+        android.appwidget.AppWidgetManager manager = (android.appwidget.AppWidgetManager) call(
+                loader.loadClass("com.xrdroid.venture.XrGuestWidgets"), "create",
+                new Class[]{ctx, type}, guest, base);
+        java.lang.reflect.Field field = type.getDeclaredField("mService");
+        field.setAccessible(true);
+        require(manager != base && field.get(base) == service, "mutated shared widget manager");
+        require(manager.getAppWidgetIds(new ComponentName(PKG, "Widget")).length == 0,
+                "guest widget IDs");
+        require(java.util.Arrays.equals(manager.getAppWidgetIds(other), new int[]{41}),
+                "unrelated widget IDs");
+        Method list = api.getMethod("getInstalledProvidersForProfile", int.class, int.class, String.class);
+        for (String filter : new String[]{PKG, null, other.getPackageName()})
+            list.invoke(field.get(manager), 37, 12, filter);
+        require(filters.equals(java.util.Arrays.asList("com.xrdroid.fixturehost", null,
+                other.getPackageName())), "widget filters " + filters);
+        trace.append("widget-routes ");
+    }
+
     private void checkResultClaims(Class<?> app, Method dispatch) throws Exception {
         ClassLoader loader = host.getClassLoader();
         Class<?> adapter = loader.loadClass("com.xrdroid.venture.XrActivityLaunch");
@@ -900,8 +943,26 @@ public final class Run extends Instrumentation {
         reuse.get();
         require((received + "/P93/91/91/P91").equals(System.getProperty(key)),
                 "reused request " + System.getProperty(key));
-        System.setProperty(key, "done");
-        trace.append("background-results ");
+        FutureTask<Void> input = new FutureTask<>(() -> {
+            android.app.Activity detail = (android.app.Activity) stub.getField("sInstance").get(null);
+            String before = System.getProperty(key);
+            long now = SystemClock.uptimeMillis();
+            android.view.MotionEvent touch = android.view.MotionEvent.obtain(now, now,
+                    android.view.MotionEvent.ACTION_DOWN, 5, 5, 0);
+            try { require(detail.dispatchTouchEvent(touch), "unhandled touch"); }
+            finally { touch.recycle(); }
+            require(detail.dispatchKeyEvent(new android.view.KeyEvent(
+                    android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_F1)), "unhandled key");
+            detail.onBackPressed();
+            detail.onBackPressed(); // A finishing target cannot handle a second Back.
+            require((before + "/touch/key/back").equals(System.getProperty(key)),
+                    "incorrect input sequence " + System.getProperty(key));
+            System.setProperty(key, "done");
+            return null;
+        });
+        runOnMainSync(input);
+        input.get();
+        trace.append("background-results stub-input ");
     }
 
     private void launchFallback(File apk) throws Exception {
@@ -947,6 +1008,7 @@ public final class Run extends Instrumentation {
                     require(client != null, "live guest provider lost");
                 }
                 trace.append("private-authority ");
+                checkWidgetRoutes();
                 waitForIdleSync();
                 SystemClock.sleep(500);
                 require("ready".equals(System.getProperty(key)), "lost root " + System.getProperty(key));

@@ -99,6 +99,27 @@ uses the installed host identity during framework Toast construction.
 This stack-based adapter depends on the platform class names. Normal
 Activity package queries retain the guest identity.
 
+### AppWidget queries at stop
+
+The libnative registration at ELF 0x141400 resolves two widget transaction
+IDs. The handler at 0x141610 reads a ComponentName and compares its package
+via 0x14bf50. A matching guest receives an empty ID array. The handler at
+0x1414ac changes the matching package filter to com.vdesk while preserving
+category and profile. XRDroid uses the installed host package for that filter
+on a guest-scoped AppWidgetManager. Null and unrelated filters pass through.
+The adapter depends on the framework constructor and mService field. It
+does not replace the shared system manager.
+
+### Stub input and helper removal
+
+StubActivity forwards input to its bound Activity. Android 13+ Back registration
+is released on destroy. The host no longer loads an auxiliary DEX from a C++
+byte array. The obsolete ActivityClient and Instrumentation proxies, blanket
+content-service exception suppression and process-wide exception filter are
+removed with it. Check both engine libraries and packaged DEX files for stale
+descriptors with the candidate audit. The separate desktop layoutlib is
+outside the Android package.
+
 ## Activity completion
 
 Operation 14 reports resume (1) and pause (2). Do not add a finish opcode.

@@ -200,7 +200,7 @@ bool adopt_target_window(JNIEnv* env, HostState* st, jobject new_host) {
   }
   if (act_cls)
     env->DeleteLocalRef(act_cls);
-  install_window_callback(env, new_host, st->activity);
+  if (!bind_input_target(env, new_host, st->activity)) return false;
   delete_global(env, st->host);
   st->host = env->NewGlobalRef(new_host);
   {

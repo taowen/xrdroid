@@ -184,6 +184,12 @@ It covers repeated returns and two children that finish early. It also
 attaches an Activity-context custom Toast and checks the host package on
 the real window layout while the Activity still reports the guest package.
 
+The foreground detail receives a touch and a key followed by two Back
+requests. Only the first Back reaches the finishing guest. On each stop,
+Entry queries widget IDs through its Activity and Application contexts.
+The runner uses a controlled IAppWidgetService to check the package filter,
+profile, category, unrelated component IDs and original manager identity.
+
 The runner declares a non-exported provider under the same authority as a
 guest worker. A lookup with no worker must return no client. The local
 primary provider must still resolve.

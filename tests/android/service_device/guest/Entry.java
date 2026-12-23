@@ -21,7 +21,28 @@ public final class Entry extends android.app.Activity {
     @Override protected void onStart() { super.onStart(); starts++; }
     @Override protected void onRestart() { super.onRestart(); restarts++; }
     @Override protected void onPause() { pauses++; super.onPause(); }
-    @Override protected void onStop() { stops++; super.onStop(); }
+    @Override protected void onStop() {
+        stops++;
+        super.onStop();
+        try {
+            checkWidgets(this);
+            checkWidgets(getApplication());
+        } catch (RuntimeException failure) {
+            System.setProperty(KEY, "widget-stop-" + failure.getClass().getSimpleName());
+            throw failure;
+        }
+    }
+
+    private static void checkWidgets(android.content.Context context) {
+        android.appwidget.AppWidgetManager widgets =
+                android.appwidget.AppWidgetManager.getInstance(context);
+        android.content.ComponentName provider = new android.content.ComponentName(
+                context.getPackageName(), "com.xrdroid.fixture.Widget");
+        if (widgets == null || widgets.getAppWidgetIds(provider).length != 0
+                || !"com.xrdroid.fixture".equals(context.getPackageName()))
+            throw new IllegalStateException("unexpected widget identity");
+        android.util.Log.i("XrServiceProbe", "Widget stop " + context.getClass().getSimpleName());
+    }
     @Override protected void onPostResume() {
         super.onPostResume();
         postResumes++;
@@ -212,15 +233,26 @@ public final class Entry extends android.app.Activity {
             if (isTaskRoot() || getCallingActivity() == null || getIntent().getAction() != null)
                 System.setProperty(KEY, "missing-system-caller");
             setResult(RESULT_OK, new Intent("detail"));
-            getWindow().getDecorView().post(() -> {
-                System.setProperty(CROSS, "detail");
-                awaitRelease();
-            });
+            getWindow().getDecorView().post(() -> System.setProperty(CROSS, "detail"));
         }
 
-        private void awaitRelease() {
-            if ("done".equals(System.getProperty(CROSS))) finish();
-            else getWindow().getDecorView().postDelayed(this::awaitRelease, 25);
+        @Override public boolean dispatchTouchEvent(android.view.MotionEvent event) {
+            if (event.getAction() != android.view.MotionEvent.ACTION_DOWN)
+                return super.dispatchTouchEvent(event);
+            System.setProperty(CROSS, System.getProperty(CROSS) + "/touch");
+            return true;
+        }
+
+        @Override public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+            if (event.getKeyCode() != android.view.KeyEvent.KEYCODE_F1)
+                return super.dispatchKeyEvent(event);
+            System.setProperty(CROSS, System.getProperty(CROSS) + "/key");
+            return true;
+        }
+
+        @Override public void onBackPressed() {
+            System.setProperty(CROSS, System.getProperty(CROSS) + "/back");
+            finish();
         }
 
         @Override protected void onActivityResult(int request, int code, Intent data) {

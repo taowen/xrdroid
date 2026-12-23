@@ -41,6 +41,20 @@ public final class XrStubContext extends ContextWrapper {
     private XrGuestLayout layout;
     private XrLocalObservers providerObservers;
     private PackageManager guestPackages;
+    private android.appwidget.AppWidgetManager guestWidgets;
+
+    @Override public Object getSystemService(String name) {
+        if (!APPWIDGET_SERVICE.equals(name) || mPkg == null) return super.getSystemService(name);
+        synchronized (this) {
+            if (guestWidgets == null) {
+                android.appwidget.AppWidgetManager manager =
+                        (android.appwidget.AppWidgetManager) super.getSystemService(name);
+                if (manager == null) return null;
+                guestWidgets = XrGuestWidgets.create(this, manager);
+            }
+            return guestWidgets;
+        }
+    }
 
     @Override public synchronized PackageManager getPackageManager() {
         if (mAppInfo == null || mPkg == null) return super.getPackageManager();
