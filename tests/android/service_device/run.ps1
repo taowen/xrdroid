@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","provider","activity","diagnostics","dex","renderer","paths","selection","lease")][string]$Suite="service",
+param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","provider","activity","diagnostics","dex","renderer","paths","selection","lease","immersive","quest")][string]$Suite="service",
     [string]$HostApk)
 $ErrorActionPreference = 'Stop'
 $tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
@@ -11,9 +11,29 @@ function Build-ProbeApk([string]$Name) {
     $stage = Join-Path $work $Name
     New-Item -ItemType Directory $stage | Out-Null
     $src = Join-Path $PSScriptRoot $Name
+    if (!$HostApk -and ($Name -eq 'host' -or $Suite -in 'immersive','quest')) {
+        $build = "$PSScriptRoot/../../../build/windows-android-arm64"
+        $version = (Select-String -Path "$build/CMakeCache.txt" -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches.Groups[1].Value
+        if (!$version) { throw 'Specify -HostApk or configure windows-android-arm64' }
+        $HostApk = "$build/apk/venture-$version-android-arm64.apk"
+    }
     $assets = @()
     if ($Name -eq 'runner') { $assets = @('-A', "$work/assets") }
     $manifest = "$src/AndroidManifest.xml"
+    if ($Name -eq 'guest' -and $Suite -eq 'immersive') { $manifest = "$src/immersive/AndroidManifest.xml" }
+    if ($Name -eq 'guest' -and $Suite -eq 'quest') {
+        $manifest = "$stage/AndroidManifest.xml"
+        $xml = Get-Content -Raw "$src/immersive/AndroidManifest.xml"
+        [IO.File]::WriteAllText($manifest, ($xml -replace '<meta-data android:name="pvr.app.type".*?/>',''))
+        $layers = "$stage/assets/openxr/1/api_layers/implicit.d"
+        New-Item -ItemType Directory -Path $layers -Force | Out-Null
+        $source = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $HostApk).Path)
+        try {
+            [IO.Compression.ZipFileExtensions]::ExtractToFile(
+                $source.GetEntry('assets/quest_layer/venture_quest_layer.json'), "$layers/venture_quest_layer.json")
+        } finally { $source.Dispose() }
+        $assets = @('-A', "$stage/assets")
+    }
     if ($Name -eq 'guest' -and $Suite -eq 'ordered') {
         # Exercise the receiver-only hardware acceleration bit with a clear input.
         $xml = (Get-Content -Raw $manifest).Replace('<application ', '<application android:hardwareAccelerated="false" ')
@@ -42,14 +62,25 @@ function Build-ProbeApk([string]$Name) {
     & "$tools/aapt.exe" package -f -M $manifest -I $jar @assets @resources -F "$stage/base.apk"
     Assert-ProbeCommand 'manifest'
     if ($Name -eq 'host') {
-        if (!$HostApk) {
-            $build = "$PSScriptRoot/../../../build/windows-android-arm64"
-            $version = (Select-String -Path "$build/CMakeCache.txt" -Pattern '^CMAKE_PROJECT_VERSION:STATIC=(.+)$').Matches.Groups[1].Value
-            if (!$version) { throw 'Specify -HostApk or configure windows-android-arm64' }
-            $HostApk = "$build/apk/venture-$version-android-arm64.apk"
-        }
         # Same DEX, assets and native libraries, distinct UID and data directory.
         $source = [IO.Compression.ZipFile]::OpenRead((Resolve-Path $HostApk).Path)
+        if ($Suite -in 'immersive','quest') {
+            $cache = "$PSScriptRoot/../../../build/windows-android-arm64/CMakeCache.txt"
+            $sdk = (Select-String -Path $cache -Pattern '^OPENXR_SOURCE_DIR:STATIC=(.+)$').Matches.Groups[1].Value
+            $cc = "$env:VENTURE_ANDROID_NDK/toolchains/llvm/prebuilt/windows-x86_64/bin/clang.exe"
+            $loader = "$work/assets/libopenxr_loader.so"
+            try {
+                [IO.Compression.ZipFileExtensions]::ExtractToFile(
+                    $source.GetEntry('assets/game/lib/arm64-v8a/libopenxr_loader.so'), $loader)
+                if ($Suite -eq 'quest') {
+                    [IO.Compression.ZipFileExtensions]::ExtractToFile(
+                        $source.GetEntry('assets/quest_layer/libventure_quest_layer.so'), "$work/assets/libventure_quest_layer.so")
+                }
+                & $cc --target=aarch64-linux-android29 -shared -fPIC -Wall -Werror "-I$sdk/include" `
+                    "$PSScriptRoot/guest/immersive/probe.c" $loader -lEGL '-Wl,--no-undefined' -o "$work/assets/libxrprobe.so"
+                Assert-ProbeCommand 'OpenXR guest'
+            } catch { $source.Dispose(); throw }
+        }
         try {
             $target = [IO.Compression.ZipFile]::Open("$stage/base.apk", [IO.Compression.ZipArchiveMode]::Update)
             try {
@@ -64,7 +95,11 @@ function Build-ProbeApk([string]$Name) {
             } finally { $target.Dispose() }
         } finally { $source.Dispose() }
     } else {
-        & "$env:JAVA_HOME/bin/javac.exe" --release 11 -cp $jar -d $stage (Get-ChildItem "$src/*.java").FullName
+        $sources = (Get-ChildItem "$src/*.java").FullName
+        if ($Name -eq 'guest' -and $Suite -in 'immersive','quest') {
+            $sources = "$src/immersive/Immersive.java"
+        }
+        & "$env:JAVA_HOME/bin/javac.exe" --release 11 -cp $jar -d $stage $sources
         Assert-ProbeCommand 'javac'
         $classes = (Get-ChildItem $stage -Recurse -Filter '*.class').FullName
         & "$tools/d8.bat" --lib $jar --min-api 29 --output $stage $classes
@@ -112,6 +147,25 @@ try {
         Assert-ProbeCommand 'instrumentation'
         if (-not ($report -match 'INSTRUMENTATION_RESULT: status=PASS') -or
             -not ($report -match 'INSTRUMENTATION_CODE: -1')) { throw 'device lifecycle check failed' }
+        if ($Suite -in 'immersive','quest') {
+            $worker = [regex]::Match(($report -join ' '), 'immersive-created/([0-9]+)').Groups[1].Value
+            if (!$worker) { throw 'missing immersive PID' }
+            $logs = adb -s $Device logcat -d --pid=$worker -s XrGame OpenXR-Loader VentureQuestLayer
+            Assert-ProbeCommand 'OpenXR logs'
+            $count = if ($Suite -eq 'quest') { 1 } else { 0 }
+            foreach ($pattern in @('currentApplication verified=immersive-host',
+                    "LoaderInstance::CreateInstance succeeded with $count layers enabled")) {
+                if (!($logs -match $pattern)) { throw "missing worker log $pattern" }
+                $logs -match $pattern
+            }
+            if ($Suite -eq 'quest') {
+                foreach ($pattern in @('succeeded loading layer XR_APILAYER_VENTURE_quest_compat',
+                        'Bound Android window owner for XR instance')) {
+                    if (!($logs -match $pattern)) { throw "missing layer log $pattern" }
+                    $logs -match $pattern
+                }
+            }
+        }
     }
 } finally {
     try {

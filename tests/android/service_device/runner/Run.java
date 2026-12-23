@@ -22,7 +22,7 @@ public final class Run extends Instrumentation {
     private final StringBuilder trace = new StringBuilder();
     private boolean leaseSeed, lease;
     private boolean diagnostics, dexHelper, renderer, paths, selection;
-    private boolean activityProbe, orderedProbe, fallbackProbe, rollbackProbe, providerProbe;
+    private boolean questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, providerProbe;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         leaseSeed = args != null && "leaseSeed".equals(args.getString("suite"));
@@ -35,6 +35,8 @@ public final class Run extends Instrumentation {
         rollbackProbe = args != null && "rollback".equals(args.getString("suite"));
         providerProbe = args != null && "provider".equals(args.getString("suite"));
         fallbackProbe = providerProbe || rollbackProbe || (args != null && "fallback".equals(args.getString("suite")));
+        questProbe = args != null && "quest".equals(args.getString("suite"));
+        immersiveProbe = questProbe || (args != null && "immersive".equals(args.getString("suite")));
         activityProbe = args != null && "activity".equals(args.getString("suite"));
         orderedProbe = args != null && "ordered".equals(args.getString("suite"));
         start();
@@ -1629,6 +1631,52 @@ public final class Run extends Instrumentation {
         trace.append("background-results stub-input ");
     }
 
+    private void immersiveActivity(File apk) throws Exception {
+        require("com.xrdroid.fixturehost".equals(host.getPackageName()), "unexpected host");
+        Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
+        Class<?> s = String.class, list = String[].class;
+        int slot = (Integer) call(runtime, "reserveImmersiveSlot", new Class[]{s,s,s},
+                host.getNoBackupFilesDir().getPath(), PKG, "default");
+        require(slot == 1, "immersive slot " + slot);
+        String stub = "com.xrdroid.venture.XrImmersiveActivity", entry = PKG + ".Immersive";
+        String category = "org.khronos.openxr.intent.category.IMMERSIVE_HMD";
+        Object session = call(runtime, "select", new Class[]{s,s,s,s,s,s,s,boolean.class,
+                int.class,s,list,list,list,s,s,s}, host.getFilesDir().getPath(), PKG, entry, entry,
+                "android.app.Application", category, "fixture", false, 0, PKG, new String[0],
+                new String[0], new String[0], "", "default", stub);
+        require(session != null, "no immersive session");
+        File libs = new File(apk.getParentFile(), "lib");
+        require(libs.mkdir() && host.getExternalFilesDir(null) != null, "fixture layout");
+        String[] libraries = questProbe
+                ? new String[]{"libopenxr_loader.so", "libxrprobe.so", "libventure_quest_layer.so"}
+                : new String[]{"libopenxr_loader.so", "libxrprobe.so"};
+        for (String lib : libraries) {
+            File file = new File(libs, lib);
+            try (InputStream input = getContext().getAssets().open(lib);
+                 FileOutputStream output = new FileOutputStream(file)) {
+                require(file.setReadOnly(), "read-only guest library");
+                byte[] buffer = new byte[16384];
+                for (int n; (n = input.read(buffer)) >= 0;) output.write(buffer, 0, n);
+            }
+        }
+        host.startActivity(new Intent(Intent.ACTION_MAIN).setClassName(host, stub)
+                .addCategory(category).addCategory("com.picovr.intent.category.VR")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("TARGET_NATIVE_DIR", libs.getPath())
+                .putExtra("TARGET_PACKAGE", PKG).putExtra("TARGET_CLASS", entry)
+                .putExtra("TARGET_APK", apk.getPath()).putExtra("TARGET_APP_CLASS", "android.app.Application")
+                .putExtra("TARGET_PANEL", false).putExtra("TARGET_PROFILE", "default")
+                .putExtra("callback", endpoint()));
+        for (String expected : new String[]{"created", "resumed", "openxr", "paused", "destroyed"}) {
+            String actual = events.poll(12, TimeUnit.SECONDS);
+            if ("created".equals(expected))
+                require(actual != null && actual.matches("created/[0-9]+"), "owner " + actual);
+            else if ("openxr".equals(expected))
+                require(actual != null && actual.startsWith("openxr/"), "runtime " + actual);
+            else require(expected.equals(actual), "immersive " + expected + " received " + actual);
+            trace.append("immersive-").append(actual).append(' ');
+        }
+    }
+
     private void activityMail(File apk) throws Exception {
         Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
         int slot = (Integer) call(app, "nativeAllocateActIdx",
@@ -2403,7 +2451,7 @@ public final class Run extends Instrumentation {
             routes = host.getClassLoader().loadClass("com.xrdroid.venture.XrStubRoutes");
             File folder = new File(host.getFilesDir(), "xrdroid/" + PKG);
             require(folder.isDirectory() || folder.mkdirs(), "fixture folder");
-            if (activityProbe) {
+            if (activityProbe || immersiveProbe) {
                 File runtime = new File(folder, ".runtime");
                 require(runtime.mkdirs(), "fresh activity fixture runtime");
                 apk = new File(runtime, "game.apk");
@@ -2415,8 +2463,9 @@ public final class Run extends Instrumentation {
                 byte[] chunk = new byte[16384];
                 for (int n; (n = in.read(chunk)) > 0;) stream.write(chunk,0,n);
             }
-            if (activityProbe) {
-                activityMail(apk);
+            if (activityProbe || immersiveProbe) {
+                if (immersiveProbe) immersiveActivity(apk);
+                else activityMail(apk);
                 report.putString("status","PASS");
                 result = -1;
                 return;

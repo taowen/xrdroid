@@ -855,6 +855,29 @@ XrStubRuntime and a file blocking the native directory setup. It checks
 the old package via NC1, the environment and the original data directory
 inode. The rejected package must have no visible guest mapping.
 
+### Immersive window and guest ownership
+
+PICO B3110 ran the immersive and quest probes against APK SHA256
+39cd7b2bc7268f7bd2f17fb0a8fd4628e5fbd9c20894b411422292195c63eb60. Both used the guest Activity for loader initialization and
+instance creation. Android's current Application remained the fixture host.
+The Android window owner retained the XrImmersiveActivity component while
+the guest retained its own component, Application, loader and storage.
+There is no need to rewrite the guest Activity.mComponent for these cases.
+
+| Guest configuration | Layers | Runtime and system returned | GLES session |
+| --- | ---: | --- | --- |
+| Guest Activity declares pvr.app.type=vr | 0 | Pico XRRuntime() / swan | 67 formats |
+| No guest VR tag, packaged Quest layer | 1 | Oculus / Oculus Quest 3 | 67 formats |
+
+The second row is the compatibility layer's reported identity on the
+same PICO. The loader confirmed XR_APILAYER_VENTURE_quest_compat and the
+layer logged window owner binding. In a separate control without either
+a guest tag or a layer, the runtime rejected xrCreateInstance with -1 and
+reported missing VR metadata. The installed host Activity carried the tag
+in all three cases. These are XRDroid platform extensions. The probes do
+not establish Sanbuff parity, automatic image adaptation, frame delivery
+or a particular game's login or rendering behavior.
+
 ### Application reentry and data ownership
 
 NC1 calls 0x1a724c with local storage. Its method cache at 0x1a70bc

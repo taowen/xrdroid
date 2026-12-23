@@ -11,6 +11,24 @@ The guest Probe checks in Service.onCreate that the Application and
 Service expose the same ApplicationInfo. On the headset it requires distinct
 dataDir and deviceProtectedDataDir paths for the guest package.
 
+Use `-Suite immersive` and `-Suite quest` on a PICO headset with a configured
+windows-android-arm64 build and VENTURE_ANDROID_NDK. The runner links an
+arm64 guest library against the loader extracted from HostApk and reads
+OPENXR_SOURCE_DIR from CMakeCache.txt for its headers. Both suites reserve
+slot 1 in the separate fixture host and launch its XrImmersiveActivity.
+The probe checks both component names, both Applications, guest loader and
+data directory, intent categories and the create/resume/pause/destroy sequence.
+It creates an OpenXR instance, queries the headset, creates a GLES session
+with an ES3 pbuffer, counts swapchain formats and releases the session and
+instance. The fixture intentionally stops before beginning a frame loop.
+
+The immersive guest declares pvr.app.type=vr. The quest variant removes
+that declaration and packages the candidate's implicit Quest layer manifest
+and library. PID-specific log checks require the host Application to remain
+current, zero or one loaded layers respectively, and confirmation of the
+Android window owner for Quest. These tests build the selected guest image
+directly. They do not exercise import or automatic adapter selection.
+
 Use `-Suite renderer` to invoke NC15 in an isolated :wvr0 fixture process.
 It checks profile roots, repeated setup, a similarly named directory and a
 long search path. A blocked profile exercises rollback for absent, empty,
