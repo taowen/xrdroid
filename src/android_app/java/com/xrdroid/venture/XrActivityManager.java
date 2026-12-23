@@ -113,14 +113,17 @@ final class XrActivityManager implements InvocationHandler {
         String host = context.getPackageName();
         if (guest == null || guest.isEmpty() || guest.equals(host)) return false;
         Routing current = active;
-        if (current != null && !current.guest.equals(guest)) return false;
-        XrActivityManager manager = observe(host);
+        if (current != null && (!current.guest.equals(guest) || !current.manager.host.equals(host)))
+            return false;
+        // A guest can decorate IAM after Application startup. Wrapping its
+        // delegate on each Activity launch would nest the same observer.
+        XrActivityManager manager = current == null ? observe(host) : current.manager;
         if (manager == null) return false;
         boolean route = "svcstub".equals(role) || "rcvstub".equals(role)
                 || context instanceof com.sanbuff.stub.StubActivity && !(context instanceof XrImmersiveActivity);
         Context worker = current == null ? null : current.worker;
         if (route && worker == null) worker = context.getApplicationContext();
-        if (current == null || current.manager != manager || current.worker != worker)
+        if (current == null || current.worker != worker)
             active = new Routing(manager, guest, worker);
         return true;
     }

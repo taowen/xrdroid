@@ -354,6 +354,21 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     first = elf.get_section_by_name(".plt")["sh_addr"] + 32
     imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    # The IAM reply registrar looks up a descriptor/code pair. A hit
+    # returns the existing entry without falling through to allocation.
+    verify(0x1B0EA0, sizes[0x1B0EA0], [0x1B0BDC])
+    verify(0x1B0BDC, sizes[0x1B0BDC], [0x1B09FC, 0x1513CC])
+    verify(0x1B09FC, sizes[0x1B09FC], [0x151118, imports["strcmp"]])
+    for pc, encoded in (
+            (0x1B0A94, "086140b9"),  # read transaction code at +0x60
+            (0x1B0C78, "e00300f9 e80340f9 080100f1 e8179f1a a8000037"
+                       " 01000014 e80340f9 a8831ff8 1b000014"),  # reuse on hit
+            (0x1B0CAC, "039180d2"),  # allocate 0x488 on miss
+            (0x1B0CF4, "286100b9"),  # save transaction code
+            (0x1B0F24, "283902f9")):  # store callback at +0x470
+        if not data.startswith(bytes.fromhex(encoded), next(elf.address_offsets(pc))):
+            raise ValueError(f"review IAM reply registration at {pc:#x}")
+    print("  IAM reply callback uses an existing descriptor/code slot on hit")
     # getContentProvider inspects the reply status before decoding the holder,
     # then locates the provider Binder in the same parcel.
     verify(0x1BE290, sizes[0x1BE290], [

@@ -1996,6 +1996,46 @@ reuse cannot retire a previously initialized guest. XrExitHistory only
 filters exit queries. This split preserves platform integration and does
 not implement the reference's full native transaction registry.
 
+### Reusing the ActivityManager observer across pages
+
+In the B3110 r230 ANR dump, lines 327–348 show a single
+getProcessMemoryInfo call passing through XrActivityManager.invoke
+twice, with two app delegates between those frames. This is a background
+thread. The main thread at lines 116–137 was parked in runBlocking.
+The dump does not connect that wait to the duplicate observer.
+
+In 1.6, the getContentProvider reply registrar at ELF 0x1c5428 calls
+0x1b0ea0. The APK audit checks lookup at 0x1b09fc, the hit branch in
+0x1b0bdc, the 0x488 allocation on a miss, the transaction code at +0x60
+and the reply callback store at +0x470. Re-registering the same
+descriptor and code updates a slot. This evidence covers the reply
+registry, not the Java proxy mechanism used in XRDroid.
+
+On fa44379 the device fixture installed a forwarding IAM delegate while
+Detail was visible. Subsequent launches replaced that delegate with a
+second XRDroid observer. The same host and guest now reuse the active
+manager while allowing a worker context to be attached later. A failed
+first startup still withdraws routing. A guest that discards the whole
+chain instead of forwarding is outside the scope of this check.
+
+B3110 r248 installed SHA-256
+`cefaffd4c440c97568f019befcbaf6484e7f46b069b5e088a1e9378874d51f9a`.
+The provider and fallback suites retained the exact outer delegate
+across page changes (single-iam-observer). They exercised remote rollback
+and service creation and destruction through the delegated interface.
+The rollback and activity suites also passed, including routing cleanup
+after a failed Application and delivery in a restored panel.
+
+In the same build Bilibili HD imported 44 providers in each of four
+workers. PID 19715 created the c2.qti.hevc.decoder.low_latency output
+pool. Back resumed recommendations at 03:07:24. The test stopped the
+host at 03:07:37 before switching apps. Douyin PID 19266 initialized
+52 local providers. Search Activities 2e4813f and 7ce96e finished by
+app request at 03:08:46 and 03:09:13. After each exit the foreground
+Activity was 6a48fa6 again. No am_anr or am_crash appeared in this
+interval. These page transitions do not establish the cause of the
+earlier blocked coroutine or the native logging fault.
+
 ### Foreground service ownership
 
 The ARM64 handler at 0x1c468c checks the svc role and a positive slot.
