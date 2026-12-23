@@ -120,6 +120,26 @@ final class XrExitHistory implements InvocationHandler {
     private static native void createReturned(IBinder token);
     private static native void serviceReturned(IBinder token, int startId);
 
+    // Worker applications own a Framework ContextImpl. Explicit sends
+    // therefore reach ActivityManager without passing XrStubContext.
+    private static Object[] routeWorkerBroadcast(android.content.Context worker,
+            Method method, Object[] args) {
+        int index = "broadcastIntentWithFeature".equals(method.getName()) ? 2 : 1;
+        int end = args.length;
+        if (end < index + 12 || method.getReturnType() != int.class
+                || !(args[index] instanceof Intent) || args[index + 2] != null
+                || !Boolean.FALSE.equals(args[end - 3]) || !Boolean.FALSE.equals(args[end - 2])
+                || !(args[end - 1] instanceof Integer)) return args;
+        Intent source = (Intent) args[index];
+        if (source.getComponent() == null || !XrStubRoutes.isGuestTarget(source)) return args;
+        List<Intent> targets = XrStubRoutes.broadcastTargets(worker, source);
+        if (targets.size() != 1) return null;
+        // Preserve the caller, type, permissions, options and user exactly.
+        Object[] routed = args.clone();
+        routed[index] = targets.get(0);
+        return routed;
+    }
+
     @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
         String guest = this.guest;
         if (guest != null && method.equals(query)) {
@@ -137,6 +157,11 @@ final class XrExitHistory implements InvocationHandler {
             android.content.Context worker = workerHost;
             if (worker != null && args != null) {
                 String operation = method.getName();
+                if ("broadcastIntentWithFeature".equals(operation) || "broadcastIntent".equals(operation)) {
+                    args = routeWorkerBroadcast(worker, method, args);
+                    // An explicit private miss must not reach an installed namesake.
+                    if (args == null) return 0;
+                }
                 if ("unbindService".equals(operation) && args.length == 1
                         && XrServiceConnection.releaseFramework(worker, args[0])) return true;
                 if (("bindServiceInstance".equals(operation) || "bindService".equals(operation))

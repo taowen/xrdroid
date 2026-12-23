@@ -105,9 +105,17 @@ Worker ContextImpl calls for explicit private services now reach the existing
 ActivityManager observer. A bind retains Framework's IServiceConnection
 endpoint as its native registration key and returns via connected, so the
 system dispatcher retains its executor. Activity and immersive launch
-policies remain separate. Worker calls that previously relied on the
-Application wrapper for preferences, package lookup and outgoing private
-broadcasts still need parity checks. PICO uses the 12-argument form of
+policies remain separate.
+
+Worker ContextImpl also calls ActivityManager directly for broadcasts.
+For an explicit component in the guest package, an unordered, non-sticky
+send without a result callback uses the existing manifest and slot resolver.
+Only the Intent argument changes. Permissions, user, options, attribution
+and resolved type stay on the original system call. A private component
+miss does not fall through to the installed package. The incoming receiver
+still goes through scheduleReceiver. Package-only, implicit and ordered
+worker sends are outside this adapter. Preferences and package lookups in
+worker ContextImpl still need parity checks. PICO uses the 12-argument form of
 scheduleReceiver. The older 9-argument signature remains unverified.
 These ownership rules are based on Framework code and device observations.
 The reference APK's exact implementation has not been established.

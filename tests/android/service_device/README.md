@@ -93,7 +93,9 @@ assets and native libraries into a temporary package with a minimal manifest.
 Its separate UID publishes the fixture session through XrRuntime.select and runs
 the real service and receiver workers. The script removes both test packages
 after the run. It never changes the selected session of com.xrdroid.venture.
-The ordered suite runs seven target callbacks in a dedicated receiver worker
+The ordered suite first exercises the real native receiver claim with a
+different owner, the exact owner, a replay and an empty pending Intent.
+It runs seven ordered target callbacks in a dedicated receiver worker
 and seven in a bound service worker. Each group covers a flat action-only
 envelope, explicit sync, implicit async, three deliberate failures and an
 async follow-up. A separate unknown action leaves the original seed intact.
@@ -106,6 +108,12 @@ The onReceive context must reject the same two-argument call with
 ReceiverCallNotAllowedException. Check both roles because a cold bootstrap
 can accidentally retain the stub's restricted context for the worker lifetime.
 The service worker also checks that the live Service owns that Application.
+
+After each group the receiver sends itself an explicit unordered broadcast
+using the worker Application. Both callbacks must run on the same worker
+PID and main looper with the expected Application, component and foreground
+flag. The received Intent must contain no private routing keys. The runner
+rejects duplicate callbacks and records relay-dedicated and relay-service.
 
 Look for dynamic scheduleReceiver calls and the ActivityThread handler
 stack without any StubReceiverBase callback. The sync failure, finish before

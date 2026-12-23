@@ -28,6 +28,28 @@ public class Probe extends Service {
         @Override public void onReceive(Context context, Intent intent) {
             ResultReceiver observer = intent.getParcelableExtra("observer");
             Bundle state = new Bundle();
+            if ("com.xrdroid.fixture.RELAY".equals(intent.getAction())) {
+                Context app = context.getApplicationContext();
+                boolean service = app == boundApplication;
+                int origin = intent.getIntExtra("origin", 0);
+                boolean valid = !isOrderedBroadcast() && Bootstrap.owns(app)
+                        && Mail.class.getName().equals(intent.getComponent().getClassName())
+                        && (intent.getFlags() & Intent.FLAG_RECEIVER_FOREGROUND) != 0
+                        && !intent.hasExtra("TARGET_SESSION") && !intent.hasExtra("TARGET_RECEIVER_CLASS")
+                        && !intent.hasExtra("VDSK_ORIG_INTENT") && !intent.hasExtra("XR_RECEIVER_WORKER")
+                        && Looper.myLooper() == Looper.getMainLooper();
+                if (origin == 0) {
+                    state.putString("event", "send/" + service + "/" + valid);
+                    observer.send(0, state);
+                    Intent next = new Intent(intent).putExtra("origin", android.os.Process.myPid());
+                    app.sendBroadcast(next);
+                } else {
+                    state.putString("event", "receive/" + service + "/" + valid
+                            + "/" + (origin == android.os.Process.myPid()));
+                    observer.send(0, state);
+                }
+                return;
+            }
             boolean ordered = isOrderedBroadcast();
             boolean async = intent.getBooleanExtra("async", false);
             boolean handler = false, framework = false, nested = false;

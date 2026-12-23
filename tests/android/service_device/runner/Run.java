@@ -141,12 +141,45 @@ public final class Run extends Instrumentation {
         trace.append("fixture-session ");
         return id;
     }
+    private void checkReceiverClaim() throws Exception {
+        ClassLoader loader = host.getClassLoader();
+        Class<?> base = loader.loadClass("com.sanbuff.stub.StubReceiverBase");
+        Method claim = loader.loadClass("com.xrdroid.venture.XrStubRuntime")
+                .getMethod("claimReceiver", BroadcastReceiver.class);
+        java.lang.reflect.Field stub = base.getField("sLastStub");
+        java.lang.reflect.Field pending = base.getField("sLastIntent");
+        Object owner = base.getConstructor().newInstance();
+        Object other = base.getConstructor().newInstance();
+        Intent intent = new Intent(PKG + ".CLAIM");
+        synchronized (base) {
+            require(stub.get(null) == null && pending.get(null) == null, "dirty receiver fields");
+            try {
+                stub.set(null, owner);
+                pending.set(null, intent);
+                require(claim.invoke(null, other) == null && stub.get(null) == owner
+                        && pending.get(null) == intent, "wrong receiver consumed pending fields");
+                require(claim.invoke(null, owner) == intent && stub.get(null) == null
+                        && pending.get(null) == null, "receiver did not consume the exact pair");
+                require(claim.invoke(null, owner) == null, "receiver claim replayed");
+                stub.set(null, other);
+                require(claim.invoke(null, other) == null && stub.get(null) == null,
+                        "empty receiver retained owner");
+            } finally {
+                pending.set(null, null);
+                stub.set(null, null);
+            }
+        }
+        trace.append("receiver-claim ");
+    }
+
     private void orderedWorker() throws Exception {
+        checkReceiverClaim();
         trace.append("dedicated-receiver ");
         orderedMail(true, false, true);
         orderedMail(false, false, false);
         orderedMail(true, false, false);
         failedMail(false);
+        relayMail(false);
         trace.append("ordered-worker ");
         Client client = new Client();
         client.bind(new Intent("com.xrdroid.fixture.BROADCAST").setClassName(PKG,PKG+".Probe")
@@ -159,6 +192,7 @@ public final class Run extends Instrumentation {
             orderedMail(false, true, false);
             orderedMail(true, true, false);
             failedMail(true);
+            relayMail(true);
         } finally {
             client.release();
         }
@@ -166,6 +200,19 @@ public final class Run extends Instrumentation {
         expect("destroy", id);
         expectStub(false);
     }
+    private void relayMail(boolean service) throws Exception {
+        Context guest = (Context) host.getClassLoader().loadClass("com.xrdroid.venture.XrStubContext")
+                .getConstructor(Context.class).newInstance(host);
+        guest.sendBroadcast(new Intent(PKG + ".RELAY").setClassName(PKG, PKG + ".Probe$Mail")
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("observer", endpoint()));
+        String sent = events.poll(6, TimeUnit.SECONDS);
+        require(("send/" + service + "/true").equals(sent), "relay source " + sent);
+        String reply = events.poll(6, TimeUnit.SECONDS);
+        require(("receive/" + service + "/true/true").equals(reply), "worker relay " + reply);
+        require(events.poll(200, TimeUnit.MILLISECONDS) == null, "duplicate worker relay");
+        trace.append("relay-").append(service ? "service " : "dedicated ");
+    }
+
     private void failedMail(boolean worker) throws Exception {
         for (String failure : new String[]{"sync", "finished", "abandoned"}) {
             trace.append("throw-").append(failure).append(' ');
