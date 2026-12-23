@@ -8,8 +8,8 @@ struct HostState {
   bool used = false;
   jobject host = nullptr;      // global ref to StubActivity
   jobject token = nullptr;     // global ref to host Activity token
-  // One positive index per guest instance, independent of its Android stub/token.
-  int page_index = 0;
+  // One-based position of the Android token in the Activity registry.
+  int token_slot = 0;
   jobject activity = nullptr;  // global ref to current target Activity
   jobject instr = nullptr;     // global ref to the original Framework Instrumentation
   bool created = false;
@@ -25,8 +25,7 @@ HostState* find_recreated_session(JNIEnv* env, jobject token, const char* launch
                                   const char* launch_cls);
 
 void delete_global(JNIEnv* env, jobject& ref);
-int allocate_page_index();
-HostState* page_owner(int index, jobject* recipient);
+HostState* activity_owner(int index, jobject* recipient);
 HostState* host_state_for(JNIEnv* env, jobject host);
 void clear_host_state(JNIEnv* env, HostState* st);
 void stop_guest(JNIEnv* env, HostState* state);

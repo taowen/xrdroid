@@ -445,15 +445,28 @@ at 0x155c9c compares a native Binder identity against 24-byte entries.
 See Ghidra 001816dc and 00182460 for BinderProxy and mNativeData.
 These static sites do not prove a particular runtime ordering on PICO.
 
-XRDroid stores a guest page index with the eight requests in ActivityOwners.
-Registering an Android stub alone cannot select a guest. A completed
-launch or an explicit selection by a bound host publishes the page.
-NC14 reads it and resolves the same page registry as NC13 and NC20.
-UI inspection derives the Android slot from that page. Detaching an
-Android host clears only the matching selection. During configuration
-changes its requests survive until page retirement. Resolving the page
-from the registered host and validating the Android token at delivery
-remain adaptations to the port's separate host and guest objects.
+The original token allocator 0x155940 scans 24-byte entries for a zero
+first word and returns its position plus one. Capacity starts at eight
+and doubles. 0x155ad0 clears the record. 0x155c9c compares the identity
+at offset eight and returns the one-based slot. These positions can be
+reused. The separate result table still has a fixed limit of eight pairs.
+
+XRDroid uses the same one-based position of the live Activity token for
+launch forwarding, results, permissions, lifecycle transactions and UI
+inspection. StubActivityActN selects a system component. Its class suffix
+has no role in indexing the token array. The implementation compares the
+Android token objects with JNI IsSameObject. It does not inspect the
+private native pointer in BinderProxy.
+
+The token is bound to the guest before onCreate so a synchronous launch can
+identify its caller. Registration alone does not select the NC14 recipient.
+A completed launch or an explicit selection by a bound host publishes the
+slot in ActivityOwners. Detaching clears only the matching selection.
+A detached bound token reserves its position until the replacement host
+reattaches or the session is retired. Retirement removes live requests
+and invalidates displaced requests before releasing the position.
+Queued transactions still check the actual host and token. Reusing a
+position alone cannot authorize an old transaction.
 
 Pause goes to 0x191c54 and resume to 0x19151c. Both construct a
 transaction at 0x190f04 and submit at 0x191290. The reference also resolves

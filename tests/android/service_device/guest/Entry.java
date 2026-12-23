@@ -192,6 +192,7 @@ public final class Entry extends android.app.Activity {
                     System.setProperty(KEY, "missing-initial-stub");
                     return;
                 }
+                hostLoader = initialStub.getClass().getClassLoader();
                 android.widget.Toast toast = new android.widget.Toast(this);
                 android.widget.TextView view = new android.widget.TextView(this) {
                     @Override protected void onAttachedToWindow() {
@@ -385,9 +386,32 @@ public final class Entry extends android.app.Activity {
             results = -100;
     }
 
+    private static ClassLoader hostLoader;
+    private static android.os.IBinder previousToken;
+
+    private static void checkTokenSlot(android.app.Activity activity) {
+        try {
+            Class<?> launch = hostLoader.loadClass("com.xrdroid.venture.XrActivityLaunch");
+            java.lang.reflect.Method lookup = launch.getDeclaredMethod("slotForToken", android.os.IBinder.class);
+            lookup.setAccessible(true);
+            java.lang.reflect.Field token = android.app.Activity.class.getDeclaredField("mToken");
+            token.setAccessible(true);
+            android.os.IBinder current = (android.os.IBinder) token.get(activity);
+            if (previousToken != null && (previousToken == current || (Integer) lookup.invoke(null, previousToken) != 0))
+                throw new AssertionError("retired token still resolves");
+            previousToken = current;
+            int slot = (Integer) lookup.invoke(null, current);
+            android.util.Log.i("XrServiceProbe", "token slot " + activity.getIntent().getAction() + "=" + slot);
+            if (slot != 2) System.setProperty(KEY, "freed-token-slot-not-reused-" + slot);
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+        }
+    }
+
     public static final class Instant extends android.app.Activity {
         @Override protected void onCreate(android.os.Bundle state) {
             super.onCreate(state);
+            checkTokenSlot(this);
             callbacks.append('C');
             if ("create".equals(getIntent().getAction())) {
                 setResult(RESULT_OK, new Intent("create"));
@@ -424,6 +448,7 @@ public final class Entry extends android.app.Activity {
     public static final class Detail extends android.app.Activity {
         @Override protected void onResume() {
             super.onResume();
+            checkTokenSlot(this);
             android.util.Log.i("XrServiceProbe", "Detail task=" + getTaskId()
                     + " root=" + isTaskRoot() + " caller=" + getCallingActivity());
             if (isTaskRoot() || getCallingActivity() == null || getIntent().getAction() != null)

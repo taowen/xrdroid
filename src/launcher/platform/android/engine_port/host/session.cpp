@@ -1,6 +1,4 @@
-#include <atomic>
 #include <list>
-#include "activity_owners.h"
 #include "context.h"
 #include "engine_internal.h"
 #include "jni_support.h"
@@ -14,20 +12,11 @@ namespace {
 std::list<HostState> g_hosts;
 }  // namespace
 
-int allocate_page_index() {
-  static std::atomic<unsigned> next{1};
-  unsigned index;
-  do {
-    index = next.fetch_add(1, std::memory_order_relaxed) & 0x7fffffffU;
-  } while (!index);
-  return static_cast<int>(index);
-}
-
-HostState* page_owner(int index, jobject* recipient) {
+HostState* activity_owner(int index, jobject* recipient) {
   if (recipient) *recipient = nullptr;
   if (index <= 0) return nullptr;
   for (auto& st : g_hosts) {
-    if (st.used && st.host && st.activity && st.page_index == index) {
+    if (st.used && st.host && st.activity && st.token_slot == index) {
       if (recipient) *recipient = st.activity;
       return &st;
     }
@@ -56,8 +45,7 @@ HostState* host_state_for(JNIEnv* env, jobject host) {
 void clear_host_state(JNIEnv* env, HostState* st) {
   if (!st)
     return;
-  if (st->host) engine_bind_launch_page(env, st->host, 0);
-  activity_owners.retire(st->page_index);
+  if (st->token_slot > 0) engine_retire_activity(env, st->host, st->token, st->token_slot);
   delete_global(env, st->activity);
   delete_global(env, st->instr);
   delete_global(env, st->token);
@@ -214,7 +202,7 @@ bool adopt_target_window(JNIEnv* env, HostState* st, jobject new_host) {
     }
   }
   st->resumed = false;
-  return engine_bind_launch_page(env, new_host, st->page_index);
+  return engine_bind_activity(env, new_host, st->token, st->token_slot);
 }
 
 }  // namespace desk::host

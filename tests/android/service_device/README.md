@@ -405,6 +405,13 @@ before the delegate returns. A throwing delegate also exercises rollback
 after replacing a different caller and after evicting a full table entry.
 These calls use the production launch adapter without opening system UI.
 
+Entry holds the first Activity token slot. Detail and two successive
+Instant launches must each use the first free slot (2). The previous
+Android token must stop resolving before that slot is reused. The
+fallback suite also registers request 86, calls Activity.recreate on
+the real root and checks a different host object with the original token
+in slot 1. Two NC20 submissions must produce exactly one P86 callback.
+
 The nc14-rejected-stub check publishes a second StubActivity with an
 empty Intent on the main looper, arms reentry and requires the launch
 to fail. After restoring the Java fields it sends NC14 pause and resume

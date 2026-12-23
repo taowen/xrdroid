@@ -172,7 +172,7 @@ bool submit_activity(JNIEnv* env, HostState* state, jobject token, jobject paylo
   auto submit = stub ? env->GetMethodID(stub, "scheduleActivityTransaction",
       "(Landroid/os/Handler;Ljava/lang/Object;IIJLjava/lang/Object;)Z") : nullptr;
   return submit && env->CallBooleanMethod(state->host, submit, handler, transaction,
-      state->page_index, event, state->lifecycle_generation, token)
+      state->token_slot, event, state->lifecycle_generation, token)
       && !env->ExceptionCheck();
 }
 
@@ -220,7 +220,7 @@ Java_com_sanbuff_stub_StubActivity_submitTransaction(JNIEnv* env, jclass, jobjec
 
 // An NC13 for a covered caller must not bring it to the foreground.
 // TransactionExecutor's last flag excludes the final lifecycle transition.
-// Its pre-state is PAUSED during this call, so it cannot restart a stopped page.
+// Its pre-state is PAUSED during this call, so it cannot restart a stopped slot.
 static bool dispatch_background(JNIEnv* env, jobject thread, jclass cls, jobject live,
                                 jobject message) {
   auto msg = env->GetObjectClass(message);
@@ -305,7 +305,7 @@ static bool dispatch_activity(JNIEnv* env, jobject host, jobject token, jint eve
   if (!dispatch) return false;
 
   constexpr int on_resume = 3, on_pause = 4;
-  const int page = state->page_index;
+  const int slot = state->token_slot;
   const auto generation = state->lifecycle_generation;
   env->SetObjectField(live, activity, target);
   if (env->ExceptionCheck()) return false;
@@ -324,7 +324,7 @@ static bool dispatch_activity(JNIEnv* env, jobject host, jobject token, jint eve
   env->CallVoidMethod(live, set_state, previous);
   // A throwing result can leave the foreground guest paused even after
   // the registered stub has been restored. Never retry the result itself.
-  if (foreground && !env->ExceptionCheck() && page_owner(page, nullptr) == state &&
+  if (foreground && !env->ExceptionCheck() && activity_owner(slot, nullptr) == state &&
       generation == state->lifecycle_generation && env->IsSameObject(state->activity, target) &&
       env->IsSameObject(state->host, host) && env->IsSameObject(state->token, token)) {
     const bool actual = env->GetBooleanField(target, resumed);
@@ -334,7 +334,7 @@ static bool dispatch_activity(JNIEnv* env, jobject host, jobject token, jint eve
           "(Ljava/lang/Throwable;)Z") : nullptr;
       if (interrupted && env->CallStaticBooleanMethod(stub, interrupted, failure) &&
           !env->ExceptionCheck() && !schedule_lifecycle_transaction(env, state, 1))
-        host_log("Could not schedule result recovery page=%d", page);
+        host_log("Could not schedule result recovery slot=%d", slot);
     }
     state->resumed = actual;
   }
@@ -347,16 +347,16 @@ static bool dispatch_activity(JNIEnv* env, jobject host, jobject token, jint eve
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_sanbuff_stub_StubActivity_dispatchActivityTransaction(
-    JNIEnv* env, jobject host, jint page, jint event, jlong generation, jobject token,
+    JNIEnv* env, jobject host, jint slot, jint event, jlong generation, jobject token,
     jobject handler, jobject message) {
-  auto* state = page_owner(page, nullptr);
+  auto* state = activity_owner(slot, nullptr);
   if (!state || !env->IsSameObject(state->host, host) ||
       !env->IsSameObject(state->token, token)) return;
   if (event && (!state->started || generation != state->lifecycle_generation ||
                 state->resumed == (event == 1))) return;
   if (!dispatch_activity(env, host, token, event, handler, message, state)) {
     clear_exception(env, "Framework Activity transaction");
-    host_log("Framework dispatch failed page=%d event=%d", page, event);
+    host_log("Framework dispatch failed slot=%d event=%d", slot, event);
   }
 }
 

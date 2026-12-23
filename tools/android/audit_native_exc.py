@@ -436,6 +436,19 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             if load != (0xF9400002 | base << 5 | displacement):
                 raise ValueError(f"review {label} JNI cache load at {pc:#x}")
         print(f"  receiver {label} cache {slot:#x} used at", *(hex(pc) for pc, _ in uses))
+    # The token registry and the result table have different allocation
+    # rules. Token positions are one-based and a free hole precedes growth.
+    for pc, words in (
+            (0x155988, "0a0380d2 297d0a9b 086969b8 08010071 e8079f1a c8000037 "
+                       "01000014 a8c35eb8 08050011 a8c31fb8"),  # stride 24, return i + 1
+            (0x155A04, "08791f53 e80700b9 04000014 08018052"),  # double or start at 8
+            (0x155AA8, "e90740f9 280d40b9 08050011 280d00b9 a8c31fb8"),
+            (0x155BA8, "e80b40f9 1f0900f9 e80b40f9 1f0500f9 e80b40f9 1f0100b9"),
+            (0x155E44, "08050071 09038052 0829299b 080540f9 e90f40f9 080109eb "
+                       "e8079f1a a8000037 01000014 e81740b9 a8c31fb8 09000014")):
+        if not data.startswith(bytes.fromhex(words), next(elf.address_offsets(pc))):
+            raise ValueError(f"review Activity token registry at {pc:#x}")
+    print("  Activity token lookup uses one-based positions, reusing the first cleared entry")
     # NC13 and NC20 reach the same take helper. Compare the ARM64
     # operations on the eight pairs as well as the call graph below.
     for pc, words in (
@@ -490,6 +503,8 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x19151C, [0x191B14, 0x191C1C, 0x190F04, 0x1910C8, 0x191290, 0x156654, 0x18AD4C]),
             (0x18EC14, [0x156654, 0x156654, 0x191290, 0x156654, 0x18AD4C]),
             (0x156654, [0x155558, 0x155C9C]),
+            (0x1566EC, [0x155558, 0x156134]), (0x156134, [0x155940]),
+            (0x156728, [0x155558, 0x155AD0]), (0x155AD0, [0x154008, 0x155BD0]),
             (0x18AD4C, [0x158600]), (0x158600, [0x156DB4, 0x157FA0]),
             (0x157FA0, [0x8CF4C, 0x157084, 0x15720C]),
             (0x15766C, [0x8CF4C, 0x1573DC, 0x8D420]),

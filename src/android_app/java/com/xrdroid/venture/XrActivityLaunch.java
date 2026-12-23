@@ -37,10 +37,10 @@ final class XrActivityLaunch implements InvocationHandler {
         }
     }
 
-    private static native int pageForToken(IBinder token);
-    private static native Activity resolveHost(int page);
+    private static native int slotForToken(IBinder token);
+    private static native Activity resolveHost(int slot);
     private static native Object forward(Object system, Method method, Object[] args,
-                                         IBinder token, int page, int request) throws InvocationTargetException;
+                                         IBinder token, int slot, int request) throws InvocationTargetException;
 
     // API 29 lacks callingFeatureId. Require the complete result tuple before
     // interpreting any arguments. Unknown overloads stay with the system.
@@ -61,8 +61,8 @@ final class XrActivityLaunch implements InvocationHandler {
             int i = intentIndex(method);
             if (i >= 0 && args[i] instanceof Intent && args[i + 2] instanceof IBinder) {
                 IBinder token = (IBinder) args[i + 2];
-                int page = pageForToken(token);
-                Activity host = page > 0 ? resolveHost(page) : null;
+                int slot = slotForToken(token);
+                Activity host = slot > 0 ? resolveHost(slot) : null;
                 if (host != null) {
                     Intent original = (Intent) args[i];
                     Intent launch = route(host, original);
@@ -71,7 +71,7 @@ final class XrActivityLaunch implements InvocationHandler {
                         args[i] = launch;
                     }
                     int request = (Integer) args[i + 4];
-                    if (request >= 0) return forward(system, method, args, token, page, request);
+                    if (request >= 0) return forward(system, method, args, token, slot, request);
                 }
             }
             return method.invoke(system, args);

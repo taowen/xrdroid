@@ -8,19 +8,19 @@ namespace desk {
 
 using namespace host;
 
-bool target_host_on_activity_result(JNIEnv* env, int page, int request, int result, jobject data) {
-  auto* state = page_owner(page, nullptr);
+bool target_host_on_activity_result(JNIEnv* env, int slot, int request, int result, jobject data) {
+  auto* state = activity_owner(slot, nullptr);
   if (!env || !state || !state->token || !state->activity) return false;
   bool posted = schedule_activity_result_transaction(env, state, request, result, data);
   if (!posted) clear_exception(env, "post Activity result");
   return posted;
 }
 
-bool target_host_on_permission_result(JNIEnv* env, int page_index,
+bool target_host_on_permission_result(JNIEnv* env, int token_slot,
                                       int request_code, jobject permissions,
                                       jobject grants) {
   jobject target = nullptr;
-  if (!env || !page_owner(page_index, &target)) return false;
+  if (!env || !activity_owner(token_slot, &target)) return false;
   jobject recipient = env->NewLocalRef(target);
   if (!recipient) return false;
   jclass cls = env->GetObjectClass(recipient);

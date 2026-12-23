@@ -1029,7 +1029,7 @@ public final class Run extends Instrumentation {
         java.lang.reflect.Field field = android.app.Activity.class.getDeclaredField("mToken");
         field.setAccessible(true);
         IBinder token = caller == null ? new Binder() : (IBinder) field.get(caller);
-        require(Integer.valueOf(owner).equals(call(adapter, "pageForToken",
+        require(Integer.valueOf(owner).equals(call(adapter, "slotForToken",
                 new Class[]{IBinder.class}, token)), "wrong caller token " + owner);
         Class<?> api = Class.forName("android.app.IActivityTaskManager");
         String name = asUser ? "startActivityAsUser" : "startActivity";
@@ -1237,6 +1237,47 @@ public final class Run extends Instrumentation {
                 "incorrect shared result table " + System.getProperty(key));
     }
 
+    private void checkRecreatedToken(Method dispatch) throws Exception {
+        Class<?> adapter = host.getClassLoader().loadClass("com.xrdroid.venture.XrActivityLaunch");
+        String claims = "com.xrdroid.fixture.claims";
+        java.lang.reflect.Field token = android.app.Activity.class.getDeclaredField("mToken");
+        token.setAccessible(true);
+        Object[] original = new Object[2];
+        FutureTask<Void> start = new FutureTask<>(() -> {
+            android.app.Activity root = (android.app.Activity) call(adapter, "resolveHost", new Class[]{int.class}, 1);
+            original[0] = root;
+            original[1] = token.get(root);
+            System.clearProperty(claims);
+            launch(adapter, 1, 86, null);
+            root.recreate();
+            return null;
+        });
+        runOnMainSync(start);
+        start.get();
+        long until = SystemClock.elapsedRealtime() + 8000;
+        do {
+            waitForIdleSync();
+            FutureTask<Boolean> check = new FutureTask<>(() -> {
+                android.app.Activity root = (android.app.Activity) call(adapter, "resolveHost", new Class[]{int.class}, 1);
+                if (root == null || root == original[0]) return false;
+                require(token.get(root) == original[1], "replacement lost Android token");
+                require(Integer.valueOf(1).equals(call(adapter, "slotForToken", new Class[]{IBinder.class},
+                        original[1])), "recreated token moved");
+                for (int i = 0; i < 2; i++)
+                    dispatch.invoke(null, 20, 86, new String[]{"fixture"}, new int[]{-1});
+                require("P86 ".equals(System.getProperty(claims)), "recreated request " + System.getProperty(claims));
+                return true;
+            });
+            runOnMainSync(check);
+            if (check.get()) {
+                trace.append("recreated-token ");
+                return;
+            }
+            SystemClock.sleep(50);
+        } while (SystemClock.elapsedRealtime() < until);
+        throw new AssertionError("root did not rebind its token");
+    }
+
     private void checkRejectedStub(Method dispatch) throws Exception {
         ClassLoader loader = host.getClassLoader();
         Class<?> stub = loader.loadClass("com.sanbuff.stub.StubActivity");
@@ -1249,6 +1290,9 @@ public final class Run extends Instrumentation {
             Object launch = intent.get(null);
             require(active != null, "missing active stub");
             Object candidate = stub.getConstructor().newInstance();
+            java.lang.reflect.Field token = android.app.Activity.class.getDeclaredField("mToken");
+            token.setAccessible(true);
+            token.set(candidate, new Binder());
             try {
                 instance.set(null, candidate);
                 intent.set(null, new Intent());
@@ -1682,6 +1726,7 @@ public final class Run extends Instrumentation {
                         host, worker)), "provider worker stop rejected");
                 expect("destroy", instance);
                 require(primaryProvider() == primary, "remote stop changed local provider");
+                if (!providerProbe) checkRecreatedToken(dispatch);
                 trace.append("launch-reentry launch-rollback fallback-resumed detail-result instant-result replay-rejected shared-claims ");
                 return;
             }

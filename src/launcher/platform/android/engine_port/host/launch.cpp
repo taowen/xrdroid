@@ -135,7 +135,7 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   jobject loader = nullptr;
   jobject target_app = nullptr;
   jobject target_activity = nullptr;
-  int page_index = 0;
+  int token_slot = 0;
   jobject instr = nullptr;
   jobject token = nullptr;
   jobject target_intent = nullptr;
@@ -402,9 +402,10 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   instr = get_obj_field(env, host, activity_cls, "mInstrumentation",
                         "Landroid/app/Instrumentation;");
   if (!instr) goto done;
-  page_index = allocate_page_index();
   token = get_obj_field(env, host, activity_cls, "mToken",
                         "Landroid/os/IBinder;");
+  token_slot = engine_stub_slot_of_token(env, token);
+  if (token_slot <= 0) goto done;
   {
     jfieldID ident_fid =
         env->GetFieldID(activity_cls, "mIdent", "I");
@@ -539,7 +540,7 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   // Publish session state before onCreate so re-entrant callbacks see it.
   state->used = true;
   state->host = env->NewGlobalRef(host);
-  state->page_index = page_index;
+  state->token_slot = token_slot;
   state->activity = env->NewGlobalRef(target_activity);
   state->instr = env->NewGlobalRef(instr);
   if (token)
@@ -549,7 +550,7 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   state->resumed = false;
   snprintf(state->pkg, sizeof(state->pkg), "%s", launch_pkg);
   snprintf(state->cls, sizeof(state->cls), "%s", launch_cls);
-  if (!engine_bind_launch_page(env, host, page_index)) goto done;
+  if (!engine_bind_activity(env, host, token, token_slot)) goto done;
 
   created_ok = false;
   {

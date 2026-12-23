@@ -150,12 +150,12 @@ static void pause_guest(JNIEnv* env, HostState* st) {
 void host::stop_guest(JNIEnv* env, HostState* state) {
   if (!state->started) return;
   // Stop may run in the same system transaction as pause. Complete that
-  // pause here and invalidate queued work even if this page starts again.
+  // pause here and invalidate queued work even if this slot starts again.
   ++state->lifecycle_generation;
   state->started = false;
-  const int page = state->page_index;
+  const int slot = state->token_slot;
   pause_guest(env, state);
-  if (state->page_index != page || !state->activity) return;
+  if (state->token_slot != slot || !state->activity) return;
   // Android stops the stub window. The guest shares its token.
   transition(env, state, "performStop", "(ZLjava/lang/String;)V", "callActivityOnStop", JNI_TRUE);
 }
@@ -169,13 +169,13 @@ Java_com_sanbuff_stub_StubActivity_setRegisteredStarted(JNIEnv* env, jobject hos
     return;
   }
   if (guest_finishing(env, st->activity)) return;
-  const int page = st->page_index;
+  const int slot = st->token_slot;
   // performRestart(false) leaves the single start below to this caller.
   if (st->started_once &&
       (!transition(env, st, "performRestart", "(Z)V", "callActivityOnRestart") ||
-       page_owner(page, nullptr) != st || guest_finishing(env, st->activity))) return;
+       activity_owner(slot, nullptr) != st || guest_finishing(env, st->activity))) return;
   if (!transition(env, st, "performStart", "(Ljava/lang/String;)V", "callActivityOnStart") ||
-      page_owner(page, nullptr) != st) return;
+      activity_owner(slot, nullptr) != st) return;
   st->started = true;
   bool first = !st->started_once;
   st->started_once = true;
@@ -191,7 +191,7 @@ Java_com_sanbuff_stub_StubActivity_setRegisteredStarted(JNIEnv* env, jobject hos
 }
 
 void schedule_host_lifecycle(JNIEnv* env, jint event) {
-  auto* st = page_owner(activity_owners.current(), nullptr);
+  auto* st = activity_owner(activity_owners.current(), nullptr);
   if (!st || !st->started || !st->token || (event != 1 && event != 2)) return;
   if (!schedule_lifecycle_transaction(env, st, event)) {
     clear_exception(env, "schedule lifecycle transaction");

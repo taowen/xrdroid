@@ -262,7 +262,7 @@ public class StubActivity extends Activity {
         }
     }
 
-    private native void dispatchActivityTransaction(int page, int event, long generation,
+    private native void dispatchActivityTransaction(int slot, int event, long generation,
                                                     Object token, Handler handler, Message message);
 
     // ActivityThread owns scheduling. Scope the recipient change to the exact
@@ -295,7 +295,7 @@ public class StubActivity extends Activity {
         @Override public boolean handleMessage(Message message) {
             Recipient owner = take(message.obj);
             if (owner == null) return prior != null && prior.handleMessage(message);
-            owner.stub.dispatchActivityTransaction(owner.page, owner.event, owner.generation,
+            owner.stub.dispatchActivityTransaction(owner.slot, owner.event, owner.generation,
                     owner.token, handler, message);
             return true;
         }
@@ -303,21 +303,21 @@ public class StubActivity extends Activity {
 
     private static final class Recipient {
         final StubActivity stub;
-        final int page;
+        final int slot;
         final int event;
         final long generation;
         final Object token;
 
-        Recipient(StubActivity stub, int page, int event, long generation, Object token) {
+        Recipient(StubActivity stub, int slot, int event, long generation, Object token) {
             this.stub = stub;
-            this.page = page;
+            this.slot = slot;
             this.event = event;
             this.generation = generation;
             this.token = token;
         }
     }
 
-    private boolean scheduleActivityTransaction(Handler handler, Object transaction, int page,
+    private boolean scheduleActivityTransaction(Handler handler, Object transaction, int slot,
             int event, long generation, Object token) throws ReflectiveOperationException {
         if (android.os.Looper.myLooper() != handler.getLooper()) return false;
         java.lang.reflect.Field field = Handler.class.getDeclaredField("mCallback");
@@ -325,7 +325,7 @@ public class StubActivity extends Activity {
         Handler.Callback prior = (Handler.Callback) field.get(handler);
         TransactionScope scope = prior instanceof TransactionScope ? (TransactionScope) prior
                 : new TransactionScope(handler, prior, field);
-        scope.recipients.put(transaction, new Recipient(this, page, event, generation, token));
+        scope.recipients.put(transaction, new Recipient(this, slot, event, generation, token));
         boolean sent = false;
         try {
             if (scope != prior) field.set(handler, scope);

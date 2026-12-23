@@ -19,10 +19,10 @@ class ActivityOwners {
 
  public:
   // ELF 0x158078 reads the selected owner adjacent to the request pairs.
-  // A host registration without a guest page cannot become the NC14 owner.
-  void select(int page) {
+  // A host registration without a guest slot cannot become the NC14 owner.
+  void select(int slot) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (page > 0) current_ = page;
+    if (slot > 0) current_ = slot;
   }
 
   int current() {
@@ -31,9 +31,9 @@ class ActivityOwners {
   }
 
   // Configuration changes may keep the requests for a replacement host.
-  void detach(int page) {
+  void detach(int slot) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (current_ == page) current_ = -1;
+    if (current_ == slot) current_ = -1;
   }
 
   // Stack-owned by forward_launch until finish(). These links only
@@ -107,6 +107,9 @@ class ActivityOwners {
   void retire(int owner) {
     std::lock_guard<std::mutex> lock(mutex_);
     if (current_ == owner) current_ = -1;
+    // Slot reuse must never restore the previous token's displaced request.
+    for (auto* change = pending_; change; change = change->next)
+      if (change->displaced.owner == owner) change->consumed = true;
     for (int i = count_ - 1; i >= 0; --i)
       if (entries_[i].owner == owner) remove(i);
   }
