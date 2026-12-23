@@ -17,7 +17,10 @@ publishes a fixture in a separate UID, reserves slot 1, launches
 StubActivityAct1 and waits for the guest Activity to report its PID.
 The fixture packages have conflicting string resources. The host must
 still resolve its own value after manifest parsing, and the guest must
-resolve its value on resume. The Application sets fr-CA, the Activity
+resolve its value on resume. The guest Application's notification manager
+creates a channel named for the Activity PID. The Activity and the runner
+in the installed host process must both read it. The runner deletes the
+channel without posting a notification. The Application sets fr-CA, the Activity
 checks the returned list and guest resource configuration, and the
 Application restores the original setting. The runner checks its own
 installed package's locale list after this round trip.

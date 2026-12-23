@@ -583,3 +583,22 @@ desktop editor remain separate from the direct DEX call inventory.
 
 See [headset regression tests](../tests/android/service_device/README.md)
 for real Android lifecycle, binding, ordered broadcast and receipt checks.
+
+### Notification channel ownership
+
+The ARM64 reference calls the notification registrar at ELF 0x140fe4
+from 0x13d118. Its two transaction lookups are enqueueToast and
+cancelAllNotifications. The latter callback at 0x1411e4 conditionally
+writes com.vdesk into the outgoing parcel. The nativeExc audit checks
+both lookups and the host string from the reference instructions.
+This evidence does not establish a createNotificationChannels handler.
+
+On PICO the guest Application's NotificationManager passed the private
+package to createNotificationChannels even with the host op package.
+For the panel Application, prepareApplicationContext now caches the
+installed host Application's notification manager before attach. The
+guest keeps its LoadedApk and package name. The Activity already gets
+the installed manager through the wrapper. No process-wide notification
+singleton is replaced. This is a compatibility adaptation. Channel IDs,
+notification tags and cancelAll scope are shared with the host. Separate
+derived contexts and posting guest resource icons remain unverified.

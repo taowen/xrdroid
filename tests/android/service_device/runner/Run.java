@@ -1275,6 +1275,15 @@ public final class Run extends Instrumentation {
                     .putExtra("TARGET_PANEL", true).putExtra("TARGET_PROFILE", "default"));
             Integer pid = ready.poll(15, TimeUnit.SECONDS);
             require(pid != null && pid > 0 && pid != android.os.Process.myPid(), "Activity not ready " + pid);
+            android.app.NotificationManager notifications =
+                    host.getSystemService(android.app.NotificationManager.class);
+            String channel = "fixture." + pid;
+            try {
+                require(notifications.getNotificationChannel(channel) != null, "host channel missing");
+                trace.append("host-channel/").append(pid).append(' ');
+            } finally {
+                notifications.deleteNotificationChannel(channel);
+            }
             require(before.equals(localeManager.getApplicationLocales()), "host locale changed");
             trace.append("local-locale actstub1/").append(pid).append(' ');
             for (int i = 0; i < 2; i++) {

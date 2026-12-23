@@ -11,6 +11,15 @@ public final class Entry extends android.app.Activity {
         @Override protected void onResume() {
             super.onResume();
             owner = getApplication();
+            android.app.NotificationManager notifications =
+                    owner.getSystemService(android.app.NotificationManager.class);
+            String channel = "fixture." + android.os.Process.myPid();
+            notifications.createNotificationChannel(new android.app.NotificationChannel(
+                    channel, "Fixture", android.app.NotificationManager.IMPORTANCE_LOW));
+            if (notifications.getNotificationChannel(channel) == null
+                    || getSystemService(android.app.NotificationManager.class)
+                            .getNotificationChannel(channel) == null)
+                throw new IllegalStateException("notification channel unavailable");
             android.app.LocaleManager locales = owner.getSystemService(android.app.LocaleManager.class);
             android.os.LocaleList saved = locales.getApplicationLocales();
             android.os.LocaleList choice = android.os.LocaleList.forLanguageTags("fr-CA");

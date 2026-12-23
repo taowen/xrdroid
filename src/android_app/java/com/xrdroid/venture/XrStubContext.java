@@ -72,6 +72,15 @@ public final class XrStubContext extends ContextWrapper {
         java.lang.reflect.Field services = impl.getDeclaredField("mServiceCache");
         services.setAccessible(true);
         Object[] cache = (Object[]) services.get(base);
+        // Channel creation uses getPackageName(), even with the right op package.
+        // Keep the installed owner and never retain a stub Activity in the cache.
+        Context host = getBaseContext().getApplicationContext();
+        if (host != null && host.getPackageName().equals(getOpPackageName())
+                && !mPkg.equals(host.getPackageName())) {
+            android.app.NotificationManager guest = base.getSystemService(android.app.NotificationManager.class);
+            android.app.NotificationManager installed = host.getSystemService(android.app.NotificationManager.class);
+            if (guest != null && installed != null) replaceGuestService(cache, guest, installed);
+        }
         android.appwidget.AppWidgetManager widgets =
                 base.getSystemService(android.appwidget.AppWidgetManager.class);
         if (widgets != null)

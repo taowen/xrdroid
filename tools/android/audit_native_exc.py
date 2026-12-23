@@ -136,6 +136,26 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     # ActivityThread.sPackageManager read, replacement and identity checks.
     verify(0x1E0A5C, sizes[0x1E0A5C], [0x1CB740])
     verify(0x1CB740, sizes[0x1CB740], [0x931E8, 0x93170, 0x931E8, 0x15651C, 0x15651C])
+    # Notification registration resolves two transaction IDs. Check the
+    # actual ADRP/ADD string arguments, including cancelAll's output owner.
+    verify(0x13D118, sizes[0x13D118], [0x140FE4])
+    verify(0x140FE4, sizes[0x140FE4], [0x14C30C] * 2 + [0x13CAF8] * 2)
+    verify(0x1411E4, sizes[0x1411E4], [0x14BF50, 0x141398, 0x243260])
+    for pc, reg, value in (
+            (0x140FF0, 8, b"android/app/INotificationManager$Stub"),
+            (0x141000, 1, b"TRANSACTION_enqueueToast"),
+            (0x141014, 1, b"TRANSACTION_cancelAllNotifications"),
+            (0x1412D4, 1, b"com.vdesk")):
+        page, add = struct.unpack_from("<II", data, next(elf.address_offsets(pc)))
+        if (page & 0x9F00001F != 0x90000000 | reg or
+                add & 0xFFC003FF != 0x91000000 | reg << 5 | reg):
+            raise ValueError(f"unexpected notification string load at {pc:#x}")
+        imm = ((page >> 5 & 0x7FFFF) << 2) | (page >> 29 & 3)
+        address = (pc & ~4095) + (((imm ^ 0x100000) - 0x100000) << 12) + (add >> 10 & 4095)
+        pos = next(elf.address_offsets(address))
+        if not data.startswith(value + b"\0", pos):
+            raise ValueError(f"unexpected notification string at {address:#x}")
+        print(f"  ELF {pc:#x} loads {value.decode()}")
     verify(cases[13], cases[20] - cases[13], [0x15892C])
     verify(cases[14], 0xF0, [0x18AD70, 0x158C30, 0x191C54, 0x19151C])
     verify(cases[20], cases[22] - cases[20], [0x18ADB0, 0x158C30])
