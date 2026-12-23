@@ -696,7 +696,9 @@ final class XrStubRoutes {
     // Keep one system ordered result for adjacent manifest receivers in
     // the same worker. A new system send would lose the abort bit.
     static List<Intent> broadcastTargets(Context host, Intent source, boolean ordered) {
-        if (source == null || !config.valid()) return java.util.Collections.emptyList();
+        if (source == null || !config.valid()
+                || (source.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) != 0)
+            return java.util.Collections.emptyList();
         ensureArchive(host);
         List<Component> matched = new ArrayList<>();
         ComponentName component = source.getComponent();

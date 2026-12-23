@@ -6,6 +6,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.os.Bundle;
@@ -446,8 +447,50 @@ public final class XrStubContext extends ContextWrapper {
             super.unbindService(connection);
     }
 
+    // ContextWrapper registers on the installed Activity's ContextImpl. Carry
+    // the guest owner only to our local manager, without changing the host
+    // dispatcher key, the caller's filter or the unregister path.
+    static final class PanelFilter extends IntentFilter {
+        final XrStubContext owner;
+        PanelFilter(IntentFilter source, XrStubContext owner) {
+            super(source);
+            this.owner = owner;
+        }
+    }
+
+    private IntentFilter panelFilter(BroadcastReceiver receiver, IntentFilter filter) {
+        return receiver != null && filter != null && mPkg != null && XrActivityManager.published()
+                ? new PanelFilter(filter, this) : filter;
+    }
+
+    @Override public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
+        return super.registerReceiver(receiver, panelFilter(receiver, filter));
+    }
+
+    @Override public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) {
+        return super.registerReceiver(receiver, panelFilter(receiver, filter), flags);
+    }
+
+    @Override public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter,
+            String permission, Handler handler) {
+        return super.registerReceiver(receiver, panelFilter(receiver, filter), permission, handler);
+    }
+
+    @Override public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter,
+            String permission, Handler handler, int flags) {
+        return super.registerReceiver(receiver, panelFilter(receiver, filter), permission, handler, flags);
+    }
+
+    private java.util.List<Intent> broadcastTargets(Intent source, boolean ordered) {
+        // Leave the package intact for the worker. Keep the result callback
+        // below so the guest sees this Context instead of the host base.
+        if (XrActivityManager.routesPackageBroadcast(source))
+            return java.util.Collections.singletonList(source);
+        return XrStubRoutes.broadcastTargets(getBaseContext(), source, ordered);
+    }
+
     private void broadcast(Intent source, java.util.function.Consumer<Intent> send) {
-        java.util.List<Intent> targets = XrStubRoutes.broadcastTargets(getBaseContext(), source, false);
+        java.util.List<Intent> targets = broadcastTargets(source, false);
         if (targets.isEmpty()) send.accept(source);
         else for (Intent routed : targets) send.accept(routed);
     }
@@ -471,7 +514,7 @@ public final class XrStubContext extends ContextWrapper {
 
     private void ordered(Intent source, BroadcastReceiver result, int code, String data,
             Bundle extras, OrderedSender sender) {
-        java.util.List<Intent> targets = XrStubRoutes.broadcastTargets(getBaseContext(), source, true);
+        java.util.List<Intent> targets = broadcastTargets(source, true);
         if (targets.isEmpty()) {
             sender.send(source, result, code, data, extras);
             return;

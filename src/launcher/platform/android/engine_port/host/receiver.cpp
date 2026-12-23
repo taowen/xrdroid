@@ -538,7 +538,7 @@ Java_com_xrdroid_venture_XrRuntime_relayDispatcher(
 // state intact. Only the callback of this guest dispatcher decodes the route.
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrRuntime_scopeReceiver(
-    JNIEnv* env, jclass, jobject endpoint, jstring guest, jstring scope, jstring host) {
+    JNIEnv* env, jclass, jobject endpoint, jstring guest, jstring scope, jstring host, jobject owner) {
   using namespace desk::host;
   auto inner = env->FindClass("android/app/LoadedApk$ReceiverDispatcher$InnerReceiver");
   if (!inner || !env->IsInstanceOf(endpoint, inner)) return JNI_FALSE;
@@ -556,8 +556,9 @@ Java_com_xrdroid_venture_XrRuntime_scopeReceiver(
   if (!reply) return JNI_FALSE;
   if (env->IsInstanceOf(target, reply)) return JNI_TRUE;
   auto ctor = env->GetMethodID(reply, "<init>",
-      "(Landroid/content/BroadcastReceiver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
-  auto bridge = ctor ? env->NewObject(reply, ctor, target, guest, scope, host) : nullptr;
+      "(Landroid/content/BroadcastReceiver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;"
+      "Landroid/content/Context;)V");
+  auto bridge = ctor ? env->NewObject(reply, ctor, target, guest, scope, host, owner) : nullptr;
   if (!bridge) return JNI_FALSE;
   env->SetObjectField(dispatcher, field, bridge);
   return !env->ExceptionCheck();

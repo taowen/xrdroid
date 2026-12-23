@@ -76,6 +76,11 @@ and Activity.onResume. Its manifest Service and explicit receiver must
 report the Activity PID and observe the same Application. The Service
 also checks its class loader and calls stopSelf before the ordered
 broadcast checks. Look for panel-service and panel-mail in the trace.
+The panel also sends three package broadcasts twice, registering the
+same listener first via Application and then via Activity. Expect
+panel-broadcast/42/54/42/42/54/42. A registered-only send ends at 42,
+normal delivery continues to the manifest receiver at 54, and a synchronous
+abort stops at 42. The callback checks the guest Context and original filter.
 The runner also checks that the default guest did not route through NC16.
 
 `-Suite webroute` saves the per-app renderer checkbox through the profile

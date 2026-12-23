@@ -2,6 +2,9 @@
 package com.xrdroid.fixture;
 
 import android.content.Intent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.IntentFilter;
 
 public final class Entry extends android.app.Activity {
     private static final String KEY = "com.xrdroid.fixture.resumed";
@@ -117,10 +120,62 @@ public final class Entry extends android.app.Activity {
             getSharedPreferences("inbox", 0).edit().putInt("pid", android.os.Process.myPid()).apply();
             startService(new Intent(this, PanelWorker.class));
             sendBroadcast(new Intent(this, PanelMail.class));
+            checkPanelBroadcasts();
             sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
                     .setPackage("com.xrdroid.fixturehost")
                     .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
                     .putExtra("pid", android.os.Process.myPid()));
+        }
+
+        private void checkPanelBroadcasts() {
+            String action = "com.xrdroid.fixture.PRIMARY_MAIL";
+            BroadcastReceiver listener = new BroadcastReceiver() {
+                @Override public void onReceive(Context context, Intent intent) {
+                    setResultCode(getResultCode() == 41 && getPackageName().equals(context.getPackageName())
+                            && context.getApplicationContext() == owner && getPackageName().equals(intent.getPackage())
+                            && intent.getComponent() == null ? 42 : 98);
+                    if (intent.getIntExtra("step", -1) == 2) abortBroadcast();
+                }
+            };
+            class Series extends BroadcastReceiver {
+                int step;
+                String results = "";
+                Context registration = owner;
+                void start() {
+                    registration.registerReceiver(listener, new IntentFilter(action), Context.RECEIVER_NOT_EXPORTED);
+                    send();
+                }
+                void send() {
+                    Intent request = new Intent(action).setPackage(getPackageName())
+                            .putExtra("pid", android.os.Process.myPid()).putExtra("step", step)
+                            .addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+                    if (step == 0) request.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+                    sendOrderedBroadcast(request, null, this, null, 41, null, null);
+                }
+                @Override public void onReceive(Context context, Intent intent) {
+                    boolean original = getPackageName().equals(context.getPackageName())
+                            && getPackageName().equals(intent.getPackage()) && intent.getComponent() == null
+                            && intent.getIntExtra("step", -1) == step
+                            && ((intent.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) != 0) == (step == 0);
+                    results += "/" + (original ? getResultCode() : 97);
+                    if (++step < 3) {
+                        send();
+                        return;
+                    }
+                    registration.unregisterReceiver(listener);
+                    if (registration == owner) {
+                        registration = Inbox.this;
+                        step = 0;
+                        start();
+                        return;
+                    }
+                    sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
+                            .setPackage("com.xrdroid.fixturehost")
+                            .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
+                            .putExtra("series", results));
+                }
+            }
+            new Series().start();
         }
 
         public static final class Mail extends android.content.BroadcastReceiver {

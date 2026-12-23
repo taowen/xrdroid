@@ -16,7 +16,6 @@ import java.lang.reflect.InvocationHandler;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
-import java.util.Collections;
 import java.util.List;
 
 /** Stub process ActivityManager adapter for local service receipts, receiver
@@ -95,6 +94,15 @@ final class XrActivityManager implements InvocationHandler {
     }
 
     static boolean published() { return active != null; }
+
+    // Package broadcasts need the original filter until the worker can
+    // resolve both registered and manifest receivers in one operation.
+    static boolean routesPackageBroadcast(Intent source) {
+        Routing routing = active;
+        return routing != null && routing.worker != null && source != null
+                && source.getComponent() == null && routing.guest.equals(source.getPackage())
+                && XrStubRoutes.isGuestTarget(source);
+    }
 
     static synchronized void discard(String guest) {
         Routing current = active;
@@ -176,10 +184,12 @@ final class XrActivityManager implements InvocationHandler {
 
     private static final class RegisteredReply extends BroadcastReceiver {
         final BroadcastReceiver target;
+        final Context owner;
         final String guest, scope, host;
 
-        RegisteredReply(BroadcastReceiver target, String guest, String scope, String host) {
+        RegisteredReply(BroadcastReceiver target, String guest, String scope, String host, Context owner) {
             this.target = target;
+            this.owner = owner;
             this.guest = guest;
             this.scope = scope;
             this.host = host;
@@ -203,7 +213,7 @@ final class XrActivityManager implements InvocationHandler {
                     }
                 }
             }
-            XrRuntime.receiveRegistered(context, this, target, intent, continuation);
+            XrRuntime.receiveRegistered(owner == null ? context : owner, this, target, intent, continuation);
         }
     }
 
@@ -295,8 +305,7 @@ final class XrActivityManager implements InvocationHandler {
         Object endpoint = args[index + 2];
         if (!XrStubRoutes.isGuestTarget(source) || (!ordered && endpoint != null))
             return method.invoke(system, args);
-        List<Intent> targets = (source.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0
-                ? XrStubRoutes.broadcastTargets(worker, source, ordered) : Collections.emptyList();
+        List<Intent> targets = XrStubRoutes.broadcastTargets(worker, source, ordered);
         String scope = receiverScope(guest);
         String registeredAbort = null;
         if (scope != null && source.getComponent() == null && guest.equals(source.getPackage())
@@ -413,21 +422,26 @@ final class XrActivityManager implements InvocationHandler {
             // A Framework-created service has the archive's ContextImpl. Only
             // the actual registered host can own its dynamic receivers. Keep
             // the feature, permission, flags, UID and user untouched.
-            if (guest != null && args != null && args.length >= 2 && guest.equals(args[1])
+            if (guest != null && args != null && args.length >= 2
                     && ("registerReceiverWithFeature".equals(method.getName())
                         || "registerReceiver".equals(method.getName()))
                     && method.getParameterTypes()[1] == String.class
                     && host != null && !host.isEmpty()) {
+                int filter = args.length - 4;
+                XrStubContext panel = filter > 2 && args[filter] instanceof XrStubContext.PanelFilter
+                        ? ((XrStubContext.PanelFilter) args[filter]).owner : null;
+                if (!guest.equals(args[1]) && !(host.equals(args[1]) && panel != null && guest.equals(panel.mPkg)))
+                    return method.invoke(system, args);
                 args = args.clone();
                 args[1] = host;
                 String scope = worker == null ? null : receiverScope(guest);
-                int filter = args.length - 4;
-                if (scope != null && filter > 2 && args[filter] instanceof IntentFilter
-                        && args[filter - 1] != null && XrRuntime.scopeReceiver(
-                                args[filter - 1], guest, scope, host)) {
+                if (filter > 2 && args[filter] instanceof IntentFilter) {
                     IntentFilter copy = new IntentFilter((IntentFilter) args[filter]);
-                    copy.addCategory(scope);
-                    copy.addCategory(scope + ".added");
+                    if (scope != null && args[filter - 1] != null && XrRuntime.scopeReceiver(
+                            args[filter - 1], guest, scope, host, panel)) {
+                        copy.addCategory(scope);
+                        copy.addCategory(scope + ".added");
+                    }
                     args[filter] = copy;
                 }
             }

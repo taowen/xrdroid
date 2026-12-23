@@ -1717,9 +1717,12 @@ public final class Run extends Instrumentation {
         BlockingQueue<Integer> visual = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> panelService = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> panelMail = new LinkedBlockingQueue<>();
+        BlockingQueue<String> panelSeries = new LinkedBlockingQueue<>();
         BroadcastReceiver listener = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent message) {
-                if (message.getBooleanExtra("panelMail", false))
+                if (message.hasExtra("series"))
+                    panelSeries.offer(message.getStringExtra("series"));
+                else if (message.getBooleanExtra("panelMail", false))
                     panelMail.offer(message.getIntExtra("pid", -1));
                 else if (message.getBooleanExtra("panelService", false))
                     panelService.offer(message.getIntExtra("pid", -1));
@@ -1752,6 +1755,9 @@ public final class Run extends Instrumentation {
             trace.append("panel-service/").append(pid).append(' ');
             require(pid.equals(panelMail.poll(6, TimeUnit.SECONDS)), "explicit receiver lost Activity process");
             trace.append("panel-mail/").append(pid).append(' ');
+            String series = panelSeries.poll(8, TimeUnit.SECONDS);
+            require("/42/54/42/42/54/42".equals(series), "panel broadcast path " + series);
+            trace.append("panel-broadcast").append(series).append(' ');
             for (int i = 0; i < 2; i++) {
                 host.sendOrderedBroadcast(new Intent(PKG + ".PRIMARY_MAIL").setPackage(host.getPackageName())
                         .putExtra("loadPage", webProbe && i == 0)

@@ -86,6 +86,7 @@ def inspect_activity_manager(elf, data, sizes):
         "finishReceiver", "publishContentProviders",
     )
     verified = {"unregisterReceiver": 0x1BDDE4, "finishReceiver": 0x1C4124,
+                "registerReceiver": 0x1BECF0, "registerReceiverWithFeature": 0x1BECF0,
                 "setServiceForeground": 0x1C468C, "publishContentProviders": 0x1C3C80}
     for i, name in enumerate(expected):
         row = 0x24CC38 + 0x38 * i
@@ -451,6 +452,11 @@ def inspect_framework_calls(root, elf, data, delta, cases):
                                       0x196C54, imports["strcmp"], 0x196C54])
     verify(0x14DB10, sizes[0x14DB10], [0x14C81C, 0x14C978])
     verify(0x14DA14, sizes[0x14DA14], [0x14C81C, 0x14C978])
+    # Both registration variants inspect the caller package, forward the
+    # original caller Binder and copy the remaining transaction payload.
+    verify(0x1BECF0, sizes[0x1BECF0], [
+        imports["AParcel_readStrongBinder"], imports["AParcel_readString"], 0x14BF50,
+        imports["AParcel_writeStrongBinder"], imports["AParcel_writeString"], 0x1AD0F0])
     for handler, calls in (
             (0x1BDDE4, ("AParcel_readStrongBinder", "AIBinder_decStrong", "AParcel_writeInt32")),
             (0x1C4124, ("AParcel_readStrongBinder", "AParcel_writeStrongBinder",
@@ -496,6 +502,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x849D4, 2, b"targetActivity"),
             (0x849F4, 2, b"screenOrientation"),
             (0x84A14, 2, b"configChanges"),
+            (0x1BF03C, 8, b"com.vdesk"),
             (0x1C4F74, 2, b"com.sanbuff.stub.StubServiceSvc%d"),
             (0x1C4FBC, 1, b"com.vdesk"),
             (0x1C3FF0, 2, b"android/app/ContentProviderHolder"),

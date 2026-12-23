@@ -343,6 +343,44 @@ exceptions to Framework. This depends on private fields and has only been
 verified on that platform. No corresponding callback replacement has been
 confirmed in the reference ELF.
 
+The 1.6 ARM64 IActivityManager rows for registerReceiver and
+registerReceiverWithFeature both point to 0x1becf0. The reference reads
+the caller Binder and package, calls 0x14bf50, selects between the input
+and com.vdesk (0x1bf03c), writes the Binder and package, then calls
+0x1ad0f0 with the remaining payload. The audit checks both rows, the call
+sequence and the literal. This does not establish how 1.6 orders mixed
+registered and manifest targets.
+
+Panel sends previously expanded manifest targets inside XrStubContext
+before the worker could match registered filters. Package-directed sends
+now retain the original filter through the worker boundary. The shared
+manifest resolver skips REGISTERED_ONLY before reserving any workers.
+The panel's base ContextImpl also reports the installed package during
+registration. A local PanelFilter copy identifies this specific caller.
+XrActivityManager forwards a plain IntentFilter, and the JNI bridge passes
+the guest context to onReceive. Host registrations do not opt in. The
+original dispatcher key, receiver, permission, Handler and flags still
+belong to Android. Null receiver queries skip the panel marker.
+
+B3110 r236pre observed 41/99/99 for Activity sends to a listener registered
+by the Application. Routing the original request restored 42/54/42. With
+the same listener registered by the Activity, r237pre still returned
+41/99/99. On r237, PID 14570 reported 42/54/42 for both owners. These
+are registered-only, registered followed by manifest and synchronous abort.
+The test checks the callback package, Application, original result filter
+and flags before unregistering each listener. Installed APK SHA-256
+`3c9c8dd7befdbb0c7a7c727acf1eacf425def816d92ee4044aba5eeaeac11064`.
+
+The activity, ordered, webview and rollback suites passed on this build.
+Bilibili HD (PID 15712) opened a video, used c2.qti.hevc.decoder.low_latency
+in PID 16999 and returned to recommendations. The push worker PID 17034
+survived the run. Douyin PID 16543 accepted both search widget receivers
+through scheduleReceiver at 01:23:56. UIAutomator initially timed out
+waiting for idle. After a swipe, the feed, comments and search were
+observable. Two Back keys finished 68013644 and resumed 208148872 in
+task 627 at 01:25:13. No XRDroid crash or ANR appeared in the event log
+for either run. These checks do not cover every registration overload.
+
 For a failed panel Application, the bootstrap still has both the guest
 ContextImpl and Application before restoring the LoadedApk association.
 Either may own a dispatcher, depending on when setOuterContext ran.
