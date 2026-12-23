@@ -1,6 +1,6 @@
 #include "engine_internal.h"
 #include "jni_support.h"
-#include "navigation.h"
+#include "activity_result.h"
 #include "session.h"
 #include "transaction.h"
 
@@ -196,8 +196,9 @@ bool consume_result(JNIEnv* env, jobject owner, int code, int result, jobject da
   if (selected < 0) return false;
   if (host && recipient && !env->ExceptionCheck() &&
       still_attached(env, host_state_for(env, host), recipient)) {
-    invoke_activity_int_method(env, recipient, "onActivityResult",
-                               "(IILandroid/content/Intent;)V", code, result, data);
+    // The original request was already consumed before scheduling.
+    if (!deliver_activity_result(env, recipient, code, result, data, [](jint) {}))
+      clear_exception(env, "onActivityResult");
   }
   if (recipient) env->DeleteLocalRef(recipient);
   if (host) env->DeleteLocalRef(host);

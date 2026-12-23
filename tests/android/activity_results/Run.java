@@ -12,6 +12,18 @@ import java.util.List;
 public final class Run {
     private static native boolean schedule(Object tx);
     private static native int rank(Intent incoming, Intent saved);
+    private static native boolean deliverTwice(Recipient recipient, Intent data, boolean throwsOnce);
+    public static final class Recipient extends android.app.Activity {
+        int count;
+        Intent received;
+        boolean crash;
+        @Override protected void onActivityResult(int request, int result, Intent data) {
+            count++;
+            check(request == 42 && result == RESULT_OK);
+            received = data;
+            if (crash) throw new IllegalStateException("after side effect");
+        }
+    }
     private static int calls;
     private static boolean fail;
     public static final class Legacy {
@@ -25,6 +37,14 @@ public final class Run {
     }
     public static void main(String[] args) throws Exception {
         System.load(args[0] + "/libresults.so");
+        if (android.os.Looper.myLooper() == null) android.os.Looper.prepare();
+        for (boolean crash : new boolean[]{false,true}) {
+            Recipient recipient = new Recipient();
+            recipient.crash = crash;
+            Intent payload = new Intent("once");
+            check(deliverTwice(recipient, payload, crash));
+            check(recipient.count == 1 && recipient.received == payload);
+        }
         Class<?> client = Class.forName("android.app.IApplicationThread");
         Class<?> tx = Class.forName("android.app.servertransaction.ClientTransaction");
         Class<?> item = Class.forName("android.app.servertransaction.ActivityResultItem");
@@ -73,7 +93,7 @@ public final class Run {
             parcel.recycle();
         }
         check(rank(new Intent("result").putExtra("payload",prefix + "y"),large) < 0);
-        System.out.println("PASS empty result isolation, identity, URI parcel round-trip and long shared prefix");
+        System.out.println("PASS final Activity callback once including throw, empty result isolation, identity, URI parcel round-trip and long shared prefix");
         System.out.println("PASS Framework ClientTransaction, result identity at enqueue, RemoteException and void schedule once");
     }
 }

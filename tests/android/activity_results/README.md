@@ -10,3 +10,8 @@ that accepts it or throws RemoteException. Verify exactly one call and check the
 Intent at this boundary. Also test a void schedule method that throws, null results,
 a Parcel round trip and a long common URI prefix. The probe does not launch an
 Activity or assert delivery after ActivityThread processes its queue.
+
+A final Activity instantiated without a window receives the production JNI
+callback. Simulate restoring the same request after a normal callback and
+after an exception following a side effect. Neither may deliver twice.
+This does not exercise a live Activity stack or the finish transition.

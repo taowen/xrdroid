@@ -38,7 +38,6 @@ struct HostState {
   bool prev_created[kMaxPrevActivities] = {};
   bool prev_started[kMaxPrevActivities] = {};
   bool prev_resumed[kMaxPrevActivities] = {};
-  bool prev_result_delivered[kMaxPrevActivities] = {};
   int prev_count = 0;
   jmethodID perform_launch = nullptr;
   jmethodID handle_launch = nullptr;

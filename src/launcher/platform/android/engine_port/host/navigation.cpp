@@ -1,5 +1,6 @@
 #include <string>
 
+#include "activity_result.h"
 #include "attach.h"
 #include "context.h"
 #include "engine_internal.h"
@@ -8,45 +9,6 @@
 #include "session.h"
 
 namespace desk::host {
-
-// JNI helper to invoke a void method taking two ints/blobs for result routes.
-bool invoke_activity_int_method(JNIEnv* env, jobject activity,
-                                const char* name, const char* sig, jint a,
-                                jint b, jobject extra) {
-  if (!env || !activity)
-    return false;
-  jclass cls = env->GetObjectClass(activity);
-  if (!cls)
-    return false;
-  bool ok = false;
-  if (strcmp(sig, "(IILandroid/content/Intent;)V") == 0) {
-    jmethodID mid = env->GetMethodID(cls, name, sig);
-    if (mid) {
-      env->CallVoidMethod(activity, mid, a, b, extra);
-      if (env->ExceptionCheck())
-        clear_exception(env, name);
-      else
-        ok = true;
-    } else {
-      clear_exception(env, name);
-    }
-  } else if (strcmp(sig, "(I[Ljava/lang/String;[I)V") == 0) {
-    jmethodID mid = env->GetMethodID(cls, name, sig);
-    if (mid) {
-      env->CallVoidMethod(activity, mid, a,
-                          static_cast<jobject>(extra), b);
-      if (env->ExceptionCheck())
-        clear_exception(env, name);
-      else
-        ok = true;
-    } else {
-      clear_exception(env, name);
-    }
-  }
-  env->DeleteLocalRef(cls);
-  return ok;
-}
-
 
 // ---------------------------------------------------------------------------
 // In-process target Activity stack
@@ -519,7 +481,6 @@ bool push_target_activity(JNIEnv* env, HostState* state, jobject intent,
     state->prev_created[frame_idx] = was_created;
     state->prev_started[frame_idx] = was_started;
     state->prev_resumed[frame_idx] = was_resumed;
-    state->prev_result_delivered[frame_idx] = false;
     state->prev_count = frame_idx + 1;
     state->activity = env->NewGlobalRef(new_activity);
     state->instr = env->NewGlobalRef(use_instr);
@@ -611,7 +572,6 @@ bool push_target_activity(JNIEnv* env, HostState* state, jobject intent,
     state->prev_created[frame_idx] = false;
     state->prev_started[frame_idx] = false;
     state->prev_resumed[frame_idx] = false;
-    state->prev_result_delivered[frame_idx] = false;
     frame_idx = -1;
     if (state->activity)
       present_activity_decor(env, host, state->activity);
@@ -702,7 +662,6 @@ bool pop_target_activity(JNIEnv* env, HostState* st, jint result_code,
   bool prev_created = st->prev_created[idx];
   bool prev_was_started = st->prev_started[idx];
   bool prev_was_resumed = st->prev_resumed[idx];
-  bool result_delivered = st->prev_result_delivered[idx];
 
   // Promote the previous frame before any callback so re-entrant queries see
   // A at the top (depth == idx) while it restarts, receives results and
@@ -719,7 +678,6 @@ bool pop_target_activity(JNIEnv* env, HostState* st, jint result_code,
   st->prev_created[idx] = false;
   st->prev_started[idx] = false;
   st->prev_resumed[idx] = false;
-  st->prev_result_delivered[idx] = false;
   st->prev_count = idx;
   st->activity = prev;
   st->instr = prev_instr;
@@ -794,18 +752,10 @@ bool pop_target_activity(JNIEnv* env, HostState* st, jint result_code,
       }
     }
     if (restored_ok) {
-      if (req >= 0 && !result_delivered) {
-        // Framework order: the request record is consumed before the result
-        // callback runs, so a callback that re-registers the same request
-        // code leaves the new entry intact.  The delivered flag flips only
-        // after the callback succeeds so a failure can be retried.
-        engine_discard_page_request(previous_page, static_cast<int>(req));
-        if (invoke_activity_int_method(env, prev, "onActivityResult",
-                                       "(IILandroid/content/Intent;)V", req,
-                                       result_code, result_data))
-          result_delivered = true;
-        else
-          restored_ok = false;
+      if (!deliver_activity_result(env, prev, req, result_code, result_data,
+                                   [&](jint code) { engine_discard_page_request(previous_page, code); })) {
+        clear_exception(env, "onActivityResult");
+        restored_ok = false;
       }
       if (restored_ok &&
           !call_void(env, prev_instr, icls, "callActivityOnResume",
@@ -835,7 +785,6 @@ bool pop_target_activity(JNIEnv* env, HostState* st, jint result_code,
     st->prev_created[idx] = prev_created;
     st->prev_started[idx] = prev_was_started;
     st->prev_resumed[idx] = prev_was_resumed;
-    st->prev_result_delivered[idx] = result_delivered;
     st->activity = old_activity;
     st->instr = old_instr;
     st->created = cur_created;
