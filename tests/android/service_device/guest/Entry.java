@@ -7,6 +7,40 @@ public final class Entry extends android.app.Activity {
     private static final String KEY = "com.xrdroid.fixture.resumed";
     private static final String CROSS = "com.xrdroid.fixture.cross";
     private boolean launched;
+    private final LifecycleFragment fragment = new LifecycleFragment();
+    private int starts, restarts, resumes, postResumes, pauses, stops;
+
+    public static final class LifecycleFragment extends android.app.Fragment {
+        int starts, resumes, pauses, stops;
+        @Override public void onStart() { super.onStart(); starts++; }
+        @Override public void onResume() { super.onResume(); resumes++; }
+        @Override public void onPause() { pauses++; super.onPause(); }
+        @Override public void onStop() { stops++; super.onStop(); }
+    }
+
+    @Override protected void onStart() { super.onStart(); starts++; }
+    @Override protected void onRestart() { super.onRestart(); restarts++; }
+    @Override protected void onPause() { pauses++; super.onPause(); }
+    @Override protected void onStop() { stops++; super.onStop(); }
+    @Override protected void onPostResume() {
+        super.onPostResume();
+        postResumes++;
+        if (!fragment.isResumed()) System.setProperty(KEY, "fragment-not-resumed");
+    }
+
+    private boolean checkLifecycle() {
+        String counts = starts + "/" + restarts + "/" + resumes + "/" + postResumes
+                + "/" + pauses + "/" + stops + " fragment=" + fragment.starts + "/"
+                + fragment.resumes + "/" + fragment.pauses + "/" + fragment.stops;
+        android.util.Log.i("XrServiceProbe", "Entry lifecycle " + counts);
+        if (starts == stops + 1 && restarts == stops && resumes == pauses + 1
+                && resumes == postResumes && starts == fragment.starts && resumes == fragment.resumes
+                && pauses == fragment.pauses && stops == fragment.stops && fragment.isResumed())
+            return true;
+        System.setProperty(KEY, "incomplete-lifecycle-" + counts);
+        return false;
+    }
+
     private int results;
     private static boolean repeated;
     private static int destroyed;
@@ -18,10 +52,12 @@ public final class Entry extends android.app.Activity {
         android.widget.TextView label = new android.widget.TextView(this);
         label.setText("XRDroid activity fixture");
         setContentView(label);
+        getFragmentManager().beginTransaction().add(fragment, "probe").commitNow();
     }
 
     @Override protected void onResume() {
         super.onResume();
+        resumes++;
         if (!Bootstrap.owns(getApplication())) {
             System.setProperty(KEY, "bad-owner");
         } else if (!launched) {
@@ -29,8 +65,32 @@ public final class Entry extends android.app.Activity {
             repeated = false;
             destroyed = 0;
             callbacks.setLength(0);
-            getWindow().getDecorView().post(() -> startActivityForResult(
-                    new Intent().setClassName("com.xrdroid.fixture", Detail.class.getName()), 42));
+            getWindow().getDecorView().post(() -> {
+                if (!checkLifecycle()) return;
+                android.widget.Toast toast = new android.widget.Toast(this);
+                android.widget.TextView view = new android.widget.TextView(this) {
+                    @Override protected void onAttachedToWindow() {
+                        super.onAttachedToWindow();
+                        android.view.WindowManager.LayoutParams params =
+                                (android.view.WindowManager.LayoutParams) getLayoutParams();
+                        String pkg = params.packageName;
+                        android.util.Log.i("XrServiceProbe", "Toast owner " + pkg);
+                        if (!"com.xrdroid.fixturehost".equals(pkg)
+                                || !"com.xrdroid.fixture".equals(Entry.this.getPackageName())) {
+                            System.setProperty(KEY, "bad-toast-owner-" + pkg);
+                            return;
+                        }
+                        post(() -> {
+                            toast.cancel();
+                            startActivityForResult(new Intent().setClassName(
+                                    "com.xrdroid.fixture", Detail.class.getName()), 42);
+                        });
+                    }
+                };
+                view.setText("XRDroid");
+                toast.setView(view);
+                toast.show();
+            });
         } else {
             // Android may resume the caller before destroying the callee.
             getWindow().getDecorView().post(this::checkReturn);
@@ -38,7 +98,7 @@ public final class Entry extends android.app.Activity {
     }
 
     private void checkReturn() {
-        if (System.getProperty(KEY) != null) return;
+        if (System.getProperty(KEY) != null || !checkLifecycle()) return;
         String trace = callbacks.toString();
         if (results != nextRequest - 42 || !repeated || destroyed > 1) {
             System.setProperty(KEY, "bad-return-" + results + "-" + repeated + "-" + destroyed);

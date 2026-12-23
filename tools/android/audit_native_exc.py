@@ -65,12 +65,15 @@ def inspect_result_calls(root, elf, data, delta, cases):
 
     print("libnative result dispatch (direct calls in the reference only)")
     verify(cases[13], cases[20] - cases[13], [0x15892C])
+    verify(cases[14], 0xF0, [0x18AD70, 0x158C30, 0x191C54, 0x19151C])
     verify(cases[20], cases[22] - cases[20], [0x18ADB0, 0x158C30])
     # Ghidra reports 228 body bytes in disjoint blocks. The fallback
     # BL at 0x158bf4 lies beyond start + 228. Bound it by the next entry.
     verify(0x158B08, min(addr for addr in sizes if addr > 0x158B08) - 0x158B08,
            [0x157314, 0x156BE4, 0x1566BC])
     for start, expected in (
+            (0x19151C, [0x191B14, 0x191C1C, 0x190F04, 0x1910C8, 0x191290]),
+            (0x191C54, [0x191C1C, 0x19201C, 0x190F04, 0x191290]),
             (0x1C6204, [0x1C5BD8, 0x156684, 0x18AD84, 0x1C5BD8, 0x156684]),
             (0x18AD84, [0x1586C8]), (0x1586C8, [0x1580C0]),
             (0x15892C, [0x157A98]), (0x157A98, [0x157BF8, 0x157368, 0x1569F8]),

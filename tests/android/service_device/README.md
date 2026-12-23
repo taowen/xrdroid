@@ -177,6 +177,13 @@ launch may resume the finished page. Each must return its own result.
 
 ### Activity and permission results
 
+Entry installs a platform Fragment. The probe compares Activity start,
+resume, pause and stop counts with the Fragment, checks one post-resume
+per resume, and verifies the Fragment is resumed before onPostResume.
+It covers repeated returns and two children that finish early. It also
+attaches an Activity-context custom Toast and checks the host package on
+the real window layout while the Activity still reports the guest package.
+
 A device Instrumentation delegate consumes a permission result before
 execStartActivity returns. A throwing delegate also exercises rollback
 after replacing a different caller and after evicting a full table entry.

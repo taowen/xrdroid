@@ -14,6 +14,9 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.Set;
 
 /** Private provider transports travel only on explicit, non-exported service
  * routes. The receiving worker takes metadata from its own archive. */
@@ -22,6 +25,20 @@ final class XrProcessProviders {
     private static Bundle published = new Bundle();
     private static XrStubContext owner;
     private static String session;
+    private static XrStubContext authorityOwner;
+    private static Set<String> privateAuthorities = Collections.emptySet();
+
+    // A process may import a provider whose owner dies later. The resulting
+    // ActivityThread cache miss must not resolve to a different installed UID.
+    static synchronized boolean isPrivateAuthority(String guest, String authority) {
+        return authorityOwner != null && guest.equals(authorityOwner.mPkg)
+                && privateAuthorities.contains(authority);
+    }
+
+    private static synchronized void reserve(XrStubContext context, Set<String> authorities) {
+        authorityOwner = context;
+        privateAuthorities = authorities;
+    }
 
     private XrProcessProviders() {}
 
@@ -59,6 +76,10 @@ final class XrProcessProviders {
     }
 
     static synchronized void discard(XrStubContext context) {
+        if (authorityOwner == context) {
+            privateAuthorities = Collections.emptySet();
+            authorityOwner = null;
+        }
         if (owner != context) return;
         published = new Bundle();
         session = null;
@@ -75,10 +96,15 @@ final class XrProcessProviders {
         Bundle incoming = envelope != null && sessionId != null && !sessionId.isEmpty()
                 && sessionId.equals(envelope.getStringExtra("TARGET_SESSION"))
                 ? envelope.getBundleExtra(EXTRA) : null;
+        Set<String> reserved = new HashSet<>();
         List<ProviderInfo> local = new ArrayList<>();
         List<ProviderInfo> remote = new ArrayList<>();
         for (ProviderInfo info : providers) {
             if (info == null || info.authority == null || !pkg.equals(info.packageName)) continue;
+            if (!info.exported) {
+                for (String authority : info.authority.split(";"))
+                    if (!authority.isEmpty()) reserved.add(authority);
+            }
             if (!info.enabled) continue;
             String owner = info.processName == null ? pkg : info.processName;
             // A service worker can share the logical process name with the activity
@@ -89,6 +115,7 @@ final class XrProcessProviders {
             else if (info.multiprocess || process.equals(owner))
                 local.add(new ProviderInfo(info));
         }
+        reserve(context, reserved);
         if (local.isEmpty() && remote.isEmpty()) return;
         // ActivityThread installs providers with the attached Application before
         // Application.onCreate. Provider.getContext() must expose that same object.

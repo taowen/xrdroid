@@ -104,42 +104,77 @@ static bool guest_finishing(JNIEnv* env, jobject activity) {
   return !method || env->CallBooleanMethod(activity, method);
 }
 
+// Activity.perform* drives FragmentController and the pre/post callbacks.
+// Instrumentation alone only invokes the guest method on these transitions.
+// Fall back only on lookup failure. A throwing callback must not run twice.
+static bool transition(JNIEnv* env, HostState* state, const char* name, const char* signature,
+                       const char* fallback, jboolean flag = JNI_FALSE) {
+  auto method = framework_get_method(env, "android/app/Activity", name, signature, false);
+  jvalue args[2]{};
+  args[0].z = flag;
+  if (method && signature[1] != 'Z') args[0].l = env->NewStringUTF(name);
+  else if (method && signature[2] == 'L') args[1].l = env->NewStringUTF(name);
+  if (!method) {
+    const char* legacy = signature[1] == 'Z' && signature[2] == 'L' ? "(Z)V" : "()V";
+    method = framework_get_method(env, "android/app/Activity", name, legacy, false);
+  }
+  if (!method) {
+    auto cls = env->FindClass("android/app/Instrumentation");
+    if (!cls) return false;
+    args[0].l = state->activity;
+    bool ok = call_void(env, state->instr, cls, fallback, "(Landroid/app/Activity;)V", args);
+    env->DeleteLocalRef(cls);
+    return ok;
+  }
+  if (!env->ExceptionCheck()) env->CallVoidMethodA(state->activity, method, args);
+  if (!env->ExceptionCheck()) return true;
+  clear_exception(env, name);
+  return false;
+}
+
+void host::stop_guest(JNIEnv* env, HostState* state) {
+  if (!state->started) return;
+  state->started = false;
+  // Android stops the stub window. The guest shares its token.
+  transition(env, state, "performStop", "(ZLjava/lang/String;)V", "callActivityOnStop", JNI_TRUE);
+}
+
 extern "C" JNIEXPORT void JNICALL
 Java_com_sanbuff_stub_StubActivity_setRegisteredStarted(JNIEnv* env, jobject host, jboolean start) {
   auto* st = host_state_for(env, host);
   if (!st || !st->created || !st->activity || !st->instr || st->started == bool(start)) return;
-  jclass cls = env->FindClass("android/app/Instrumentation");
-  if (!cls) return;
-  jvalue args[2]{};
-  args[0].l = st->activity;
-  constexpr auto sig = "(Landroid/app/Activity;)V";
   if (!start) {
-    st->started = false;
-    call_void(env, st->instr, cls, "callActivityOnStop", sig, args);
+    stop_guest(env, st);
     return;
   }
   if (guest_finishing(env, st->activity)) return;
-  if (st->started_once && !call_void(env, st->instr, cls, "callActivityOnRestart", sig, args))
-    return;
-  if (!call_void(env, st->instr, cls, "callActivityOnStart", sig, args)) return;
+  const int page = st->page_index;
+  // performRestart(false) leaves the single start below to this caller.
+  if (st->started_once &&
+      (!transition(env, st, "performRestart", "(Z)V", "callActivityOnRestart") ||
+       page_owner(page, nullptr) != st || guest_finishing(env, st->activity))) return;
+  if (!transition(env, st, "performStart", "(Ljava/lang/String;)V", "callActivityOnStart") ||
+      page_owner(page, nullptr) != st) return;
   st->started = true;
-  if (!st->started_once && !guest_finishing(env, st->activity))
+  bool first = !st->started_once;
+  st->started_once = true;
+  if (first && !guest_finishing(env, st->activity)) {
+    auto cls = env->FindClass("android/app/Instrumentation");
+    if (!cls) return;
+    jvalue args[2]{};
+    args[0].l = st->activity;
     call_void(env, st->instr, cls, "callActivityOnPostCreate",
               "(Landroid/app/Activity;Landroid/os/Bundle;)V", args);
-  st->started_once = true;
+    env->DeleteLocalRef(cls);
+  }
 }
 
 void target_host_on_resume(JNIEnv* env, jobject host) {
   auto* st = host_state_for(env, host);
   if (!st || !st->started || st->resumed || guest_finishing(env, st->activity)) return;
-  jclass cls = env->FindClass("android/app/Instrumentation");
-  if (!cls) return;
-  jvalue args[1]{};
-  args[0].l = st->activity;
-  if (call_void(env, st->instr, cls, "callActivityOnResume", "(Landroid/app/Activity;)V", args)) {
-    st->resumed = true;
-  }
-  env->DeleteLocalRef(cls);
+  const int page = st->page_index;
+  if (transition(env, st, "performResume", "(ZLjava/lang/String;)V", "callActivityOnResume") &&
+      page_owner(page, nullptr) == st) st->resumed = true;
 }
 
 void target_host_on_pause(JNIEnv* env, jobject host) {

@@ -67,23 +67,17 @@ void clear_host_state(JNIEnv* env, HostState* st) {
 void destroy_session(JNIEnv* env, HostState* st) {
   if (!env || !st)
     return;
-  jclass icls = env->FindClass("android/app/Instrumentation");
-  if (icls) {
-    jvalue a[1];
-    auto destroy_one = [&](jobject activity, jobject instr, bool started,
-                           bool created) {
-      if (!activity || !instr)
-        return;
-      a[0].l = activity;
-      if (started)
-        call_void(env, instr, icls, "callActivityOnStop",
-                  "(Landroid/app/Activity;)V", a);
-      if (created)
-        call_void(env, instr, icls, "callActivityOnDestroy",
-                  "(Landroid/app/Activity;)V", a);
-    };
-    destroy_one(st->activity, st->instr, st->started, st->created);
-    env->DeleteLocalRef(icls);
+  if (st->activity && st->instr) {
+    stop_guest(env, st);
+    if (st->created) {
+      auto cls = env->FindClass("android/app/Instrumentation");
+      if (cls) {
+        jvalue args[1]{};
+        args[0].l = st->activity;
+        call_void(env, st->instr, cls, "callActivityOnDestroy", "(Landroid/app/Activity;)V", args);
+        env->DeleteLocalRef(cls);
+      }
+    }
   }
   clear_host_state(env, st);
 }

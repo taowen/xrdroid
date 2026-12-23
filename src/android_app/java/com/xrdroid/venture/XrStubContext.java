@@ -9,9 +9,6 @@ import android.content.Intent;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.os.Bundle;
-import android.view.WindowManager;
-import java.lang.reflect.InvocationTargetException;
-import java.lang.reflect.Proxy;
 import android.os.Handler;
 import java.util.concurrent.Executor;
 import android.content.pm.ApplicationInfo;
@@ -43,7 +40,6 @@ public final class XrStubContext extends ContextWrapper {
     public Resources mRes;
     private XrGuestLayout layout;
     private XrLocalObservers providerObservers;
-    private WindowManager windows;
     private PackageManager guestPackages;
 
     @Override public synchronized PackageManager getPackageManager() {
@@ -146,38 +142,6 @@ public final class XrStubContext extends ContextWrapper {
         target.mRes = mRes;
     }
 
-    private static boolean calledBy(String frameworkClass) {
-        for (StackTraceElement frame : Thread.currentThread().getStackTrace())
-            if (frameworkClass.equals(frame.getClassName())) return true;
-        return false;
-    }
-
-    @Override public Object getSystemService(String name) {
-        // Activity.attach and Dialog require the concrete WindowManagerImpl.
-        // Only ToastPresenter needs a layout adapter for its host-owned token.
-        if (!WINDOW_SERVICE.equals(name) || !calledBy("android.widget.ToastPresenter"))
-            return super.getSystemService(name);
-        if (windows == null) {
-            WindowManager base = (WindowManager) super.getSystemService(name);
-            if (base == null) return null;
-            // ToastPresenter uses the guest package for its layout. The window
-            // session belongs to the host UID, even when the view is a guest view.
-            windows = (WindowManager) Proxy.newProxyInstance(WindowManager.class.getClassLoader(),
-                    new Class<?>[]{WindowManager.class}, (proxy, method, args) -> {
-                        if (args != null && args.length == 2
-                                && args[1] instanceof WindowManager.LayoutParams) {
-                            WindowManager.LayoutParams params = (WindowManager.LayoutParams) args[1];
-                            if (params.type == WindowManager.LayoutParams.TYPE_TOAST
-                                    && mPkg != null && mPkg.equals(params.packageName))
-                                params.packageName = XrStubRoutes.hostPackage();
-                        }
-                        try { return method.invoke(base, args); }
-                        catch (InvocationTargetException e) { throw e.getCause(); }
-                    });
-        }
-        return windows;
-    }
-
     @Override public Context getApplicationContext() {
         return mApp != null ? mApp : super.getApplicationContext();
     }
@@ -185,11 +149,19 @@ public final class XrStubContext extends ContextWrapper {
         return mAppInfo != null ? mAppInfo : super.getApplicationInfo();
     }
     @Override public String getPackageName() {
-        // PendingIntent supplies Context.getPackageName() to ActivityManager
-        // as its creator UID's installed package. Keep component lookups on
-        // the guest identity and only attribute the framework token to us.
-        if (mPkg == null || calledBy("android.app.PendingIntent"))
-            return super.getPackageName();
+        if (mPkg == null) return super.getPackageName();
+        // Android attributes PendingIntent and Toast windows to the installed
+        // UID. ToastPresenter snapshots the context package in its constructor,
+        // even when Activity.getSystemService returns its own WindowManager.
+        for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
+            String type = frame.getClassName();
+            if ("android.app.PendingIntent".equals(type)) return super.getPackageName();
+            if (("android.widget.ToastPresenter".equals(type) || "android.widget.Toast".equals(type))
+                    && "<init>".equals(frame.getMethodName())) {
+                String owner = XrStubRoutes.hostPackage();
+                return owner.isEmpty() ? super.getPackageName() : owner;
+            }
+        }
         return mPkg;
     }
     @Override public ClassLoader getClassLoader() {

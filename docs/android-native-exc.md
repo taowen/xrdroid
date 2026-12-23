@@ -74,6 +74,31 @@ adaptation. The regular ClientTransaction path remains for items that do
 not force a resume. Only that asynchronous path retains per-session
 receipts for a potential parcel round trip. Teardown releases them.
 
+## Activity lifecycle
+
+In the reference, case 14 at ELF 0x7df8c resolves the current owner and
+Activity. Pause goes to 0x191c54 and resume to 0x19151c. Both construct a
+transaction at 0x190f04 and submit at 0x191290. The reference also resolves
+performResume and performPause. Resolution alone does not prove invocation.
+
+In XRDroid the system Activity record belongs to the stub. Re-scheduling
+the same lifecycle item for its token would address the stub again.
+The guest uses Activity.performStart, performRestart(false), performResume
+and performStop with the stub retaining window ownership. On PICO API 36
+these transitions dispatch platform Fragment events and onPostResume.
+Instrumentation already enters performPause and performDestroy. An unavailable
+perform method falls back to Instrumentation with reduced lifecycle coverage.
+A guest exception never triggers a second dispatch through the fallback.
+
+### Toast window attribution
+
+PICO API 36 copies ToastPresenter.mContextPackageName from the Context
+at construction into LayoutParams.packageName. Activity can supply its own
+WindowManager, so a Context service proxy missed those windows. XrStubContext
+uses the installed host identity during framework Toast construction.
+This stack-based adapter depends on the platform class names. Normal
+Activity package queries retain the guest identity.
+
 ## Activity completion
 
 Operation 14 reports resume (1) and pause (2). Do not add a finish opcode.

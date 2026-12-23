@@ -44,6 +44,7 @@ HostState* page_owner(int index, jobject* recipient);
 HostState* host_state_for(JNIEnv* env, jobject host);
 void clear_result_receipts(JNIEnv* env, HostState* state);
 void clear_host_state(JNIEnv* env, HostState* st);
+void stop_guest(JNIEnv* env, HostState* state);
 void destroy_session(JNIEnv* env, HostState* st);
 HostState* alloc_host_state(JNIEnv* env);
 void prepare_result_methods(JNIEnv* env, HostState* state);

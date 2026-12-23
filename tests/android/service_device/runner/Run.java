@@ -920,6 +920,15 @@ public final class Run extends Instrumentation {
                     return;
                 }
                 require("ready".equals(state), "Activity round trip failed " + state);
+                try (ContentProviderClient client = host.getContentResolver()
+                        .acquireUnstableContentProviderClient("com.xrdroid.fixture.first")) {
+                    require(client == null, "unavailable worker resolved outside guest");
+                }
+                try (ContentProviderClient client = host.getContentResolver()
+                        .acquireUnstableContentProviderClient("com.xrdroid.fixture.primary")) {
+                    require(client != null, "live guest provider lost");
+                }
+                trace.append("private-authority ");
                 waitForIdleSync();
                 SystemClock.sleep(500);
                 require("ready".equals(System.getProperty(key)), "lost root " + System.getProperty(key));
