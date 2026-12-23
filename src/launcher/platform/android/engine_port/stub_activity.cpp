@@ -8,6 +8,7 @@
 #include "host/attach.h"
 #include <android/log.h>
 #include "host/receiver.h"
+#include <utility>
 #include "host/context.h"
 
 namespace desk {
@@ -125,7 +126,7 @@ static jstring startup_package(JNIEnv* env, jobject app, const char* role) {
   if (!package.empty()) {
     auto primary = service::startup_receivers(env, app, package, activity ? slot : 0);
     if (activity) rows = std::move(primary);
-    host::register_process_receivers(env, app, slot, role, rows);
+    host::register_process_receivers(env, app, slot, role, std::move(rows));
   }
   __android_log_print(ANDROID_LOG_INFO, "XrGame", "nativeExc(1) %s slot=%d claimed=%d",
                       activity ? "activity" : receiver ? "receiver" : "service",

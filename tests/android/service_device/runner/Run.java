@@ -427,9 +427,38 @@ public final class Run extends Instrumentation {
             String untouched = events.poll(8, TimeUnit.SECONDS);
             require("miss/35/untouched".equals(untouched), "stale receiver " + untouched);
             trace.append(untouched).append(' ');
+            String[][] rows = (String[][]) call(routes, "processReceivers",
+                    new Class[]{Context.class, String.class}, host, PKG + ":worker");
+            // Android can enumerate a filter's actions in ArraySet order.
+            // Slots 0 and 1 contain class and permission, then 17 actions.
+            require(rows.length == 2 && rows[0].length == 19 && rows[0][0].equals(PKG + ".Probe$Mail")
+                    && rows[1][0].equals(PKG + ".Probe$FirstMail"), "unexpected NC1 rows");
+            String last = rows[0][17], overflow = rows[0][18];
+            require(last.startsWith(PKG + ".SLOT") && overflow.startsWith(PKG + ".SLOT")
+                    && !last.equals(overflow), "invalid action boundary");
+            trace.append("actions-16-17/").append(last).append('/').append(overflow).append(' ');
+            receiverLookup(sent, PKG + ".CHAIN", null, 61);
+            receiverLookup(sent, PKG + ".CHAIN", "FirstMail", 62);
+            receiverLookup(sent, last, null, 61);
+            receiverLookup(sent, overflow, null, 35);
+            receiverLookup(sent, overflow, "Mail", 61);
         }
         require(events.poll(200,TimeUnit.MILLISECONDS) == null, "duplicate broadcast callback");
     }
+    private void receiverLookup(Intent template, String action, String target, int expected) throws Exception {
+        Intent request = new Intent(template).setAction(action).putExtra("lookup", true);
+        if (target != null) request.putExtra("TARGET_RECEIVER_CLASS", PKG + ".Probe$" + target);
+        String key = action + "/" + target + "/";
+        host.sendOrderedBroadcast(request, null, new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent intent) {
+                events.offer(key + getResultCode());
+            }
+        }, new Handler(Looper.getMainLooper()), 35, "untouched", null);
+        String reply = events.poll(8, TimeUnit.SECONDS);
+        require((key + expected).equals(reply), "receiver lookup " + reply + " expected " + key + expected);
+        trace.append(reply).append(' ');
+    }
+
     // Reject a cold publication before preparing any target application.
     // The next valid request must still be able to bootstrap this worker.
     private String coldPublication() throws Exception {

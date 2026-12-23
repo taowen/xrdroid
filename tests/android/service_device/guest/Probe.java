@@ -58,6 +58,10 @@ public class Probe extends Service {
     // Declared after Mail, but with higher priority and two matching filters.
     public static final class FirstMail extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {
+            if (intent.getBooleanExtra("lookup", false)) {
+                setResultCode(new ComponentName(context, FirstMail.class).equals(intent.getComponent()) ? 62 : 99);
+                return;
+            }
             if (fanout(context, intent, isOrderedBroadcast())) return;
             boolean valid = isOrderedBroadcast() && getResultCode() == 41
                     && new ComponentName(context, FirstMail.class).equals(intent.getComponent())
@@ -147,6 +151,10 @@ public class Probe extends Service {
         }
 
         @Override public void onReceive(Context context, Intent intent) {
+            if (intent.getBooleanExtra("lookup", false)) {
+                setResultCode(new ComponentName(context, Mail.class).equals(intent.getComponent()) ? 61 : 99);
+                return;
+            }
             ResultReceiver observer = intent.getParcelableExtra("observer");
             Bundle state = new Bundle();
             if (intent.getBooleanExtra("registered", false)) {

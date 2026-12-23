@@ -201,6 +201,21 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     first = elf.get_section_by_name(".plt")["sh_addr"] + 32
     imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    # Receiver parser clamps each row to 16 actions before writing the
+    # count at 0x1360270. The lookup compares 128-byte entries in 2048-byte
+    # action rows and indexes the winning 256-byte class row.
+    verify(0x17E794, sizes[0x17E794], [imports["strcmp"]])
+    for pc, words in (
+            (0x181B50, "e85f47b9 08410071 e8c79f1a a8000037 01000014 08028052 "
+                       "e8b300b9 04000014 e85f47b9 e8b300b9 01000014 e8b340b9 "
+                       "e85b07b9 e85b47b9 ea7387b9 e98e00f0 29c10991 28792ab8"),
+            (0x17E810, "29c10991 29796ab8 0801096b"),
+            (0x17E82C, "088f00d0 08c12991 082d098b e90b80b9 001d098b "
+                       "e10b40f9 a7110394 08000071 e8079f1a e8020037"),
+            (0x17E880, "089700d0 08c12991 0821098b e80300f9 04000014")):
+        if not data.startswith(bytes.fromhex(words), next(elf.address_offsets(pc))):
+            raise ValueError(f"review receiver action table at {pc:#x}")
+    print("  receiver lookup: 16 actions per row, strides 0x800 / 0x80 / 0x100")
     # Pending stub Intent check precedes decoding the system finish.
     # The callback address is passed through ADR x0, not a BL target.
     verify(0x1C4124, sizes[0x1C4124], [0x1987D0, 0x13CDC4, imports["AParcel_readStrongBinder"]])

@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pending_stub.h"
+#include "host/receiver.h"
+#include <cstring>
+#include <utility>
 #include <android/log.h>
 #include <condition_variable>
 #include <mutex>
@@ -8,12 +11,16 @@
 namespace desk {
 namespace {
 
-// The caller keeps the publication lock until this synchronous operation
-// returns. No application bootstrap, guest class lookup or Bundle unpacking
-// is allowed here. All references crossing threads are global.
+// NC1 and 0x17e794 consume the same immutable, lease-scoped rows.
+std::shared_ptr<const service::ReceiverRows> process_rows;
+
+// No guest class lookup or Bundle unpacking while the caller waits.
+// The publication lock is held only for claims. All JNI inputs are global.
+using Callback = jobject (*)(JNIEnv*, jclass, jobject);
 struct Request {
+  Callback callback;
   jclass type;
-  jobject owner;
+  jobject argument;
   jobject result = nullptr;
   jthrowable error = nullptr;
   bool done = false;
@@ -26,6 +33,30 @@ jobject snapshot(JNIEnv* env, jclass type, jobject owner) {
   auto cls = env->FindClass("android/content/Intent");
   auto copy = cls ? env->GetMethodID(cls, "<init>", "(Landroid/content/Intent;)V") : nullptr;
   return copy ? env->NewObject(cls, copy, intent) : nullptr;
+}
+
+// The reference walks actions in row order and returns the first class.
+// The sender has already handled filter priority and process selection.
+jobject match_action(JNIEnv* env, jclass, jobject argument) {
+  auto rows = std::atomic_load(&process_rows);
+  if (!rows) return nullptr;
+  auto action = static_cast<jstring>(argument);
+  const char* key = env->GetStringUTFChars(action, nullptr);
+  if (!key) return nullptr;
+  const char* match = nullptr;
+  for (const auto& row : *rows) {
+    for (const auto& candidate : row.actions) {
+      if (!candidate[0] || !memchr(candidate, 0, sizeof(candidate))) break;
+      if (!strcmp(candidate, key)) {
+        match = row.name;
+        break;
+      }
+    }
+    if (match) break;
+  }
+  env->ReleaseStringUTFChars(action, key);
+  return match && *match && memchr(match, 0, sizeof(service::ReceiverRow::name))
+      ? env->NewStringUTF(match) : nullptr;
 }
 
 // The normal path in ELF 0x13cdc4 waits for a single callback on 0x13cf78.
@@ -77,7 +108,7 @@ class ReceiverWorker {
       guard.unlock();
       if (env->PushLocalFrame(64) == JNI_OK) {
         request.executed = true;
-        auto result = snapshot(env, request.type, request.owner);
+        auto result = request.callback(env, request.type, request.argument);
         if (result && !env->ExceptionCheck()) request.result = env->NewGlobalRef(result);
         env->PopLocalFrame(nullptr);
       }
@@ -102,25 +133,24 @@ class ReceiverWorker {
   Request* pending_ = nullptr;
   bool started_ = false;
 };
-}  // namespace
 
-jobject claim_receiver(JNIEnv* env, jclass type, jobject stub) {
-  if (!type || !stub) return nullptr;
+jobject run_callback(JNIEnv* env, Callback callback, jclass type, jobject argument) {
+  if (!argument) return nullptr;
   JavaVM* vm = nullptr;
-  if (in_callback || env->GetJavaVM(&vm) != JNI_OK) return snapshot(env, type, stub);
-  auto cls = static_cast<jclass>(env->NewGlobalRef(type));
-  if (!cls) return nullptr;
-  Request request{cls, env->NewGlobalRef(stub)};
-  if (!request.owner) {
+  if (in_callback || env->GetJavaVM(&vm) != JNI_OK) return callback(env, type, argument);
+  auto cls = type ? static_cast<jclass>(env->NewGlobalRef(type)) : nullptr;
+  if (type && !cls) return nullptr;
+  Request request{callback, cls, env->NewGlobalRef(argument)};
+  if (!request.argument) {
     env->DeleteGlobalRef(cls);
     return nullptr;
   }
   // Detached daemon and synchronization objects live for the engine process.
   static auto* worker = new ReceiverWorker;
   bool ran = worker->run(vm, request);
-  env->DeleteGlobalRef(request.owner);
+  env->DeleteGlobalRef(request.argument);
   env->DeleteGlobalRef(cls);
-  if (!ran) return snapshot(env, type, stub);
+  if (!ran) return callback(env, type, argument);
   if (request.error) {
     env->Throw(request.error);
     env->DeleteGlobalRef(request.error);
@@ -130,5 +160,20 @@ jobject claim_receiver(JNIEnv* env, jclass type, jobject stub) {
   auto result = env->NewLocalRef(request.result);
   env->DeleteGlobalRef(request.result);
   return result;
+}
+}  // namespace
+
+std::shared_ptr<const service::ReceiverRows> host::publish_receiver_rows(service::ReceiverRows rows) {
+  auto table = std::make_shared<const service::ReceiverRows>(std::move(rows));
+  std::atomic_store(&process_rows, table);
+  return table;
+}
+
+jobject claim_receiver(JNIEnv* env, jclass type, jobject stub) {
+  return type ? run_callback(env, snapshot, type, stub) : nullptr;
+}
+
+jstring host::receiver_for_action(JNIEnv* env, jstring action) {
+  return static_cast<jstring>(run_callback(env, match_action, nullptr, action));
 }
 }  // namespace desk

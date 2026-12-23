@@ -158,6 +158,12 @@ On PICO API 36, the guest records its attachBaseContext stack and rejects
 bootstrap nested in StubReceiverBase.onReceive. Check XrGame in both
 workers for finishReceiver consumed stub queued=true on a hit and
 queued=false on the unknown action. A miss must preserve 35/untouched.
+The action-only case reads the selected process rows and probes the
+16th and 17th distinct actions, after class and permission. A classless
+send must deliver the former (61) and preserve the seed for the latter
+(35). An explicit Mail must still receive the latter (61). CHAIN hits
+Mail (61) in row order unless explicitly addressed to FirstMail (62).
+Do not infer table positions from numeric suffixes in the fixture XML.
 The observer can receive a completion from QueuedWork. The actual guest
 bootstrap and callback must still run on the main thread.
 It runs seven ordered target callbacks in a dedicated receiver worker

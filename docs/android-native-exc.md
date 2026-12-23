@@ -93,9 +93,24 @@ scheduleReceiver via 0x193f80. The four reference constructor signatures
 do not include the one found in the PICO API 36 framework. The exact
 branch taken by Sanbuff on that device has not been observed.
 
-XRDroid resolves a missing class in the already assigned process. It
-searches enabled receiver filters in manifest order and never reserves a
-new slot during lookup. A sender must still name the primary receiver
+When the class is missing, XRDroid passes the action to the native callback
+worker after envelope validation. NC1 publishes the immutable ReceiverRows
+from the process lease. Both registration and lookup use that same snapshot.
+The lookup returns the first exact action match in row order without a new
+slot reservation. Explicit classes still take precedence. Sender-side
+filter priority and ordered fanout are separate from this recovery step.
+
+The 1.6 parser clamps the action count to 16 at ELF 0x181b54 and stores
+the count at 0x1360270 indexed by row. At 0x17e82c the matcher indexes
+0x1360a70 with strides 0x800 and 0x80, calls strcmp and returns a class
+from 0x1460a70 with stride 0x100. The audit checks these instructions.
+The reference matcher itself has no process comparison. XRDroid intentionally
+keeps the table scoped to the assigned process and validates ActivityInfo
+again at scheduling. The original order of actions supplied to its parser
+is unverified. PICO API 36 IntentFilter.getAction indexes an ArraySet, so
+the order within one filter can differ from the XML.
+
+A sender must still name the primary receiver
 when reserving a dedicated worker. Native code sets the component on a
 private copy before the factory and callback. This step runs on every
 scheduleReceiver call using the validated ActivityInfo package and target
@@ -554,8 +569,10 @@ pthread attached to ART as a daemon. It serializes requests, runs reentrant
 claims inline and uses an inline fallback if startup or frame setup fails.
 Only global JNI references cross threads. The caller waits for its own
 completion flag, so a following request cannot mask a completed claim.
-The worker handles claim and snapshot only. Target lookup, application
-initialization and Framework scheduling still run through the main looper.
+The worker handles claim, snapshot and action lookup. The latter uses
+a second synchronous request only for a missing target name. Envelope
+validation, application initialization and Framework scheduling still
+run through the main looper.
 The reference callback reaches target lookup and dispatch itself. This
 evidence does not establish how the original groups multiple receivers or handles abort across processes.
 
@@ -797,7 +814,7 @@ The following comparison concerns the Android engine only.
 | stopServiceToken 0x1c0c14 and unbindService 0x1bdf48 | Local token stop crosses JNI. Unbind uses XrServiceConnection. |
 | serviceDoneExecuting 0x1c3510 and publishService 0x1c2f20 | Java observes Framework callbacks and C++ consumes matching service receipts. |
 | setServiceForeground 0x1c468c | C++ resolves the owner component and system token together for foreground changes and type queries. |
-| finishReceiver 0x1c4124 | API 36 manifest workers consume the published stub at finish and handle intermediate same-worker completions. The native callback worker handles claim and copy. Dispatch thread placement and cross-worker abort remain open. |
+| finishReceiver 0x1c4124 | API 36 manifest workers consume the published stub at finish and handle intermediate same-worker completions. The native callback worker handles claim, copy and action lookup. Dispatch thread placement and cross-worker abort remain open. |
 | publishContentProviders 0x1c3c80 | Both paths use ContentProviderHolder entries. XRDroid forwards them in a private Framework parcel slice. |
 | getContentProvider 0x1be290 | The candidate guards private authority misses after ActivityThread lookup. |
 

@@ -4,6 +4,7 @@
 #include "framework/application_thread.h"
 #include <android/log.h>
 #include <string>
+#include <utility>
 #include "engine_internal.h"
 #include "framework_bridge.h"
 #include "jni_support.h"
@@ -262,7 +263,9 @@ bool host::has_panel_receivers() { return panel_receivers; }
 // selected rows for getProcName. Use the Context registration path so
 // Android owns the registered dispatcher, filter and caller identity.
 void host::register_process_receivers(JNIEnv* env, jobject app, int slot, const char* role,
-                                      const service::ReceiverRows& rows) {
+                                      service::ReceiverRows selected) {
+  auto table = publish_receiver_rows(std::move(selected));
+  const auto& rows = *table;
   const bool service_worker = !strcmp(role, "svc");
   if (rows.empty() || android_get_device_api_level() < 33) return;
   auto stub = env->FindClass("com/sanbuff/stub/StubReceiverBase");
@@ -322,12 +325,7 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
   if (!receiver_name || !env->GetStringLength(receiver_name)) {
     auto action = jni_call_string(env, envelope, "getAction", "()Ljava/lang/String;");
     if (!action || env->ExceptionCheck()) return false;
-    auto routes = env->FindClass("com/xrdroid/venture/XrStubRoutes");
-    auto lookup = routes ? env->GetStaticMethodID(routes, "receiverForAction",
-        "(Landroid/content/Context;Ljava/lang/String;)Ljava/lang/String;") : nullptr;
-    if (!lookup) return false;
-    receiver_name = static_cast<jstring>(
-        env->CallStaticObjectMethod(routes, lookup, host_context, action));
+    receiver_name = host::receiver_for_action(env, action);
     if (env->ExceptionCheck() || !receiver_name) return false;
   }
   char cls[512] = {};

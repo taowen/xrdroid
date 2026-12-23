@@ -35,6 +35,22 @@
         <data android:scheme="fixture"/>
       </intent-filter>
       <intent-filter><action android:name="com.xrdroid.fixture.CHAIN"/></intent-filter>
+      <intent-filter>
+        <action android:name="com.xrdroid.fixture.SLOT4"/>
+        <action android:name="com.xrdroid.fixture.SLOT5"/>
+        <action android:name="com.xrdroid.fixture.SLOT6"/>
+        <action android:name="com.xrdroid.fixture.SLOT7"/>
+        <action android:name="com.xrdroid.fixture.SLOT8"/>
+        <action android:name="com.xrdroid.fixture.SLOT9"/>
+        <action android:name="com.xrdroid.fixture.SLOT10"/>
+        <action android:name="com.xrdroid.fixture.SLOT11"/>
+        <action android:name="com.xrdroid.fixture.SLOT12"/>
+        <action android:name="com.xrdroid.fixture.SLOT13"/>
+        <action android:name="com.xrdroid.fixture.SLOT14"/>
+        <action android:name="com.xrdroid.fixture.SLOT15"/>
+        <action android:name="com.xrdroid.fixture.SLOT16"/>
+        <action android:name="com.xrdroid.fixture.SLOT17"/>
+      </intent-filter>
     </receiver>
     <receiver android:name=".Probe$FirstMail" android:process=":worker" android:exported="false">
       <intent-filter android:priority="20"><action android:name="com.xrdroid.fixture.CHAIN"/></intent-filter>
