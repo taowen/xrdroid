@@ -55,9 +55,61 @@ public class Probe extends Service {
     }
 
     public static final class Mail extends BroadcastReceiver {
+        private void dynamic(Context app, ResultReceiver observer) {
+            HandlerThread thread = new HandlerThread("dynamic-mail");
+            thread.start();
+            Handler handler = new Handler(thread.getLooper());
+            String action = "com.xrdroid.fixture.DYNAMIC";
+            Intent message = new Intent(action).setPackage(app.getPackageName()).addCategory("fixture")
+                    .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("seed", 7);
+            BroadcastReceiver listener = new BroadcastReceiver() {
+                @Override public void onReceive(Context owner, Intent received) {
+                    boolean valid = owner == app && Bootstrap.owns(app) && Thread.currentThread() == thread
+                            && isOrderedBroadcast() && message.filterEquals(received)
+                            && ((received.getFlags() ^ message.getFlags())
+                                & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0
+                            && received.getIntExtra("seed", 0) == 7 && !received.hasExtra("TARGET_SESSION")
+                            && getResultCode() == 41;
+                    PendingResult result = goAsync();
+                    handler.post(() -> {
+                        result.setResultCode(valid ? 52 : 99);
+                        result.finish();
+                    });
+                }
+            };
+            IntentFilter filter = new IntentFilter(action);
+            filter.addCategory("fixture");
+            if (Build.VERSION.SDK_INT >= 33)
+                app.registerReceiver(listener, filter, null, handler, Context.RECEIVER_NOT_EXPORTED);
+            else app.registerReceiver(listener, filter, null, handler);
+            if (filter.countCategories() != 1) throw new AssertionError("mutated caller filter");
+            BroadcastReceiver completion = new BroadcastReceiver() {
+                int phase;
+                String codes = "";
+                @Override public void onReceive(Context owner, Intent received) {
+                    codes += "/" + getResultCode();
+                    if (++phase == 1) message.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+                    else if (phase == 2) app.unregisterReceiver(listener);
+                    else {
+                        Bundle state = new Bundle();
+                        state.putString("event", "dynamic/" + (app == boundApplication) + codes);
+                        observer.send(0, state);
+                        thread.quitSafely();
+                        return;
+                    }
+                    app.sendOrderedBroadcast(message, null, this, handler, 41, null, null);
+                }
+            };
+            app.sendOrderedBroadcast(message, null, completion, handler, 41, null, null);
+        }
+
         @Override public void onReceive(Context context, Intent intent) {
             ResultReceiver observer = intent.getParcelableExtra("observer");
             Bundle state = new Bundle();
+            if ("com.xrdroid.fixture.DYNAMIC_PROBE".equals(intent.getAction())) {
+                dynamic(context.getApplicationContext(), observer);
+                return;
+            }
             boolean chain = "com.xrdroid.fixture.CHAIN".equals(intent.getAction());
             if (chain && fanout(context, intent, isOrderedBroadcast())) return;
             if ("com.xrdroid.fixture.ORDERED_RELAY".equals(intent.getAction()) || chain) {

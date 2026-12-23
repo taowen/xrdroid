@@ -5,6 +5,7 @@ import android.app.ActivityManager;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.Build;
 import android.os.IBinder;
 import android.os.Looper;
@@ -124,6 +125,39 @@ final class XrExitHistory implements InvocationHandler {
 
     // The system result is for the routed component. The caller must see
     // the original Intent on the Handler chosen by ContextImpl.
+    // Scope only package-directed broadcasts. Regular system broadcasts still
+    // match the original actions and categories. The marker is not a credential.
+    private String receiverScope() {
+        String session = XrStubRoutes.sessionId();
+        if (session == null || session.isEmpty() || guest == null) return null;
+        return host + ".registered." + java.util.UUID.nameUUIDFromBytes(
+                (guest + "/" + session).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+
+    private static final class RegisteredReply extends BroadcastReceiver {
+        final BroadcastReceiver target;
+        final String guest, scope, host;
+
+        RegisteredReply(BroadcastReceiver target, String guest, String scope, String host) {
+            this.target = target;
+            this.guest = guest;
+            this.scope = scope;
+            this.host = host;
+        }
+
+        @Override public void onReceive(Context context, Intent intent) {
+            if (host.equals(intent.getPackage()) && intent.hasCategory(scope)) {
+                intent = new Intent(intent).setPackage(guest);
+                intent.removeCategory(scope);
+                if (intent.hasCategory(scope + ".added")) {
+                    intent.removeCategory(scope + ".added");
+                    intent.removeFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+                }
+            }
+            XrRuntime.receiveRegistered(context, this, target, intent);
+        }
+    }
+
     private static final class OrderedReply extends BroadcastReceiver {
         private final BroadcastReceiver target;
         private final Intent original;
@@ -199,6 +233,15 @@ final class XrExitHistory implements InvocationHandler {
             return method.invoke(system, args);
         List<Intent> targets = (source.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0
                 ? XrStubRoutes.broadcastTargets(worker, source) : Collections.emptyList();
+        String scope = receiverScope();
+        if (scope != null && source.getComponent() == null && guest.equals(source.getPackage())
+                && source.getAction() != null && source.getSelector() == null) {
+            Intent registered = new Intent(source).setPackage(host).addCategory(scope);
+            if ((source.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0)
+                registered.addCategory(scope + ".added").addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+            targets = new java.util.ArrayList<>(targets);
+            targets.add(0, registered);
+        }
         Object[] routed = args.clone();
         if (endpoint != null) {
             routed[index + 2] = XrRuntime.orderedDispatcher(endpoint, new Intent(source));
@@ -270,7 +313,7 @@ final class XrExitHistory implements InvocationHandler {
             }
             // A Framework-created service has the archive's ContextImpl. Only
             // the actual registered host can own its dynamic receivers. Keep
-            // the filter, feature, permission, flags, UID and user untouched.
+            // the feature, permission, flags, UID and user untouched.
             if (guest != null && args != null && args.length >= 2 && guest.equals(args[1])
                     && ("registerReceiverWithFeature".equals(method.getName())
                         || "registerReceiver".equals(method.getName()))
@@ -278,6 +321,16 @@ final class XrExitHistory implements InvocationHandler {
                     && host != null && !host.isEmpty()) {
                 args = args.clone();
                 args[1] = host;
+                String scope = worker == null ? null : receiverScope();
+                int filter = args.length - 4;
+                if (scope != null && filter > 2 && args[filter] instanceof IntentFilter
+                        && args[filter - 1] != null && XrRuntime.scopeReceiver(
+                                args[filter - 1], guest, scope, host)) {
+                    IntentFilter copy = new IntentFilter((IntentFilter) args[filter]);
+                    copy.addCategory(scope);
+                    copy.addCategory(scope + ".added");
+                    args[filter] = copy;
+                }
             }
             // ActivityThread attaches this manager before invoking onCreate.
             // stopServiceToken carries the token in argument 1, unlike the

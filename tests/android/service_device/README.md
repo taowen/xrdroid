@@ -131,6 +131,14 @@ FLAG_RECEIVER_REGISTERED_ONLY must each return the initial 41/initial/7
 without invoking manifest receivers. No dynamic receiver is installed for
 these two checks.
 
+In each worker role a guest listener registers on a HandlerThread. A
+matching host listener must remain silent. The guest checks its Context,
+Intent, categories and registered-only bit, then completes asynchronously.
+The expected sequence is 52 for the ordinary package send, 52 for the
+registered-only send and the initial 41 after unregister. A separate
+observer Binder and the final result can arrive in either order for Mail.
+The suite checks both payloads and rejects duplicate callbacks.
+
 Look for dynamic scheduleReceiver calls and the ActivityThread handler
 stack without any StubReceiverBase callback. The sync failure, finish before
 throw and goAsync without finish all return code 36 exactly once. Errors

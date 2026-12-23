@@ -120,6 +120,9 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             raise ValueError(f"review reference service creation mode at {pc:#x}")
     print("  NC22 first CREATE selects mode zero (scheduleCreateService)")
     verify(cases[1], cases[13] - cases[1], [0x1A6728])
+    # NC1 registers StubReceiverBase for the process action, with a fallback.
+    # This is separate from guest Context.registerReceiver calls.
+    verify(0x1A6728, sizes[0x1A6728], [0x1AF380, 0x183E68])
     verify(cases[13], cases[20] - cases[13], [0x15892C])
     verify(cases[14], 0xF0, [0x18AD70, 0x158C30, 0x191C54, 0x19151C])
     verify(cases[20], cases[22] - cases[20], [0x18ADB0, 0x158C30])
@@ -209,6 +212,8 @@ def check_engine_exports(path):
     """Verify the APK itself, including the ordered reply used by the host."""
     replies = {"Java_com_xrdroid_venture_XrStubContext_deliverOrderedResult",
                "Java_com_xrdroid_venture_XrRuntime_orderedDispatcher",
+               "Java_com_xrdroid_venture_XrRuntime_scopeReceiver",
+               "Java_com_xrdroid_venture_XrRuntime_receiveRegistered",
                "Java_com_xrdroid_venture_XrRuntime_relayDispatcher"}
     binding = "Java_com_sanbuff_stub_StubService_beginBinding"
     with ZipFile(path) as archive:

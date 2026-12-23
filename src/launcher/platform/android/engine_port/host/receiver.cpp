@@ -15,7 +15,7 @@ namespace {
 // PendingResult. Transfer the actual object for the duration of onReceive.
 // A null field on return means goAsync() handed completion to the guest.
 bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject context,
-                       jobject intent, const char*& completion) {
+                       jobject intent, const char*& completion, bool propagate = false) {
   auto type = env->FindClass("android/content/BroadcastReceiver");
   if (!type || !stub || !receiver || !context || !intent ||
       env->IsSameObject(stub, receiver)) return false;
@@ -36,7 +36,9 @@ bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject cont
   }
   env->CallVoidMethod(receiver, callback, context, intent);
   const bool failed = env->ExceptionCheck();
-  if (failed) clear_exception(env, "onReceive");
+  auto error = failed && propagate ? env->ExceptionOccurred() : nullptr;
+  if (error) env->ExceptionClear();
+  else if (failed) clear_exception(env, "onReceive");
   if (pending) {
     auto remaining = env->GetObjectField(receiver, field);
     if (env->ExceptionCheck()) return false;
@@ -49,6 +51,7 @@ bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject cont
       if (env->ExceptionCheck()) return false;
     }
   }
+  if (error) env->Throw(error);
   return !failed;
 }
 
@@ -372,6 +375,42 @@ extern "C" JNIEXPORT jobject JNICALL
 Java_com_xrdroid_venture_XrRuntime_relayDispatcher(
     JNIEnv* env, jclass, jobject context, jobject receiver, jobject handler) {
   return receiver_dispatcher(env, context, receiver, handler, nullptr);
+}
+
+// Keep the registered Binder, LoadedApk map key, Handler and forgotten
+// state intact. Only the callback of this guest dispatcher decodes the route.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_xrdroid_venture_XrRuntime_scopeReceiver(
+    JNIEnv* env, jclass, jobject endpoint, jstring guest, jstring scope, jstring host) {
+  using namespace desk::host;
+  auto inner = env->FindClass("android/app/LoadedApk$ReceiverDispatcher$InnerReceiver");
+  if (!inner || !env->IsInstanceOf(endpoint, inner)) return JNI_FALSE;
+  auto ref = get_obj_field(env, endpoint, inner, "mDispatcher", "Ljava/lang/ref/WeakReference;");
+  if (!ref) return JNI_FALSE;
+  auto dispatcher = call_obj(env, ref, env->GetObjectClass(ref), "get", "()Ljava/lang/Object;");
+  if (!dispatcher) return JNI_FALSE;
+  auto type = env->GetObjectClass(dispatcher);
+  auto registered = env->GetFieldID(type, "mRegistered", "Z");
+  if (!registered || !env->GetBooleanField(dispatcher, registered)) return JNI_FALSE;
+  auto field = env->GetFieldID(type, "mReceiver", "Landroid/content/BroadcastReceiver;");
+  auto target = field ? env->GetObjectField(dispatcher, field) : nullptr;
+  if (!target) return JNI_FALSE;
+  auto reply = env->FindClass("com/xrdroid/venture/XrExitHistory$RegisteredReply");
+  if (!reply) return JNI_FALSE;
+  if (env->IsInstanceOf(target, reply)) return JNI_TRUE;
+  auto ctor = env->GetMethodID(reply, "<init>",
+      "(Landroid/content/BroadcastReceiver;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V");
+  auto bridge = ctor ? env->NewObject(reply, ctor, target, guest, scope, host) : nullptr;
+  if (!bridge) return JNI_FALSE;
+  env->SetObjectField(dispatcher, field, bridge);
+  return !env->ExceptionCheck();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_xrdroid_venture_XrRuntime_receiveRegistered(
+    JNIEnv* env, jclass, jobject context, jobject bridge, jobject target, jobject source) {
+  const char* completion = "none";
+  desk::deliver_broadcast(env, bridge, target, context, source, completion, true);
 }
 
 // ContextImpl creates an unregistered ReceiverDispatcher for the final

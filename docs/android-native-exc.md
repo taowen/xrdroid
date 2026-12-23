@@ -117,7 +117,7 @@ For an ordered final callback, native code reads the strong reference of
 the caller's one-shot ReceiverDispatcher. LoadedApk creates a fresh dispatcher
 with the original Context, Handler and Instrumentation. The final receiver
 gets the caller's Intent and the live PendingResult, including goAsync
-ownership. The original dispatcher and registered receivers stay untouched.
+ownership. This final-result path leaves the original dispatcher untouched.
 A private component miss with a final callback uses a registered-only
 send addressed to a host class with no manifest entry. Android returns
 the initial result without resolving a separately installed guest.
@@ -128,9 +128,34 @@ For ordered sends, a one-shot Framework dispatcher waits for each intermediate
 result before passing code, data and extras to the next system call.
 Only the last delivery receives the caller's final dispatcher.
 
-This adapter requires the local Framework endpoint shape. Unscoped implicit
-and sticky worker sends remain outside it. It does not implement private
-dynamic receiver matching or propagate abort across separate system sends.
+NC1 has a separate process registration path in the reference. The ARM64
+entry at 0x7d134 calls 0x1a6728. For a positive slot and a nonempty action
+derived from getProcName, it calls 0x1af380, then 0x183e68 on a negative
+return. The Ghidra export 002af380 constructs StubReceiverBase and calls
+LoadedApk.getReceiverDispatcher with registered=true. The audit checks
+both direct call targets against the original APK. XRDroid still selects
+manifest receiver slots for this traffic. Guest dynamic registration below
+does not establish parity with the NC1 process registration.
+
+For package-directed sends without a component or selector, the worker
+first issues a registered-only send to the host package. A category derived
+from the guest and session selects matching copies of guest filters. The
+category routes traffic only. Android retains the permission, export, user
+and UID checks. Registrations without a receiver still use the original
+filter. The guest callback sees the original package, categories and
+registered-only flag. Explicit components skip this step.
+
+On PICO API 36 the registered InnerReceiver holds a weak mDispatcher.
+JNI replaces that dispatcher's mReceiver callback once, leaving the
+LoadedApk map key, Binder endpoint, handler and unregister path intact.
+The callback passes the actual PendingResult to the guest and propagates
+exceptions to Framework. This depends on private fields and has only been
+verified on that platform. No corresponding callback replacement has been
+confirmed in the reference ELF.
+
+Unscoped implicit and sticky worker sends remain outside this adapter.
+Dynamic and manifest priorities are not interleaved, and abort does not
+propagate across separate system sends.
 Preferences and package lookups in worker ContextImpl still need parity checks. PICO uses the 12-argument form of
 scheduleReceiver. The older 9-argument signature remains unverified.
 These ownership rules are based on Framework code and device observations.

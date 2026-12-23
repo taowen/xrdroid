@@ -232,6 +232,26 @@ public final class Run extends Instrumentation {
             require(events.poll(200, TimeUnit.MILLISECONDS) == null, "duplicate ordered relay");
             trace.append(mode).append('/').append(result).append(' ');
         }
+        BroadcastReceiver unrelated = new BroadcastReceiver() {
+            @Override public void onReceive(Context owner, Intent received) {
+                events.offer("leaked-to-host");
+            }
+        };
+        IntentFilter filter = new IntentFilter(PKG + ".DYNAMIC");
+        filter.addCategory("fixture");
+        if (Build.VERSION.SDK_INT >= 33)
+            host.registerReceiver(unrelated, filter, Context.RECEIVER_NOT_EXPORTED);
+        else host.registerReceiver(unrelated, filter);
+        try {
+            guest.sendBroadcast(new Intent(PKG + ".DYNAMIC_PROBE").setClassName(PKG, PKG + ".Probe$Mail")
+                    .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("observer", endpoint()));
+            String dynamic = events.poll(7, TimeUnit.SECONDS);
+            require(("dynamic/" + service + "/52/52/41").equals(dynamic), "dynamic receiver " + dynamic);
+            trace.append(dynamic).append(' ');
+            require(events.poll(200, TimeUnit.MILLISECONDS) == null, "unexpected dynamic delivery");
+        } finally {
+            host.unregisterReceiver(unrelated);
+        }
     }
 
     private void failedMail(boolean worker) throws Exception {
@@ -287,10 +307,15 @@ public final class Run extends Instrumentation {
             android.util.Log.w("XrServiceProbe","early result, waiting for late receiver");
             trace.append("late=").append(events.poll(8,TimeUnit.SECONDS));
         }
-        require(("mail/true/true/" + async + "/true/" + PKG + ":worker/" + PKG + ":worker").equals(event),
-                "incorrect receiver state or process " + event);
-        String reply = events.poll(failure == null ? 10 : 3, TimeUnit.SECONDS);
-        trace.append(reply).append(' ');
+        // The observer uses a one-way Binder call. AMS completion can reach
+        // the main looper before the independent observer Binder is serviced.
+        String second = events.poll(failure == null ? 10 : 3, TimeUnit.SECONDS);
+        trace.append(second).append(' ');
+        boolean finalFirst = event != null && event.startsWith("final/");
+        String mail = finalFirst ? second : event;
+        String reply = finalFirst ? event : second;
+        require(("mail/true/true/" + async + "/true/" + PKG + ":worker/" + PKG + ":worker").equals(mail),
+                "incorrect receiver state or process " + mail);
         String expectedReply = failure != null ? "final/36/" + failure + "/8/true/true"
                 : async ? "final/34/async/8/true/true" : "final/33/sync/8/true/true";
         require(expectedReply.equals(reply),

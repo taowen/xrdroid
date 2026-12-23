@@ -55,6 +55,9 @@ final class XrRuntime {
     static native boolean dispatchActivity(android.app.Activity stub);
     static native Object relayDispatcher(Context context, android.content.BroadcastReceiver receiver,
             android.os.Handler handler);
+    static native boolean scopeReceiver(Object endpoint, String guest, String scope, String host);
+    static native void receiveRegistered(android.content.Context context,
+            android.content.BroadcastReceiver bridge, android.content.BroadcastReceiver target, Intent intent);
     static native Object orderedDispatcher(Object endpoint, Intent original);
     static native Intent claimReceiver(android.content.BroadcastReceiver stub);
     // Delivers a stub-routed broadcast to the target receiver in the stub
