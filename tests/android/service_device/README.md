@@ -671,6 +671,19 @@ no client without accessing the runner's UID. Look for
 still resolve. The rollback suite requires `rollback-alias` after a
 failed Application releases the reservation.
 
+The Application constructor looks up the secondary worker name through
+ActivityThread's current Application. Check for `constructor-reserved`.
+Use `-Suite constructor -HostApk <apk>` to throw immediately after that
+lookup. The runner requires `rollback-alias` and verifies that neither
+attachment nor provider installation took place.
+
+During attach the other fallback cases try to acquire their local
+Primary provider on the main thread and a background thread. Both must
+miss before provider installation. The main thread joins the background
+query with a 350 ms test deadline to catch a circular dependency. Look
+for `nonblocking-attach`. After successful startup the runner checks
+Primary's local records and original Framework holder.
+
 The probe uses the device IActivityTaskManager interface with a controlled
 delegate and real Activity tokens. It checks startActivity, startActivityAsUser,
 foreign tokens, unchanged arguments, negative status and a permission result

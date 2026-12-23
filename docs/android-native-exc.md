@@ -2845,3 +2845,52 @@ both download holders at 06:38:45.265. No successful retry of either
 early operation is established. Player 16392 allocated QTI HEVC output
 at 06:38:56.249 and Back returned to recommendations. The AppOps and
 secure settings errors remain.
+
+### Constructor ownership and attach-time lookup (B3110 r276)
+
+In r274 the Bilibili HD background coroutine called ContentResolver
+from EnvironmentManager.maybeMarkFinishFirstStart before attach returned.
+A trial that waited up to 500 ms for Application commit passed a fixture
+where attachment did not depend on the reader. In Bilibili HD r275 the
+lookup still failed at 06:44:49.182, attach finished at 06:44:49.183 and
+local providers finished at 06:44:49.210. Attach took 682 ms compared
+with 217 ms on r274. This timing suggests a dependency but does not
+prove the guest's exact synchronization. A fixture joining its own
+reader reproduced the cycle in PID 20941. The trial was removed.
+
+The same fixture exposed a separate error. With 73b7e3d rebuilt without
+the trial, the Application constructor used the current Application to
+query the worker alias. The request reached another UID's Collision
+provider (11162 to 11163). Reserving names before attach still left
+instantiateApplication unprotected.
+
+Native startup now reserves names before prepare_application_loader
+calls the factory. The common failure path discards both the reservation
+and any pending provider installation even when construction throws.
+Reusing a ready Application does not reserve or discard its names.
+Local providers still require attachment. No lookup waits for a future
+Application commit. An early reader can still receive no client, and
+the container does not replay guest calls.
+
+The 1.6 audit checks method names and descriptors for handleBindApplication
+and handleCreateService at ELF 0x83fa0 and 0x83fc4. The first result is
+stored at 0x83fbc. Resolving a method does not demonstrate that NC1 calls
+it or establish any earlier provider creation in the reference.
+
+B3110 installed SHA-256
+`ab892d450d4c3c7cadcd10a8704b157afa8478992940fd851caa0d8f56bf093d`.
+Constructor, fallback, rollback, panelrollback, provider and immersive
+passed. PID 21689 threw in instantiateApplication and released the
+authority without reaching attach. Normal startup verified both the
+constructor lookup and the joined background lookup. PID 16503 retained
+the immersive host and created the OpenXR instance.
+
+Douyin 410101 panel PID 20000 installed 52 local providers and reached
+launch readiness at 06:50:48.851. Radio service awareeventprovider was
+unavailable. There was no cross-UID provider denial observed. Comments
+showed a network error, search opened and two Back events returned to
+recommendations. A tap on Featured left recommendations selected.
+Framework accepted both widget broadcasts at 06:51:58.847. A subsequent
+swipe changed videos with the same PID at 06:52:21. No ANR, fatal crash
+or watchdog stall appeared in this window. This does not establish
+receiver completion or resolve the earlier runBlocking and SIGBUS cases.

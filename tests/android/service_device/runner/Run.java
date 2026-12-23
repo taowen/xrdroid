@@ -23,7 +23,7 @@ public final class Run extends Instrumentation {
     private boolean leaseSeed, lease, panelReleased, retryRegistration, connectivity;
     private boolean diagnostics, dexHelper, renderer, paths, selection;
     private boolean panelProbe, webProbe, routeProbe, questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, displaced, providerProbe;
-    private boolean lateProvider, emptyWorker, panelRollback;
+    private boolean lateProvider, emptyWorker, panelRollback, constructorRollback;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         leaseSeed = args != null && "leaseSeed".equals(args.getString("suite"));
@@ -36,7 +36,9 @@ public final class Run extends Instrumentation {
         dexHelper = args != null && "dex".equals(args.getString("suite"));
         displaced = args != null && "displaced".equals(args.getString("suite"));
         panelRollback = args != null && "panelrollback".equals(args.getString("suite"));
-        rollbackProbe = displaced || panelRollback || (args != null && "rollback".equals(args.getString("suite")));
+        constructorRollback = args != null && "constructor".equals(args.getString("suite"));
+        rollbackProbe = displaced || panelRollback || constructorRollback
+                || (args != null && "rollback".equals(args.getString("suite")));
         providerProbe = args != null && "provider".equals(args.getString("suite"));
         fallbackProbe = providerProbe || rollbackProbe || (args != null && "fallback".equals(args.getString("suite")));
         questProbe = args != null && "quest".equals(args.getString("suite"));
@@ -2591,6 +2593,7 @@ public final class Run extends Instrumentation {
         if (displaced) System.setProperty(PKG + ".displaced", "true");
         if (rollbackProbe) System.setProperty("com.xrdroid.fixture.failCreate", "true");
         System.setProperty(PKG + ".probeAttachAlias", "pending");
+        if (constructorRollback) System.setProperty(PKG + ".failConstructor", "true");
         File libs = new File(host.getCacheDir(), "fixture-libs");
         require(libs.isDirectory() || libs.mkdirs(), "fixture native directory");
         host.startActivity(new Intent().setClassName(host, base).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -2612,8 +2615,15 @@ public final class Run extends Instrumentation {
             }
             String state = System.getProperty(key);
             if (state != null) {
+                String startup = System.getProperty(PKG + ".localStartup");
+                require(constructorRollback ? startup == null : "miss".equals(startup), "local startup provider " + startup);
+                String constructor = System.getProperty(PKG + ".constructorAlias");
+                require("reserved".equals(constructor), "constructor alias " + constructor);
+                trace.append("constructor-reserved ");
+                if (!constructorRollback) trace.append("nonblocking-attach ");
                 if (rollbackProbe) {
-                    String expectedState = displaced ? "displaced" : "throwing-onCreate";
+                    String expectedState = constructorRollback ? "throwing-constructor"
+                            : displaced ? "displaced" : "throwing-onCreate";
                     require(expectedState.equals(state), "rollback setup failed " + state);
                     runOnMainSync(() -> {});
                     require(main.getContextClassLoader() == before, "guest loader retained on failure");
@@ -2637,7 +2647,7 @@ public final class Run extends Instrumentation {
                     trace.append("rollback-loaded-apk ");
                     require(!guestPublished(), "failed guest still published to ActivityManager");
                     Class<?> providers = host.getClassLoader().loadClass("com.xrdroid.venture.XrProcessProviders");
-                    require("reserved".equals(System.getProperty(PKG + ".probeAttachAlias"))
+                    require((constructorRollback ? "pending" : "reserved").equals(System.getProperty(PKG + ".probeAttachAlias"))
                             && Boolean.FALSE.equals(call(providers, "ownsAuthority",
                                 new Class<?>[]{String.class, String.class}, PKG, PKG + ".alias")),
                             "failed Application did not release its worker alias");
@@ -3635,6 +3645,9 @@ public final class Run extends Instrumentation {
             if (displaced) System.clearProperty(PKG + ".displaced");
             if (rollbackProbe) System.clearProperty("com.xrdroid.fixture.failCreate");
             System.clearProperty(PKG + ".probeAttachAlias");
+            System.clearProperty(PKG + ".localStartup");
+            System.clearProperty(PKG + ".constructorAlias");
+            System.clearProperty(PKG + ".failConstructor");
             if (apk != null) apk.delete();
             report.putString("events",trace.toString());
             finish(result,report);

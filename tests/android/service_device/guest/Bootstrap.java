@@ -15,6 +15,25 @@ import android.os.Looper;
 import android.util.Log;
 
 public final class Bootstrap extends Application {
+    public Bootstrap() {
+        if (!"pending".equals(System.getProperty("com.xrdroid.fixture.probeAttachAlias"))) return;
+        String key = "com.xrdroid.fixture.constructorAlias";
+        try {
+            Application host = (Application) Class.forName("android.app.ActivityThread")
+                    .getDeclaredMethod("currentApplication").invoke(null);
+            try (android.content.ContentProviderClient client = host.getContentResolver()
+                    .acquireUnstableContentProviderClient("com.xrdroid.fixture.alias")) {
+                System.setProperty(key, client == null ? "reserved" : "foreign");
+            }
+        } catch (ReflectiveOperationException | RuntimeException error) {
+            System.setProperty(key, error.toString());
+        }
+        if (Boolean.getBoolean("com.xrdroid.fixture.failConstructor")) {
+            System.setProperty("com.xrdroid.fixture.resumed", "throwing-constructor");
+            throw new IllegalStateException("fixture constructor failure");
+        }
+    }
+
     static String initialProcess;
     private static java.io.File blockedPool;
     private static java.io.File pendingLease;
@@ -153,6 +172,7 @@ public final class Bootstrap extends Application {
         super.attachBaseContext(base);
         String probe = "com.xrdroid.fixture.probeAttachAlias";
         if ("pending".equals(System.getProperty(probe))) {
+            probeLocalStartup(base);
             try (android.content.ContentProviderClient client = base.getContentResolver()
                     .acquireUnstableContentProviderClient("com.xrdroid.fixture.alias")) {
                 System.setProperty(probe, client == null ? "reserved" : "foreign");
@@ -171,6 +191,29 @@ public final class Bootstrap extends Application {
                 }
             }, new IntentFilter("com.xrdroid.fixture.ROLLBACK"), Context.RECEIVER_NOT_EXPORTED);
         }
+    }
+
+    private static void probeLocalStartup(Context base) {
+        String key = "com.xrdroid.fixture.localStartup";
+        String name = "com.xrdroid.fixture.primary";
+        try (android.content.ContentProviderClient client = base.getContentResolver()
+                .acquireUnstableContentProviderClient(name)) {
+            if (client != null) throw new AssertionError("provider existed before attach");
+        }
+        Thread query = new Thread(() -> {
+            try (android.content.ContentProviderClient client = base.getContentResolver()
+                    .acquireUnstableContentProviderClient(name)) {
+                System.setProperty(key, client == null ? "miss" : "premature");
+            } catch (RuntimeException error) {
+                System.setProperty(key, error.toString());
+            }
+        }, "fixture-provider");
+        query.start();
+        // Like an initializer joining its background work, attach cannot
+        // finish until the query returns. Bound the test in case of a cycle.
+        try { query.join(350); }
+        catch (InterruptedException error) { throw new AssertionError(error); }
+        if (query.isAlive()) throw new AssertionError("provider lookup waited on its own attach");
     }
 
     // Simulate a Framework cache replacement while startup callbacks run.

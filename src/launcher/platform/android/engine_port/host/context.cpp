@@ -390,13 +390,8 @@ jobject prepare_application_loader(JNIEnv* env, jobject loaded, jobject context,
   // ActivityThread.handleReceiver casts Application.getBaseContext() to
   // ContextImpl. Establish it once, before providers and Application.onCreate.
   jvalue base[1]{};
-  // Guest attachBaseContext can query an authority before any provider
-  // instance exists. Reserve the names inside the same rollback boundary.
-  jvalue declarations[1]{};
-  declarations[0].l = providers;
-  bool ok = !providers || call_void(env, context, ctx, "reserveProviderAuthorities",
-                                    "([Landroid/content/pm/ProviderInfo;)V", declarations);
-  if (ok && !immersive) {
+  bool ok = false;
+  if (!immersive) {
     auto impl = env->FindClass("android/app/ContextImpl");
     base[0].l = impl ? create_application_context(env, impl, loaded, type, context, ctx) : nullptr;
     ok = base[0].l && !env->ExceptionCheck() &&
@@ -408,7 +403,7 @@ jobject prepare_application_loader(JNIEnv* env, jobject loaded, jobject context,
       outer[0].l = app;
       ok = call_void(env, base[0].l, impl, "setOuterContext", "(Landroid/content/Context;)V", outer);
     }
-  } else if (ok) {
+  } else {
     base[0].l = context;
     ok = call_void(env, app, app_type, "attachBaseContext", "(Landroid/content/Context;)V", base) &&
          ApplicationRegistration::owns(env, app, package_field, previous_package);
@@ -493,12 +488,6 @@ jobject prepare_application_loader(JNIEnv* env, jobject loaded, jobject context,
       if (env->ExceptionCheck()) clear_exception(env, "discard failed receiver registrations");
     }
     registration.rollback(env, app);
-    // Provider installation precedes Application.onCreate. Do not let a
-    // failed worker continue exporting its transports on new service routes.
-    if (providers) {
-      call_void(env, context, ctx, "discardProviders", "()V");
-      if (env->ExceptionCheck()) clear_exception(env, "discard failed provider batch");
-    }
     ApplicationRegistration::restore(env, app, package_field, loaded, previous_package);
     ApplicationRegistration::restore(env, loaded, fid, app, nullptr);
     ApplicationRegistration::restore(env, context, app_field, app, previous_app);
@@ -580,6 +569,15 @@ jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
     auto field = pkg ? env->GetFieldID(pkg, "providers", "[Landroid/content/pm/ProviderInfo;") : nullptr;
     if (field) providers = static_cast<jobjectArray>(env->GetObjectField(archive, field));
     ok = field && !env->ExceptionCheck();
+    // The factory and Application constructor can query the current process
+    // before attach. Reserve names only. Instances still require attachment.
+    if (ok && providers) {
+      jvalue declarations[1]{};
+      declarations[0].l = providers;
+      auto ctx = env->GetObjectClass(context);
+      ok = ctx && call_void(env, context, ctx, "reserveProviderAuthorities",
+                            "([Landroid/content/pm/ProviderInfo;)V", declarations);
+    }
     if (ok && !immersive) {
       auto ctx = env->GetObjectClass(context);
       jvalue arg[1]{};
@@ -593,6 +591,12 @@ jobject prepare_target_application(JNIEnv* env, jobject loaded, jobject context,
   if (env->ExceptionCheck()) {
     clear_exception(env, "application initialization");
     attached = nullptr;
+  }
+  // This includes early factory failures before the Application owns a base.
+  if (!attached && providers) {
+    auto ctx = env->GetObjectClass(context);
+    if (ctx) call_void(env, context, ctx, "discardProviders", "()V");
+    if (env->ExceptionCheck()) clear_exception(env, "discard failed provider batch");
   }
   attached = env->PopLocalFrame(attached);
   if (!reuse) {
