@@ -172,7 +172,11 @@ The PID and UUID in early-worker, panel-provider and restored-provider
 must identify the same worker and Service across all three lookups.
 Use `-Suite lateempty -HostApk <apk>` to disable both local worker
 providers. This requires attach/app instead of attach/First/Last/app
-before any remote holder arrives.
+before any remote holder arrives. The isolated launcher publishes a
+second selection of the same package for the cold worker launch and
+restores the first selection before launching the panel. For that
+worker PID, check for deferred NC1 archive selection and no early lookup.
+The matching-session lateprovider control requires the opposite.
 
 The activity, lateprovider and lateempty suites verify two-way private
 content notifications. In the late suites Probe subscribes before the first

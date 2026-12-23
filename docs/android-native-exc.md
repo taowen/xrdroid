@@ -2547,3 +2547,30 @@ the captured logs. The test force-stopped the host before switching
 apps. Bilibili HD reached recommendations, opened a video and returned
 to recommendations. Four workers started, including ijkservice PID 1410
 with a c2.qti.hevc.decoder.low_latency output pool.
+
+### NC1 worker archive ownership after reselection
+
+In the 1.6 ARM64 initializer at 0x1a6728, the four getters at 0x1a3b50,
+0x1a3dc0, 0x1a3e18 and 0x1a3e70 share the process record reader at
+0x1a3ba8. The original does not establish the semantics of XRDroid's
+launcher session file. XRDroid now carries the session from the locked
+worker reservation into the early archive lookup. This also applies
+when the first validated Intent claims an already running stub. No
+record or lease format changed.
+
+When the launcher has moved on, the worker still registers the
+reservation's receiver rows. It defers package metadata and image
+pinning to the validated component request. When the selection matches,
+the worker pins the image before publishing archive metadata. The
+panel still uses its numbered Activity root at NC1.
+
+On B3110, lateempty at 106eaf9 completed the provider checks but PID
+4974 queried a newer same-package selection. On r266 PID 6712 deferred
+that lookup and still passed worker reuse and provider restoration.
+The fixture changes the session ID while retaining identical APK bytes.
+This tests ownership, without attributing a crash to different bytes.
+In the matching-session lateprovider control PID 7495 queried the
+archive at NC1. The panel suite kept PID 7222 for Service, Receiver
+and child Activity across selection, then verified release after exit.
+Installed SHA-256
+`d564f564a377da5a58f3fde0c3a1d078eaf0a98d762e97798a601afb2b436e3b`.

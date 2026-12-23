@@ -347,17 +347,22 @@ final class XrStubRoutes {
         return true;
     }
 
-    // NC1 precedes the Activity Intent. Only inspect the selected private
-    // archive for the numbered panel slot. Do not configure a guest here.
-    private static synchronized String[][] startupReceivers(Context host, String pkg, int panel)
+    // NC1 precedes the component Intent. A worker owns its reservation
+    // even after the library has selected another session of the same app.
+    private static synchronized String[][] startupReceivers(Context host, String pkg, int panel,
+                                                           String workerSession)
             throws java.io.IOException, PackageManager.NameNotFoundException {
         XrRuntime.Session session = XrRuntime.selected(host);
+        if (panel == 0 && (session == null || !session.id.equals(workerSession))) {
+            Log.i(TAG, "nativeExc(1) deferred worker archive after reselection");
+            return null;
+        }
         if (session == null || !pkg.equals(session.pkg)
                 || (panel > 0 && !(ACTIVITY + panel).equals(session.root))) return null;
         File root = new File(host.getFilesDir(), "xrdroid/" + pkg);
         File apk = new File(root, ".runtime/game.apk");
         if (!apk.isFile()) return null;
-        if (panel > 0) XrComponentFactory.pinGame(root.getPath(), session.imageId);
+        XrComponentFactory.pinGame(root.getPath(), session.imageId);
         if (!selectArchive(host, pkg, apk.getPath())) return null;
         PackageInfo resolved = host.getPackageManager().getPackageInfo(pkg, PackageManager.GET_RECEIVERS);
         if (!pkg.equals(resolved.packageName)) throw new IllegalStateException("NC1 package mismatch");

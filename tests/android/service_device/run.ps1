@@ -180,7 +180,7 @@ try {
             adb -s $Device shell am force-stop $fixture
             Assert-ProbeCommand 'stop isolated panel owner'
         }
-        if ($Suite -in 'webview','webroute') {
+        if ($Suite -in 'webview','webroute','lateempty','lateprovider') {
             $since = (adb -s $Device shell date +%s.000).Trim()
         }
         $report = adb -s $Device shell am instrument -w -r -e suite $phase "$package/.Run"
@@ -188,6 +188,18 @@ try {
         Assert-ProbeCommand 'instrumentation'
         if (-not ($report -match 'INSTRUMENTATION_RESULT: status=PASS') -or
             -not ($report -match 'INSTRUMENTATION_CODE: -1')) { throw 'device lifecycle check failed' }
+        if ($Suite -in 'lateempty','lateprovider') {
+            $worker = [regex]::Match(($report -join ' '), 'early-worker/([0-9]+)/').Groups[1].Value
+            if (!$worker) { throw 'missing cold worker PID' }
+            $logs = adb -s $Device logcat -d -T $since --pid=$worker -s XrGame
+            Assert-ProbeCommand 'worker NC1 logs'
+            $lookup = $logs -match 'nativeExc\(1\) archive lookup package=com\.xrdroid\.fixture panel=0 '
+            $deferred = $logs -match 'nativeExc\(1\) deferred worker archive after reselection'
+            $lookup
+            $deferred
+            if ($Suite -eq 'lateempty' -and ($lookup -or !$deferred)) { throw 'worker used another selection' }
+            if ($Suite -eq 'lateprovider' -and (!$lookup -or $deferred)) { throw 'worker lost its own selection' }
+        }
         if ($Suite -in 'webview','webroute') {
             $worker = [regex]::Match(($report -join ' '), 'guest-webview-visual/([0-9]+)').Groups[1].Value
             if (!$worker) { throw 'missing guest WebView visual callback' }

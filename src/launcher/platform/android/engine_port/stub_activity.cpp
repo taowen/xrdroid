@@ -82,7 +82,7 @@ Java_com_xrdroid_venture_XrRuntime_confirmActivitySlot(JNIEnv* env, jclass, jstr
 void service::register_worker(JNIEnv* env, jobject app, int slot, Worker role, WorkerStartup startup) {
   if (!app) app = zygote_current_application(env);
   if (!app) return;
-  startup_receivers(env, app, startup.package, 0);
+  startup_receivers(env, app, startup.package, 0, startup.session.c_str());
   const bool receiver = role == Worker::receiver;
   auto registered = host::register_process_receivers(env, app, slot, receiver ? "rcv" : "svc",
                                                       std::move(startup.rows));

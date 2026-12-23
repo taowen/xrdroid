@@ -2168,9 +2168,14 @@ public final class Run extends Instrumentation {
                         PKG + ".Bootstrap", libs.getPath(), "default", host.getPackageName(), PKG, session, IMAGE_ID);
             }
             if (lateProvider) {
+                // Keep the worker reservation on the original session while
+                // the launcher selects the same package again.
+                java.nio.file.Path selected = new File(host.getFilesDir(), "xr-session.json").toPath();
+                byte[] original = emptyWorker ? java.nio.file.Files.readAllBytes(selected) : null;
                 android.app.Activity foreground = startActivitySync(new Intent()
                         .setClassName(host, "android.app.Activity").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
                 try {
+                    if (emptyWorker) require(!session.equals(publishFixture()), "worker session unchanged");
                     launch(new Intent().setClassName(PKG, PKG + ".Probe")
                             .putExtra("providerOwner", 0).putExtra("panelProvider", true)
                             .putExtra("emptyWorker", emptyWorker));
@@ -2179,6 +2184,7 @@ public final class Run extends Instrumentation {
                     worker = cold.substring(cold.indexOf('/'));
                     trace.append("early-worker").append(worker).append(' ');
                 } finally {
+                    if (original != null) java.nio.file.Files.write(selected, original);
                     runOnMainSync(foreground::finish);
                 }
             }

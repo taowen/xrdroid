@@ -297,7 +297,7 @@ jlong receiver_worker(const std::string& dir, const std::string& id, const std::
 // One Android process can own only one worker lease. Keep the service
 // monitor's published slot separate from a dedicated receiver's lease.
 int claim_worker(int fd, const std::string& dir, Worker role, int slot, Record& row,
-                 File& lease, bool unlocked, bool pending, WorkerStartup& startup) {
+                 File& lease, bool unlocked, bool pending, const char* session, WorkerStartup& startup) {
   static int process_lease = -1;
   static std::string owned;
   const auto path = worker_lease(dir, role, slot);
@@ -312,6 +312,7 @@ int claim_worker(int fd, const std::string& dir, Worker role, int slot, Record& 
   // Only a new owner consumes the reservation. A later validation sees
   // the committed registration header instead of these raw filter rows.
   startup.package = row.package;
+  startup.session = session;
   struct stat st{};
   if (!fstat(process_lease, &st) && st.st_size > off_t(sizeof(Session))) {
     size_t bytes = st.st_size - sizeof(Session);
@@ -396,7 +397,7 @@ int allocate(const std::string& dir, const std::string& id,
                 same_session(lease.fd, id);
     if (claim) {
       if (!same) return 0;
-      return claim_worker(gate.fd, dir, role, i, row, lease, unlocked, pending, *startup);
+      return claim_worker(gate.fd, dir, role, i, row, lease, unlocked, pending, id.c_str(), *startup);
     }
     if (!unlocked || pending) {
       if (!same) continue;
@@ -501,18 +502,24 @@ bool desk::service::publish_registrations() {
 }
 
 desk::service::ReceiverRows desk::service::startup_receivers(
-    JNIEnv* env, jobject app, const std::string& package, int slot) {
+    JNIEnv* env, jobject app, const std::string& package, int slot, const char* worker_session) {
   auto routes = env->FindClass("com/xrdroid/venture/XrStubRoutes");
   auto lookup = routes ? env->GetStaticMethodID(routes, "startupReceivers",
-      "(Landroid/content/Context;Ljava/lang/String;I)[[Ljava/lang/String;") : nullptr;
+      "(Landroid/content/Context;Ljava/lang/String;ILjava/lang/String;)[[Ljava/lang/String;") : nullptr;
   auto name = lookup ? env->NewStringUTF(package.c_str()) : nullptr;
-  auto filters = name ? static_cast<jobjectArray>(
-      env->CallStaticObjectMethod(routes, lookup, app, name, slot)) : nullptr;
+  auto session = name && worker_session ? env->NewStringUTF(worker_session) : nullptr;
+  auto filters = name && (!worker_session || session) ? static_cast<jobjectArray>(
+      env->CallStaticObjectMethod(routes, lookup, app, name, slot, session)) : nullptr;
+  if (session) env->DeleteLocalRef(session);
+  if (name) env->DeleteLocalRef(name);
+  if (routes) env->DeleteLocalRef(routes);
   if (env->ExceptionCheck()) {
     env->ExceptionClear();
     return {};
   }
-  return receiver_rows(env, filters);
+  auto rows = receiver_rows(env, filters);
+  if (filters) env->DeleteLocalRef(filters);
+  return rows;
 }
 
 int desk::service::reserve_activity(const std::string& dir, const std::string& pkg,
@@ -616,7 +623,7 @@ WorkerStartup desk::service::claim_startup(const std::string& dir, int slot, Wor
   if (lease.fd < 0 || flock(lease.fd, LOCK_EX | LOCK_NB) ||
       !read_session(lease.fd, session)) return {};
   WorkerStartup startup;
-  claim_worker(gate.fd, dir, role, slot, row, lease, true, true, startup);
+  claim_worker(gate.fd, dir, role, slot, row, lease, true, true, session.id, startup);
   return startup;
 }
 

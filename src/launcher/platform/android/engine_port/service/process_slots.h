@@ -21,13 +21,14 @@ struct ReceiverRow {
 };
 using ReceiverRows = std::vector<ReceiverRow>;
 struct WorkerStartup {
-  std::string package;
+  std::string package, session;
   ReceiverRows rows;
 };
 void register_worker(JNIEnv* env, jobject app, int slot, Worker role, WorkerStartup startup);
 void stage_registrations(ReceiverRows rows);
 bool publish_registrations();
-ReceiverRows startup_receivers(JNIEnv* env, jobject app, const std::string& package, int slot);
+ReceiverRows startup_receivers(JNIEnv* env, jobject app, const std::string& package, int slot,
+                               const char* worker_session = nullptr);
 WorkerStartup claim_startup(const std::string& dir, int slot, Worker role);
 void start_stop_monitor(JNIEnv* env);
 void consume_pool_stop(JNIEnv* env, uint32_t sequence);
