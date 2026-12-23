@@ -1001,6 +1001,91 @@ public final class Run extends Instrumentation {
         boolean invoked;
         public int intValue() { invoked = true; return 1; }
     }
+    private boolean retriedPackages;
+
+    @Override public void callApplicationOnCreate(android.app.Application app) {
+        if (!rollbackProbe || !"com.sanbuff.virtual.VApp".equals(app.getClass().getName())) {
+            super.callApplicationOnCreate(app);
+            return;
+        }
+        // Keep one endpoint under a competing owner for the very first NC1.
+        // Remove that owner before retrying, without rerunning Application.onCreate.
+        try {
+            Class<?> at = Class.forName("android.app.ActivityThread");
+            Object manager = app.getPackageManager();
+            java.lang.reflect.Field member = Class.forName("android.app.ApplicationPackageManager")
+                    .getDeclaredField("mPM");
+            member.setAccessible(true);
+            Object original = member.get(manager);
+            Object foreign = java.lang.reflect.Proxy.newProxyInstance(member.getType().getClassLoader(),
+                    new Class<?>[]{member.getType()}, (proxy, method, args) -> {
+                        try { return method.invoke(original, args); }
+                        catch (java.lang.reflect.InvocationTargetException e) { throw e.getCause(); }
+                    });
+            member.set(manager, foreign);
+            try {
+                super.callApplicationOnCreate(app);
+                require(member.get(manager) == foreign
+                        && call(at, "getPackageManager", new Class<?>[0]) == original,
+                        "initial NC1 ignored competing owner");
+            } finally {
+                member.set(manager, original);
+            }
+            call(app.getClass(), "nativeExc",
+                    new Class<?>[]{int.class, Object.class, Object.class, Object.class},
+                    1, app, null, null);
+            retriedPackages = member.get(manager) != original
+                    && member.get(manager) == call(at, "getPackageManager", new Class<?>[0]);
+        } catch (Exception failure) {
+            throw new IllegalStateException("initial NC1 conflict", failure);
+        }
+    }
+
+    private void checkPackageRecovery(Class<?> at, Object adapter,
+                                      java.lang.reflect.Field member) throws Exception {
+        Object manager = host.getPackageManager();
+        java.lang.reflect.Field global = at.getDeclaredField("sPackageManager");
+        global.setAccessible(true);
+        Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
+        Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
+        // Find the real endpoint captured by the process adapter without
+        // assuming a compiler-generated field name or creating a new Binder.
+        Object handler = java.lang.reflect.Proxy.getInvocationHandler(adapter);
+        Object original = null;
+        for (java.lang.reflect.Field field : handler.getClass().getDeclaredFields()) {
+            field.setAccessible(true);
+            Object value = field.get(handler);
+            if (member.getType().isInstance(value)) original = value;
+        }
+        require(original != null && original != adapter, "no package delegate");
+        Object delegate = original;
+        FutureTask<Void> probe = new FutureTask<>(() -> {
+            try {
+                for (int mask : new int[]{0, 1, 2, 3}) {
+                    if ((mask & 1) != 0) member.set(manager, delegate);
+                    if ((mask & 2) != 0) global.set(null, delegate);
+                    call(app, "nativeExc", signature, 1, host, null, null);
+                    require(member.get(manager) == adapter && global.get(null) == adapter,
+                            "NC1 failed to restore package endpoints mask=" + mask);
+                }
+                Object foreign = java.lang.reflect.Proxy.newProxyInstance(
+                        member.getType().getClassLoader(), new Class<?>[]{member.getType()},
+                        java.lang.reflect.Proxy.getInvocationHandler(adapter));
+                member.set(manager, foreign);
+                call(app, "nativeExc", signature, 1, host, null, null);
+                require(member.get(manager) == foreign && global.get(null) == adapter,
+                        "NC1 overwrote a competing owner");
+                return null;
+            } finally {
+                member.set(manager, adapter);
+                global.set(null, adapter);
+            }
+        });
+        runOnMainSync(probe);
+        probe.get();
+        trace.append("nc1-recovery ");
+    }
+
     private void checkFallbackDispatch() throws Exception {
         String process = android.app.Application.getProcessName();
         require("com.xrdroid.fixturehost:stub1".equals(process), "wrong fallback process " + process);
@@ -1644,6 +1729,7 @@ public final class Run extends Instrumentation {
         member.setAccessible(true);
         require(member.get(host.getPackageManager()) == initialManager, "NC1 package endpoints differ");
         trace.append("nc1-packages ");
+        checkPackageRecovery(at, initialManager, member);
         require(!guestPublished(), "guest active before launch");
         require(primaryProvider() == null, "dirty provider baseline");
         System.setProperty(PKG + ".replaceLoader", "true");
@@ -1886,6 +1972,10 @@ public final class Run extends Instrumentation {
                 report.putString("status", "PASS");
                 result = -1;
                 return;
+            }
+            if (rollbackProbe) {
+                require(retriedPackages, "NC1 failed to retry initial conflict");
+                trace.append("nc1-retry ");
             }
             if (fallbackProbe) checkFallbackDispatch();
             else checkHostDispatch();

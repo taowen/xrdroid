@@ -608,8 +608,13 @@ identify every method handled by the original replacement.
 XRDroid now publishes during NC1. Before registering receivers, C++
 installs one adapter in ActivityThread.sPackageManager and the host
 ApplicationPackageManager.mPM, then verifies both object identities.
+The native engine retains the original delegate and the verified adapter
+for the worker lifetime. Each NC1 checks both endpoints again. If either
+reverts to the saved delegate, NC1 republishes the same adapter there.
 A competing owner prevents installation. A partial publication restores
-only fields that still refer to this adapter. The guest Application does
+only fields changed by that attempt that still refer to this adapter.
+Failed initial publication leaves no cached result and the next NC1
+can retry. The guest Application does
 not install a second process adapter. The unnumbered fallback starts
 without metadata and delegates to Android until a launch is selected.
 

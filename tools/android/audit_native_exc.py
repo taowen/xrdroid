@@ -208,7 +208,12 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         raise ValueError("Unexpected ApplicationPackageManager field")
     # ActivityThread.sPackageManager read, replacement and identity checks.
     verify(0x1E0A5C, sizes[0x1E0A5C], [0x1CB740])
-    verify(0x1CB740, sizes[0x1CB740], [0x931E8, 0x93170, 0x931E8, 0x15651C, 0x15651C])
+    # The instance endpoint follows global read-back. Verify both field
+    # accesses and the second read, not only the two identity comparisons.
+    verify(0x1CB740, sizes[0x1CB740], [
+        0x931E8, 0x93170, 0x931E8, 0x15651C,
+        0x194EA0, 0x93CAC, 0x15BF40, 0x15BD30, 0x15BF40, 0x15651C,
+    ])
     # Notification registration resolves two transaction IDs. Check the
     # actual ADRP/ADD string arguments, including cancelAll's output owner.
     verify(0x13D118, sizes[0x13D118], [0x140FE4])

@@ -515,47 +515,6 @@ jobject prepare_application_loader(JNIEnv* env, jobject loaded, jobject context,
 }
 }  // namespace
 
-// NC1, 0x1a6728 -> 0x1e0a5c -> 0x1cb740. Install one process adapter
-// before the receiver pass. Do not retain an Activity, guest Application or
-// its ClassLoader. Reject a competing owner instead of overwriting it.
-bool publish_package_manager(JNIEnv* env, jobject app) {
-  auto manager = call_obj(env, app, env->GetObjectClass(app), "getPackageManager",
-                          "()Landroid/content/pm/PackageManager;");
-  if (!manager) return false;
-  constexpr auto sig = "Landroid/content/pm/IPackageManager;";
-  auto member = env->GetFieldID(env->GetObjectClass(manager), "mPM", sig);
-  auto thread = member ? env->FindClass("android/app/ActivityThread") : nullptr;
-  auto field = thread ? env->GetStaticFieldID(thread, "sPackageManager", sig) : nullptr;
-  auto previous = field ? env->GetStaticObjectField(thread, field) : nullptr;
-  if (!previous) return false;
-  auto packages = env->FindClass("com/xrdroid/venture/XrArchivePackages");
-  auto create = packages ? env->GetStaticMethodID(packages, "processView",
-      "(Ljava/lang/Object;)Ljava/lang/Object;") : nullptr;
-  auto scoped = create ? env->CallStaticObjectMethod(packages, create, previous) : nullptr;
-  if (!scoped || env->ExceptionCheck() || env->MonitorEnter(thread) != JNI_OK) return false;
-  auto owns = [&](jobject owner) {
-    auto global = env->GetStaticObjectField(thread, field);
-    auto local = env->ExceptionCheck() ? nullptr : env->GetObjectField(manager, member);
-    return local && !env->ExceptionCheck() && env->IsSameObject(global, owner) &&
-           env->IsSameObject(local, owner);
-  };
-  bool ok = owns(previous);
-  if (ok) {
-    env->SetStaticObjectField(thread, field, scoped);
-    if (!env->ExceptionCheck()) env->SetObjectField(manager, member, scoped);
-    ok = !env->ExceptionCheck() && owns(scoped);
-    if (!ok) {
-      if (env->ExceptionCheck()) env->ExceptionClear();
-      if (env->IsSameObject(env->GetStaticObjectField(thread, field), scoped))
-        env->SetStaticObjectField(thread, field, previous);
-      if (env->IsSameObject(env->GetObjectField(manager, member), scoped))
-        env->SetObjectField(manager, member, previous);
-    }
-  }
-  env->MonitorExit(thread);
-  return ok && !env->ExceptionCheck();
-}
-
 jobject ready_worker_package(JNIEnv* env) {
   return phase.load(std::memory_order_acquire) == InitPhase::ready && worker_package
              ? env->NewLocalRef(worker_package) : nullptr;

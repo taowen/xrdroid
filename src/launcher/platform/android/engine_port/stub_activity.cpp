@@ -111,7 +111,7 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
   const char* role = stub_role_from_cmdline();
   if (strcmp(role, "host") == 0) return nullptr;
   if (strcmp(role, "wvr") != 0) {
-    static const bool published = host::publish_package_manager(env, app);
+    const bool published = host::publish_package_manager(env, app);
     if (env->ExceptionCheck()) env->ExceptionClear();
     __android_log_print(published ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, "XrGame",
                         "nativeExc(1) package manager verified=%d", int(published));

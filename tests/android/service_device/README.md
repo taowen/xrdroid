@@ -418,6 +418,13 @@ live ActivityThread record, the original action, flags and sequence extra,
 no host APK path, and an unchanged getIntent(). Duplicate creation fails
 with duplicate-detail.
 
+Before launching Entry, the fallback and rollback suites repeat NC1 with
+both endpoints intact, each reset individually, and both reset together.
+They check exact adapter identity and leave a competing endpoint untouched.
+The rollback suite also presents a competing manager during the first
+Application.onCreate. It releases the conflict and retries only NC1 before
+starting the guest. The trace must include `nc1-retry` and `nc1-recovery`.
+
 Entry holds the first Activity token slot. Detail and two successive
 Instant launches must each use the first free slot (2). The previous
 Android token must stop resolving before that slot is reused. The
