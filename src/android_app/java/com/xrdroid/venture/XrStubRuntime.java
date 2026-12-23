@@ -274,6 +274,7 @@ public final class XrStubRuntime {
             if (component.startsWith(prefix)) {
                 intent.putExtra("TARGET_SESSION", sessionId).putExtra("TARGET_PROFILE", profileId);
                 panelSlot = Integer.parseInt(component.substring(prefix.length()));
+                XrStubRoutes.registerPanelMailbox(stub.getApplication(), panelSlot);
             }
             Log.i(TAG, "Stub bootstrap pkg=" + pkg + " profile=" + profileId
                     + " apk=" + apk + " slot=" + stub.getClass().getSimpleName());

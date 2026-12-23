@@ -59,6 +59,12 @@ public final class Entry extends android.app.Activity {
 
     public static final class PanelMail extends android.content.BroadcastReceiver {
         @Override public void onReceive(android.content.Context context, Intent intent) {
+            if (intent.getBooleanExtra("localMail", false)
+                    && (!"com.xrdroid.fixture.LOCAL_MAIL".equals(intent.getAction())
+                    || !intent.hasCategory("com.xrdroid.fixture.LOCAL_CATEGORY")
+                    || (intent.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) != 0
+                    || intent.hasExtra("TARGET_SESSION") || intent.hasExtra("TARGET_IMAGE_ID")))
+                throw new AssertionError("local broadcast envelope leaked into guest");
             if (Inbox.current == null || context.getApplicationContext() != Inbox.owner)
                 throw new AssertionError("receiver used another main Application");
             if (panelNetwork != null) checkNetwork(context);
@@ -287,7 +293,8 @@ public final class Entry extends android.app.Activity {
                 throw new IllegalStateException("missing guest sentinel");
             getSharedPreferences("inbox", 0).edit().putInt("pid", android.os.Process.myPid()).apply();
             startService(new Intent(this, PanelWorker.class));
-            sendBroadcast(new Intent(this, PanelMail.class));
+            sendBroadcast(new Intent(this, PanelMail.class).setAction("com.xrdroid.fixture.LOCAL_MAIL")
+                    .addCategory("com.xrdroid.fixture.LOCAL_CATEGORY").putExtra("localMail", true));
             checkPanelBroadcasts();
             if (previousPid != 0) checkRemoteProvider();
             sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")

@@ -68,7 +68,7 @@ public final class XrStubContext extends ContextWrapper {
         Class<?> impl = Class.forName("android.app.ContextImpl");
         java.lang.reflect.Field packages = impl.getDeclaredField("mPackageManager");
         packages.setAccessible(true);
-        PackageManager manager = XrArchivePackages.create(base, mAppInfo);
+        PackageManager manager = XrArchivePackages.create(base, mAppInfo, true);
         packages.set(base, manager);
         Object[] cache = serviceCache(impl, base);
         // Notification channels and alarms use the manager's owning package
@@ -138,7 +138,7 @@ public final class XrStubContext extends ContextWrapper {
     @Override public synchronized PackageManager getPackageManager() {
         if (mAppInfo == null || mPkg == null) return super.getPackageManager();
         if (guestPackages == null)
-            guestPackages = XrArchivePackages.create(getBaseContext(), mAppInfo);
+            guestPackages = XrArchivePackages.create(getBaseContext(), mAppInfo, false);
         return guestPackages;
     }
 

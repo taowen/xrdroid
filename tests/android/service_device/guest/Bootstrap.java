@@ -224,11 +224,40 @@ public final class Bootstrap extends Application {
         }
     }
 
+    private void verifyPackagePaths() {
+        android.content.pm.ApplicationInfo live = getApplicationInfo();
+        try {
+            android.content.pm.PackageManager pm = getPackageManager();
+            android.content.pm.PackageInfo pkg = pm.getPackageInfo(getPackageName(),
+                    android.content.pm.PackageManager.GET_SERVICES);
+            android.content.pm.ServiceInfo probe = null;
+            for (android.content.pm.ServiceInfo service : pkg.services)
+                if (Probe.class.getName().equals(service.name)) probe = service;
+            if (probe == null || !getPackageName().equals(pkg.applicationInfo.processName)
+                    || !(getPackageName() + ":worker").equals(probe.processName))
+                throw new AssertionError("PackageManager changed manifest process names");
+            for (android.content.pm.ApplicationInfo info : new android.content.pm.ApplicationInfo[]{
+                    pkg.applicationInfo, pm.getApplicationInfo(getPackageName(), 0),
+                    probe.applicationInfo}) {
+                if (info.uid != live.uid || !live.dataDir.equals(info.dataDir)
+                        || !live.deviceProtectedDataDir.equals(info.deviceProtectedDataDir)
+                        || !live.sourceDir.equals(info.sourceDir)
+                        || !java.util.Objects.equals(live.nativeLibraryDir, info.nativeLibraryDir))
+                    throw new AssertionError("PackageManager storage mismatch " + info.uid + "/" + info.dataDir
+                            + " expected " + live.uid + "/" + live.dataDir);
+            }
+            Log.i("XrServiceProbe", "package paths verified " + live.processName);
+        } catch (android.content.pm.PackageManager.NameNotFoundException missing) {
+            throw new AssertionError(missing);
+        }
+    }
+
     @Override public void onCreate() {
         initialProcess = android.app.Application.getProcessName();
         Log.i("XrServiceProbe", "Application process=" + initialProcess);
         super.onCreate();
         verifyLoader(this, "create");
+        verifyPackagePaths();
         captureHostNetwork();
         if ("com.xrdroid.fixture:worker".equals(getApplicationInfo().processName)) wrapFirstReceiver();
         sequence += "app";

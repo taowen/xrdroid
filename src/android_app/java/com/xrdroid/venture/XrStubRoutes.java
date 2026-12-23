@@ -40,6 +40,25 @@ final class XrStubRoutes {
     static final String SERVICE_RECEIVER = "com.sanbuff.stub.StubReceiverSvc";
     static final String STUB_RECEIVER = "com.sanbuff.stub.StubReceiverRcv";
     private static final int SLOTS = 10;
+    private static volatile String panelAction;
+
+    // Let Android deliver local mail to an existing instance. Sending it
+    // through a manifest class lookup in ActivityThread would mix
+    // host component creation with guest receiver dispatch.
+    static synchronized void registerPanelMailbox(Context application, int slot) {
+        if (panelAction != null) return;
+        String action = config.hostPkg + ".PANEL_MAIL/" + config.session + "/" + slot;
+        ComponentName panel = new ComponentName(config.hostPkg, PANEL_RECEIVER + slot);
+        application.registerReceiver(new android.content.BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent envelope) {
+                if (!action.equals(envelope.getAction()) || isOrderedBroadcast()) return;
+                Intent request = new Intent(envelope).setComponent(panel);
+                if (XrStubRuntime.receive(context, request, this))
+                    Log.i(TAG, "Local panel receiver scheduled slot=" + slot);
+            }
+        }, new IntentFilter(action), Context.RECEIVER_NOT_EXPORTED);
+        panelAction = action;
+    }
 
     private static final class Config {
         String pkg = "";
@@ -811,6 +830,14 @@ final class XrStubRoutes {
             }
             Intent routed = buildStubIntent(destination.stub, payload, "TARGET_RECEIVER_CLASS",
                     receiver.name, receiver.process);
+            // Preserve the manifest route for other processes, result chains
+            // and URI/type routing that needs the original resolution data.
+            String action = panelAction;
+            if (!ordered && action != null && destination.stub.startsWith(PANEL_RECEIVER)
+                    && source.getData() == null && source.getType() == null && source.getClipData() == null) {
+                routed = new Intent(action).setPackage(config.hostPkg).replaceExtras(routed)
+                        .setFlags(routed.getFlags() | Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+            }
             if (destination.worker != 0) {
                 routed.putExtra("XR_RECEIVER_WORKER", destination.worker);
                 Log.i(TAG, "Receiver selected service worker slot=" + (int) destination.worker);

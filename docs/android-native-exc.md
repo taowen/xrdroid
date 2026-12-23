@@ -2574,3 +2574,69 @@ archive at NC1. The panel suite kept PID 7222 for Service, Receiver
 and child Activity across selection, then verified release after exit.
 Installed SHA-256
 `d564f564a377da5a58f3fde0c3a1d078eaf0a98d762e97798a601afb2b436e3b`.
+
+### Package metadata between NC1 and Application.attach
+
+The reference receiver path at ELF 0x19048c queries the package
+manager before consulting the Application at 0x1904dc. This proves
+the lookup order only. In XRDroid, the private APK parser supplies
+manifest data before the process has a LoadedApk. It cannot supply
+the storage identity of an installed package.
+
+At 7718611, lateprovider PID 9526 saw package UID -1 and directory
+`/data/user/0/com.xrdroid.fixture` during onCreate. The actual UID
+was 11062 and the directory was under the fixture host's app_xrdroid.
+Before attach, the fresh ContextImpl now publishes its private package
+snapshot with a copy of the live ApplicationInfo for the package and
+all four component arrays. The manifest application process remains
+the package default and the component process names stay intact.
+The process cache is cleared on publication and on failed bootstrap.
+No system UID mapping or permission decision changes.
+
+On B3110 r267 the worker (10396), panel (7750) and restored panel
+(7751) agreed on package and runtime paths. The activity suite checked
+the reverse launch order. The rollback fixture primed the query cache,
+threw during onCreate and verified the package was no longer visible.
+
+### Douyin widget broadcast while the panel is active
+
+At 05:49:11 on B3110 r267, PID 10888 sent two
+`com.ss.android.ugc.aweme.search.widget.NOTIFICATION` broadcasts to its
+own StubReceiverBase$Panel1. Android marked the first manifest hop
+delivered and the second failed. At .384 the double_turbo_quicken_engine thread entered
+ActivityThread.handleReceiver through AsyncScheduleCenter and tried to
+instantiate MiraDefaultBroadcast with the host APK loader. It threw
+ClassNotFoundException before XRDroid logged a guest scheduleReceiver.
+This happened about 61 seconds into the process. The selected feed tab
+alone does not establish the trigger.
+
+XRDroid now registers a non-exported receiver with the host Application
+for the lifetime of the numbered panel. Same-panel unordered sends
+without data, type or ClipData use a package-restricted registered-only
+Intent. The original guest Intent stays nested. The receiver checks
+panel ownership through the existing request path and passes Android's
+pending result to native scheduleReceiver. Ordered sends, other processes
+and URI or type resolution keep their manifest path. This is a local
+adaptation, not a claim that the 1.6 APK uses this exact registration.
+
+On r268, PID 15185 started at 05:55:25. Android recorded two registered
+deliveries at 05:56:25.997–998. At 05:56:26.000 the Framework accepted
+SearchWidgetWordWithToolsProvider and SearchWidgetWordWithToolsProvider2.
+Android assumes delivery for this registered hop. The logs do not prove
+the guest callbacks completed. The same PID opened search, returned to
+the feed and switched videos until the test stopped it at 05:57:27.
+Tapping the featured tab did not visibly change the selected tab.
+Comments still reported a network error and AppOps reported a package
+ownership mismatch. The historical runBlocking and SIGBUS cases are open.
+
+An earlier r268 cold launch (14915) failed independently at 05:53:54
+in SpaceViewRootImplImpl.traverseAndroidHoverStateChangedViews on the
+main thread. B3110 pico-ext-framework.jar iterates an ArraySet and
+calls View.getExt without a null check. The source of the null entry
+is unknown. No system rendering settings were changed.
+
+On the same APK Bilibili HD started four service processes. PID 19618
+created the Qualcomm low-latency HEVC output pool at 05:58:06 and Back
+returned the panel to recommendations. Activity, panel and rollback
+fixtures passed. Installed SHA-256
+`cb90816dbf190cac26a3028f12ec047718bc3b3ace46b4474bc18447598c1134`.

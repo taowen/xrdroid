@@ -26,28 +26,46 @@ final class XrArchivePackages implements InvocationHandler {
         this.application = application;
     }
 
-    static PackageManager create(Context base, ApplicationInfo app) {
+    // getPackageArchiveInfo describes an uninstalled file. Give the private
+    // snapshot the same storage owner as LoadedApk without replacing manifest
+    // process names with the name of the worker currently answering queries.
+    private static void bindOwner(PackageInfo info, ApplicationInfo live) {
+        ApplicationInfo owner = new ApplicationInfo(live);
+        owner.processName = info.applicationInfo.processName;
+        info.applicationInfo = owner;
+        for (ComponentInfo[] entries : new ComponentInfo[][]{
+                info.activities, info.receivers, info.services, info.providers}) {
+            if (entries == null) continue;
+            for (ComponentInfo entry : entries)
+                if (entry != null) entry.applicationInfo = owner;
+        }
+    }
+
+    static PackageManager create(Context base, ApplicationInfo app, boolean publish) {
         PackageManager pm = base.getPackageManager();
         try {
             PackageInfo info = pm.getPackageArchiveInfo(app.sourceDir, PackageManager.GET_ACTIVITIES
                     | PackageManager.GET_PROVIDERS | PackageManager.GET_SERVICES
                     | PackageManager.GET_RECEIVERS | PackageManager.GET_META_DATA
                     | PackageManager.GET_PERMISSIONS | PackageManager.MATCH_DISABLED_COMPONENTS);
-            if (info == null || !app.packageName.equals(info.packageName))
+            if (info == null || info.applicationInfo == null || !app.packageName.equals(info.packageName))
                 throw new IllegalStateException("Guest archive unavailable");
+            bindOwner(info, app);
             Class<?> type = Class.forName("android.app.ApplicationPackageManager");
             Field field = type.getDeclaredField("mPM");
             field.setAccessible(true);
             Class<?> api = field.getType();
             Object adapter = Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api},
-                    new XrArchivePackages(field.get(pm), info, app));
+                    new XrArchivePackages(field.get(pm), info, info.applicationInfo));
             Context context = base;
             while (context instanceof ContextWrapper)
                 context = ((ContextWrapper) context).getBaseContext();
             Constructor<?> constructor = type.getDeclaredConstructor(
                     Class.forName("android.app.ContextImpl"), api);
             constructor.setAccessible(true);
-            return (PackageManager) constructor.newInstance(context, adapter);
+            PackageManager result = (PackageManager) constructor.newInstance(context, adapter);
+            if (publish) select(info);
+            return result;
         } catch (ReflectiveOperationException | RuntimeException error) {
             Log.e("XrGame", "Cannot prepare archive metadata for " + app.packageName, error);
             return pm;

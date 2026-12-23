@@ -6,6 +6,18 @@ exclusive access before launch and shared-only access after launch
 (`image-pinned`). In `lateprovider`, `worker-pinned` checks this again
 after the cold Service starts but before the panel starts.
 
+During Application.onCreate the guest compares package, application
+and nested Service application metadata with the live UID, data roots,
+APK and library location. The package must retain its default process
+and Probe its :worker declaration. Search XrServiceProbe for
+`package paths verified` in both the panel and the worker.
+
+In the panel fixture, Inbox sends explicit local mail with an action,
+category and marker. Check for `Local panel receiver scheduled` and
+the Framework scheduling event for Entry$PanelMail in the same PID.
+The guest rejects leaked routing flags or session fields. A subsequent
+send from the instrumentation process still uses the manifest stub.
+
 The `common-dispatch` event verifies reserved and out-of-range nativeExc
 commands, invalid name arguments and the missing-property response. Look
 for it before `host-dispatch` in service and `fallback-dispatch` in fallback
