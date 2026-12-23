@@ -1364,6 +1364,24 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private void checkProviderPublication(Object record) throws Exception {
+        java.lang.reflect.Field field = record.getClass().getDeclaredField("mHolder");
+        field.setAccessible(true);
+        Object registered = field.get(record);
+        String key = "com.xrdroid.venture.PROVIDERS";
+        Class<?> providers = host.getClassLoader().loadClass("com.xrdroid.venture.XrProcessProviders");
+        Class<?>[] signature = {Intent.class, String.class};
+        Intent route = new Intent();
+        call(providers, "attach", signature, route, "unrelated-session");
+        require(!route.hasExtra(key), "provider published to unrelated session");
+        call(providers, "attach", signature, route, call(routes, "sessionId", new Class<?>[0]));
+        Object slice = route.getParcelableExtra(key);
+        require(slice != null, "missing provider publication");
+        java.util.List<?> holders = (java.util.List<?>) slice.getClass().getMethod("getList").invoke(slice);
+        require(holders.size() == 1 && holders.get(0) == registered, "provider holder was rebuilt");
+        trace.append("framework-holder ");
+    }
+
     private void launchWithReceiverControl(File apk) throws Exception {
         String action = PKG + ".ROLLBACK";
         BroadcastReceiver live = new BroadcastReceiver() {
@@ -1479,7 +1497,9 @@ public final class Run extends Instrumentation {
                 require("ready".equals(System.getProperty(key)), "unclaimed callback " + System.getProperty(key));
                 checkResultRecovery(dispatch, false);
                 require(guestPublished(), "successful guest lost ActivityManager routing");
-                require(primaryProvider() != null, "successful guest lost its provider");
+                Object primary = primaryProvider();
+                require(primary != null, "successful guest lost its provider");
+                checkProviderPublication(primary);
                 Intent worker = new Intent(PKG + ".PROVIDER").setClassName(PKG, PKG + ".Probe")
                         .putExtra("providerOwner", android.os.Process.myPid()).putExtra("receiver", endpoint());
                 if (providerProbe) {
@@ -1492,7 +1512,7 @@ public final class Run extends Instrumentation {
                                 && SystemClock.elapsedRealtime() < until) SystemClock.sleep(40);
                         String stateAfter = System.getProperty(keyName);
                         require("removed".equals(stateAfter), "remote rollback " + stateAfter);
-                        require(primaryProvider() != null, "remote failure removed primary");
+                        require(primaryProvider() == primary, "remote failure changed primary");
                         require(events.poll(150, TimeUnit.MILLISECONDS) == null, "failed worker ran service");
                         trace.append("remote-rollback ");
                         return;
@@ -1505,7 +1525,7 @@ public final class Run extends Instrumentation {
                 require(Boolean.TRUE.equals(call(routes, "stopService", new Class[]{Context.class, Intent.class},
                         host, worker)), "provider worker stop rejected");
                 expect("destroy", instance);
-                require(primaryProvider() != null, "remote stop removed local provider");
+                require(primaryProvider() == primary, "remote stop changed local provider");
                 trace.append("launch-reentry launch-rollback fallback-resumed detail-result instant-result replay-rejected shared-claims ");
                 return;
             }

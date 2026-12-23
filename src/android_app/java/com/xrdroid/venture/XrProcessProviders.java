@@ -4,27 +4,52 @@ package com.xrdroid.venture;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ProviderInfo;
-import android.os.Bundle;
+import android.os.Parcelable;
 import android.os.IBinder;
 import android.os.IInterface;
 import android.util.Log;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.HashMap;
+import java.util.Objects;
 import java.util.IdentityHashMap;
 import java.util.Collections;
 import java.util.HashSet;
 import java.util.Set;
 
-/** Private provider transports travel only on explicit, non-exported service
- * routes. The receiving worker takes metadata from its own archive. */
+/** Preserve Framework holders on private, non-exported worker routes.
+ * The receiving archive controls which registrations can be imported. */
 final class XrProcessProviders {
     static final String EXTRA = "com.xrdroid.venture.PROVIDERS";
-    private static Bundle published = new Bundle();
+    private static List<Entry> published = Collections.emptyList();
+
+    private static final class Entry {
+        final Parcelable holder;
+        final ProviderInfo info;
+        final IBinder binder;
+
+        Entry(Object value, Field metadata, Field provider) throws IllegalAccessException {
+            holder = (Parcelable) value;
+            info = (ProviderInfo) metadata.get(value);
+            binder = ((IInterface) provider.get(value)).asBinder();
+        }
+
+        boolean matches(ProviderInfo declared, XrStubContext context) {
+            return declared.name.equals(info.name) && declared.packageName.equals(info.packageName)
+                    && declared.authority.equals(info.authority)
+                    && Objects.equals(declared.processName, info.processName)
+                    && declared.exported == info.exported && !info.multiprocess && info.enabled
+                    && info.applicationInfo != null
+                    && declared.packageName.equals(info.applicationInfo.packageName)
+                    && info.applicationInfo.uid == context.mAppInfo.uid
+                    && Objects.equals(info.applicationInfo.sourceDir, context.mAppInfo.sourceDir);
+        }
+    }
+
     private static XrStubContext owner;
     private static String session;
     private static XrStubContext authorityOwner;
@@ -45,32 +70,31 @@ final class XrProcessProviders {
     private XrProcessProviders() {}
 
     static void attach(Intent intent, String id) {
-        Bundle batch, snapshot;
+        List<Entry> batch;
         synchronized (XrProcessProviders.class) {
             if (id == null || !id.equals(session) || published.isEmpty()) return;
             batch = published;
-            snapshot = new Bundle(batch);
         }
-        // Never hold the publication lock while asking a transport about
-        // its lifetime. A previously forwarded remote owner may have died.
-        Bundle live = new Bundle();
-        for (String key : snapshot.keySet()) {
-            IBinder binder = snapshot.getBinder(key);
-            if (binder != null && binder.isBinderAlive()) live.putBinder(key, binder);
-        }
-        synchronized (XrProcessProviders.class) {
-            if (batch != published) return;
-            // Another sender can prune this same batch while we inspect it.
-            // Keep its live entries, and never resurrect an entry it removed.
-            for (String key : snapshot.keySet()) {
-                if (live.getBinder(key) == null) batch.remove(key);
-                else if (batch.getBinder(key) == null) live.remove(key);
+        // The list is immutable after publication. Do not hold the lock while
+        // probing remote transports or creating a Framework parcel slice.
+        ArrayList<Parcelable> live = new ArrayList<>();
+        for (Entry entry : batch)
+            if (!entry.info.multiprocess && entry.binder.isBinderAlive()) live.add(entry.holder);
+        if (live.isEmpty()) return;
+        try {
+            // ProviderInfo can include large ApplicationInfo and metadata.
+            // Framework slices the list to avoid a single oversized transaction.
+            Parcelable slice = (Parcelable) Class.forName("android.content.pm.ParceledListSlice")
+                    .getConstructor(List.class).newInstance(live);
+            synchronized (XrProcessProviders.class) {
+                if (published == batch) intent.putExtra(EXTRA, slice);
             }
-            if (!live.isEmpty()) intent.putExtra(EXTRA, live);
+        } catch (ReflectiveOperationException e) {
+            throw new IllegalStateException("Cannot parcel private provider holders", e);
         }
     }
 
-    private static synchronized void publish(XrStubContext context, String id, Bundle batch) {
+    private static synchronized void publish(XrStubContext context, String id, List<Entry> batch) {
         if (id == null || id.isEmpty()) return;
         owner = context;
         session = id;
@@ -83,7 +107,7 @@ final class XrProcessProviders {
             authorityOwner = null;
         }
         if (owner != context) return;
-        published = new Bundle();
+        published = Collections.emptyList();
         session = null;
         owner = null;
     }
@@ -95,12 +119,13 @@ final class XrProcessProviders {
         String pkg = context.getPackageName();
         if (process == null || process.isEmpty()) process = pkg;
         String sessionId = XrStubRoutes.sessionId();
-        Bundle incoming = envelope != null && sessionId != null && !sessionId.isEmpty()
-                && sessionId.equals(envelope.getStringExtra("TARGET_SESSION"))
-                ? envelope.getBundleExtra(EXTRA) : null;
+        Map<String, Entry> incoming = Collections.emptyMap();
+        if (envelope != null && sessionId != null && !sessionId.isEmpty()
+                && sessionId.equals(envelope.getStringExtra("TARGET_SESSION")) && envelope.hasExtra(EXTRA))
+            incoming = Framework.read(envelope.getParcelableExtra(EXTRA));
         Set<String> reserved = new HashSet<>();
         List<ProviderInfo> local = new ArrayList<>();
-        List<ProviderInfo> remote = new ArrayList<>();
+        List<Entry> remote = new ArrayList<>();
         for (ProviderInfo info : providers) {
             if (info == null || info.authority == null || !pkg.equals(info.packageName)) continue;
             if (!info.exported) {
@@ -111,10 +136,12 @@ final class XrProcessProviders {
             String owner = info.processName == null ? pkg : info.processName;
             // A service worker can share the logical process name with the activity
             // while running in another PID. Prefer the session's existing owner.
-            IBinder existing = incoming == null ? null : incoming.getBinder(info.name);
-            if (!info.multiprocess && existing != null && existing.isBinderAlive())
-                remote.add(new ProviderInfo(info));
-            else if (info.multiprocess || process.equals(owner))
+            Entry existing = incoming.get(info.name);
+            if (!info.multiprocess && existing != null && existing.binder.isBinderAlive()) {
+                if (!existing.matches(info, context))
+                    throw new IllegalStateException("Provider does not match archive " + info.name);
+                remote.add(existing);
+            } else if (info.multiprocess || process.equals(owner))
                 local.add(new ProviderInfo(info));
         }
         reserve(context, reserved);
@@ -123,27 +150,26 @@ final class XrProcessProviders {
         // Application.onCreate. Provider.getContext() must expose that same object.
         android.app.Application application = context.mApp;
         if (application == null) throw new IllegalStateException("Provider installation before Application.attach");
-        Bundle batch = new Bundle();
+        List<Entry> batch = new ArrayList<>();
         Framework framework = new Framework(!remote.isEmpty());
         context.pendingProviders = framework;
         // A local provider may query another process during its own onCreate.
         int imported = 0;
-        for (ProviderInfo info : remote) {
-            IBinder binder = incoming.getBinder(info.name);
-            if (binder == null || !binder.isBinderAlive()) {
-                if (process.equals(info.processName == null ? pkg : info.processName)) local.add(info);
+        for (Entry entry : remote) {
+            ProviderInfo info = entry.info;
+            if (!entry.binder.isBinderAlive()) {
+                if (process.equals(info.processName == null ? pkg : info.processName))
+                    local.add(new ProviderInfo(info));
                 continue;
             }
-            IBinder registered = framework.install(application, prepare(context, info), binder);
-            batch.putBinder(info.name, registered);
+            batch.add(framework.install(application, info, entry));
             imported++;
         }
         // A remote that died between selection and import can now be local.
         context.installObservers(local);
         local.sort((a, b) -> Integer.compare(b.initOrder, a.initOrder));
         for (ProviderInfo info : local) {
-            IBinder binder = framework.install(application, prepare(context, info), null);
-            batch.putBinder(info.name, binder);
+            batch.add(framework.install(application, prepare(context, info), null));
         }
         publish(context, sessionId, batch);
         Log.i("XrGame", "Provider initialization process=" + process + " count=" + local.size()
@@ -162,14 +188,26 @@ final class XrProcessProviders {
     static final class Framework {
         private final Class<?> holder = Class.forName("android.app.ContentProviderHolder");
         private final Field provider = holder.getField("provider");
+        private final Field metadata = holder.getField("info");
         private final Class<?> type = Class.forName("android.app.ActivityThread");
         private final Object thread = type.getMethod("currentActivityThread").invoke(null);
         private final Method install = type.getDeclaredMethod("installProvider", Context.class,
                 holder, ProviderInfo.class, boolean.class, boolean.class, boolean.class);
 
-        private final Constructor<?> newHolder;
-        private final Method asInterface;
-        private final Field noReleaseNeeded;
+        static Map<String, Entry> read(Parcelable slice) throws ReflectiveOperationException {
+            Class<?> type = Class.forName("android.content.pm.ParceledListSlice");
+            Class<?> holder = Class.forName("android.app.ContentProviderHolder");
+            Field metadata = holder.getField("info");
+            Field provider = holder.getField("provider");
+            List<?> entries = (List<?>) type.getMethod("getList").invoke(type.cast(slice));
+            Map<String, Entry> result = new HashMap<>();
+            for (Object value : entries) {
+                Entry entry = new Entry(holder.cast(value), metadata, provider);
+                if (result.put(entry.info.name, entry) != null)
+                    throw new IllegalArgumentException("Duplicate provider " + entry.info.name);
+            }
+            return result;
+        }
 
         private final Map<?, ?> authorities = index("mProviderMap");
         private final Map<?, ?> local = index("mLocalProviders");
@@ -197,10 +235,6 @@ final class XrProcessProviders {
         }
 
         Framework(boolean importsProviders) throws ReflectiveOperationException {
-            newHolder = importsProviders ? holder.getConstructor(ProviderInfo.class) : null;
-            asInterface = importsProviders ? Class.forName("android.content.ContentProviderNative")
-                    .getMethod("asInterface", IBinder.class) : null;
-            noReleaseNeeded = importsProviders ? holder.getField("noReleaseNeeded") : null;
             references = importsProviders ? index("mProviderRefCountMap") : null;
             client = importsProviders ? Class.forName("android.app.ActivityThread$ProviderRefCount")
                     .getDeclaredField("client") : null;
@@ -208,14 +242,10 @@ final class XrProcessProviders {
             install.setAccessible(true);
         }
 
-        IBinder install(Context context, ProviderInfo info, IBinder binder)
+        Entry install(Context context, ProviderInfo info, Entry imported)
                 throws ReflectiveOperationException {
-            Object source = null;
-            if (binder != null) {
-                source = newHolder.newInstance(info);
-                provider.set(source, asInterface.invoke(null, binder));
-                noReleaseNeeded.setBoolean(source, true);
-            }
+            Parcelable source = imported == null ? null : imported.holder;
+            IBinder binder = imported == null ? null : imported.binder;
             try {
                 boolean existing;
                 synchronized (authorities) {
@@ -227,7 +257,8 @@ final class XrProcessProviders {
                 Object result = install.invoke(thread, context, source, info, false, true, true);
                 if (result == null || provider.get(result) == null)
                     throw new IllegalStateException("Missing provider transport " + info.name);
-                IBinder transport = ((IInterface) provider.get(result)).asBinder();
+                Entry registered = new Entry(result, metadata, provider);
+                IBinder transport = registered.binder;
                 if (!existing) {
                     synchronized (authorities) {
                         Object record = binder == null ? local.get(transport) : references.get(transport);
@@ -237,7 +268,7 @@ final class XrProcessProviders {
                         }
                     }
                 }
-                return transport;
+                return registered;
             } catch (InvocationTargetException error) {
                 throw new IllegalStateException("Provider initialization failed " + info.name, error.getCause());
             }

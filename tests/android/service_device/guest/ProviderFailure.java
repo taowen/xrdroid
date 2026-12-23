@@ -36,7 +36,6 @@ final class ProviderFailure {
             Bundle reply = client.call("owner", null, null);
             reply.setClassLoader(worker.getClassLoader());
             observer = reply.getParcelable(KEY);
-            if (observer == null) return;
             if (reply.getInt("pid") == android.os.Process.myPid() || !reply.getBoolean("application"))
                 throw new AssertionError("wrong primary owner");
             binder = ((IInterface) field(client, "mContentProvider")).asBinder();
@@ -49,6 +48,16 @@ final class ProviderFailure {
                 record = field(references.get(binder), "client");
                 if (!providers.containsValue(record)) throw new AssertionError("no imported record");
             }
+            Object holder = field(record, "mHolder");
+            android.content.pm.ProviderInfo info = (android.content.pm.ProviderInfo) field(holder, "info");
+            String process = reply.getString("process");
+            if (process == null || !process.equals(info.applicationInfo.processName)
+                    || !authority.equals(info.authority) || !process.equals(info.processName)
+                    || ((IInterface) field(holder, "provider")).asBinder() != binder)
+                throw new AssertionError("provider metadata owner " + info.applicationInfo.processName
+                        + " expected " + process);
+            android.util.Log.i("XrServiceProbe", "Provider holder owner=" + process);
+            if (observer == null) return;
             new Handler(Looper.getMainLooper()).post(() -> {
                 Bundle result = new Bundle();
                 synchronized (providers) {

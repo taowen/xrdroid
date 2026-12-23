@@ -21,6 +21,11 @@ retirement reports whether both entries were removed. The runner requires
 The successful counterpart runs under `-Suite fallback`. Look for
 `provider-owner` and the matching worker destruction. Both suites use the
 isolated fixture host. The provider test deliberately logs a startup error.
+Both require `framework-holder`: an unrelated session gets no publication,
+and the current session publishes the same object found in the source
+ActivityThread record. The recipient checks the actual remote Binder,
+authority, process and owning ApplicationInfo against the original
+provider's reply. The target Service must not receive the routing extra.
 
 Use `-Suite activity -HostApk <apk>` for the numbered panel probe. It
 publishes a fixture in a separate UID, reserves slot 1, launches
@@ -385,4 +390,5 @@ and component callbacks in the default process. Run with `-Suite rollback`
 to use a fresh fixture host and throw from Application.onCreate after the
 primary provider runs. The probe verifies the original thread loader and
 ActivityThread.currentApplication after the main loop processes the failure.
-This test does not check Android's internal provider caches.
+The same suite checks the local receiver registrations and provider
+indexes. Use the provider suite for imported authority and Binder records.

@@ -501,7 +501,8 @@ public class Probe extends Service {
             int owner = i.getIntExtra("providerOwner", 0);
             Bundle reply = getContentResolver().call(android.net.Uri.parse(
                     "content://com.xrdroid.fixture.primary"), "owner", null, null);
-            boolean valid = reply != null && owner > 0 && owner != android.os.Process.myPid()
+            boolean valid = !i.hasExtra("com.xrdroid.venture.PROVIDERS")
+                    && reply != null && owner > 0 && owner != android.os.Process.myPid()
                     && reply.getInt("pid") == owner && reply.getBoolean("application");
             signal(valid ? "provider-owner" : "wrong-provider", i, id);
             return START_NOT_STICKY;

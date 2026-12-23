@@ -99,6 +99,7 @@ public final class Bootstrap extends Application {
             if (!"owner".equals(method)) return null;
             android.os.Bundle reply = new android.os.Bundle();
             reply.putInt("pid", android.os.Process.myPid());
+            reply.putString("process", getContext().getApplicationInfo().processName);
             ProviderFailure.request(reply);
             // Binder threads need not inherit the guest main thread's loader.
             reply.putBoolean("application", getContext() == instance

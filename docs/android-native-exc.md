@@ -635,7 +635,21 @@ The ARM64 audit verifies the Binder and count imports, both string
 loads and the calls to 0x14d598 and 0x14c538. These checks describe the
 reference parcel format, not a limit on private archive metadata.
 
-XRDroid still forwards private transports through service envelopes.
+XRDroid publishes the ContentProviderHolder returned by
+ActivityThread.installProvider. A class-name/Binder pair lost the
+ApplicationInfo of the original provider when imported in another
+process. That made a working remote transport appear to belong to the
+consumer. Workers now receive a Framework ParceledListSlice of actual
+holders via a private service or receiver envelope. This is still a
+different transport from the reference IAM transaction. No guest
+authority is published to system_server.
+
+Before import the receiver checks the selected session and the archive's
+package, component, authority, process, export policy, UID and APK path.
+Only live, enabled, single-process providers are eligible for forwarding.
+A multiprocess declaration stays local. The original holder and its info
+go to installProvider together. The worker does not replace a remote
+provider's ApplicationInfo with its own.
 During startup the C++ bootstrap retains a pending batch through
 provider callbacks, Application.onCreate and owner validation. Java
 records the identities of newly installed Framework records. Failure
@@ -680,7 +694,7 @@ The following comparison concerns the Android engine only.
 | serviceDoneExecuting 0x1c3510 and publishService 0x1c2f20 | Java observes Framework callbacks and C++ consumes matching service receipts. |
 | setServiceForeground 0x1c468c | C++ resolves the owner component and system token together for foreground changes and type queries. |
 | finishReceiver 0x1c4124 | XRDroid uses Framework delivery and reply adapters. No matching manager branch was found. |
-| publishContentProviders 0x1c3c80 | Reference reads typed ContentProviderHolder entries. Private transport forwarding remains different. |
+| publishContentProviders 0x1c3c80 | Both paths use ContentProviderHolder entries. XRDroid forwards them in a private Framework parcel slice. |
 | getContentProvider 0x1be290 | The candidate guards private authority misses after ActivityThread lookup. |
 
 XrActivityManager now owns the process observer and publishes the manager,
