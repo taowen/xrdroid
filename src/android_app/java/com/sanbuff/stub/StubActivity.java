@@ -213,10 +213,19 @@ public class StubActivity extends Activity {
         }
     }
 
+    private native boolean consumeScheduledResult(int request, int result, Intent data);
+    private native void deliverScheduledResult(long ticket, Object token, Object results);
+
+    private boolean postScheduledResult(long ticket, Object token, Object results) {
+        return new android.os.Handler(android.os.Looper.getMainLooper()).post(
+                () -> deliverScheduledResult(ticket, token, results));
+    }
+
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         try {
-            if (selectRegisteredHost()) nativeStubActivityResult(requestCode, resultCode, data);
+            if (!consumeScheduledResult(requestCode, resultCode, data))
+                nativeStubActivityResult(requestCode, resultCode, data);
         } catch (Throwable error) {
             Log.w(TAG, "nativeStubActivityResult failed: " + error);
         }

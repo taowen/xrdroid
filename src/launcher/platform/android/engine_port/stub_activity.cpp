@@ -496,18 +496,9 @@ void engine_stub_activity_result(JNIEnv* env, int request_code,
                                  int result_code, jobject data) {
   if (!env)
     return;
-  // StubActivity selects its own registered instance before nativeExc(13).
-  // An ActivityThread foreground scan can select the departing child.
-  jobject receiver = engine_stub_find_activity(env, engine_stub_lifecycle_index());
-  bool pending = receiver
-      ? target_host_deliver_pending_result_for(env, receiver, request_code, result_code, data)
-      : target_host_deliver_pending_result(env, request_code, result_code, data);
-  if (!pending) {
-    const int index = requests.take(request_code);
-    if (index > 0)
-      target_host_on_activity_result(env, receiver, index, request_code, result_code, data);
-  }
-  if (receiver) env->DeleteLocalRef(receiver);
+  const int index = requests.take(request_code);
+  if (index > 0)
+    target_host_on_activity_result(env, index, request_code, result_code, data);
 }
 
 void engine_stub_permission_result(JNIEnv* env, int request_code,

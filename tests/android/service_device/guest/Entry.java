@@ -5,6 +5,7 @@ import android.content.Intent;
 
 public final class Entry extends android.app.Activity {
     private static final String KEY = "com.xrdroid.fixture.resumed";
+    private static final String CROSS = "com.xrdroid.fixture.cross";
     private boolean launched;
     private int results;
     private static boolean repeated;
@@ -69,6 +70,10 @@ public final class Entry extends android.app.Activity {
     }
 
     @Override public void onRequestPermissionsResult(int request, String[] names, int[] grants) {
+        if (request >= 91 && request <= 93) {
+            System.setProperty(CROSS, System.getProperty(CROSS) + "/P" + request);
+            return;
+        }
         if (request >= 80 && request <= 88) {
             noteResult(names.length == 1 && "fixture".equals(names[0])
                     && grants.length == 1 && grants[0] == -1 ? "P" + request : "bad-permission");
@@ -79,6 +84,12 @@ public final class Entry extends android.app.Activity {
 
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
+        if (request >= 91 && request <= 93) {
+            String value = System.getProperty(CROSS, "");
+            System.setProperty(CROSS, value + (code == RESULT_OK && data != null
+                    && "cross".equals(data.getAction()) ? "/" + request : "/bad"));
+            return;
+        }
         if (request >= 80 && request <= 88) {
             noteResult(code == RESULT_OK && data != null && "probe".equals(data.getAction())
                     ? "A" + request : "bad-activity");
@@ -141,7 +152,20 @@ public final class Entry extends android.app.Activity {
             if (isTaskRoot() || getCallingActivity() == null || getIntent().getAction() != null)
                 System.setProperty(KEY, "missing-system-caller");
             setResult(RESULT_OK, new Intent("detail"));
-            getWindow().getDecorView().post(this::finish);
+            getWindow().getDecorView().post(() -> {
+                System.setProperty(CROSS, "detail");
+                awaitRelease();
+            });
+        }
+
+        private void awaitRelease() {
+            if ("done".equals(System.getProperty(CROSS))) finish();
+            else getWindow().getDecorView().postDelayed(this::awaitRelease, 25);
+        }
+
+        @Override protected void onActivityResult(int request, int code, Intent data) {
+            super.onActivityResult(request, code, data);
+            System.setProperty(CROSS, "wrong-recipient-" + request);
         }
 
         @Override protected void onPause() {

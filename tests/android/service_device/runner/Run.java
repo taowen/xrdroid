@@ -708,6 +708,9 @@ public final class Run extends Instrumentation {
         record.setAccessible(true);
         String key = "com.xrdroid.fixture.claims";
         System.clearProperty(key);
+        // A result for the retired Detail must never reach its successor.
+        dispatch.invoke(null, 20, 87, new String[]{"fixture"}, new int[]{-1});
+        require(System.getProperty(key) == null, "retired request delivered to root");
         for (int code = 80; code < 88; code++) record.invoke(null, 1, code);
         record.invoke(null, 1, 80); // update in place, no change to eviction order
         record.invoke(null, 1, 88);
@@ -718,8 +721,74 @@ public final class Run extends Instrumentation {
             dispatch.invoke(null, 20, code, new String[]{"fixture"}, new int[]{-1});
             dispatch.invoke(null, 13, code, -1, new Intent("probe"));
         }
-        require("P81 A82 P83 A84 P85 A86 P87 A88 ".equals(System.getProperty(key)),
+        require("P81 P83 P85 P87 ".equals(System.getProperty(key)),
                 "incorrect shared result table " + System.getProperty(key));
+    }
+
+    private void checkBackgroundResults() throws Exception {
+        String key = "com.xrdroid.fixture.cross";
+        ClassLoader loader = host.getClassLoader();
+        Class<?> app = loader.loadClass("com.sanbuff.virtual.VApp");
+        Class<?> adapter = loader.loadClass("com.xrdroid.venture.XrActivityInstrumentation");
+        Class<?> stub = loader.loadClass("com.sanbuff.stub.StubActivity");
+        String received = "detail";
+        for (int code : new int[]{91, 92}) {
+            String before = received;
+            FutureTask<Void> send = new FutureTask<>(() -> {
+                Object foreground = stub.getField("sInstance").get(null);
+                Object root = call(adapter, "resolveHost", new Class[]{int.class}, 1);
+                require(root != null && root != foreground && foreground != null
+                        && foreground == call(adapter, "resolveHost", new Class[]{int.class}, 2),
+                        "missing live caller or detail " + code);
+                call(adapter, "recordRequest", new Class[]{int.class, int.class}, 1, code);
+                Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
+                Intent data = new Intent("cross");
+                call(app, "nativeExc", signature, 13, code, -1, data);
+                call(app, "nativeExc", signature, 20, code, new String[]{"fixture"}, new int[]{-1});
+                call(app, "nativeExc", signature, 13, code, -1, data);
+                require(before.equals(System.getProperty(key)),
+                        "synchronous result on background caller " + code + " " + System.getProperty(key));
+                return null;
+            });
+            runOnMainSync(send);
+            send.get();
+            received += "/" + code;
+            long deadline = SystemClock.elapsedRealtime() + 2000;
+            while (before.equals(System.getProperty(key)) && SystemClock.elapsedRealtime() < deadline)
+                SystemClock.sleep(20);
+            waitForIdleSync();
+            require(received.equals(System.getProperty(key)), "cross result " + System.getProperty(key));
+        }
+        FutureTask<Void> permission = new FutureTask<>(() -> {
+            call(adapter, "recordRequest", new Class[]{int.class, int.class}, 1, 93);
+            Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
+            call(app, "nativeExc", signature, 20, 93, new String[]{"fixture"}, new int[]{-1});
+            call(app, "nativeExc", signature, 13, 93, -1, new Intent("cross"));
+            call(app, "nativeExc", signature, 20, 93, new String[]{"fixture"}, new int[]{-1});
+            call(adapter, "recordRequest", new Class[]{int.class, int.class}, 2, 87);
+            // Re-register while the first receipt is queued, with identical data.
+            Intent same = new Intent("cross");
+            for (int i = 0; i < 2; ++i) {
+                call(adapter, "recordRequest", new Class[]{int.class, int.class}, 1, 91);
+                call(app, "nativeExc", signature, 13, 91, -1, same);
+            }
+            call(adapter, "recordRequest", new Class[]{int.class, int.class}, 1, 91);
+            return null;
+        });
+        runOnMainSync(permission);
+        permission.get();
+        waitForIdleSync();
+        FutureTask<Void> reuse = new FutureTask<>(() -> {
+            call(app, "nativeExc", new Class[]{int.class, Object.class, Object.class, Object.class},
+                    20, 91, new String[]{"fixture"}, new int[]{-1});
+            return null;
+        });
+        runOnMainSync(reuse);
+        reuse.get();
+        require((received + "/P93/91/91/P91").equals(System.getProperty(key)),
+                "reused request " + System.getProperty(key));
+        System.setProperty(key, "done");
+        trace.append("background-results ");
     }
 
     private void launchFallback(File apk) throws Exception {
@@ -727,6 +796,7 @@ public final class Run extends Instrumentation {
         String base = "com.sanbuff.stub.StubActivity";
         String key = "com.xrdroid.fixture.resumed";
         System.clearProperty(key);
+        System.clearProperty("com.xrdroid.fixture.cross");
         Thread main = Looper.getMainLooper().getThread();
         ClassLoader before = main.getContextClassLoader();
         if (rollbackProbe) System.setProperty("com.xrdroid.fixture.failCreate", "true");
@@ -739,6 +809,8 @@ public final class Run extends Instrumentation {
                 .putExtra("TARGET_PANEL", true).putExtra("TARGET_PROFILE", "default"));
         long deadline = SystemClock.elapsedRealtime() + 10000;
         while (SystemClock.elapsedRealtime() < deadline) {
+            if ("detail".equals(System.getProperty("com.xrdroid.fixture.cross")))
+                checkBackgroundResults();
             String state = System.getProperty(key);
             if (state != null) {
                 if (rollbackProbe) {
@@ -769,6 +841,8 @@ public final class Run extends Instrumentation {
                 runOnMainSync(replay);
                 replay.get();
                 waitForIdleSync();
+                String claims = System.getProperty("com.xrdroid.fixture.claims");
+                require("P81 P83 P85 P87 A82 A84 A86 A88 ".equals(claims), "queued claims " + claims);
                 require("ready".equals(System.getProperty(key)), "unclaimed callback " + System.getProperty(key));
                 trace.append("fallback-resumed detail-result instant-result replay-rejected shared-claims ");
                 return;

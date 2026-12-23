@@ -184,6 +184,13 @@ then alternates commands 13 and 20. It checks exactly one guest callback
 per surviving code. Permission arrays are synthetic and no device permission
 is requested.
 
+The detail page also stays in the foreground while the probe registers
+91–93 for the background caller. Results 91 and 92 must arrive after the
+JNI call returns. Permission 93 consumes its request before a replay of 13.
+Two identical queued results for 91 must leave a third registration for
+20 intact. A leftover registration for 87 on Detail must disappear when
+Detail is destroyed. The caller must not resume until Detail finishes.
+
 ### Application bootstrap and rollback
 
 The fixture checks that the context class loader of the main thread resolves

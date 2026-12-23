@@ -204,11 +204,6 @@ jobject engine_stub_find_activity(JNIEnv* env, int index);
 int engine_stub_slot_of_activity(JNIEnv* env, jobject activity);
 int engine_stub_slot_of_token(JNIEnv* env, jobject token);
 jobject engine_stub_token_for_index(JNIEnv* env, int index);
-bool target_host_deliver_pending_result(JNIEnv* env, int request_code,
-                                        int result_code, jobject data);
-bool target_host_deliver_pending_result_for(JNIEnv* env, jobject host,
-                                            int request_code, int result_code,
-                                            jobject data);
 void target_host_clear_pending_results(JNIEnv* env, jobject host);
 int stub_activity_index_from_instance(JNIEnv* env, jobject activity);
 void collect_views(JNIEnv* env, jobject view, std::vector<jobject>* out,

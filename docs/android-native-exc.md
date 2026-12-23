@@ -42,14 +42,21 @@ claiming every branch executes or that the candidate uses identical code.
   pairs. A duplicate code updates in place. A ninth distinct code evicts
   the first record. A missing code returns -1 from the consuming lookup.
 
-XRDroid registers after the system launch call returns successfully. Both
-operations use one C++ table. A delivered Framework transaction can finish
-an existing pending ticket without consuming another request. All new
-results must first claim their owner. A result delivered to that same stub
-can run immediately. On PICO sending a second transaction to the same token
-caused an extra resume. A different registered owner still receives a
-Framework transaction. As in the reference table, the latest registration
-wins when two live callers reuse the same request code.
+XRDroid registers after a successful launch. Both operations consume the
+same C++ request table before resolving the instance. The latest registration
+wins when two live callers reuse a code. An unknown or retired code cannot
+select a recipient. In 1.6, operation 20 resolves the positive owner via
+0x158c30 and calls onRequestPermissionsResult. It does not schedule an
+ActivityResultItem.
+
+Operation 13 queues delivery even for the foreground caller. A Framework
+receipt belongs to its registered stub and completes a pending delivery
+without consuming a new request. On PICO API 36, ActivityResultItem may
+request RESUMED as its post-execution state (compatibility change 78294732).
+For that case XRDroid posts ActivityThread.deliverResults on the main looper
+after checking the original token, stub and guest. This is a platform
+adaptation. The regular ClientTransaction path remains for items that do
+not force a resume.
 
 ## Activity completion
 
@@ -78,10 +85,10 @@ system ActivityRecord and token. Android owns the task order, finish, Back
 and caller relationship. The C++ registry associates a live host with its
 guest and keeps no previous page, decor or synthetic ActivityClientRecord.
 
-StubActivity selects the receiving instance before nativeExc(13) and
-nativeExc(14). A result already received from Android is delivered once to
-that instance. A new child can finish before its caller is stopped. When
-the caller resumes, the outgoing child may still be awaiting onDestroy.
+StubActivity selects the receiving instance for nativeExc(14).
+Result delivery does not change the lifecycle owner. A new child can finish
+before its caller is stopped. When the caller resumes, the outgoing child
+may still be awaiting onDestroy.
 The device fixture checks both callbacks independently and verifies the
 system caller and non-root status of the detail Activity.
 

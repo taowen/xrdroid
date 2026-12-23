@@ -16,7 +16,7 @@ struct PendingResultDelivery {
   unsigned long long id;
   int request_code;
   int result_code;
-  unsigned long long order;
+  bool posted;
   jobject host;
   jobject recipient;
   jobject data;
@@ -130,7 +130,7 @@ unsigned long long pending_result_store_slot(JNIEnv* env, jobject host, jobject 
   entry.id = g_pending_result_sequence;
   entry.request_code = request_code;
   entry.result_code = result_code;
-  entry.order = entry.id;
+  entry.posted = false;
   entry.host = host_global;
   entry.recipient = recipient_global;
   entry.data = data_global;
@@ -160,11 +160,34 @@ bool still_attached(JNIEnv* env, HostState* st, jobject target) {
   return st && target && env->IsSameObject(st->activity, target);
 }
 
+// The posted Framework call re-enters StubActivity synchronously. Keep
+// its generation separate from ordinary system callbacks on this thread.
+thread_local unsigned long long active_delivery = 0;
+
+}  // namespace
+
+bool host::mark_posted_result(jlong ticket) {
+  bool found = false;
+  pthread_mutex_lock(&g_pending_result_mutex);
+  for (int i = 0; i < g_pending_capacity; ++i) {
+    auto& entry = g_pending_results[i];
+    if (entry.used && entry.id == static_cast<unsigned long long>(ticket)) {
+      entry.posted = true;
+      found = true;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_pending_result_mutex);
+  return found;
+}
+
+namespace {
 // Returning true means the transaction was consumed. A retired recipient
 // or a failed guest callback must never fall through to a new request.
 bool consume_result(JNIEnv* env, jobject owner, int code, int result, jobject data) {
-  if (!env) return false;
-  std::string key = result_uri(env, data);
+  if (!owner) return false;
+  const auto ticket = active_delivery;
+  std::string key = ticket ? std::string{} : result_uri(env, data);
   if (env->ExceptionCheck()) return false;
   jobject host = nullptr, recipient = nullptr;
   pthread_mutex_lock(&g_pending_result_mutex);
@@ -172,10 +195,11 @@ bool consume_result(JNIEnv* env, jobject owner, int code, int result, jobject da
   for (int i = 0; i < g_pending_capacity; ++i) {
     const auto& entry = g_pending_results[i];
     if (!entry.used || entry.request_code != code || entry.result_code != result ||
-        (owner && !env->IsSameObject(owner, entry.host))) continue;
-    int rank = result_rank(env, data, key, entry.data, entry.data_key);
+        !env->IsSameObject(owner, entry.host)) continue;
+    if (ticket ? entry.id != ticket : entry.posted) continue;
+    int rank = ticket ? 2 : result_rank(env, data, key, entry.data, entry.data_key);
     if (rank < 0) continue;
-    if (selected < 0 || rank > best || (rank == best && entry.order < g_pending_results[selected].order)) {
+    if (selected < 0 || rank > best || (rank == best && entry.id < g_pending_results[selected].id)) {
       selected = i;
       best = rank;
     }
@@ -187,7 +211,8 @@ bool consume_result(JNIEnv* env, jobject owner, int code, int result, jobject da
     pending_entry_clear(env, entry);
   }
   pthread_mutex_unlock(&g_pending_result_mutex);
-  if (selected < 0) return false;
+  if (selected < 0) return ticket != 0;
+  active_delivery = 0;
   if (host && recipient && !env->ExceptionCheck() &&
       still_attached(env, host_state_for(env, host), recipient)) {
     // The original request was already consumed before scheduling.
@@ -200,7 +225,7 @@ bool consume_result(JNIEnv* env, jobject owner, int code, int result, jobject da
 }
 }  // namespace
 
-bool target_host_on_activity_result(JNIEnv* env, jobject receiver, int page_index,
+bool target_host_on_activity_result(JNIEnv* env, int page_index,
                                     int request_code, int result_code, jobject data) {
   if (!env) return false;
   jobject target = nullptr;
@@ -213,21 +238,11 @@ bool target_host_on_activity_result(JNIEnv* env, jobject receiver, int page_inde
     env->DeleteLocalRef(host);
     return false;
   }
-  // Android has already scheduled a result transaction for this token.
-  // Sending another ActivityResultItem would pause and resume the caller
-  // a second time. Never substitute this host for the recorded recipient.
-  if (receiver && env->IsSameObject(receiver, host)) {
-    bool ok = deliver_activity_result(env, recipient, request_code, result_code, data, [](jint) {});
-    if (!ok) clear_exception(env, "onActivityResult");
-    env->DeleteLocalRef(recipient);
-    env->DeleteLocalRef(host);
-    return ok;
-  }
   auto ticket = pending_result_store_slot(env, host, recipient, request_code, result_code, data);
   // Intent serialization may re-enter the host and retire the recipient.
   HostState* current = ticket ? host_state_for(env, host) : nullptr;
   bool scheduled = ticket && still_attached(env, current, recipient) &&
-      schedule_activity_result_transaction(env, host, current, request_code, result_code, data);
+      schedule_activity_result_transaction(env, host, current, ticket, request_code, result_code, data);
   env->DeleteLocalRef(recipient);
   env->DeleteLocalRef(host);
   if (!ticket) return false;
@@ -235,13 +250,37 @@ bool target_host_on_activity_result(JNIEnv* env, jobject receiver, int page_inde
   return scheduled;
 }
 
-bool target_host_deliver_pending_result(JNIEnv* env, int code, int result, jobject data) {
-  return consume_result(env, nullptr, code, result, data);
+// A Framework receipt belongs to its exact stub. It cannot claim another
+// request or change the foreground owner.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_sanbuff_stub_StubActivity_consumeScheduledResult(
+    JNIEnv* env, jobject host, jint code, jint result, jobject data) {
+  return consume_result(env, host, code, result, data);
 }
 
-bool target_host_deliver_pending_result_for(JNIEnv* env, jobject host, int code,
-                                            int result, jobject data) {
-  return consume_result(env, host, code, result, data);
+extern "C" JNIEXPORT void JNICALL
+Java_com_sanbuff_stub_StubActivity_deliverScheduledResult(
+    JNIEnv* env, jobject host, jlong ticket, jobject token, jobject results) {
+  HostState* state = host_state_for(env, host);
+  bool live = false;
+  pthread_mutex_lock(&g_pending_result_mutex);
+  for (int i = 0; state && i < g_pending_capacity; ++i) {
+    const auto& entry = g_pending_results[i];
+    if (entry.used && entry.id == static_cast<unsigned long long>(ticket) &&
+        env->IsSameObject(entry.host, host) && still_attached(env, state, entry.recipient)) {
+      live = true;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&g_pending_result_mutex);
+  if (live) {
+    const auto previous = active_delivery;
+    active_delivery = ticket;
+    deliver_framework_results(env, host, token, results);
+    active_delivery = previous;
+    clear_exception(env, "ActivityThread.deliverResults");
+  }
+  pending_result_remove_slot(env, ticket);
 }
 
 // Release pending result entries owned by a destroyed host.

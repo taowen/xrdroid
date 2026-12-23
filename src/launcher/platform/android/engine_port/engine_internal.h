@@ -227,11 +227,6 @@ int engine_stub_slot_of_token(JNIEnv* env, jobject token);
 jobject engine_stub_token_for_index(JNIEnv* env, int index);
 void engine_retire_page_requests(int index);
 jobject current_stub_activity(JNIEnv* env);
-bool target_host_deliver_pending_result(JNIEnv* env, int request_code,
-                                        int result_code, jobject data);
-bool target_host_deliver_pending_result_for(JNIEnv* env, jobject host,
-                                            int request_code, int result_code,
-                                            jobject data);
 void target_host_clear_pending_results(JNIEnv* env, jobject host);
 int stub_activity_index_from_instance(JNIEnv* env, jobject activity);
 bool engine_stub_host_registered(JNIEnv* env, jobject host);
@@ -248,7 +243,7 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
                                    jobject envelope, jobject stub);
 void target_host_on_resume(JNIEnv* env, jobject host);
 void target_host_on_pause(JNIEnv* env, jobject host);
-bool target_host_on_activity_result(JNIEnv* env, jobject receiver, int page_index,
+bool target_host_on_activity_result(JNIEnv* env, int page_index,
                                     int request_code, int result_code, jobject data);
 bool target_host_on_permission_result(JNIEnv* env, int page_index,
                                       int request_code, jobject permissions,

@@ -50,8 +50,33 @@ jclass local_framework_class(JNIEnv* env, const char* name) {
   return cached ? static_cast<jclass>(env->NewLocalRef(cached)) : nullptr;
 }
 
+// PICO API 36 requests RESUMED after ActivityResultItem, even for stopped
+// records. Queue the Framework delivery step alone when that change is active.
+void deliver_framework_results(JNIEnv* env, jobject host, jobject token, jobject results) {
+  auto cls = env->FindClass("android/app/ActivityThread");
+  if (!cls) return;
+  auto current = env->GetStaticMethodID(cls, "currentActivityThread", "()Landroid/app/ActivityThread;");
+  if (!current) return;
+  auto thread = env->CallStaticObjectMethod(cls, current);
+  if (!thread) return;
+  auto lookup = env->GetMethodID(cls, "getActivityClient",
+      "(Landroid/os/IBinder;)Landroid/app/ActivityThread$ActivityClientRecord;");
+  if (!lookup) return;
+  auto record = env->CallObjectMethod(thread, lookup, token);
+  if (!record) return;
+  auto type = env->GetObjectClass(record);
+  if (!type) return;
+  auto field = env->GetFieldID(type, "activity", "Landroid/app/Activity;");
+  if (!field || !env->IsSameObject(host, env->GetObjectField(record, field))) return;
+  auto deliver = env->GetMethodID(cls, "deliverResults",
+      "(Landroid/app/ActivityThread$ActivityClientRecord;Ljava/util/List;Ljava/lang/String;)V");
+  if (!deliver) return;
+  auto reason = env->NewStringUTF("ACTIVITY_RESULT");
+  if (reason) env->CallVoidMethod(thread, deliver, record, results, reason);
+}
+
 bool schedule_activity_result_transaction(JNIEnv* env, jobject host,
-                                          HostState* st, int request_code,
+                                          HostState* st, jlong ticket, int request_code,
                                           int result_code, jobject data) {
   if (!env || !host || !st)
     return false;
@@ -252,8 +277,23 @@ bool schedule_activity_result_transaction(JNIEnv* env, jobject host,
     }
   }
 
-  jobject tx = nullptr;
+  bool force_resume = false;
+  bool posted = false;
   if (item) {
+    auto post_state = env->GetMethodID(ari_cls, "getPostExecutionState", "()I");
+    if (post_state) force_resume = env->CallIntMethod(item, post_state) == 3;
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (force_resume) {
+      auto cls = env->GetObjectClass(host);
+      auto post = cls ? env->GetMethodID(cls, "postScheduledResult",
+          "(JLjava/lang/Object;Ljava/lang/Object;)Z") : nullptr;
+      if (post && mark_posted_result(ticket))
+        posted = env->CallBooleanMethod(host, post, ticket, token, list);
+      if (cls) env->DeleteLocalRef(cls);
+    }
+  }
+  jobject tx = nullptr;
+  if (item && !force_resume) {
     jclass ct_cls = local_framework_class(
         env, "android/app/servertransaction/ClientTransaction");
     if (!ct_cls) {
@@ -369,7 +409,7 @@ bool schedule_activity_result_transaction(JNIEnv* env, jobject host,
       env->DeleteLocalRef(ct_cls);
     }
   }
-  bool ok = tx != nullptr;
+  bool ok = posted || tx != nullptr;
   if (tx)
     env->DeleteLocalRef(tx);
   if (ari_cls)

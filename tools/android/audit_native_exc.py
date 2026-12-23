@@ -65,7 +65,7 @@ def inspect_result_calls(root, elf, data, delta, cases):
 
     print("libnative result dispatch (direct calls in the reference only)")
     verify(cases[13], cases[20] - cases[13], [0x15892C])
-    verify(cases[20], 0x20, [0x18ADB0])
+    verify(cases[20], cases[22] - cases[20], [0x18ADB0, 0x158C30])
     for start, expected in (
             (0x15892C, [0x157A98]), (0x157A98, [0x157BF8, 0x157368, 0x1569F8]),
             (0x1569F8, [0x1934B8]), (0x1934B8, [0x193500]),
