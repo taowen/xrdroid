@@ -179,6 +179,12 @@ returns 43 asynchronously. Mail returns 42, and a miss preserves 41.
 Registered receivers read 51 and return 52 through goAsync. The final
 callback checks both parcels in the guest before sending a primitive
 summary to the runner. Expect 52/52/41/52/41 for each dynamic sequence.
+FirstMail also calls PendingResult.abortBroadcast after goAsync. In both
+workers the abort case must return 43/first/9 with the first receiver's
+Parcelable. With FLAG_RECEIVER_NO_ABORT the same call must allow Mail to
+return 42/delivered/8. The runner checks for a duplicate after each send.
+These cases cover two manifest receivers in one process.
+
 A timeout with BadParcelableException in OrderedReply points to the final
 callback loader. Check the device Parcel and XrGame logs for the stack.
 

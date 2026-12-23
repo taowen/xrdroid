@@ -241,13 +241,13 @@ public final class Run extends Instrumentation {
                 && fanout.contains("fanout/" + PKG + ".Probe$FirstMail/true"), "worker fanout " + fanout);
         require(events.poll(200, TimeUnit.MILLISECONDS) == null, "duplicate worker fanout");
         trace.append("worker-fanout ");
-        for (String mode : new String[]{"explicit", "missing", "chain", "unmatched", "registered"}) {
-            boolean missing = !mode.equals("explicit") && !mode.equals("chain");
+        for (String mode : new String[]{"explicit", "missing", "chain", "noAbort", "abort", "unmatched", "registered"}) {
+            boolean missing = mode.equals("missing") || mode.equals("unmatched") || mode.equals("registered");
             guest.sendBroadcast(new Intent(PKG + ".ORDERED_RELAY").setClassName(PKG, PKG + ".Probe$Mail")
                     .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("observer", endpoint())
                     .putExtra("mode", mode));
             String result = events.poll(7, TimeUnit.SECONDS);
-            String expected = missing ? "41/initial/7" : "42/delivered/8";
+            String expected = missing ? "41/initial/7" : mode.equals("abort") ? "43/first/9" : "42/delivered/8";
             require(("ordered-relay/" + service + "/" + expected + "/true/true/true").equals(result),
                     "ordered worker relay " + mode + " " + result);
             require(events.poll(200, TimeUnit.MILLISECONDS) == null, "duplicate ordered relay");
@@ -340,7 +340,7 @@ public final class Run extends Instrumentation {
         Intent sent;
         if (actionOnly) {
             java.util.List<?> targets = (java.util.List<?>) call(routes, "broadcastTargets",
-                    new Class[]{Context.class, Intent.class}, host, request);
+                    new Class[]{Context.class, Intent.class, boolean.class}, host, request, true);
             require(targets.size() == 1, "unexpected receiver match count");
             sent = (Intent) targets.get(0);
             sent.removeExtra("TARGET_RECEIVER_CLASS");

@@ -201,6 +201,15 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     first = elf.get_section_by_name(".plt")["sh_addr"] + 32
     imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    # Pending stub Intent check precedes decoding the system finish.
+    # The callback address is passed through ADR x0, not a BL target.
+    verify(0x1C4124, sizes[0x1C4124], [0x1987D0, 0x13CDC4, imports["AParcel_readStrongBinder"]])
+    verify(0x1987D0, sizes[0x1987D0], [0x17D314])
+    verify(0x17D314, sizes[0x17D314], [0x17C948])
+    verify(0x17C948, sizes[0x17C948], [0x931E8, 0x930CC, 0x931B4])
+    verify(0x1C4640, sizes[0x1C4640], [0x1987F4])
+    verify(0x1987F4, sizes[0x1987F4], [0x1979C4, 0x194EA0, 0x17D338])
+    verify(0x17D338, sizes[0x17D338], [0x17CA14])
     # finishReceiver looks up the guest LoadedApk loader for readBundle.
     # This path does not imply a thread context loader assignment.
     verify(0x1C4124, sizes[0x1C4124], [0x195994, 0x14DB10, 0x14DA14])
@@ -240,12 +249,12 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x1C468C, sizes[0x1C468C], [0x1A66B4, 0x1A66B4, 0x17E684,
             0x1A66B4, 0x9313C, 0x9313C, 0x14D24C, 0x14D24C])
     verify(0x17E684, sizes[0x17E684], [0x243210])
-    # ADR x2 selects the transport handler passed to the registrar.
-    pc = 0x1C54B4
-    insn, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
-    imm = (insn >> 5 & 0x7FFFF) << 2 | (insn >> 29 & 3)
-    if insn & 0x9F00001F != 0x10000002 or pc + (imm ^ 0x100000) - 0x100000 != 0x1BE290:
-        raise ValueError("unexpected getContentProvider handler")
+    for pc, reg, handler in ((0x1C54B4, 2, 0x1BE290), (0x1C41D4, 0, 0x1C4640)):
+        insn, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
+        imm = (insn >> 5 & 0x7FFFF) << 2 | (insn >> 29 & 3)
+        if insn & 0x9F00001F != 0x10000000 | reg or pc + (imm ^ 0x100000) - 0x100000 != handler:
+            raise ValueError(f"unexpected callback at {pc:#x}")
+        print(f"  ELF {pc:#x} selects callback {handler:#x} in x{reg}")
     for pc, reg, value in (
             (0x1C4F74, 2, b"com.sanbuff.stub.StubServiceSvc%d"),
             (0x1C4FBC, 1, b"com.vdesk"),
@@ -255,6 +264,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x1C547C, 1, b"TRANSACTION_getContentProvider"),
             (0x1C54A8, 0, b"android.app.IActivityManager"),
             # x2 and x3 supply the method name and descriptor to the JNI cache.
+            (0x84740, 2, b"sLastIntent"),
             (0x82C14, 2, b"getClassLoader"),
             (0x82C1C, 3, b"()Ljava/lang/ClassLoader;"),
             (0x834F4, 2, b"writeBundle"),

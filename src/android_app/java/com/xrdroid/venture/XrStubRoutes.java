@@ -620,7 +620,9 @@ final class XrStubRoutes {
         return null;
     }
 
-    static List<Intent> broadcastTargets(Context host, Intent source) {
+    // Keep one system ordered result for adjacent manifest receivers in
+    // the same worker. A new system send would lose the abort bit.
+    static List<Intent> broadcastTargets(Context host, Intent source, boolean ordered) {
         if (source == null || !config.valid()) return java.util.Collections.emptyList();
         ensureArchive(host);
         List<Component> matched = new ArrayList<>();
@@ -651,11 +653,23 @@ final class XrStubRoutes {
         // Freeze the nested payload before any asynchronous continuation.
         Intent payload = new Intent(source);
         List<Intent> targets = new ArrayList<>();
+        List<String> tail = new ArrayList<>();
+        Intent head = null;
         for (Component receiver : matched) {
             long worker = activeReceiverWorker(host, receiver.process);
             String stub = worker != 0 ? SERVICE_RECEIVER + (int) worker
                     : reserveReceiver(host, receiver);
             if (stub == null) continue;
+            if (ordered && head != null && stub.equals(head.getComponent().getClassName())
+                    && receiver.process.equals(head.getStringExtra("TARGET_GUEST_PROCESS"))
+                    && worker == head.getLongExtra("XR_RECEIVER_WORKER", 0)) {
+                tail.add(receiver.name);
+                continue;
+            }
+            if (!tail.isEmpty()) {
+                head.putExtra("XR_ORDERED_RECEIVERS", tail.toArray(new String[0]));
+                tail.clear();
+            }
             Intent routed = buildStubIntent(stub, payload, "TARGET_RECEIVER_CLASS",
                     receiver.name, receiver.process);
             if (worker != 0) {
@@ -663,7 +677,9 @@ final class XrStubRoutes {
                 Log.i(TAG, "Receiver selected service worker slot=" + (int) worker);
             }
             targets.add(routed);
+            head = routed;
         }
+        if (!tail.isEmpty()) head.putExtra("XR_ORDERED_RECEIVERS", tail.toArray(new String[0]));
         return targets;
     }
 }

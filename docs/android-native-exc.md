@@ -124,9 +124,26 @@ the initial result without resolving a separately installed guest.
 For package-scoped sends the resolver keeps each manifest receiver once
 at its highest matching filter priority. Ties retain manifest order. A copy of
 the Intent protects later deliveries from a sender replacing its extras.
-For ordered sends, a one-shot Framework dispatcher waits for each intermediate
-result before passing code, data and extras to the next system call.
-Only the last delivery receives the caller's final dispatcher.
+For ordered sends, consecutive manifest entries with the same stub, worker
+lease and guest process share one system delivery. A separate system send
+per entry used to lose abortBroadcast because a final result callback
+received code, data and extras without the abort flag.
+
+The Framework queues each target with scheduleReceiver. The observer
+matches its fresh ActivityInfo by identity and attaches a local token to
+the intermediate ReceiverData. The token carries the remaining names and
+a copy of the original Intent. No IPC targets this token. On finishReceiver,
+the manager consumes it once. An effective abort returns the system token
+to Android immediately. Otherwise the native scheduler reads the completed
+PendingResult and queues the next validated receiver. A rejected schedule
+forwards completion to Android. The last receiver uses its ordinary token.
+This relies on the six-argument finishReceiver and ReceiverData.mToken
+inherited from PendingResult, verified on PICO API 36.
+
+At a registered-to-manifest or process boundary a one-shot dispatcher
+still passes results between separate system calls. The abort bit can
+still be lost across that boundary. Only the last system delivery receives
+the caller's final dispatcher.
 
 ### NC1 process receivers
 
@@ -489,6 +506,13 @@ This is a Framework compatibility change. The reference APK DEX and both
 ARM64 engines have no literal setContextClassLoader method name. That
 does not rule out an indirect call through Framework code.
 
+At ELF 0x1c41bc the reference finishReceiver checks pending state through
+0x1987d0, 0x17d314 and 0x17c948. The JNI cache names sLastIntent at
+0x84740. The conditional path selects callback 0x1c4640 with ADR x0 at
+0x1c41d4 and calls 0x13cdc4 before reading the Binder. The callback reaches
+0x17ca14 via 0x1987f4 and 0x17d338. This evidence does not establish
+how the original groups multiple receivers or handles abort across processes.
+
 The ARM64 finishReceiver handler at ELF 0x1c4124 uses a separate loader
 for result data. The collector at 0x195994 calls 0x195b34, which checks
 the package of mBoundApplication.info and can read an mPackages weak
@@ -721,7 +745,7 @@ The following comparison concerns the Android engine only.
 | stopServiceToken 0x1c0c14 and unbindService 0x1bdf48 | Local token stop crosses JNI. Unbind uses XrServiceConnection. |
 | serviceDoneExecuting 0x1c3510 and publishService 0x1c2f20 | Java observes Framework callbacks and C++ consumes matching service receipts. |
 | setServiceForeground 0x1c468c | C++ resolves the owner component and system token together for foreground changes and type queries. |
-| finishReceiver 0x1c4124 | XRDroid uses Framework delivery and reply adapters. No matching manager branch was found. |
+| finishReceiver 0x1c4124 | XRDroid consumes intermediate same-worker manifest completions. The original checks sLastIntent before decoding the parcel. Cross-worker abort and the original pending-state mechanism remain open. |
 | publishContentProviders 0x1c3c80 | Both paths use ContentProviderHolder entries. XRDroid forwards them in a private Framework parcel slice. |
 | getContentProvider 0x1be290 | The candidate guards private authority misses after ActivityThread lookup. |
 

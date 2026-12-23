@@ -70,6 +70,8 @@ public class Probe extends Service {
                 extras.putInt("seed", 9);
                 extras.putParcelable("payload", new Payload(43));
                 pending.setResult(valid ? 43 : 99, "first", extras);
+                String mode = intent.getStringExtra("mode");
+                if ("abort".equals(mode) || "noAbort".equals(mode)) pending.abortBroadcast();
                 pending.finish();
             });
         }
@@ -194,7 +196,10 @@ public class Probe extends Service {
                 thread.start();
                 Intent original = new Intent(intent).putExtra("origin", android.os.Process.myPid());
                 String mode = intent.getStringExtra("mode");
-                boolean miss = !"explicit".equals(mode) && !"chain".equals(mode);
+                boolean abort = "abort".equals(mode);
+                boolean miss = !"explicit".equals(mode) && !"chain".equals(mode)
+                        && !abort && !"noAbort".equals(mode);
+                if ("noAbort".equals(mode)) original.addFlags(Intent.FLAG_RECEIVER_NO_ABORT);
                 if ("missing".equals(mode)) {
                     original.setClassName("com.xrdroid.fixture", "com.xrdroid.fixture.Absent");
                 } else if (!"explicit".equals(mode)) {
@@ -210,12 +215,12 @@ public class Probe extends Service {
                 Intent expected = new Intent(original);
                 app.sendOrderedBroadcast(original, null, new BroadcastReceiver() {
                     @Override public void onReceive(Context owner, Intent result) {
-                        boolean valid = payload(result.getExtras(), 40) && payload(getResultExtras(false), miss ? 41 : 42)
+                        boolean valid = payload(result.getExtras(), 40) && payload(getResultExtras(false), miss ? 41 : abort ? 43 : 42)
                                 && expected.filterEquals(result) && !result.hasExtra("TARGET_SESSION")
                                 && result.getIntExtra("origin", 0) == android.os.Process.myPid();
                         state.putString("event", "ordered-relay/" + (app == boundApplication)
                                 + "/" + getResultCode() + "/" + getResultData() + "/"
-                                + getResultExtras(true).getInt(miss ? "seed" : "reply") + "/" + valid
+                                + getResultExtras(true).getInt(miss || abort ? "seed" : "reply") + "/" + valid
                                 + "/" + (owner == app) + "/" + (Thread.currentThread() == thread));
                         if (miss) {
                             observer.send(0, state);

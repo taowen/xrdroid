@@ -79,18 +79,13 @@ bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject cont
 
 // 0x1948e0 -> 0x193f80. Framework owns the new ReceiverData, creates the
 // declared receiver and performs the ordered or asynchronous finish.
-bool schedule_receiver(JNIEnv* env, jobject stub, jobject app,
-                       jobject app_info, jstring name, jobject intent) {
+bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_info,
+                       jstring name, jobject intent, jobjectArray remaining) {
   auto at = env->FindClass("android/app/ActivityThread");
   auto current = at ? env->GetStaticMethodID(at, "currentActivityThread",
       "()Landroid/app/ActivityThread;") : nullptr;
   auto thread = current ? env->CallStaticObjectMethod(at, current) : nullptr;
   if (!thread || env->ExceptionCheck()) return false;
-  auto base = env->FindClass("android/content/BroadcastReceiver");
-  auto field = base ? env->GetFieldID(base, "mPendingResult",
-      "Landroid/content/BroadcastReceiver$PendingResult;") : nullptr;
-  auto pending = field ? env->GetObjectField(stub, field) : nullptr;
-  if (!pending || env->ExceptionCheck()) return false;
   auto type = env->FindClass("android/content/BroadcastReceiver$PendingResult");
   if (!type) return false;
   auto code = env->GetFieldID(type, "mResultCode", "I");
@@ -129,14 +124,14 @@ bool schedule_receiver(JNIEnv* env, jobject stub, jobject app,
   auto runtime = env->FindClass("com/xrdroid/venture/XrStubRuntime");
   auto prepare = runtime ? env->GetStaticMethodID(runtime, "prepareReceiverInfo",
       "(Ljava/lang/Object;Landroid/app/Application;"
-      "Landroid/content/pm/ApplicationInfo;Ljava/lang/String;)Landroid/content/pm/ActivityInfo;") : nullptr;
+      "Landroid/content/pm/ApplicationInfo;Ljava/lang/String;"
+      "Landroid/content/Intent;[Ljava/lang/String;)Landroid/content/pm/ActivityInfo;") : nullptr;
   if (!prepare) return false;
-  args.activity_info = env->CallStaticObjectMethod(runtime, prepare, thread, app, app_info, name);
+  args.activity_info = env->CallStaticObjectMethod(runtime, prepare, thread, app, app_info, name, intent,
+                                                   args.flag ? remaining : nullptr);
   if (!args.activity_info || env->ExceptionCheck()) return false;
   auto status = framework::schedule(env, thread, at, "scheduleReceiver", args, compat, &result);
-  if (status != framework::ScheduleResult::queued) return false;
-  env->SetObjectField(stub, field, nullptr);
-  return true;
+  return status == framework::ScheduleResult::queued;
 }
 
 bool load_receiver_package(JNIEnv* env, jobject host_context, const char* pkg, const char* apk,
@@ -414,7 +409,19 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
   }
   auto app = prepare_target_application(env, loaded_apk, target_ctx, loader, app_class, archive, envelope);
   if (!app) return false;
-  bool queued = schedule_receiver(env, stub, app, app_info, receiver_name, original_intent);
+  auto base = env->FindClass("android/content/BroadcastReceiver");
+  auto field = base ? env->GetFieldID(base, "mPendingResult",
+      "Landroid/content/BroadcastReceiver$PendingResult;") : nullptr;
+  auto pending = field ? env->GetObjectField(stub, field) : nullptr;
+  if (!pending || env->ExceptionCheck()) return false;
+  auto get_tail = env->GetMethodID(env->GetObjectClass(envelope), "getStringArrayExtra",
+                                   "(Ljava/lang/String;)[Ljava/lang/String;");
+  if (!get_tail) return false;
+  auto remaining = static_cast<jobjectArray>(env->CallObjectMethod(
+      envelope, get_tail, env->NewStringUTF("XR_ORDERED_RECEIVERS")));
+  if (env->ExceptionCheck()) return false;
+  bool queued = schedule_receiver(env, pending, app, app_info, receiver_name, original_intent, remaining);
+  if (queued) env->SetObjectField(stub, field, nullptr);
   if (env->ExceptionCheck()) clear_exception(env, "scheduleReceiver");
   __android_log_print(queued ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "XrGame",
                       "Framework scheduleReceiver accepted=%d class=%s", int(queued), cls);
@@ -422,6 +429,13 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
 }
 
 }  // namespace desk
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_xrdroid_venture_XrStubRuntime_scheduleNextReceiver(
+    JNIEnv* env, jclass, jobject pending, jobject app, jobject info, jstring name,
+    jobject intent, jobjectArray remaining) {
+  return desk::schedule_receiver(env, pending, app, info, name, intent, remaining);
+}
 
 static jobject receiver_dispatcher(JNIEnv* env, jobject context, jobject receiver,
                                    jobject handler, jobject instr) {

@@ -234,7 +234,7 @@ final class XrActivityManager implements InvocationHandler {
         if (!XrStubRoutes.isGuestTarget(source) || (!ordered && endpoint != null))
             return method.invoke(system, args);
         List<Intent> targets = (source.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0
-                ? XrStubRoutes.broadcastTargets(worker, source) : Collections.emptyList();
+                ? XrStubRoutes.broadcastTargets(worker, source, ordered) : Collections.emptyList();
         String scope = receiverScope(guest);
         if (scope != null && source.getComponent() == null && guest.equals(source.getPackage())
                 && source.getAction() != null && source.getSelector() == null) {
@@ -269,6 +269,13 @@ final class XrActivityManager implements InvocationHandler {
     }
 
     @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+        if ("finishReceiver".equals(method.getName()) && args != null && args.length == 6
+                && args[0] instanceof XrStubRuntime.OrderedToken) {
+            XrStubRuntime.OrderedToken token = (XrStubRuntime.OrderedToken) args[0];
+            if (token.advance((Boolean) args[4])) return null;
+            args = args.clone();
+            args[0] = token.system;
+        }
         Routing routing = active;
         if (routing != null && routing.manager != this) routing = null;
         String guest = routing == null ? null : routing.guest;

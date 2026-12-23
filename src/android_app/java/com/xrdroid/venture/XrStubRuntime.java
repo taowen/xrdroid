@@ -349,18 +349,69 @@ public final class XrStubRuntime {
         synchronized (data) { return finished.getBoolean(data); }
     }
 
+    // scheduleReceiver posts the same ActivityInfo to the main Handler.
+    // Keep unconsumed metadata weak, including when a schedule is rejected.
+    private static final java.util.Map<android.content.pm.ActivityInfo, OrderedToken> ordered =
+            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+
+    private static native boolean scheduleNextReceiver(android.content.BroadcastReceiver.PendingResult pending,
+            android.app.Application app, android.content.pm.ApplicationInfo info, String name,
+            Intent intent, String[] remaining);
+
+    // Local identity only. No Binder transaction is sent to this object.
+    // The system token is shared by multiple deliveries in the same process.
+    static final class OrderedToken extends android.os.Binder {
+        final android.app.Application app;
+        final Intent original;
+        final String[] remaining;
+        android.os.IBinder system;
+        android.content.BroadcastReceiver.PendingResult pending;
+
+        OrderedToken(android.app.Application app, Intent original, String[] remaining) {
+            this.app = app;
+            this.original = new Intent(original);
+            this.remaining = remaining;
+        }
+
+        void attach(Object data) throws ReflectiveOperationException {
+            java.lang.reflect.Field field = android.content.BroadcastReceiver.PendingResult.class
+                    .getDeclaredField("mToken");
+            field.setAccessible(true);
+            system = (android.os.IBinder) field.get(data);
+            pending = (android.content.BroadcastReceiver.PendingResult) data;
+            field.set(data, this);
+        }
+
+        synchronized boolean advance(boolean abort) {
+            if (pending == null) return true;
+            android.content.BroadcastReceiver.PendingResult current = pending;
+            pending = null;
+            if (abort && (original.getFlags() & Intent.FLAG_RECEIVER_NO_ABORT) == 0) return false;
+            try {
+                return scheduleNextReceiver(current, app, receiverOwner, remaining[0], original,
+                        java.util.Arrays.copyOfRange(remaining, 1, remaining.length));
+            } catch (RuntimeException | LinkageError error) {
+                Log.e(TAG, "Ordered receiver scheduling failed", error);
+                return false;
+            }
+        }
+    }
+
     // Observe completed guest exceptions only. Never change the application's
     // context or replace the ReceiverData passed to ActivityThread.
     private static android.content.pm.ActivityInfo prepareReceiverInfo(Object thread,
             android.app.Application app, android.content.pm.ApplicationInfo ai,
-            String name) throws ReflectiveOperationException {
+            String name, Intent intent, String[] remaining) throws ReflectiveOperationException {
         android.content.pm.ActivityInfo info = XrStubRoutes.receiverInfo(app, name, ai);
         if (info == null) return null;
         Context base = app.getBaseContext();
         if (!Class.forName("android.app.ContextImpl").isInstance(base)
                 || base.getApplicationContext() != app || base.getClassLoader() != app.getClassLoader())
             return null;
-        if (receiverOwner != null) return receiverOwner == ai ? info : null;
+        if (receiverOwner != null && receiverOwner != ai) return null;
+        if (remaining != null && remaining.length != 0)
+            ordered.put(info, new OrderedToken(app, intent, remaining));
+        if (receiverOwner != null) return info;
         java.lang.reflect.Field h = thread.getClass().getDeclaredField("mH");
         h.setAccessible(true);
         Handler handler = (Handler) h.get(thread);
@@ -378,6 +429,8 @@ public final class XrStubRuntime {
                     android.content.pm.ActivityInfo current =
                             (android.content.pm.ActivityInfo) metadata.get(message.obj);
                     if (current == null || current.applicationInfo != ai) return false;
+                    OrderedToken token = ordered.remove(current);
+                    if (token != null) token.attach(message.obj);
                     try {
                         handler.handleMessage(message);
                     } catch (RuntimeException failure) {
@@ -403,7 +456,7 @@ public final class XrStubRuntime {
         Intent payload = new Intent(envelope);
         for (String key : new String[]{"TARGET_PACKAGE", "TARGET_APK", "TARGET_APP_CLASS",
                 "TARGET_NATIVE_DIR", "TARGET_PROFILE", "TARGET_SESSION", "TARGET_RECEIVER_CLASS",
-                "TARGET_GUEST_PROCESS", "XR_RECEIVER_WORKER", "VDSK_ORIG_INTENT", XrProcessProviders.EXTRA})
+                "TARGET_GUEST_PROCESS", "XR_RECEIVER_WORKER", "XR_ORDERED_RECEIVERS", "VDSK_ORIG_INTENT", XrProcessProviders.EXTRA})
             payload.removeExtra(key);
         return payload;
     }

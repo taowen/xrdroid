@@ -442,7 +442,7 @@ public final class XrStubContext extends ContextWrapper {
     }
 
     private void broadcast(Intent source, java.util.function.Consumer<Intent> send) {
-        java.util.List<Intent> targets = XrStubRoutes.broadcastTargets(getBaseContext(), source);
+        java.util.List<Intent> targets = XrStubRoutes.broadcastTargets(getBaseContext(), source, false);
         if (targets.isEmpty()) send.accept(source);
         else for (Intent routed : targets) send.accept(routed);
     }
@@ -466,7 +466,7 @@ public final class XrStubContext extends ContextWrapper {
 
     private void ordered(Intent source, BroadcastReceiver result, int code, String data,
             Bundle extras, OrderedSender sender) {
-        java.util.List<Intent> targets = XrStubRoutes.broadcastTargets(getBaseContext(), source);
+        java.util.List<Intent> targets = XrStubRoutes.broadcastTargets(getBaseContext(), source, true);
         if (targets.isEmpty()) {
             sender.send(source, result, code, data, extras);
             return;
