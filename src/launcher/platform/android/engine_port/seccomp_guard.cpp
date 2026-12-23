@@ -1,14 +1,16 @@
-// Seccomp-bpf syscall guard and PLT shield.
+// Seccomp-bpf syscall guard.
 //
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
 #include "engine_internal.h"
+#include "seccomp_status.h"
 
 #include <cstdarg>
 #include <cstdio>
 #include <atomic>
 
 namespace desk {
+static int init_seccomp_arm();
 
 thread_local int tls_virtual_uid = -1;
 thread_local int tls_virtual_gid = -1;
@@ -57,11 +59,7 @@ void load_quota_properties() {
 
 namespace {
 
-// Seccomp-bpf syscall guard restored from libnative 0x2a9838 (arm_plt_shield)
-// and 0x333c80 (init_seccomp_arm) with their helper chain 0x2a8130 / 0x2a8250 /
-// 0x2a8640 / 0x2a88ec / 0x2a8b80 / 0x2e987c / 0x33346ec / 0x33357c / 0x333738 /
-// 0x333904 / 0x33502c / 0x3350ac / 0x335138 / 0x33599c / 0x335a30 / 0x33b244.
-//
+// BPF engine from libnative 0x333c80.
 // Rule layout matches the original 24-byte entries:
 //   { uint32 nr; int32 arg_index (-1 = no arg compare); uint64 value;
 //     uint32 action (SECCOMP_RET_*); uint32 reserved; }
@@ -92,8 +90,8 @@ struct ScRange {
 };
 
 // 0x3357c4 - raw supervisor call used inside the library.  Because the
-// installed filters only allow IPs inside libnative's executable mapping
-// (+ libc for the PLT shield), this stub is never re-trapped by its own
+// installed filters only allow IPs inside libnative's executable mapping,
+// this stub is never re-trapped by its own
 // filters and serves both the SIGSYS emulation path and the containment check.
 __attribute__((noinline)) long raw_syscall6(long nr, long a0, long a1, long a2,
                                             long a3, long a4, long a5) {
@@ -174,34 +172,6 @@ void sc_emit_prologue(ScBuilder& b) {
   b.emit(kBpfLdAbs, 0, 0, 4);                      // load seccomp_data.arch
   b.emit(kBpfJeq, 1, 0, kAuditArchAarch64);       // aarch64 -> continue
   b.emit(kBpfRet, 0, 0, kScRetAllow);             // other arch -> allow
-}
-
-// 0x2a8250 - compile argument-matching rules (used by arm_plt_shield's
-// prctl / rt_sigaction rules through 0x2a8130).
-int sc_compile_arg_rules(const ScRule* rules, int nrules, sock_filter* out,
-                         int maxins) {
-  ScBuilder b{out, maxins, 0, true};
-  sc_emit_prologue(b);
-  for (int i = 0; i < nrules && b.ok; i++) {
-    b.emit(kBpfLdAbs, 0, 0, 0);  // seccomp_data.nr
-    int j_nr = b.jump(kBpfJeq, rules[i].nr);
-    int j_low = -1, j_high = -1;
-    if (rules[i].arg_idx >= 0 && rules[i].arg_idx <= 5) {
-      uint32_t off = 16 + static_cast<uint32_t>(rules[i].arg_idx) * 8;
-      b.emit(kBpfLdAbs, 0, 0, off);
-      j_low = b.jump(kBpfJeq, static_cast<uint32_t>(rules[i].value));
-      b.emit(kBpfLdAbs, 0, 0, off + 4);
-      j_high = b.jump(kBpfJeq,
-                      static_cast<uint32_t>(rules[i].value >> 32));
-    }
-    b.emit(kBpfRet, 0, 0, rules[i].action);
-    int next_rule = b.len;
-    b.patch_jf(j_nr, next_rule);
-    b.patch_jf(j_low, next_rule);
-    b.patch_jf(j_high, next_rule);
-  }
-  b.emit(kBpfRet, 0, 0, kScRetAllow);
-  return b.ok ? b.len : -1;
 }
 
 // 0x2a8b80 / 0x3334904 / 0x3335138 - compile rules that only fire when the
@@ -378,18 +348,6 @@ bool sc_lookup_pc_range(const void* pc, ScRange* out) {
   if (q.found && out)
     *out = q.range;
   return q.found;
-}
-
-// 0x2ebfac - libc.so + libnative.so executable spans.
-int sc_collect_libc_ranges(ScRange* out, int max) {
-  static const char* const kLibs[] = {"libc.so", "libnative.so"};
-  int n = 0;
-  for (const char* name : kLibs) {
-    ScRange r{};
-    if (sc_lookup_library(name, &r) && n < max)
-      out[n++] = r;
-  }
-  return n;
 }
 
 // 0x33457c - executable span containing init_seccomp_arm plus the loaded
@@ -639,9 +597,7 @@ void sc_sigsys_handler(int, siginfo_t*, void* uctx) {
 
 bool g_sc_handler_installed = false;   // DAT_017cb7a0
 struct sigaction g_sc_saved_action {}; // DAT_017cb7a8
-bool g_sc_probed = false;              // DAT_017cb7c8
 bool g_sc_armed = false;               // DAT_0189f690
-int g_sc_table_entries = 0;            // DAT_017cb780
 
 bool sc_handler_active() {
   struct sigaction cur;
@@ -671,35 +627,13 @@ int sc_install_handler() {
 // Diagnostic classification for a TSYNC request (no NEW_LISTENER): 0 means
 // synchronized, a positive value is the conflicting thread id, -1 is a
 // failure with errno captured at the syscall boundary.
-enum class SyncState { Synchronized, Failed, ThreadConflict };
-struct SyncResult {
-  SyncState state;
-  long conflict_tid;
-  int error;
-};
-
-SyncResult classify_sc_sync(long libc_result, int saved_errno) {
-  if (libc_result == 0)
-    return SyncResult{SyncState::Synchronized, 0, 0};
-  if (libc_result > 0)
-    return SyncResult{SyncState::ThreadConflict, libc_result, 0};
-  return SyncResult{SyncState::Failed, 0, saved_errno};
-}
-
-// Structured installation state kept alongside the original return values.
 struct ScInstallDiagnostics {
-  bool attempted;
-  bool partial;
-  bool armed;
-  int result;
-  int layers;
-  int allowances;
   int error;
-  int conflict_tid;
   int no_new_privs_result;
   int no_new_privs_errno;
-  int sync_state;
 };
+// Keep fallback history across retries of a partially installed filter stack.
+int g_sc_local_layers = 0;
 ScInstallDiagnostics g_sc_diag = {};
 
 // 0x3346ec: diagnostics sink.  The shipped build keeps this call boundary;
@@ -715,15 +649,13 @@ __attribute__((noinline)) void sc_diag_log(const char* format, ...) {
 
 // 0x2e987c / 0x33502c - prctl(PR_SET_NO_NEW_PRIVS) followed by the seccomp
 // syscall (TSYNC when requested) with the PR_SET_SECCOMP fallback.
-int sc_install_program(const sock_filter* prog, int count, int mode) {
+int sc_install_program(const sock_filter* prog, int count) {
   if (!prog || count <= 0 || count > 0xffff) {
     errno = EINVAL;
-    g_sc_diag.result = -1;
     g_sc_diag.error = EINVAL;
     return -1;
   }
   if (sc_install_handler() != 0) {
-    g_sc_diag.result = -1;
     g_sc_diag.error = errno;
     return -1;
   }
@@ -731,138 +663,51 @@ int sc_install_program(const sock_filter* prog, int count, int mode) {
   fp.len = static_cast<unsigned short>(count);
   fp.filter = const_cast<sock_filter*>(prog);
   errno = 0;
-  errno = 0;
   int nn = prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0);
   g_sc_diag.no_new_privs_result = nn;
   g_sc_diag.no_new_privs_errno = nn < 0 ? errno : 0;
-  if (mode & 1) {
-    // TSYNC can transiently report a thread id that is inside seccomp/signal
-    // exit or return EINTR/EAGAIN; retry a bounded number of times.  Never
-    // fall back to a single-thread filter except for real EINVAL (old kernel).
-    long rc = 0;
-    for (int attempt = 0; attempt < 64; ++attempt) {
-      rc = raw_syscall6(kNrSeccomp, 1 /* SECCOMP_SET_MODE_FILTER */,
-                        1 /* SECCOMP_FILTER_FLAG_TSYNC */,
-                        static_cast<long>(reinterpret_cast<uintptr_t>(&fp)),
-                        0, 0, 0);
-      if (rc == 0) {
-        SyncResult sr = classify_sc_sync(0, 0);
-        g_sc_diag.sync_state = static_cast<int>(sr.state);
-        g_sc_diag.conflict_tid = 0;
-        g_sc_diag.error = 0;
-        g_sc_diag.result = 0;
-        return 0;
-      }
-      if (rc > 0) {
-        SyncResult sr = classify_sc_sync(rc, 0);
-        g_sc_diag.sync_state = static_cast<int>(sr.state);
-        g_sc_diag.conflict_tid = static_cast<int>(sr.conflict_tid);
-        g_sc_diag.result = static_cast<int>(rc);
-        if (attempt + 1 < 64) {
-          syscall(SYS_sched_yield);
-          continue;
-        }
-        return static_cast<int>(rc);
-      }
-      const int e = static_cast<int>(-rc);
-      if ((e == EINTR || e == EAGAIN) && attempt + 1 < 64) {
+  // TSYNC can transiently report a thread id that is inside seccomp/signal
+  // exit or return EINTR/EAGAIN; retry a bounded number of times.  Never
+  // fall back to a single-thread filter except for real EINVAL (old kernel).
+  long rc = 0;
+  for (int attempt = 0; attempt < 64; ++attempt) {
+    rc = raw_syscall6(kNrSeccomp, 1 /* SECCOMP_SET_MODE_FILTER */,
+                      1 /* SECCOMP_FILTER_FLAG_TSYNC */,
+                      static_cast<long>(reinterpret_cast<uintptr_t>(&fp)),
+                      0, 0, 0);
+    if (rc == 0) {
+      g_sc_diag.error = 0;
+      return 0;
+    }
+    if (rc > 0) {
+      if (attempt + 1 < 64) {
         syscall(SYS_sched_yield);
         continue;
       }
-      SyncResult sr = classify_sc_sync(-1, e);
-      g_sc_diag.sync_state = static_cast<int>(sr.state);
-      g_sc_diag.error = sr.error;
-      if (e == EINVAL) {
-        // Compatibility fallback for kernels/libc without TSYNC.
-        int frc = prctl(PR_SET_SECCOMP, 2 /* SECCOMP_MODE_FILTER */, &fp, 0, 0);
-        if (frc == 0) {
-          g_sc_diag.sync_state =
-              static_cast<int>(SyncState::Synchronized);
-          g_sc_diag.error = 0;
-        } else {
-          g_sc_diag.error = errno;
-        }
-        g_sc_diag.result = frc;
-        return frc;
-      }
-      errno = e;
-      g_sc_diag.result = -1;
-      return -1;
+      return static_cast<int>(rc);
     }
-    errno = EBUSY;
-    g_sc_diag.result = -1;
+    const int e = static_cast<int>(-rc);
+    if ((e == EINTR || e == EAGAIN) && attempt + 1 < 64) {
+      syscall(SYS_sched_yield);
+      continue;
+    }
+    g_sc_diag.error = e;
+    if (e == EINVAL) {
+      // Compatibility fallback for kernels/libc without TSYNC.
+      int frc = prctl(PR_SET_SECCOMP, 2 /* SECCOMP_MODE_FILTER */, &fp, 0, 0);
+      if (frc == 0) {
+        ++g_sc_local_layers;
+        g_sc_diag.error = 0;
+      } else {
+        g_sc_diag.error = errno;
+      }
+      return frc;
+    }
+    errno = e;
     return -1;
   }
-  int rc = prctl(PR_SET_SECCOMP, 2, &fp, 0, 0);
-  if (rc != 0)
-    g_sc_diag.error = errno;
-  g_sc_diag.result = rc;
-  return rc;
-}
-
-// Probe block from the end of 0x2a9838: inspect the SIGSYS disposition after
-// the first successful filter install.
-void sc_probe_sigaction() {
-  const uint64_t mark = 0xa5a5a5a5a5a5a5a5ULL;
-  uint64_t buf[4] = {mark, mark, mark, mark};
-  long rc = raw_syscall6(0x86, 31, 0,
-                         static_cast<long>(reinterpret_cast<uintptr_t>(buf)), 8,
-                         0, 0);
-  (void)rc;
-  uint64_t buf2[4] = {mark, mark, mark, mark};
-  rc = raw_syscall6(0x86, 10, 0,
-                    static_cast<long>(reinterpret_cast<uintptr_t>(buf2)), 8, 0,
-                    0);
-  (void)rc;
-}
-
-// 0x2a8130 - 0x2a8130 -> 0x2a8250 compile + 0x2a8640 table append/install.
-int sc_install_simple_rules(const ScRule* rules, int nrules, int mode) {
-  if (g_sc_table_entries + nrules >= 0x21) {
-    errno = ENOSPC;
-    return -1;
-  }
-  sock_filter prog[kScMaxInstructions];
-  int len = sc_compile_arg_rules(rules, nrules, prog, kScMaxInstructions);
-  if (len < 0) {
-    errno = EINVAL;
-    return -1;
-  }
-  g_sc_table_entries += nrules;
-  int rc = sc_install_program(prog, len, mode);
-  if (rc != 0)
-    return rc;
-  if (!g_sc_probed) {
-    g_sc_probed = true;
-    sc_probe_sigaction();
-  }
-  return 0;
-}
-
-// 0x2a88ec - single-syscall IP-range filter:
-//   action = ERRNO(param_5) when param_4 == 4 else TRAP.
-// The produced filter traps only when the syscall number matches and the
-// caller IP is outside every supplied range.
-int sc_install_range_action(uint32_t nr, const ScRange* ranges, int nranges,
-                            int action_selector, int errno_value, int mode) {
-  ScRange split[8];
-  int nsp = sc_split_ranges(ranges, nranges, split, 8);
-  if (nsp < 1) {
-    errno = EINVAL;
-    return -1;
-  }
-  uint32_t action = (action_selector == 4)
-                        ? (kScRetErrno | (static_cast<uint32_t>(errno_value) & 0xffffu))
-                        : kScRetTrap;
-  ScRule rule{nr, -1, 0, action};
-  sock_filter prog[kScMaxInstructions];
-  int len = sc_compile_range_rules(&rule, 1, split, nsp, prog,
-                                   kScMaxInstructions);
-  if (len < 0) {
-    errno = EINVAL;
-    return -1;
-  }
-  return sc_install_program(prog, len, mode);
+  errno = EBUSY;
+  return -1;
 }
 
 }  // namespace
@@ -881,63 +726,6 @@ bool raw_path_exists(const char* path) {
 #else
   return false;
 #endif
-}
-
-// 0x2a9838 - PLT-mode seccomp shield arming.
-// bits:
-//   1 - virtualized prctl(PR_GET_DUMPABLE) -> 0 (ERRNO 0 rule on arg0 == 3)
-//   2 - trap getuid/geteuid/getresuid from outside libc/libnative IP spans
-//   4 - trap the path/fd syscall family from outside libc/libnative IP spans
-//   6 - trap rt_sigaction(SIGSYS, ...) from outside the allowed IP spans
-int arm_plt_shield(int bits, int mode) {
-  ScRule rules[2];
-  int nrules = 0;
-  if (bits & 1)
-    rules[nrules++] = ScRule{0xa7, 0, 3, kScRetErrno | 0u};
-
-  if (bits & 2) {
-    ScRange raw[8];
-    int nraw = sc_collect_libc_ranges(raw, 8);
-    if (nraw < 1) {
-      errno = ENOENT;
-      return -1;
-    }
-    static const uint32_t kUidSyscalls[3] = {0xae, 0xaf, 0x94};
-    for (uint32_t nr : kUidSyscalls) {
-      int rc = sc_install_range_action(nr, raw, nraw, 3, 0, mode & 1);
-      if (rc != 0)
-        return rc;
-    }
-  }
-
-  if (bits & 6)
-    rules[nrules++] = ScRule{0x86, 0, 0x1f, kScRetTrap};
-
-  if (nrules == 0) {
-    errno = EINVAL;
-    return -1;
-  }
-  int rc = sc_install_simple_rules(rules, nrules, mode & 1);
-  if (rc != 0)
-    return rc;
-
-  if (bits & 4) {
-    ScRange raw[8];
-    int nraw = sc_collect_libc_ranges(raw, 8);
-    if (nraw < 1) {
-      errno = ENOENT;
-      return -1;
-    }
-    static const uint32_t kPathSyscalls[13] = {
-        0x38, 0x08, 0x4e, 0x4f, 0x50, 0x30, 0x26, 0x114,
-        0x3f, 0x40, 0x43, 0x44, 0x39};
-    for (uint32_t nr : kPathSyscalls) {
-      rc = sc_install_range_action(nr, raw, nraw, 5, 0, mode & 1);
-      if (rc != 0)
-        return rc;
-    }
-  }
-  return 0;
 }
 
 // 0x333c80 - default seccomp-bpf syscall redirection engine init.
@@ -987,19 +775,17 @@ int reserve_virtual_descriptors() {
   return 0;
 }
 
-int init_seccomp_arm() {
+static int init_seccomp_arm() {
+  g_sc_diag = {};
+  g_sc_last_diag[0] = 0;
   load_quota_properties();
-  g_sc_diag.attempted = true;
-  g_sc_diag.partial = false;
   if (g_sc_armed) {
-    g_sc_diag.armed = true;
     return 0;
   }
 
   ScRange raw[4];
   int nraw = sc_collect_init_ranges(raw, 4);
   if (nraw < 1) {
-    g_sc_diag.result = -2;
     return -2;
   }
 
@@ -1014,14 +800,12 @@ int init_seccomp_arm() {
                 static_cast<unsigned long>(svc),
                 static_cast<unsigned long long>(raw[0].start),
                 static_cast<unsigned long long>(raw[0].end));
-    g_sc_diag.result = -22;
     return -22;
   }
 
   ScRange split[8];
   int nsp = sc_split_ranges(raw, nraw, split, 8);
   if (nsp < 1) {
-    g_sc_diag.result = -22;
     return -22;
   }
 
@@ -1034,11 +818,10 @@ int init_seccomp_arm() {
               static_cast<unsigned long long>(split[0].start),
               static_cast<unsigned long long>(split[nsp - 1].end), 0);
   if (handler_rc != 0) {
-    g_sc_diag.result = -1;
+    g_sc_diag.error = errno;
     return -1;
   }
   if (!handler_ok) {
-    g_sc_diag.result = -22;
     return -22;
   }
 
@@ -1058,12 +841,10 @@ int init_seccomp_arm() {
     int len = sc_compile_range_rules(base, nb, split, nsp, prog,
                                      kScMaxInstructions);
     if (len < 0) {
-      g_sc_diag.result = -1;
       return -1;
     }
-    int rc = sc_install_program(prog, len, 1);
+    int rc = sc_install_program(prog, len);
     if (rc != 0) {
-      g_sc_diag.result = rc;
       return rc;
     }
     g_sc_base_done = true;
@@ -1094,18 +875,13 @@ int init_seccomp_arm() {
                                       kScMaxInstructions);
     if (llen < 0 || llen > 0x34) {
       // 0x333c80: layer compile failures return -2.
-      g_sc_diag.partial = true;
-      g_sc_diag.result = -2;
       return -2;
     }
     errno = 0;
-    int rc = sc_install_program(layer, llen, 1);
+    int rc = sc_install_program(layer, llen);
     if (rc != 0) {
       sc_diag_log("arm FAIL: %s rc=%d errno=%d (layers=%d added=%d)\n",
                   kPathNames[pi], rc, rc < 0 ? errno : 0, layers, added);
-      g_sc_diag.partial = true;
-      g_sc_diag.layers = layers;
-      g_sc_diag.result = rc;
       return rc;
     }
     g_sc_paths_done = pi + 1;
@@ -1119,9 +895,7 @@ int init_seccomp_arm() {
     if (reserved != 0) {
       sc_diag_log("arm FAIL: cannot reserve descriptors 900..903: %d (layers=%d)\n",
                   reserved, layers);
-      g_sc_diag.partial = true;
-      g_sc_diag.layers = layers;
-      g_sc_diag.result = -1;
+      g_sc_diag.error = reserved;
       errno = reserved;
       return -1;
     }
@@ -1138,16 +912,11 @@ int init_seccomp_arm() {
                                       kScMaxInstructions);
     if (flen < 0) {
       release_virtual_descriptors();
-      g_sc_diag.partial = true;
-      g_sc_diag.result = -2;
       return -2;
     }
-    int rc = sc_install_program(fd_prog, flen, 1);
+    int rc = sc_install_program(fd_prog, flen);
     if (rc != 0) {
       release_virtual_descriptors();
-      g_sc_diag.partial = true;
-      g_sc_diag.layers = layers;
-      g_sc_diag.result = rc;
       return rc;
     }
     g_sc_fds_done = true;
@@ -1156,31 +925,24 @@ int init_seccomp_arm() {
   }
 
   g_sc_armed = true;
-  g_sc_diag.armed = true;
-  g_sc_diag.partial = false;
-  g_sc_diag.layers = layers;
-  g_sc_diag.allowances = nsp;
-  g_sc_diag.result = layers;
   sc_diag_log("arm OK: layers=%d added=%d allow=%d [%#llx,%#llx) proc=%d\n", layers,
               added, nsp, static_cast<unsigned long long>(split[0].start),
               static_cast<unsigned long long>(split[nsp - 1].end), 1);
-  return layers;
+  return 0;
 }
 
-int init_seccomp_arm_with_diag(char* out, size_t size) {
+bool init_seccomp_arm_with_diag(char* out, size_t size) {
   const int rc = init_seccomp_arm();
+  const int layers = int(g_sc_base_done) + g_sc_paths_done + int(g_sc_fds_done);
+  const SeccompStatus status{rc, layers, g_sc_local_layers, g_sc_armed};
   if (out && size) {
-    if (rc != 0)
-      snprintf(out, size,
-               "%s rc=%d result=%d sync=%d conflict=%d errno=%d nn=%d nne=%d",
-               g_sc_last_diag, rc, g_sc_diag.result, g_sc_diag.sync_state,
-               g_sc_diag.conflict_tid, g_sc_diag.error,
-               g_sc_diag.no_new_privs_result, g_sc_diag.no_new_privs_errno);
-    else
-      snprintf(out, size, "%s", g_sc_last_diag);
+    snprintf(out, size,
+             "state=%s scope=%s layers=%d local=%d conflict=%d rc=%d errno=%d nn=%d nne=%d %s",
+             status.state(), status.scope(), layers, status.local_layers,
+             status.conflict_tid(), rc, g_sc_diag.error, g_sc_diag.no_new_privs_result,
+             g_sc_diag.no_new_privs_errno, g_sc_last_diag);
   }
-  return rc;
+  return status.complete();
 }
-
 
 }  // namespace desk

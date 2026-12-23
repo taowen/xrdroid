@@ -32,11 +32,11 @@ extern "C" JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* vm, void*) {
   __android_log_print(ANDROID_LOG_INFO, "XrGame", "JNI_OnLoad engine role=%s slot=%d",
                       label, desk::parse_stub_pid_from_cmdline());
   if (worker || inspector) {
-    char diag[256] = {};
-    const int rc = desk::init_seccomp_arm_with_diag(diag, sizeof(diag));
-    __android_log_print(rc < 0 ? ANDROID_LOG_ERROR : ANDROID_LOG_INFO, "XrGame",
-                        "JNI_OnLoad seccomp TSYNC role=%s rc=%d %s", label, rc, diag);
-    if (rc < 0) return JNI_ERR;
+    char diag[512] = {};
+    const bool armed = desk::init_seccomp_arm_with_diag(diag, sizeof(diag));
+    __android_log_print(armed ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR, "XrGame",
+                        "JNI_OnLoad seccomp role=%s %s", label, diag);
+    if (!armed) return JNI_ERR;
   }
   desk::init_property_bridge(env);
   return JNI_VERSION_1_6;

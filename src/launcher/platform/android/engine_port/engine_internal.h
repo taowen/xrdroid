@@ -5,7 +5,7 @@
 //   engine_state.cpp      shared state, JNI/path helpers, launch configuration
 //   process_env.cpp       cmdline/sandbox paths, role probes, runtime bootstrap
 //   symbol_locator.cpp    ELF/zip symbol locator for Chromium/boringssl exports
-//   seccomp_guard.cpp     seccomp-bpf syscall guard and PLT shield
+//   seccomp_guard.cpp     seccomp-bpf syscall guard
 //   engine_hooks.cpp      JNI registration hooks and property bridge
 //   process_policy.cpp    UNIXProcess bridge, signal guard, conscrypt hooks
 //   host_runtime.cpp      stub registry, compat state, crash log, host attach
@@ -129,9 +129,7 @@ bool data_path_filter(const char* path, char* out, size_t out_size);
 // --- seccomp_guard.cpp ------------------------------------------------------
 extern thread_local int tls_virtual_uid;
 extern thread_local int tls_virtual_gid;
-int init_seccomp_arm();
-int init_seccomp_arm_with_diag(char* out, size_t size);
-int arm_plt_shield(int bits, int mode);
+bool init_seccomp_arm_with_diag(char* out, size_t size);
 
 // --- engine_hooks.cpp -------------------------------------------------------
 int init_capture_decoder(JNIEnv* env);

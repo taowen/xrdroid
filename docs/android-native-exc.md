@@ -789,6 +789,21 @@ and WebView renderer skip this filter. The target mapping is published
 later, before guest code runs. This role policy does not reproduce every
 engine-selection condition of the reference.
 
+The BPF installer reports completion separately from the layer count. A
+positive kernel TSYNC result identifies a conflicting thread, even if its
+ID equals the expected layer count. Exhausted conflicts fail loading.
+An EINVAL compatibility install remains permitted. Any layer installed
+via prctl keeps the scope at thread-fallback across subsequent layers.
+This reports installation history without claiming all threads are covered.
+The unused PLT installer has been removed.
+
+On PICO B3110 the paths and ordered fixtures passed with the 0.3.1.1 APK
+(SHA256 f6c6fb72a3fac9c4138df83a01a4bfeb5c256b847913c36672e4686bd1bba5aa).
+The stub, two receiver workers and a service worker each reported 19 layers,
+zero fallback layers and no conflict. The seven Android native cases in
+tests/android/service_device/seccomp_status_test.cpp simulate status inputs.
+The device did not exhibit a real TSYNC conflict or EINVAL fallback.
+
 NC1 for non-renderer workers and the shared NC15/NC16 renderer initializer
 report ART symbol availability from a process-local read-only probe.
 This is partial parity. XRDroid does not change ART debugging or verifier
