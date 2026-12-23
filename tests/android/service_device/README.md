@@ -151,3 +151,7 @@ and cannot stop the ninth service outside the direct stop index.
 The guest records Application attachment, provider initialization order and
 Application.onCreate per process. Service and Receiver callbacks check the
 same Application and class loader, including warm delivery to the worker.
+
+The early-stop cases call stopSelfResult(37) twice inside the first onBind.
+The direct route must accept exactly once and destroy the target. The remote
+route must reject both calls until publication and destroy after unbind.

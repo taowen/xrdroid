@@ -144,8 +144,13 @@ constexpr jlong kBoundOnly = -1;
 
 static BindingState* published_binding_locked(JNIEnv* env, jobject token) {
   auto* bound = bindings_locked(env, token);
-  if (!bound || !bound->refs) return nullptr;
+  if (!bound) return nullptr;
   auto* target = bound->registration;
+  // 0x15c4c4 -> 0x17bfa4 records the direct stop token as soon as BIND
+  // is queued. onBind can consume it before the barrier commits refs.
+  // Remote bindings must still wait for publication (0x166c74).
+  if (!bound->refs && !(bound->dispatching && target->bind_route == Admission::direct))
+    return nullptr;
   return !target->retiring && target->publication == FrameworkPublication::published &&
          !start_locked(target->cls) ? bound : nullptr;
 }
@@ -272,7 +277,7 @@ static void stop_current(JNIEnv* env, jobject token, jlong ticket) {
   pthread_mutex_unlock(&g_service_mutex);
   if (name[0]) {
     const bool accepted = stop_framework_service(env, at, type, name, id);
-    if (!accepted && retired_refs) {
+    if (!accepted && ticket == kBoundOnly) {
       pthread_mutex_lock(&g_service_mutex);
       if (auto* bound = bindings_locked(env, token)) {
         bound->refs = retired_refs;

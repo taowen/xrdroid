@@ -134,6 +134,11 @@ public class Probe extends Service {
             if (!awaitRunner()) signal("cancel-timeout", null, 0);
             else signal("resumed", null, 0);
         }
+        if (i.getBooleanExtra("stopInsideBind", false)) {
+            boolean first = stopSelfResult(37);
+            boolean repeated = stopSelfResult(37);
+            signal(repeated ? "early-duplicate" : first ? "early-stop" : "early-rejected", null, 0);
+        }
         if (i.getBooleanExtra("stopAfterBind", false)) {
             sendGate(new ResultReceiver(new Handler(Looper.getMainLooper())) {
                 @Override protected void onReceiveResult(int code, Bundle ignored) {

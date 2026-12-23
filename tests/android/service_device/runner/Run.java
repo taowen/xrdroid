@@ -367,6 +367,28 @@ public final class Run extends Instrumentation {
         expect("destroy",id);
         expectStub(false);
     }
+    private void stopInsideBind(boolean direct) throws Exception {
+        trace.append(direct ? "early-direct " : "early-remote ");
+        Intent i = new Intent("com.xrdroid.fixture.EARLY_STOP")
+                .setClassName(PKG, PKG + (direct ? ".Probe$Direct1" : ".Probe"))
+                .putExtra("receiver", endpoint()).putExtra("stopInsideBind", true);
+        Client client = new Client();
+        client.bind(i);
+        try {
+            String id = expect("bind", null);
+            expect(direct ? "early-stop" : "early-rejected", id);
+            if (direct) expect("destroy", id);
+            client.release();
+            client = null;
+            if (!direct) {
+                expect("unbind", id);
+                expect("destroy", id);
+            }
+            expectStub(false);
+        } finally {
+            if (client != null) client.release();
+        }
+    }
     private void boundOnlyStop(int mode) throws Exception {
         trace.append("bound-only-stop ");
         Intent i = new Intent("com.xrdroid.fixture.BOUND_ONLY").setClassName(PKG, PKG+".Probe")
@@ -701,6 +723,8 @@ public final class Run extends Instrumentation {
                 boundOnlyStop(0);
                 boundOnlyStop(1);
                 primaryProcess();
+                stopInsideBind(false);
+                stopInsideBind(true);
                 directCapacity();
             }
             require(events.poll(500,TimeUnit.MILLISECONDS)==null, "unexpected callback");
