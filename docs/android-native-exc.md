@@ -59,7 +59,11 @@ The separate final ordered callback still returns the original caller Intent.
 PICO handleReceiver casts Application.getBaseContext() to ContextImpl.
 When the guest uses a context wrapper, a worker Handler.Callback scopes a
 ContextImpl built from its own LoadedApk to the matching application during
-handleReceiver. The previous base is restored in finally. Other threads
+handleReceiver. As in PICO LoadedApk.makeApplicationInner, setOuterContext
+links the new ContextImpl to that Application before a service such as
+LayoutInflater caches its owner. This matches observed Framework behavior.
+The original APK's use of this setter has not been established.
+The previous base is restored in finally. Other threads
 can observe that base while the callback runs. The observer chains the
 previous callback and leaves other messages alone. It records guest runtime
 failures only after Framework marks that result finished. No extra finish

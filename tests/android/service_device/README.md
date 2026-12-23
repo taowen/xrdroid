@@ -94,6 +94,8 @@ envelope, explicit sync, implicit async, three deliberate failures and an
 async follow-up. A separate unknown action leaves the original seed intact.
 The fixture requires a plain Intent, ReceiverRestrictedContext, matching
 Application, process, class loader and no XR routing or provider fields.
+The receiver's LayoutInflater must hold the same guest Application as
+getApplicationContext(), including when the inflater was cached earlier.
 The service worker also checks that the live Service owns that Application.
 
 Look for dynamic scheduleReceiver calls and the ActivityThread handler

@@ -53,7 +53,10 @@ public class Probe extends Service {
                     && "com.xrdroid.fixture".equals(context.getPackageName());
             Context app = context.getApplicationContext();
             String process = context.getApplicationInfo().processName;
-            boolean owner = Bootstrap.owns(app) && context.getApplicationInfo() == app.getApplicationInfo()
+            Context inflaterOwner = android.view.LayoutInflater.from(context).getContext();
+            Log.i("XrServiceProbe", "receiver inflater owner=" + inflaterOwner.getClass().getName()
+                    + " application=" + (inflaterOwner == app));
+            boolean owner = inflaterOwner == app && Bootstrap.owns(app) && context.getApplicationInfo() == app.getApplicationInfo()
                     && (!intent.getBooleanExtra("requireService",false) || app == boundApplication)
                     && context.getClassLoader() == app.getClassLoader()
                     && context.getClassLoader() == Mail.class.getClassLoader()

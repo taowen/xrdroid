@@ -360,6 +360,11 @@ public final class XrStubRuntime {
         Context base = (Context) create.invoke(null, thread, loaded);
         if (base.getApplicationContext() != app || base.getClassLoader() != app.getClassLoader())
             return null;
+        // Match LoadedApk.makeApplicationInner before any per-context
+        // services (notably LayoutInflater) cache their owning Context.
+        java.lang.reflect.Method setOuter = impl.getDeclaredMethod("setOuterContext", Context.class);
+        setOuter.setAccessible(true);
+        setOuter.invoke(base, app);
         java.lang.reflect.Field h = thread.getClass().getDeclaredField("mH");
         h.setAccessible(true);
         Handler handler = (Handler) h.get(thread);
