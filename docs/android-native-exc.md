@@ -1252,6 +1252,52 @@ individual conditions, so its exact cause remains unconfirmed.
 
 ## Dispatch boundaries
 
+### Panel process ownership and the Douyin reproduction
+
+On PICO, a pre-fix fixture (PID 16029) read the guest process name in
+Application.onCreate and the host :actstub1 name in Activity.onResume
+39 ms later. The old code always restored AppBindData.processName after
+preparing the Application. A successful panel bootstrap now keeps the
+name for the lifetime of the worker. Failure and immersive bootstrap
+restore the previous value. PID 16203 reported the same guest name at
+both callbacks after this change.
+
+The input ANR for PID 2438 showed the main thread parked in runBlocking
+under TTTokenManager.addRequestHeader. The same stack appeared in the
+watchdog for PID 15685. It does not identify the coroutine's wait owner.
+After the process-name change PID 17939 reached DownloadService, which
+started a second Application with the main process name in :svcstub1.
+PID 17939 then exited with SIGBUS at libalog.so +0x5014 calling memmove.
+After routing main services to the panel, a widget broadcast initialized
+another main Application in :rcvstub1 and PID 19109 exited at the same
+native site. These observations establish duplicate initialization and
+the crash site. They do not identify which file mapping faulted.
+
+When the selected panel has a live Activity lease, main-process services
+and explicit manifest receivers now use private registrations in its
+:actstubN process. The receiving stub checks the session, profile, archive,
+package and declared process. Android still issues the registration token
+and invokes NC22 for service starts. The existing Framework dispatcher
+reuses the live Application. Declared remote services and isolated services
+keep their worker route. The extra Panel registrations are an XRDroid
+extension. Sanbuff 1.6 declares StubServiceSvcN and its NC22 worker gate
+is narrower. Dynamic NC1 receiver registration is unchanged.
+
+PICO B3110 run r232 used Douyin 41.1.0 and installed APK SHA-256
+`451f1428e8c275e134cbb86af76c819f2d625f022317de4657cfd153f8914b26`.
+PID 24131 started at 00:46:10. Comments opened and closed, an upward
+swipe changed the feed item, search opened and the live and trending
+tabs were selected. Two DownloadService requests targeted Panel1 at
+00:47:38. At 00:50:39 the same PID accepted scheduleReceiver for
+SearchWidgetWordWithToolsProvider and SearchWidgetWordWithToolsProvider2.
+The process remained foreground past 00:52:04 with no new ANR or crash.
+Back dismissed search suggestions but did not reliably exit search.
+The real DownloadService target receipt was not observed. The separate
+fixture PID 20660 verified the full service callback, shared Application,
+loader, explicit broadcast, WebView visual callback and two ordered results.
+Service, ordered, webview and immersive suites passed. This test does not
+cover every gesture, cold worker handoff or prove a specific mapping race.
+
 The two reference entry points select on the integer command. XRDroid
 compiles the worker-only switch cases out of libvhost. VApp selects the
 engine at load time. A single switch dispatches shared commands 1, 17,

@@ -21,6 +21,8 @@
         android:exported="false"/>
     <provider android:name=".Bootstrap$Disabled" android:authorities="com.xrdroid.fixture.disabled"
         android:process=":worker" android:enabled="false" android:exported="false"/>
+    <receiver android:name=".Entry$PanelMail" android:exported="false"/>
+    <service android:name=".Entry$PanelWorker" android:exported="false"/>
     <service android:name=".Probe$Primary" android:exported="false"/>
     <service android:name=".Probe$Direct1" android:exported="false"/>
     <service android:name=".Probe$Direct2" android:exported="false"/>

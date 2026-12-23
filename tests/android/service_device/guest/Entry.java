@@ -6,6 +6,32 @@ import android.content.Intent;
 public final class Entry extends android.app.Activity {
     private static final String KEY = "com.xrdroid.fixture.resumed";
     private static final String CROSS = "com.xrdroid.fixture.cross";
+    public static final class PanelMail extends android.content.BroadcastReceiver {
+        @Override public void onReceive(android.content.Context context, Intent intent) {
+            if (Inbox.current == null || context.getApplicationContext() != Inbox.owner)
+                throw new AssertionError("receiver used another main Application");
+            context.sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
+                    .setPackage("com.xrdroid.fixturehost")
+                    .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
+                    .putExtra("pid", android.os.Process.myPid()).putExtra("panelMail", true));
+        }
+    }
+
+    public static final class PanelWorker extends android.app.Service {
+        @Override public android.os.IBinder onBind(Intent intent) { return null; }
+        @Override public int onStartCommand(Intent intent, int flags, int id) {
+            if (getApplication() != Inbox.owner || Inbox.current == null ||
+                    getClassLoader() != Inbox.current.getClassLoader())
+                throw new AssertionError("second main Application or loader");
+            sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
+                    .setPackage("com.xrdroid.fixturehost")
+                    .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
+                    .putExtra("pid", android.os.Process.myPid()).putExtra("panelService", true));
+            stopSelf(id);
+            return START_NOT_STICKY;
+        }
+    }
+
     public static final class Inbox extends android.app.Activity {
         private static android.app.Application owner;
         private static Inbox current;
@@ -89,6 +115,8 @@ public final class Entry extends android.app.Activity {
             if (id == 0 || !"guest".equals(getString(id)))
                 throw new IllegalStateException("missing guest sentinel");
             getSharedPreferences("inbox", 0).edit().putInt("pid", android.os.Process.myPid()).apply();
+            startService(new Intent(this, PanelWorker.class));
+            sendBroadcast(new Intent(this, PanelMail.class));
             sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
                     .setPackage("com.xrdroid.fixturehost")
                     .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)

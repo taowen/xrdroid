@@ -34,6 +34,8 @@ final class XrStubRoutes {
     private static final String TAG = "XrGame";
     private static final String ANDROID_NS = "http://schemas.android.com/apk/res/android";
     private static final String STUB_SERVICE = "com.sanbuff.stub.StubServiceSvc";
+    static final String PANEL_SERVICE = "com.sanbuff.stub.StubService$Panel";
+    static final String PANEL_RECEIVER = "com.sanbuff.stub.StubReceiverBase$Panel";
     static final String SERVICE_RECEIVER = "com.sanbuff.stub.StubReceiverSvc";
     static final String STUB_RECEIVER = "com.sanbuff.stub.StubReceiverRcv";
     private static final int SLOTS = 10;
@@ -376,13 +378,53 @@ final class XrStubRoutes {
         return null;
     }
 
-    private static String serviceStub(Context host, String service, boolean reserve) {
+    // One live main Application must own all its declared components.
+    private static int livePanelSlot(Context host, String process) {
+        if (!config.pkg.equals(process) || XrRuntime.activityReceiverPid(host.getNoBackupFilesDir().getPath(),
+                config.session, config.pkg, config.profile) <= 0) return 0;
+        try {
+            XrRuntime.Session current = XrRuntime.selected(host);
+            if (current == null || !current.id.equals(config.session) || !current.pkg.equals(config.pkg)
+                    || !current.profile.equals(config.profile) || !current.root.startsWith(ACTIVITY)) return 0;
+            int slot = Integer.parseInt(current.root.substring(ACTIVITY.length()));
+            return slot > 0 && slot <= SLOTS ? slot : 0;
+        } catch (java.io.IOException | NumberFormatException error) {
+            return 0;
+        }
+    }
+
+    private static String panelService(Context host, String service) {
+        ServiceInfo info = services.get(service);
+        if (info == null || (info.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0) return null;
+        int slot = livePanelSlot(host, guestProcess(service));
+        return slot > 0 ? PANEL_SERVICE + slot : null;
+    }
+
+    static boolean ownsPanelRequest(Context host, Intent request, int slot, boolean service) {
+        if (request == null || !config.valid() || !config.pkg.equals(config.process)
+                || !config.session.equals(request.getStringExtra("TARGET_SESSION"))
+                || !config.pkg.equals(request.getStringExtra("TARGET_PACKAGE"))
+                || !config.apk.equals(request.getStringExtra("TARGET_APK"))
+                || !config.profile.equals(request.getStringExtra("TARGET_PROFILE"))
+                || !config.pkg.equals(request.getStringExtra("TARGET_GUEST_PROCESS"))) return false;
+        if (service) {
+            String name = PANEL_SERVICE + slot;
+            return name.equals(host.getClass().getName())
+                    && name.equals(panelService(host, request.getStringExtra("TARGET_SERVICE_CLASS")));
+        }
+        Component target = receivers.get(request.getStringExtra("TARGET_RECEIVER_CLASS"));
+        return target != null && slot == livePanelSlot(host, target.process);
+    }
+
+    private static String serviceStub(Context host, String service) {
+        String panel = panelService(host, service);
+        if (panel != null) return panel;
         String process = guestProcess(service);
         int index = XrRuntime.serviceSlot(host.getNoBackupFilesDir().getPath(),
-                config.session, config.pkg, config.profile, process, service, SLOTS, reserve,
-                reserve ? processReceivers(host, process) : null);
+                config.session, config.pkg, config.profile, process, service, SLOTS, true,
+                processReceivers(host, process));
         if (index <= 0) {
-            if (reserve) Log.e(TAG, "No available service process for " + service);
+            Log.e(TAG, "No available service process for " + service);
             return null;
         }
         return STUB_SERVICE + index;
@@ -428,7 +470,7 @@ final class XrStubRoutes {
         String service = resolveServiceClass(host, source);
         if (service == null) return null;
         String processName = guestProcess(service);
-        String stub = serviceStub(host, service, true);
+        String stub = serviceStub(host, service);
         if (stub == null) return null;
         Intent routed = buildStubIntent(stub, source, "TARGET_SERVICE_CLASS", service, processName);
         try {
@@ -450,11 +492,14 @@ final class XrStubRoutes {
     static boolean stopService(Context host, Intent source) {
         String service = resolveServiceClass(host, source);
         if (service == null) return false;
-        int slot = XrRuntime.requestServiceStop(host.getNoBackupFilesDir().getPath(),
-                config.session, config.pkg, config.profile, guestProcess(service), service, SLOTS);
-        if (slot == -1) return true;
-        if (slot <= 0 || slot > SLOTS) return false;
-        String stub = STUB_SERVICE + slot;
+        String stub = panelService(host, service);
+        if (stub == null) {
+            int slot = XrRuntime.requestServiceStop(host.getNoBackupFilesDir().getPath(),
+                    config.session, config.pkg, config.profile, guestProcess(service), service, SLOTS);
+            if (slot == -1) return true;
+            if (slot <= 0 || slot > SLOTS) return false;
+            stub = STUB_SERVICE + slot;
+        }
         Intent routed = buildStubIntent(stub, source, "TARGET_SERVICE_CLASS", service, guestProcess(service));
         try {
             // Stopping the Android stub would also stop every sibling.
@@ -521,7 +566,7 @@ final class XrStubRoutes {
                 if (!create && android.app.Application.getProcessName().startsWith(
                         config.hostPkg + ":svcstub")) return false;
             }
-            String stub = serviceStub(host, service, true);
+            String stub = serviceStub(host, service);
             if (stub == null) return false;
             Intent routed = buildStubIntent(stub, snapshot, "TARGET_SERVICE_CLASS", service, process);
             // Android caches the published result by filter, ignoring extras.
@@ -681,8 +726,9 @@ final class XrStubRoutes {
         List<String> tail = new ArrayList<>();
         Intent head = null;
         for (Component receiver : matched) {
-            long worker = activeReceiverWorker(host, receiver.process);
-            String stub = worker != 0 ? SERVICE_RECEIVER + (int) worker
+            int panel = livePanelSlot(host, receiver.process);
+            long worker = panel == 0 ? activeReceiverWorker(host, receiver.process) : 0;
+            String stub = panel != 0 ? PANEL_RECEIVER + panel : worker != 0 ? SERVICE_RECEIVER + (int) worker
                     : reserveReceiver(host, receiver);
             if (stub == null) continue;
             if (ordered && head != null && stub.equals(head.getComponent().getClassName())

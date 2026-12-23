@@ -13,6 +13,19 @@ import java.util.Map;
 
 /** One Android service per guest process. Synchronous binds may arrive on a guest worker. */
 public class StubService extends Service {
+    // Registered in the corresponding panel process. These registrations
+    // cannot bootstrap a guest or take a dedicated service worker lease.
+    public static final class Panel1 extends StubService {}
+    public static final class Panel2 extends StubService {}
+    public static final class Panel3 extends StubService {}
+    public static final class Panel4 extends StubService {}
+    public static final class Panel5 extends StubService {}
+    public static final class Panel6 extends StubService {}
+    public static final class Panel7 extends StubService {}
+    public static final class Panel8 extends StubService {}
+    public static final class Panel9 extends StubService {}
+    public static final class Panel10 extends StubService {}
+
     private volatile boolean destroyed;
     // ActivityThread removes the mServices entry before onDestroy.
     private volatile IBinder registeredToken;

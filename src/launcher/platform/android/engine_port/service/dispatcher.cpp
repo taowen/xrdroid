@@ -301,8 +301,10 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     env->ExceptionClear();
   if (!g_property_bridge_connected)
     return;
-  if (strcmp(stub_role_from_cmdline(), "svc") != 0)
-    return;
+  // An already running panel can also own its main-process Service.
+  // findRegistration checks the Android registration and session below.
+  const char* role = stub_role_from_cmdline();
+  if (strcmp(role, "svc") && strcmp(role, "act")) return;
 
   char cls[sizeof(Registration::cls)] = {};
   if (!service_class_key(env, args, cls)) return;

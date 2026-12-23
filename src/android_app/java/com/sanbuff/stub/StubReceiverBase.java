@@ -11,6 +11,18 @@ import com.xrdroid.venture.XrStubRuntime;
 
 /** Original Sanbuff receiver base retained for framework cache parity. */
 public class StubReceiverBase extends BroadcastReceiver {
+    // Explicit broadcasts to a guest's live main process.
+    public static final class Panel1 extends StubReceiverBase {}
+    public static final class Panel2 extends StubReceiverBase {}
+    public static final class Panel3 extends StubReceiverBase {}
+    public static final class Panel4 extends StubReceiverBase {}
+    public static final class Panel5 extends StubReceiverBase {}
+    public static final class Panel6 extends StubReceiverBase {}
+    public static final class Panel7 extends StubReceiverBase {}
+    public static final class Panel8 extends StubReceiverBase {}
+    public static final class Panel9 extends StubReceiverBase {}
+    public static final class Panel10 extends StubReceiverBase {}
+
     public static volatile Intent sLastIntent;
     public static volatile StubReceiverBase sLastStub;
 

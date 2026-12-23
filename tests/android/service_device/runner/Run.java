@@ -498,7 +498,7 @@ public final class Run extends Instrumentation {
         require(target.equals(call(routes, "resolveServiceClass",
                 new Class[]{Context.class, Intent.class}, host, source)), "missing fixture service");
         String stub = (String) call(routes, "serviceStub",
-                new Class[]{Context.class, String.class, boolean.class}, host, target, true);
+                new Class[]{Context.class, String.class}, host, target);
         require(stub != null, "cold slot unavailable");
         Class<?> s = String.class;
         Intent bad = (Intent) call(routes, "buildStubIntent", new Class[]{s, Intent.class, s, s, s},
@@ -1714,9 +1714,15 @@ public final class Run extends Instrumentation {
         require(libs.isDirectory() || libs.mkdirs(), "fixture native directory");
         BlockingQueue<Integer> ready = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> visual = new LinkedBlockingQueue<>();
+        BlockingQueue<Integer> panelService = new LinkedBlockingQueue<>();
+        BlockingQueue<Integer> panelMail = new LinkedBlockingQueue<>();
         BroadcastReceiver listener = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent message) {
-                if (message.getBooleanExtra("visual", false))
+                if (message.getBooleanExtra("panelMail", false))
+                    panelMail.offer(message.getIntExtra("pid", -1));
+                else if (message.getBooleanExtra("panelService", false))
+                    panelService.offer(message.getIntExtra("pid", -1));
+                else if (message.getBooleanExtra("visual", false))
                     visual.offer(message.getIntExtra("pid", -1));
                 else ready.offer(message.getIntExtra("pid", -1));
             }
@@ -1741,6 +1747,10 @@ public final class Run extends Instrumentation {
             }
             require(before.equals(localeManager.getApplicationLocales()), "host locale changed");
             trace.append("local-locale actstub1/").append(pid).append(' ');
+            require(pid.equals(panelService.poll(6, TimeUnit.SECONDS)), "main Service did not reuse Activity process");
+            trace.append("panel-service/").append(pid).append(' ');
+            require(pid.equals(panelMail.poll(6, TimeUnit.SECONDS)), "explicit receiver lost Activity process");
+            trace.append("panel-mail/").append(pid).append(' ');
             for (int i = 0; i < 2; i++) {
                 host.sendOrderedBroadcast(new Intent(PKG + ".PRIMARY_MAIL").setPackage(host.getPackageName())
                         .putExtra("loadPage", webProbe && i == 0)
