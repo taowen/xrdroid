@@ -25,6 +25,8 @@ REQUIRED = {
     "classes.dex": None,
     "resources.arsc": zipfile.ZIP_STORED,  # Android 11+ refuses a compressed table (targetSdk 30+)
     "lib/arm64-v8a/libventure.so": zipfile.ZIP_STORED,
+    "lib/arm64-v8a/libnative.so": zipfile.ZIP_STORED,
+    "lib/arm64-v8a/libvhost.so": zipfile.ZIP_STORED,
     # The Khronos loader: the headset check uses it, and games whose loader Venture supplies get it.
     XR_LOADER: zipfile.ZIP_STORED,
     "assets/quest_layer/libventure_quest_layer.so": None,

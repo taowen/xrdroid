@@ -239,13 +239,14 @@ public final class XrStubRuntime {
                     ? (session == null ? "default" : session.profile) : profile;
             String component = stub.getClass().getName();
             String prefix = "com.sanbuff.stub.StubActivityAct";
+            if (session == null || !pkg.equals(session.pkg) || !profileId.equals(session.profile)
+                    || !component.equals(session.root))
+                throw new IllegalStateException("Activity does not match selection");
             if (component.startsWith(prefix) || stub instanceof XrImmersiveActivity) {
                 int slot = stub instanceof XrImmersiveActivity ? 1
                         : Integer.parseInt(component.substring(prefix.length()));
-                if (session == null || !pkg.equals(session.pkg) || !profileId.equals(session.profile)
-                        || !component.equals(session.root)
-                        || !XrRuntime.confirmActivitySlot(stub.getNoBackupFilesDir().getPath(),
-                                slot, pkg, profileId)) {
+                if (!XrRuntime.confirmActivitySlot(stub.getNoBackupFilesDir().getPath(),
+                        slot, pkg, profileId)) {
                     throw new IllegalStateException("Activity reservation does not match selection");
                 }
             }

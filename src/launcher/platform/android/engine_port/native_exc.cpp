@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Sanbuff 1.6 ARM64 nativeExc: libnative 0x7d0c0, libvhost 0x2e858.
-// XRDroid packages both roles in libventure. See tools/android/audit_native_exc.py.
+// Each process loads one engine. See tools/android/audit_native_exc.py.
 #include "engine_internal.h"
 
 #include <cstdio>
@@ -11,6 +11,11 @@
 namespace desk {
 namespace {
 
+jobject dispatch_app_init(JNIEnv* env, jobject a, jobject, jobject) {
+  return engine_app_init(env, a);
+}
+
+#ifndef XRDROID_VHOST
 // 0x7e0c4 resolves Integer.intValue, not a method on an arbitrary argument.
 // Keep the null default. Reject wrong types before consuming a request or
 // starting a service, since invoking an Integer method on them is invalid JNI.
@@ -24,10 +29,6 @@ bool integer_arg(JNIEnv* env, jobject arg, jint& value) {
   if (!mid) return false;
   value = env->CallIntMethod(arg, mid);
   return !env->ExceptionCheck();
-}
-
-jobject dispatch_app_init(JNIEnv* env, jobject a, jobject, jobject) {
-  return engine_app_init(env, a);
 }
 
 jobject dispatch_stub_activity_result(JNIEnv* env, jobject a, jobject b, jobject c) {
@@ -71,6 +72,7 @@ jobject dispatch_renderer_bind(JNIEnv* env, jobject a, jobject b, jobject) {
   return engine_renderer_bind(env, a, b);
 }
 
+#endif
 jobject dispatch_profile_summary(JNIEnv* env, jobject a, jobject, jobject) {
   const char* key =
       a ? env->GetStringUTFChars(static_cast<jstring>(a), nullptr) : nullptr;
@@ -110,6 +112,7 @@ jobject dispatch_profile_websummary(JNIEnv* env, jobject a, jobject, jobject) {
   return rc == 0 ? env->NewStringUTF(buf) : nullptr;
 }
 
+#ifndef XRDROID_VHOST
 jobject dispatch_stub_permission_result(JNIEnv* env, jobject a, jobject b, jobject c) {
   jint request;
   if (integer_arg(env, a, request))
@@ -117,6 +120,7 @@ jobject dispatch_stub_permission_result(JNIEnv* env, jobject a, jobject b, jobje
   return nullptr;
 }
 
+#endif
 jobject dispatch_prop(JNIEnv* env, jobject a, jobject b, jobject) {
   if (!a)
     return nullptr;
@@ -155,6 +159,7 @@ jobject dispatch_prop(JNIEnv* env, jobject a, jobject b, jobject) {
   return result;
 }
 
+#ifndef XRDROID_VHOST
 jobject dispatch_stub_svc_args(JNIEnv* env, jobject, jobject b, jobject c) {
   // 0x7d410 passes only the Intent and startId. Android owns the stub.
   jint start_id;
@@ -164,6 +169,7 @@ jobject dispatch_stub_svc_args(JNIEnv* env, jobject, jobject b, jobject c) {
   return env->CallStaticObjectMethod(g_svc_args_class, g_svc_args_method, jint(2));
 }
 
+#endif
 jobject dispatch_chromium_locate(JNIEnv* env, jobject a, jobject b, jobject) {
   const char* container =
       a ? env->GetStringUTFChars(static_cast<jstring>(a), nullptr) : nullptr;
@@ -220,16 +226,22 @@ struct Operation {
 
 constexpr Operation operations[] = {
     {1, Scope::shared, dispatch_app_init},
+#ifndef XRDROID_VHOST
     {13, Scope::stub, dispatch_stub_activity_result},
     {14, Scope::stub, dispatch_stub_lifecycle},
     {15, Scope::stub, dispatch_renderer_init},
     {16, Scope::stub, dispatch_renderer_bind},
+#endif
     {17, Scope::shared, dispatch_profile_summary},
     {18, Scope::shared, dispatch_profile_webjs},
     {19, Scope::shared, dispatch_profile_websummary},
+#ifndef XRDROID_VHOST
     {20, Scope::stub, dispatch_stub_permission_result},
+#endif
     {21, Scope::shared, dispatch_prop},
+#ifndef XRDROID_VHOST
     {22, Scope::stub, dispatch_stub_svc_args},
+#endif
     {23, Scope::shared, dispatch_chromium_locate},
 };
 

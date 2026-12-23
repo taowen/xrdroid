@@ -78,6 +78,30 @@ def check_dispatch(branches):
     print(f"dispatch inventory matches: {len(native)} native, {len(host)} shared")
 
 
+def check_engine_exports(path):
+    """Verify the APK itself, including the ordered reply used by the host."""
+    reply = "Java_com_xrdroid_venture_XrStubContext_deliverOrderedResult"
+    binding = "Java_com_sanbuff_stub_StubService_beginBinding"
+    with ZipFile(path) as archive:
+        for lib in ("venture", "native", "vhost"):
+            data = archive.read(f"lib/arm64-v8a/lib{lib}.so")
+            elf = ELFFile(io.BytesIO(data))
+            names = {s.name for s in elf.get_section_by_name(".dynsym").iter_symbols()
+                     if s["st_shndx"] != "SHN_UNDEF"}
+            required = {"SDL_main"} if lib == "venture" else {SYMBOL, reply}
+            if lib == "native":
+                required.add(binding)
+            forbidden = {SYMBOL, reply} if lib == "venture" else {"SDL_main"}
+            if lib != "native":
+                forbidden.update(n for n in names if n.startswith("Java_com_sanbuff_stub_"))
+            if required - names or forbidden & names:
+                raise ValueError(f"lib{lib} missing {required - names}, unexpected {forbidden & names}")
+            deps = {tag.needed for tag in elf.get_section_by_name(".dynamic").iter_tags("DT_NEEDED")}
+            if deps & {"libnative.so", "libvhost.so"}:
+                raise ValueError(f"lib{lib} links a process-specific engine unconditionally")
+            print(f"lib{lib}.so: verified role exports and engine dependencies")
+
+
 def show_calls(path):
     from loguru import logger
     logger.disable("androguard")
@@ -115,6 +139,8 @@ def main():
         branches = {name: inspect_library(archive, name, args.exports) for name in TABLES}
     if args.check_dispatch:
         check_dispatch(branches)
+        if args.candidate:
+            check_engine_exports(args.candidate)
     if args.calls or args.candidate:
         show_calls(args.reference)
     if args.candidate:

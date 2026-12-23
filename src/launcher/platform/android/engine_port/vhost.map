@@ -1,0 +1,16 @@
+{
+  global:
+    Java_com_sanbuff_virtual_VApp_nativeExc;
+    Java_com_sanbuff_virtual_VApp_nativePrepareDirs;
+    Java_com_sanbuff_virtual_VApp_nativeAllocateActIdx;
+    Java_com_sanbuff_virtual_VApp_nativeSetFloat*;
+    Java_com_sanbuff_virtual_VApp_nativeFloatDialogMode;
+    Java_com_sanbuff_virtual_capture_*;
+    Java_com_vdesk_*;
+    Java_com_xrdroid_venture_XrRuntime_*;
+    Java_com_xrdroid_venture_XrStubContext_deliverOrderedResult;
+    Java_com_xrdroid_venture_XrServiceConnection_*;
+    Java_com_xrdroid_venture_XrComponentFactory_*;
+  local:
+    *;
+};

@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered")][string]$Suite="service",
+param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback")][string]$Suite="service",
     [string]$HostApk)
 $ErrorActionPreference = 'Stop'
 $tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
@@ -14,8 +14,14 @@ function Build-ProbeApk([string]$Name) {
     $assets = @()
     if ($Name -eq 'runner') { $assets = @('-A', "$work/assets") }
     $manifest = "$src/AndroidManifest.xml"
-    if ($Name -eq 'runner' -and $Suite -eq 'ordered') {
+    if ($Name -eq 'runner' -and $Suite -ne 'service') {
         $xml = (Get-Content -Raw $manifest).Replace("com.xrdroid.venture","com.xrdroid.fixturehost")
+        if ($Suite -eq 'fallback') { $xml = $xml.Replace(':venture', ':stub1') }
+        $manifest = "$stage/AndroidManifest.xml"
+        [IO.File]::WriteAllText($manifest, $xml)
+    }
+    if ($Name -eq 'host' -and $Suite -eq 'fallback') {
+        $xml = (Get-Content -Raw $manifest).Replace(':venture', ':stub1')
         $manifest = "$stage/AndroidManifest.xml"
         [IO.File]::WriteAllText($manifest, $xml)
     }
@@ -61,11 +67,11 @@ function Build-ProbeApk([string]$Name) {
 Build-ProbeApk guest
 New-Item -ItemType Directory "$work/assets" | Out-Null
 Copy-Item "$work/guest.apk" "$work/assets/"
-if ($Suite -eq 'ordered') { Build-ProbeApk host }
+if ($Suite -ne 'service') { Build-ProbeApk host }
 Build-ProbeApk runner
 $processes = adb -s $Device shell ps -A
 Assert-ProbeCommand 'ps'
-if ($processes -match 'com.xrdroid.venture:(act|svc|rcv)stub') { throw 'guest active' }
+if ($processes -match 'com.xrdroid.venture:(act|svc|rcv)?stub') { throw 'guest active' }
 $package = 'com.xrdroid.serviceprobe'
 $existing = adb -s $Device shell pm path $package
 if ($existing -match '^package:') { throw 'probe package already exists, refusing to replace' }
@@ -73,7 +79,7 @@ $fixture = 'com.xrdroid.fixturehost'
 $installed = $false
 $runner = $false
 try {
-    if ($Suite -eq 'ordered') {
+    if ($Suite -ne 'service') {
         if (adb -s $Device shell pm path $fixture | Select-String '^package:') { throw 'fixture host exists' }
         adb -s $Device install --no-incremental "$work/host.apk"
         Assert-ProbeCommand 'install isolated fixture host'

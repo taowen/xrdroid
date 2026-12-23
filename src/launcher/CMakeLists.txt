@@ -40,7 +40,7 @@ if(ANDROID)
   set_property(TARGET venture APPEND PROPERTY LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/platform/android/exports.map")
   # All of SDL: its Java classes call natives (JNI_OnLoad's registrations,
   # HIDAPI) that nothing in C++ references.
-  target_link_libraries(venture PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,SDL3::SDL3-static>" "$<LINK_LIBRARY:WHOLE_ARCHIVE,venture_engine_port>")
+  target_link_libraries(venture PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,SDL3::SDL3-static>")
 else()
   add_executable(venture WIN32 ${venture_gui_sources})
 endif()
@@ -99,6 +99,10 @@ elseif(ANDROID)
   # its consumers, device profiles, capture parser, seccomp-BPF engine.
   file(GLOB_RECURSE VENTURE_ENGINE_PORT_SOURCES CONFIGURE_DEPENDS
     "${CMAKE_CURRENT_SOURCE_DIR}/platform/android/engine_port/*.cpp")
+  # Compile the shared implementation once. Each role links its own JNI
+  # dispatcher and private state. The SDL launcher contains neither engine.
+  set(engine_dir "${CMAKE_CURRENT_SOURCE_DIR}/platform/android/engine_port")
+  list(REMOVE_ITEM VENTURE_ENGINE_PORT_SOURCES "${engine_dir}/native_exc.cpp")
   add_library(venture_engine_port STATIC ${VENTURE_ENGINE_PORT_SOURCES})
   # Empty arm64 shared object packaged as a substitute for blocked guest
   # Frida gadget libraries (see XrPrivateLibrary::prepare).
@@ -109,6 +113,17 @@ elseif(ANDROID)
     ${CMAKE_CURRENT_SOURCE_DIR}/platform/android/engine_port
     ${PROJECT_SOURCE_DIR}/src)
   target_link_libraries(venture_engine_port PUBLIC binder_ndk android z dl log)
+  foreach(role IN ITEMS native vhost)
+    set(engine "xrdroid_${role}")
+    add_library(${engine} SHARED "${engine_dir}/native_exc.cpp")
+    set_target_properties(${engine} PROPERTIES OUTPUT_NAME "${role}")
+    target_include_directories(${engine} PRIVATE "${engine_dir}" "${PROJECT_SOURCE_DIR}/src")
+    target_link_libraries(${engine} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,venture_engine_port>" venture_common)
+    set(exports "${engine_dir}/${role}.map")
+    target_link_options(${engine} PRIVATE -Wl,--no-undefined "-Wl,--version-script=${exports}")
+    set_property(TARGET ${engine} APPEND PROPERTY LINK_DEPENDS "${exports}")
+  endforeach()
+  target_compile_definitions(xrdroid_vhost PRIVATE XRDROID_VHOST=1)
   target_sources(venture_launcher_core PRIVATE platform/android/headset_play.cpp platform/android/xr_library.cpp headset_identity.cpp
     ${PROJECT_SOURCE_DIR}/src/runtime/core/device_identity.cpp)
   target_include_directories(venture_launcher_core PRIVATE ${PROJECT_SOURCE_DIR}/src/runtime)

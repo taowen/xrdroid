@@ -19,10 +19,23 @@ read the DEX call sites in context. No regenerated APK is needed.
 
 The optional `--check-dispatch` compares the two reference jump tables to
 the Java constants and C++ operation table in this checkout. It checks scope
-and handler names. The candidate APK is used for the separate DEX listing.
+and handler names. With a candidate APK the same command checks the packaged engine exports,
+their dynamic dependencies and the DEX call sites.
 In 1.6 there are ten direct calls, versus six in XRDroid 0.3.1.1. The missing
 direct callers are DeviceProfileEditActivity (17 and 19), WebFpInjector (18)
 and ChromiumSslDb (23). Neither listing proves functional equivalence.
+
+## Process loading
+
+The original EngineSoLoader skips the dex helper, loads vhost in the main
+process and tries a versioned engine before falling back to native elsewhere.
+XRDroid ships two independently linked engines built from local sources.
+VApp loads libnative.so for :stub1, numbered Activity, Service and Receiver
+workers and WebView renderers. Launcher processes such as :venture and
+:library use libvhost.so. The host build excludes guest-only nativeExc cases
+at compile time. Both engines need the ordered broadcast completion callback.
+libventure.so supplies SDL, the XR launcher and session management only.
+The base :stub1 component does not own a numbered Activity lease.
 
 ## Dispatch boundaries
 

@@ -31,7 +31,13 @@ public class VApp extends Application {
     private static boolean sNativeInitialized;
 
     static {
+        // SDL and the XR launcher stay separate from the process engine.
         System.loadLibrary("venture");
+        String name = Application.getProcessName();
+        int colon = name.indexOf(':');
+        String suffix = colon < 0 ? "" : name.substring(colon);
+        boolean stub = suffix.equals(":stub1") || suffix.matches(":(act|svc|rcv)stub([1-9]|10)|:wvr[0-3]");
+        System.loadLibrary(stub ? "native" : "vhost");
     }
 
     public static Context getAppContext() {

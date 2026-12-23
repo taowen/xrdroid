@@ -20,9 +20,10 @@ public final class Run extends Instrumentation {
         }
     };
     private final StringBuilder trace = new StringBuilder();
-    private boolean orderedProbe;
+    private boolean orderedProbe, fallbackProbe;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        fallbackProbe = args != null && "fallback".equals(args.getString("suite"));
         orderedProbe = args != null && "ordered".equals(args.getString("suite"));
         start();
     }
@@ -675,6 +676,50 @@ public final class Run extends Instrumentation {
         require((one.equals(second) && two.equals(replacement)) ||
                 (two.equals(second) && one.equals(replacement)), "wrong retired pair");
     }
+    public static final class UnexpectedNumber {
+        boolean invoked;
+        public int intValue() { invoked = true; return 1; }
+    }
+    private void checkFallbackDispatch() throws Exception {
+        String process = android.app.Application.getProcessName();
+        require("com.xrdroid.fixturehost:stub1".equals(process), "wrong fallback process " + process);
+        Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
+        Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
+        // Null Intent cannot create a service. Only the libnative branch boxes 2.
+        Object result = call(app, "nativeExc", signature, 22, null, null, 7);
+        require(Integer.valueOf(2).equals(result), "base stub selected host dispatcher");
+        UnexpectedNumber number = new UnexpectedNumber();
+        for (int code : new int[]{13, 14, 20, 22}) {
+            Object value = call(app, "nativeExc", signature, code, number, null, number);
+            require(value == null && !number.invoked, "wrong type executed in " + code);
+        }
+        trace.append("fallback-dispatch ");
+    }
+    private void launchFallback(File apk) throws Exception {
+        publishFixture();
+        String base = "com.sanbuff.stub.StubActivity";
+        String key = "com.xrdroid.fixture.resumed";
+        System.clearProperty(key);
+        File libs = new File(host.getCacheDir(), "fixture-libs");
+        require(libs.isDirectory() || libs.mkdirs(), "fixture native directory");
+        host.startActivity(new Intent().setClassName(host, base).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("TARGET_NATIVE_DIR", libs.getAbsolutePath())
+                .putExtra("TARGET_PACKAGE", PKG).putExtra("TARGET_CLASS", PKG+".Entry")
+                .putExtra("TARGET_APK", apk.getPath()).putExtra("TARGET_APP_CLASS", PKG+".Bootstrap")
+                .putExtra("TARGET_PANEL", true).putExtra("TARGET_PROFILE", "default"));
+        long deadline = SystemClock.elapsedRealtime() + 10000;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            String state = System.getProperty(key);
+            if (state != null) {
+                require("ready".equals(state), "incorrect Activity Application");
+                trace.append("fallback-resumed ");
+                return;
+            }
+            SystemClock.sleep(80);
+        }
+        throw new AssertionError("base Activity did not resume its guest");
+    }
+
     private void checkHostDispatch() throws Exception {
         Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
         Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
@@ -695,7 +740,8 @@ public final class Run extends Instrumentation {
         File apk = null;
         try {
             host = getTargetContext().getApplicationContext();
-            checkHostDispatch();
+            if (fallbackProbe) checkFallbackDispatch();
+            else checkHostDispatch();
             routes = host.getClassLoader().loadClass("com.xrdroid.venture.XrStubRoutes");
             File folder = new File(host.getFilesDir(), "xrdroid/" + PKG);
             require(folder.isDirectory() || folder.mkdirs(), "fixture folder");
@@ -705,6 +751,12 @@ public final class Run extends Instrumentation {
                 require(apk.setReadOnly(), "read-only fixture");
                 byte[] chunk = new byte[16384];
                 for (int n; (n = in.read(chunk)) > 0;) stream.write(chunk,0,n);
+            }
+            if (fallbackProbe) {
+                launchFallback(apk);
+                report.putString("status","PASS");
+                result = -1;
+                return;
             }
             Class<?> s = String.class;
             call(routes,"setConfig",new Class[]{s,s,s,s,s,s,s,s},PKG,apk.getPath(),

@@ -180,6 +180,8 @@ add_custom_command(OUTPUT ${venture_apk}
     ${venture_a32_assets}
     --strip ${CMAKE_STRIP}
     --lib $<TARGET_FILE:venture>
+    --lib $<TARGET_FILE:xrdroid_native>
+    --lib $<TARGET_FILE:xrdroid_vhost>
     --lib ${venture_libcxx_shared}
     # Keep the 2D launcher free of VR entry libraries (#264). The headset
     # check loads the same page-aligned asset that ARM64 games receive.
@@ -191,7 +193,7 @@ add_custom_command(OUTPUT ${venture_apk}
     --version ${PROJECT_VERSION}
     --work ${CMAKE_CURRENT_BINARY_DIR}/apk-work
     --out ${venture_apk}
-  DEPENDS venture venture_quest_layer venture_platform_loader venture_vrapi venture_vrintegration venture_openxr_loader
+  DEPENDS venture xrdroid_native xrdroid_vhost venture_quest_layer venture_platform_loader venture_vrapi venture_vrintegration venture_openxr_loader
     venture_gles venture_frida_stub
     ${venture_audit_target} ${venture_audit_java}
     venture_platform_alias venture_game_libraries_a32 ${venture_a32_outputs} ${CMAKE_CURRENT_SOURCE_DIR}/AndroidManifest.xml

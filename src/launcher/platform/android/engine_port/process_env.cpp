@@ -8,6 +8,7 @@
 #include <atomic>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 namespace desk {
 
@@ -392,43 +393,51 @@ char g_stub_role[8] = {};
 int g_property_bridge_connected = 0;  // DAT_017c747c
 int g_property_bridge_pid = 0;        // DAT_017c7480
 
-int parse_stub_pid_from_cmdline() {
-  char cmd[256] = {};
-  if (read_cmdline_raw(cmd, sizeof(cmd)) != 0)
-    return -1;
-  const char* marks[] = {":svcstub", ":rcvstub", ":actstub"};
-  for (const char* mark : marks) {
-    const char* p = strstr(cmd, mark);
-    if (!p)
-      continue;
-    p += strlen(mark);
-    int value = 0;
-    while (*p >= '0' && *p <= '9') {
-      value = value * 10 + (*p - '0');
-      ++p;
-    }
-    return value;
+namespace {
+struct StubProcess {
+  const char* role;
+  int slot;
+};
+
+// Keep library dispatch and pool ownership distinct. The base component
+// uses the native stub dispatcher but never leases numbered Activity slot 1.
+constexpr StubProcess classify_process(std::string_view name) {
+  const auto colon = name.find(':');
+  if (colon == name.npos || !colon) return {"host", -1};
+  const auto suffix = name.substr(colon);
+  if (suffix == ":stub1") return {"stub", -1};
+  if (suffix.size() == 5 && suffix.substr(0, 4) == ":wvr" &&
+      suffix[4] >= '0' && suffix[4] <= '3') return {"wvr", -1};
+  if (suffix.size() != 9 && suffix.size() != 10) return {"host", -1};
+  const auto number = suffix.substr(8);
+  const int slot = number == "10" ? 10 :
+      number.size() == 1 && number[0] >= '1' && number[0] <= '9' ? number[0] - '0' : -1;
+  if (slot > 0) {
+    const auto prefix = suffix.substr(0, 8);
+    if (prefix == ":actstub") return {"act", slot};
+    if (prefix == ":svcstub") return {"svc", slot};
+    if (prefix == ":rcvstub") return {"rcv", slot};
   }
-  return -1;
+  return {"host", -1};
+}
+
+const StubProcess& stub_process() {
+  static const StubProcess process = [] {
+    char cmd[256] = {};
+    if (read_cmdline_raw(cmd, sizeof(cmd)) != 0) return StubProcess{"host", -1};
+    return classify_process(cmd);
+  }();
+  return process;
+}
+}  // namespace
+
+int parse_stub_pid_from_cmdline() {
+  return stub_process().slot;
 }
 
 const char* stub_role_from_cmdline() {
-  // Process names are fixed at launch. Never treat a missing or unknown
-  // command line as permission to dispatch guest service callbacks.
-  static const char* const role = []() -> const char* {
-    char cmd[256] = {};
-    if (read_cmdline_raw(cmd, sizeof(cmd)) != 0) return "host";
-    const char* suffix = strchr(cmd, ':');
-    if (!suffix) return "host";
-    if (strncmp(suffix, ":actstub", 8) == 0) return "act";
-    if (strncmp(suffix, ":rcvstub", 8) == 0) return "rcv";
-    if (strncmp(suffix, ":svcstub", 8) == 0) return "svc";
-    if (strncmp(suffix, ":wvr", 4) == 0) return "wvr";
-    return "host";
-  }();
-  return role;
+  return stub_process().role;
 }
-
 
 // ===========================================================================
 // Process role / runtime bootstrap (libnative 0x1a5ffc..0x23bbd8)
@@ -449,17 +458,8 @@ int is_host_process() {
   return cached;
 }
 
-// 0x2a6140 -> 0x2a6198 - cached: true when the process name carries ":wvr".
 int host_probe() {
-  static int cached = -1;
-  if (cached < 0) {
-    char buf[256] = {};
-    if (read_cmdline_raw(buf, sizeof(buf)) != 0)
-      cached = 0;
-    else
-      cached = strstr(buf, ":wvr") != nullptr ? 1 : 0;
-  }
-  return cached;
+  return strcmp(stub_role_from_cmdline(), "wvr") == 0;
 }
 
 namespace {
