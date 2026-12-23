@@ -24,53 +24,71 @@ static bool finish_host(JNIEnv* env, HostState* st) {
   return ok;
 }
 
+FinishTransition::FinishTransition(JNIEnv* env, HostState* state)
+    : env(env), state(state), outer(state->transition) {
+  state->transition = this;
+}
+
+FinishTransition::~FinishTransition() {
+  if (state->transition == this)
+    state->transition = outer;
+  delete_global(env, data);
+}
+
+bool FinishTransition::pending() const {
+  return state->transition == this && action && page == state->page_index;
+}
+
+static bool pop_and_drain(JNIEnv* env, HostState* st, jint code, jobject data) {
+  jobject owned = nullptr;
+  for (int n = 0; n < kMaxPrevActivities; ++n) {
+    FinishTransition pop(env, st);
+    bool ok = pop_target_activity(env, st, code, data);
+    delete_global(env, owned);
+    if (!ok || !pop.pending())
+      return ok;
+    if (st->prev_count <= 0) {
+      // Delegate without recapturing the root finish in this transaction.
+      st->transition = pop.outer;
+      return pop.action != kFinish || finish_host(env, st);
+    }
+    code = pop.code;
+    data = owned = pop.data;
+    pop.data = nullptr;
+  }
+  delete_global(env, owned);
+  host_log("finish exceeded activity stack capacity");
+  return false;
+}
+
+bool FinishTransition::complete_launch() {
+  state->transition = outer;
+  return pop_and_drain(env, state, code, data);
+}
+
 static jint dispatch_finish(JNIEnv* env, HostState* st, FinishAction action,
                             jint code, jobject data) {
   if (!st || !st->activity)
     return kHostFinishNotHandled;
   if (st->retiring_callback)
     return kHostFinishHandled;
-  if (st->transition) {
-    // Only the restored page can request another pop. Keep its explicit
-    // result if a back notification also arrives during the same callback.
-    if (st->deferred_action == kFinish && st->deferred_page == st->page_index)
+  if (auto* pending = st->transition) {
+    if (pending->pending() && pending->action == kFinish)
       return kHostFinishDeferred;
     jobject saved = data ? env->NewGlobalRef(data) : nullptr;
     if (data && !saved)
       return kHostFinishFailed;
-    delete_global(env, st->deferred_result_data);
-    st->deferred_action = action;
-    st->deferred_page = st->page_index;
-    st->deferred_result_code = code;
-    st->deferred_result_data = saved;
+    delete_global(env, pending->data);
+    pending->action = action;
+    pending->page = st->page_index;
+    pending->code = code;
+    pending->data = saved;
     return kHostFinishDeferred;
   }
   if (st->prev_count <= 0)
     return kHostFinishNotHandled;
 
-  jobject owned = nullptr;
-  for (int n = 0; n < kMaxPrevActivities; ++n) {
-    st->transition = true;
-    bool ok = pop_target_activity(env, st, code, data);
-    st->transition = false;
-    delete_global(env, owned);
-    int pending = st->deferred_action;
-    st->deferred_action = 0;
-    owned = st->deferred_result_data;
-    st->deferred_result_data = nullptr;
-    bool replay = ok && pending && st->deferred_page == st->page_index;
-    if (!replay || st->prev_count <= 0) {
-      delete_global(env, owned);
-      if (replay && pending == kFinish)
-        ok = finish_host(env, st);
-      return ok ? kHostFinishHandled : kHostFinishFailed;
-    }
-    code = st->deferred_result_code;
-    data = owned;
-  }
-  delete_global(env, owned);
-  host_log("finish exceeded activity stack capacity");
-  return kHostFinishFailed;
+  return pop_and_drain(env, st, code, data) ? kHostFinishHandled : kHostFinishFailed;
 }
 
 jint JNICALL host_ac_finish(JNIEnv* env, jclass, jobject token,

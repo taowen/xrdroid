@@ -6,6 +6,8 @@ namespace desk::host {
 
 constexpr int kMaxPrevActivities = 15;
 
+struct FinishTransition;
+
 struct HostState {
   bool used = false;
   unsigned long long serial = 0;
@@ -23,7 +25,7 @@ struct HostState {
   bool created = false;
   bool started = false;
   bool resumed = false;
-  bool transition = false;
+  FinishTransition* transition = nullptr;
   bool retiring_callback = false;
   char pkg[256] = {};
   char cls[256] = {};
@@ -46,12 +48,6 @@ struct HostState {
   jmethodID tx_schedule = nullptr;
   jmethodID tx_obtain = nullptr;
   jmethodID tx_add_callback = nullptr;
-  // Deferred Activity.finish()/back requests received while a stack
-  // transition is running.  action: 1=finishActivity, 2=backRoot.
-  int deferred_action = 0;
-  jint deferred_result_code = 0;
-  int deferred_page = 0;
-  jobject deferred_result_data = nullptr;
 };
 
 HostState* find_recreated_session(JNIEnv* env, jobject token, const char* launch_pkg,

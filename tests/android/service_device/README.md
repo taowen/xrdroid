@@ -168,3 +168,7 @@ onResume only after validating its Application and Provider order.
 It launches a final detail Activity for result. The detail finishes again
 from onPause during the pop. The probe checks the returned request, code
 and Intent, one detail destruction and survival of the resumed root.
+It then launches another final Activity twice. Finishing in onCreate must
+produce CD and finishing in onStart must produce CSTD. The trace uses C for
+create, S for start, R for resume, T for stop and D for destroy. Neither
+launch may resume the finished page. Each must return its own result.

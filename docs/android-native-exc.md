@@ -46,6 +46,20 @@ to consume duplicate requests during outgoing lifecycle callbacks. Requests
 from the restored page can be replayed only while its page ID remains current
 after a successful pop. Explicit root finish still delegates to Android.
 
+### Finish during launch
+
+PICO API 36 ActivityThread.handleStartActivity and performResumeActivity
+both return early when Activity.mFinished is set. Sanbuff 1.6 caches
+Instrumentation.callActivityOnCreate and ActivityThread.performLaunchActivity
+in 00182460. The cached IDs alone cannot establish the original callback order.
+
+For an in-process launch, hold a finish result until the current callback
+returns and the page records which lifecycle steps completed. If it finished,
+skip the remaining steps and pop it before presenting its decor. Each nested
+transition owns its pending result reference. The device probe checks
+onCreate → onDestroy and onCreate → onStart → onStop → onDestroy, with
+distinct request codes and result Intents for the two cases.
+
 ## Process loading
 
 The original EngineSoLoader skips the dex helper, loads vhost in the main

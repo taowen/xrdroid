@@ -4,6 +4,7 @@
 #include "attach.h"
 #include "context.h"
 #include "engine_internal.h"
+#include "instrumentation.h"
 #include "jni_support.h"
 #include "navigation.h"
 #include "session.h"
@@ -488,30 +489,32 @@ bool push_target_activity(JNIEnv* env, HostState* state, jobject intent,
     state->started = false;
     state->resumed = false;
 
-    bool ok_create = false, ok_start = false, ok_resume = false;
+    // A finish from onCreate/onStart must not pop a half-created frame
+    // or run the next callback on a page that already finished.
     {
-      jvalue ac[2];
-      ac[0].l = new_activity;
-      ac[1].l = nullptr;
-      ok_create = call_void(env, state->instr, icls, "callActivityOnCreate",
-                            "(Landroid/app/Activity;Landroid/os/Bundle;)V", ac);
+      FinishTransition launch(env, state);
+      jvalue args[2] = {};
+      args[0].l = new_activity;
+      state->created = call_void(env, state->instr, icls, "callActivityOnCreate",
+                                 "(Landroid/app/Activity;Landroid/os/Bundle;)V", args);
+      bool ok = state->created;
+      if (ok && !launch.pending()) {
+        state->started = call_void(env, state->instr, icls, "callActivityOnStart",
+                                   "(Landroid/app/Activity;)V", args);
+        ok = state->started;
+      }
+      if (ok && !launch.pending()) {
+        state->resumed = call_void(env, state->instr, icls, "callActivityOnResume",
+                                   "(Landroid/app/Activity;)V", args);
+        ok = state->resumed;
+      }
+      if (ok && launch.pending()) {
+        committed = launch.complete_launch();
+        if (committed)
+          goto done;
+      }
     }
-    if (ok_create) {
-      state->created = true;
-      jvalue a1[1];
-      a1[0].l = new_activity;
-      ok_start = call_void(env, state->instr, icls, "callActivityOnStart",
-                           "(Landroid/app/Activity;)V", a1);
-    }
-    if (ok_create && ok_start) {
-      state->started = true;
-      jvalue a2[1];
-      a2[0].l = new_activity;
-      ok_resume = call_void(env, state->instr, icls, "callActivityOnResume",
-                            "(Landroid/app/Activity;)V", a2);
-    }
-    if (ok_create && ok_start && ok_resume) {
-      state->resumed = true;
+    if (state->resumed) {
       if (present_activity_decor(env, host, new_activity)) {
         if (was_started && state->prev_instr[frame_idx]) {
           jvalue a3[1];
@@ -531,7 +534,7 @@ bool push_target_activity(JNIEnv* env, HostState* state, jobject intent,
     }
 
     host_log("push: lifecycle failed for %s create=%d start=%d resume=%d", cls,
-             ok_create ? 1 : 0, ok_start ? 1 : 0, ok_resume ? 1 : 0);
+             state->created, state->started, state->resumed);
     // Tear down the partially created page.
     if (state->resumed && state->instr) {
       jvalue a[1];

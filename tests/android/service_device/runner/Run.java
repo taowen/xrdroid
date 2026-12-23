@@ -715,7 +715,7 @@ public final class Run extends Instrumentation {
                 waitForIdleSync();
                 SystemClock.sleep(500);
                 require("ready".equals(System.getProperty(key)), "lost root " + System.getProperty(key));
-                trace.append("fallback-resumed detail-result ");
+                trace.append("fallback-resumed detail-result instant-result ");
                 return;
             }
             SystemClock.sleep(80);

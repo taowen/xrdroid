@@ -94,7 +94,6 @@ void clear_host_state(JNIEnv* env, HostState* st) {
   delete_global(env, st->token);
   delete_global(env, st->record);
   delete_global(env, st->host);
-  delete_global(env, st->deferred_result_data);
   *st = HostState{};
 }
 

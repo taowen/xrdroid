@@ -9,6 +9,8 @@ public final class Entry extends android.app.Activity {
     private int results;
     private static boolean repeated;
     private static int destroyed;
+    private static final StringBuilder callbacks = new StringBuilder();
+    private int nextRequest = 43;
 
     @Override protected void onCreate(android.os.Bundle state) {
         super.onCreate(state);
@@ -25,14 +27,26 @@ public final class Entry extends android.app.Activity {
             launched = true;
             repeated = false;
             destroyed = 0;
+            callbacks.setLength(0);
             getWindow().getDecorView().post(() -> startActivityForResult(
                     new Intent().setClassName("com.xrdroid.fixture", Detail.class.getName()), 42));
         } else {
             // Inspect both lifecycles after the complete main-thread transaction.
             getWindow().getDecorView().post(() -> {
-                if (System.getProperty(KEY) == null)
-                    System.setProperty(KEY, results == 1 && repeated && destroyed == 1
-                            ? "ready" : "bad-return-" + results + "-" + repeated + "-" + destroyed);
+                if (System.getProperty(KEY) != null) return;
+                String trace = callbacks.toString();
+                if (!repeated || destroyed != 1 || results != nextRequest - 42
+                        || (results == 2 && !"CD".equals(trace))
+                        || (results == 3 && !"CDCSTD".equals(trace))) {
+                    System.setProperty(KEY, "bad-return-" + results + "-" + repeated
+                            + "-" + destroyed + "-" + trace);
+                } else if (results == 3) {
+                    System.setProperty(KEY, "ready");
+                } else {
+                    int request = nextRequest++;
+                    startActivityForResult(new Intent(request == 43 ? "create" : "start")
+                            .setClassName("com.xrdroid.fixture", Instant.class.getName()), request);
+                }
             });
         }
     }
@@ -44,10 +58,48 @@ public final class Entry extends android.app.Activity {
 
     @Override protected void onActivityResult(int request, int code, Intent data) {
         super.onActivityResult(request, code, data);
-        if (request == 42 && code == RESULT_OK && data != null && "detail".equals(data.getAction()))
+        String expected = request == 42 ? "detail" : request == 43 ? "create" : "start";
+        if (code == RESULT_OK && data != null && request == 42 + results
+                && expected.equals(data.getAction()))
             results++;
         else
-            results = -1;
+            results = -100;
+    }
+
+    public static final class Instant extends android.app.Activity {
+        @Override protected void onCreate(android.os.Bundle state) {
+            super.onCreate(state);
+            callbacks.append('C');
+            if ("create".equals(getIntent().getAction())) {
+                setResult(RESULT_OK, new Intent("create"));
+                finish();
+            }
+        }
+
+        @Override protected void onStart() {
+            super.onStart();
+            callbacks.append('S');
+            if ("start".equals(getIntent().getAction())) {
+                setResult(RESULT_OK, new Intent("start"));
+                finish();
+            }
+        }
+
+        @Override protected void onResume() {
+            super.onResume();
+            callbacks.append('R');
+        }
+
+        @Override protected void onStop() {
+            super.onStop();
+            callbacks.append('T');
+        }
+
+        @Override protected void onDestroy() {
+            super.onDestroy();
+            callbacks.append('D');
+            android.util.Log.i("XrServiceProbe", "Instant callbacks " + callbacks);
+        }
     }
 
     public static final class Detail extends android.app.Activity {
