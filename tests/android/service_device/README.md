@@ -124,6 +124,14 @@ ActivityThread record. The recipient checks the actual remote Binder,
 authority, process and owning ApplicationInfo against the original
 provider's reply. The target Service must not receive the routing extra.
 
+Use `-Suite connectivity -HostApk <apk>` on a device with a stable default
+network and INTERNET capability. Only this suite adds ACCESS_NETWORK_STATE
+to the fixture host and guest. It checks getActiveNetworkInfo,
+getAllNetworkInfo and getNetworkCapabilities from the Application, Activity,
+started panel Service, receiver and a separately bound Service. A default
+network callback must match the host network handle. Look for network-host
+and network-bind with a different PID from actstub1. No server is contacted.
+
 Use `-Suite retryregistration -HostApk <apk>` and `-Suite retryservice -HostApk <apk>`
 to interrupt the initial receiver publication. The isolated fixture makes
 its own pool file read-only in Application.onCreate. The first component

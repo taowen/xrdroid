@@ -301,7 +301,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x7CA50, sizes[0x7CA50], [0x1A5FFC, 0x1A6140, 0x233B94, 0x233C80,
                                     0x1A5FFC, 0x1A6274, 0x1A6140, 0x7C9FC])
     verify(0x1A6728, sizes[0x1A6728], [0x7F4AC, 0x1E0A5C, 0x1AF380, 0x183E68])
-    verify(0x7F4AC, sizes[0x7F4AC], [0x7EAB4])
+    verify(0x7F4AC, sizes[0x7F4AC], [0x7EAB4, 0x13D118])
     verify(cases[15], cases[23] - cases[15], [0x1BCCF4])
     verify(cases[16], cases[15] - cases[16], [0x1BBFF4])
     # The incoming Framework bind can take the numbered renderer route
@@ -364,6 +364,20 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     first = elf.get_section_by_name(".plt")["sh_addr"] + 32
     imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
                for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
+    # The reference edits legacy NetworkInfo replies. Neither handler
+    # establishes coverage of the modern getNetworkCapabilities query.
+    verify(0x13D118, sizes[0x13D118], [0x144D80])
+    verify(0x144D80, sizes[0x144D80], [0x14C30C, 0x13D1F8] * 4)
+    for pc, handler in ((0x144DCC, 0x144EA4), (0x144E0C, 0x145028),
+                        (0x144E4C, 0x1452FC), (0x144E8C, 0x1452FC)):
+        # ADR x2, handler directly before each registrar call.
+        if struct.unpack_from("<I", data, next(elf.address_offsets(pc)))[0] != (
+                0x10000002 | ((handler - pc) >> 2) << 5):
+            raise ValueError(f"review connectivity handler at {pc:#x}")
+    for handler, count in ((0x144EA4, 1), (0x145028, 2)):
+        verify(handler, sizes[handler], [imports["AParcel_setDataPosition"]]
+               + [imports["AParcel_readInt32"]] * count + [0x14D598, 0x145678]
+               + [imports["AParcel_writeInt32"]] * count + [0x14C538, imports["AParcel_setDataPosition"]])
     # NC1 counts successful receiver registrations, not just filters built.
     # The transaction and the first reply word must both be zero. Missing
     # and unreadable replies retain distinct nonzero status values.
@@ -575,6 +589,13 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             (0x1C5450, 1, b"TRANSACTION_getContentProvider"),
             (0x1C547C, 1, b"TRANSACTION_getContentProvider"),
             (0x1C54A8, 0, b"android.app.IActivityManager"),
+            (0x144D8C, 8, b"android/net/IConnectivityManager$Stub"),
+            (0x144D9C, 1, b"TRANSACTION_getActiveNetworkInfo"),
+            (0x144DDC, 1, b"TRANSACTION_getAllNetworkInfo"),
+            (0x144E1C, 1, b"TRANSACTION_getProxyForNetwork"),
+            (0x144E5C, 1, b"TRANSACTION_getGlobalProxy"),
+            (0x14573C, 1, b"WIFI"),
+            (0x1458DC, 1, b"CONNECTED"),
             # x2 and x3 supply the method name and descriptor to the JNI cache.
             (0x84718, 2, b"sLastStub"),
             (0x84720, 3, b"Lcom/sanbuff/stub/StubReceiverBase;"),

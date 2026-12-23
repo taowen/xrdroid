@@ -5,10 +5,31 @@ import android.content.Intent;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.IntentFilter;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
+import android.net.NetworkInfo;
 
 public final class Entry extends android.app.Activity {
     private static final String KEY = "com.xrdroid.fixture.resumed";
     private static final String CROSS = "com.xrdroid.fixture.cross";
+
+    // The connectivity suite observes the device network without making a request.
+    private static Network panelNetwork;
+    @SuppressWarnings("deprecation")
+    static Network checkNetwork(Context context) {
+        ConnectivityManager manager = context.getSystemService(ConnectivityManager.class);
+        Network active = manager.getActiveNetwork();
+        NetworkInfo legacy = manager.getActiveNetworkInfo();
+        NetworkCapabilities caps = manager.getNetworkCapabilities(active);
+        if (active == null || legacy == null || !legacy.isConnected() || !legacy.isAvailable()
+                || caps == null || !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                || (panelNetwork != null && !panelNetwork.equals(active)))
+            throw new AssertionError("network mismatch for " + context.getClass());
+        for (NetworkInfo info : manager.getAllNetworkInfo())
+            if (info.getType() == legacy.getType() && info.isConnected()) return active;
+        throw new AssertionError("active network absent from legacy list");
+    }
 
     private static void reportWorker(Context context) {
         int worker = -1;
@@ -29,6 +50,7 @@ public final class Entry extends android.app.Activity {
         @Override public void onReceive(android.content.Context context, Intent intent) {
             if (Inbox.current == null || context.getApplicationContext() != Inbox.owner)
                 throw new AssertionError("receiver used another main Application");
+            if (panelNetwork != null) checkNetwork(context);
             if (intent.getBooleanExtra("queryWorker", false)) {
                 reportWorker(context);
                 return;
@@ -61,6 +83,7 @@ public final class Entry extends android.app.Activity {
             if (getApplication() != Inbox.owner || Inbox.current == null ||
                     getClassLoader() != Inbox.current.getClassLoader())
                 throw new AssertionError("second main Application or loader");
+            if (panelNetwork != null) checkNetwork(this);
             if (intent.getBooleanExtra("openChild", false))
                 Inbox.current.startActivity(new Intent(Inbox.current, PanelChild.class));
             if (intent.getBooleanExtra("queryWorker", false)) {
@@ -105,6 +128,27 @@ public final class Entry extends android.app.Activity {
             super.onCreate(state);
             if (state != null) previousPid = state.getInt("previousPid");
             retryRegistration = Bootstrap.restorePool("xr-activity-1", 256);
+            if (checkSelfPermission(android.Manifest.permission.ACCESS_NETWORK_STATE)
+                    == android.content.pm.PackageManager.PERMISSION_GRANTED) observeNetwork();
+        }
+
+        private void observeNetwork() {
+            panelNetwork = checkNetwork(getApplication());
+            checkNetwork(this);
+            ConnectivityManager app = getApplication().getSystemService(ConnectivityManager.class);
+            app.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {
+                private boolean reported;
+                @Override public void onCapabilitiesChanged(Network network, NetworkCapabilities capabilities) {
+                    if (reported || !network.equals(panelNetwork)
+                            || !capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) return;
+                    reported = true;
+                    app.unregisterNetworkCallback(this);
+                    sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
+                            .setPackage("com.xrdroid.fixturehost")
+                            .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
+                            .putExtra("network", network.getNetworkHandle()));
+                }
+            }, new android.os.Handler(getMainLooper()));
         }
 
         @Override protected void onSaveInstanceState(android.os.Bundle state) {

@@ -20,7 +20,7 @@ public final class Run extends Instrumentation {
         }
     };
     private final StringBuilder trace = new StringBuilder();
-    private boolean leaseSeed, lease, panelReleased, retryRegistration;
+    private boolean leaseSeed, lease, panelReleased, retryRegistration, connectivity;
     private boolean diagnostics, dexHelper, renderer, paths, selection;
     private boolean panelProbe, webProbe, routeProbe, questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, displaced, providerProbe;
     private boolean lateProvider, emptyWorker;
@@ -46,7 +46,9 @@ public final class Run extends Instrumentation {
         emptyWorker = args != null && "lateempty".equals(args.getString("suite"));
         lateProvider = emptyWorker || (args != null && "lateprovider".equals(args.getString("suite")));
         retryRegistration = args != null && "retryregistration".equals(args.getString("suite"));
-        activityProbe = retryRegistration || lateProvider || panelProbe || webProbe || (args != null && "activity".equals(args.getString("suite")));
+        connectivity = args != null && "connectivity".equals(args.getString("suite"));
+        activityProbe = connectivity || retryRegistration || lateProvider || panelProbe || webProbe
+                || (args != null && "activity".equals(args.getString("suite")));
         lateOrdered = args != null && "lateordered".equals(args.getString("suite"));
         retryService = args != null && "retryservice".equals(args.getString("suite"));
         orderedProbe = retryService || lateOrdered || (args != null && "ordered".equals(args.getString("suite")));
@@ -2068,9 +2070,12 @@ public final class Run extends Instrumentation {
         BlockingQueue<String> returned = new LinkedBlockingQueue<>();
         BlockingQueue<Integer> panelMail = new LinkedBlockingQueue<>();
         BlockingQueue<String> panelSeries = new LinkedBlockingQueue<>();
+        BlockingQueue<Long> networks = new LinkedBlockingQueue<>();
         BroadcastReceiver listener = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent message) {
-                if (message.hasExtra("child"))
+                if (message.hasExtra("network"))
+                    networks.offer(message.getLongExtra("network", 0));
+                else if (message.hasExtra("child"))
                     child.offer(message.getIntExtra("child", -1));
                 else if (message.hasExtra("reverse"))
                     reverse.offer(message.getStringExtra("reverse"));
@@ -2095,7 +2100,7 @@ public final class Run extends Instrumentation {
         host.registerReceiver(listener, new IntentFilter(PKG + ".PRIMARY_READY"), Context.RECEIVER_NOT_EXPORTED);
         try {
             String worker = null;
-            if (lateProvider || panelProbe) {
+            if (lateProvider || panelProbe || connectivity) {
                 Class<?> s = String.class;
                 call(routes, "setConfig", new Class[]{s,s,s,s,s,s,s,s}, PKG, apk.getPath(),
                         PKG + ".Bootstrap", libs.getPath(), "default", host.getPackageName(), PKG, session);
@@ -2158,6 +2163,28 @@ public final class Run extends Instrumentation {
             String expected = panelProbe ? "/42/42/42/42/42/42" : "/42/54/42/42/54/42";
             require(expected.equals(series), "panel broadcast path " + series);
             trace.append("panel-broadcast").append(series).append(' ');
+            if (connectivity) {
+                Long observed = networks.poll(8, TimeUnit.SECONDS);
+                android.net.Network active = host.getSystemService(android.net.ConnectivityManager.class)
+                        .getActiveNetwork();
+                require(active != null && observed != null && observed == active.getNetworkHandle(),
+                        "guest/host default network mismatch");
+                trace.append("network-legacy network-callback network-host ");
+                Client remote = new Client();
+                remote.bind(new Intent(PKG + ".NETWORK").setClassName(PKG, PKG + ".Probe")
+                        .putExtra("expectedNetwork", observed.longValue()).putExtra("receiver", endpoint()));
+                String instance;
+                try {
+                    instance = expect("bind", null);
+                    require(lastBindWorker > 0 && lastBindWorker != pid, "expected remote network worker");
+                    trace.append("network-bind/").append(lastBindWorker).append(' ');
+                } finally {
+                    remote.release();
+                }
+                expect("unbind", instance);
+                expect("destroy", instance);
+                return;
+            }
             if (retryRegistration) return;
             if (panelProbe) {
                 // A new launcher selection must not reroute the running guest's

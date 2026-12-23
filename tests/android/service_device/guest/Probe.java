@@ -580,6 +580,12 @@ public class Probe extends Service {
     }
     @Override public IBinder onBind(Intent i) {
         Bootstrap.checkRegistration(2);
+        if (i.hasExtra("expectedNetwork")) {
+            long expected = i.getLongExtra("expectedNetwork", 0);
+            if (Entry.checkNetwork(this).getNetworkHandle() != expected
+                    || Entry.checkNetwork(getApplication()).getNetworkHandle() != expected)
+                throw new AssertionError("wrong network in bound worker");
+        }
         if ("com.xrdroid.fixture.BROADCAST".equals(i.getAction())) boundApplication = getApplication();
         if ("com.xrdroid.fixture.ACTION".equals(i.getAction())) {
             Bundle snapshot = i.getBundleExtra("snapshot");

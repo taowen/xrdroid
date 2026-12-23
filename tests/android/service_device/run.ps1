@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","lateordered","retryservice","fallback","rollback","displaced","provider","lateprovider","lateempty","activity","retryregistration","panel","webview","webroute","diagnostics","dex","renderer","paths","selection","lease","immersive","quest")][string]$Suite="service",
+param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","lateordered","retryservice","fallback","rollback","displaced","provider","lateprovider","lateempty","activity","connectivity","retryregistration","panel","webview","webroute","diagnostics","dex","renderer","paths","selection","lease","immersive","quest")][string]$Suite="service",
     [string]$HostApk)
 $ErrorActionPreference = 'Stop'
 $tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
@@ -20,6 +20,12 @@ function Build-ProbeApk([string]$Name) {
     $assets = @()
     if ($Name -eq 'runner') { $assets = @('-A', "$work/assets") }
     $manifest = "$src/AndroidManifest.xml"
+    if ($Suite -eq 'connectivity' -and $Name -in 'host','guest') {
+        $xml = (Get-Content -Raw $manifest).Replace('<application ',
+            '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/><application ')
+        $manifest = "$stage/AndroidManifest.xml"
+        [IO.File]::WriteAllText($manifest, $xml)
+    }
     if ($Name -eq 'guest' -and $Suite -eq 'diagnostics') {
         $manifest = "$stage/AndroidManifest.xml"
         $xml = (Get-Content -Raw "$src/AndroidManifest.xml").Replace(

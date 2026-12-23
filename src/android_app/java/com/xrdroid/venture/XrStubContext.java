@@ -70,9 +70,7 @@ public final class XrStubContext extends ContextWrapper {
         packages.setAccessible(true);
         PackageManager manager = XrArchivePackages.create(base, mAppInfo);
         packages.set(base, manager);
-        java.lang.reflect.Field services = impl.getDeclaredField("mServiceCache");
-        services.setAccessible(true);
-        Object[] cache = (Object[]) services.get(base);
+        Object[] cache = serviceCache(impl, base);
         // Notification channels and alarms use the manager's owning package
         // even when the calling context has the correct op package.
         // Keep the installed owner and never retain a stub Activity in the cache.
@@ -91,6 +89,31 @@ public final class XrStubContext extends ContextWrapper {
             catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
                 android.util.Log.w("XrGame", "Guest locale manager unavailable", e);
             }
+        }
+    }
+
+    private static Object[] serviceCache(Class<?> impl, Context base) throws ReflectiveOperationException {
+        java.lang.reflect.Field services = impl.getDeclaredField("mServiceCache");
+        services.setAccessible(true);
+        return (Object[]) services.get(base);
+    }
+
+    // ActivityThread creates a separate ContextImpl for a Service. Its
+    // ConnectivityManager can report the archive package to AppOps even
+    // when the Application already has the installed operation package.
+    static void prepareServiceConnectivity(Context base, Context application, Context host) {
+        if (base == null || application == null || base == application) return;
+        try {
+            Class<?> impl = Class.forName("android.app.ContextImpl");
+            if (!impl.isInstance(base) || !impl.isInstance(application)
+                    || !base.getPackageName().equals(application.getPackageName())
+                    || !host.getOpPackageName().equals(application.getOpPackageName())
+                    || application.getOpPackageName().equals(base.getOpPackageName())) return;
+            if (android.os.Build.VERSION.SDK_INT >= 30 && base.getAttributionTag() != null)
+                application = application.createAttributionContext(base.getAttributionTag());
+            useInstalledManager(serviceCache(impl, base), base, application, android.net.ConnectivityManager.class);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            android.util.Log.w("XrGame", "Service connectivity manager unavailable", error);
         }
     }
 

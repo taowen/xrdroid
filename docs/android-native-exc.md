@@ -1047,6 +1047,44 @@ operation package and retains the guest LoadedApk, resources and package
 name. The legacy two-argument fallback has not been exercised. The OpenXR
 Application retains the host-backed context.
 
+### Connectivity ownership
+
+In the 1.6 ARM64 library the NC1 helper at 0x7f4ac reaches 0x13d118
+and the connectivity registrar at 0x144d80. The audit checks the four
+transaction names and their handler addresses. getActiveNetworkInfo
+(0x144ea4) and getAllNetworkInfo (0x145028) read legacy NetworkInfo
+objects, call 0x145678 and serialize the results. That helper references
+WIFI and CONNECTED. The two proxy queries share 0x1452fc. These four
+entries do not show how the reference handles getNetworkCapabilities.
+XRDroid preserves Android's network state and proxy settings.
+
+On B3110 API 36 the Framework creates a separate ContextImpl for a
+Service. The pre-fix fixture in PID 24393 reached onStartCommand after
+Application and Activity network queries succeeded. A Service query then
+threw SecurityException in ConnectivityService.getNetworkCapabilities
+at AppOpsManager.checkPackage. The guest package did not own UID 10955.
+The verified CREATE callback now uses the guest Application context's
+ConnectivityManager in that Service's own cache when the operation
+packages differ and the Application operation package matches the host.
+This leaves the Service package, its base context and system checks intact.
+The callback follows onCreate and cannot repair an earlier query or a
+manager already retained by guest code. Tagged contexts and custom
+Service context wrappers have not been validated.
+
+With r258, the connectivity suite checked legacy queries, capabilities
+and the default network callback against the host. PID 28426 covered
+the panel, its Application, started Service and receiver. PID 29181
+checked the first remote onBind and its Application. Activity and service
+suites also passed. The installed APK SHA-256 was
+`7c572a0e4052580a1461ea206db6e452e5d89a8da9c007464c7befdc8f7cc250`.
+Douyin PID 28687 still showed the comment network error. The two AppOps
+package errors at 04:28:35 preceded the comment tap, and the available
+stack shows checkOperationRawForDevice. There was no DownloadService
+start in this window or evidence of the fixture's ConnectivityService
+failure. This test does not diagnose server responses.
+
+### Package queries
+
 ApplicationPackageManager.getPackageInfoAsUserCached reaches the process
 package manager on a cache miss. A guest context adapter alone failed the
 device test. The two process queries cover getPackageInfo

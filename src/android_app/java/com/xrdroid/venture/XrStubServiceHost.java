@@ -111,6 +111,9 @@ public final class XrStubServiceHost {
                 || target.getClassLoader() != worker.loader) return false;
         java.lang.reflect.Field field = android.app.Service.class.getDeclaredField("mToken");
         field.setAccessible(true);
-        return token != null && field.get(target) == token;
+        if (token == null || field.get(target) != token) return false;
+        XrStubContext.prepareServiceConnectivity(target.getBaseContext(),
+                worker.application.getBaseContext(), host);
+        return true;
     }
 }
