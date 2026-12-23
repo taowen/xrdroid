@@ -527,6 +527,25 @@ select a recipient. In 1.6, operation 20 resolves the positive owner via
 0x158c30 and calls onRequestPermissionsResult. It does not schedule an
 ActivityResultItem.
 
+Nested full-table rollback (B3110 r252). On 2a73815 the fixture filled
+codes 80 through 87, rejected an outer launch of 79 and accepted 88
+inside its delegate. NC20 delivered 80 and 82 through 88. The failed
+outer insertion had restored 80 while the successful inner one discarded
+81. Only 88 should have changed the original FIFO.
+
+When an insertion into a full table succeeds, C++ now charges the oldest
+eviction to that insertion. The enclosing launches retain the newer
+displaced pairs and their consumption state for possible rollback.
+Replacing a code in place does not shift the candidates. This preserves
+the eight-entry order observed at ELF 0x1580c0. Rollback of a rejected
+delegate is an XRDroid extension. The reference instruction sequence
+does not establish its behavior for nested failures.
+
+Installed SHA-256 `8a2500921f8935a3af97b5dedfefe25fb3355f3c3c6f301523541c5726a0627d`.
+The fallback probe delivered 81 through 88 once each with one and two
+rejected enclosing launches and an in-place update of 87. It also
+exercised queued NC13 delivery, replay rejection and caller recreation.
+
 Stopped Activity release on B3110 (r241). On the previous APK, Android
 destroyed stopped caller 15197059 without finishing it at 01:56:35.280.
 After the cover finished, Android resumed 15197059 at 01:56:35.348 but
@@ -668,7 +687,10 @@ builder consumes that slot for type 9. This differs from the equally sized
 ApplicationThread schedule arguments used for services and receivers.
 
 Operation 13 consumes the request once. C++ constructs ResultInfo and
-resolves ActivityResultItem in reference order. The reference builds a
+resolves ActivityResultItem in reference order. The APK audit checks
+the null resultWho at 0x1934ec and the Intent argument passed through
+x5, saved at 0x19352c and loaded into x6 at 0x193830 for the ResultInfo
+constructor. The reference builds a
 ClientTransaction at 0x190f04 and submits it at 0x191290. XRDroid obtains
 the local ApplicationThread and calls ClientTransaction.schedule. It accepts
 the void and RemoteException signatures. A scheduling failure does not replay

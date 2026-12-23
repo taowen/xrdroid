@@ -1405,6 +1405,33 @@ public final class Run extends Instrumentation {
             dispatch.invoke(null, 20, code, new String[]{"fixture"}, new int[]{-1});
         require("P81 P82 P83 P84 P85 P86 P87 ".equals(System.getProperty(key)),
                 "failed launch changed other entries");
+        // Only 88 succeeds, so it must evict 80, just as it would without
+        // the failed wrapper launch. 81 must still be eligible for NC20.
+        Runnable insert = () -> {
+            try {
+                launch(adapter, 1, 88, null);
+            } catch (Exception failure) {
+                throw new AssertionError(failure);
+            }
+        };
+        for (int depth : new int[]{1, 2}) {
+            System.clearProperty(key);
+            for (int code = 80; code < 88; ++code) launch(adapter, 1, code, null);
+            taskStart(adapter, 1, 79, () -> {
+                try {
+                    launch(adapter, 1, 87, null); // in-place replacement has no eviction
+                    if (depth == 1) insert.run();
+                    else taskStart(adapter, 1, 78, insert, -92, true);
+                } catch (Exception failure) {
+                    throw new AssertionError(failure);
+                }
+            }, -92, false);
+            for (int code = 80; code <= 88; ++code)
+                dispatch.invoke(null, 20, code, new String[]{"fixture"}, new int[]{-1});
+            require("P81 P82 P83 P84 P85 P86 P87 P88 ".equals(System.getProperty(key)),
+                    "nested launch depth " + depth + " changed FIFO eviction " + System.getProperty(key));
+        }
+        trace.append("nested-fifo ");
         System.clearProperty(key);
         for (int code = 80; code < 88; code++) launch(adapter, 1, code, null);
         // The rejected launch temporarily evicts 80. During its delegate

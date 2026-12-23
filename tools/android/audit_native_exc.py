@@ -657,6 +657,15 @@ def inspect_framework_calls(root, elf, data, delta, cases):
             raise ValueError(f"review Activity request table at {pc:#x}")
     print("  Activity requests compare code at pair +4, update owner in place, remove on take")
     verify(cases[13], cases[20] - cases[13], [0x15892C])
+    # NC13 wrapper passes null resultWho and the incoming Intent to
+    # 0x193500. Follow its spill slot into the JNI ResultInfo constructor.
+    for pc, words in (
+            (0x1934D4, "e40300f9 a0835ff8 a1435fb8 e31340b9 e40f40b9 e50340f9 e2031faa"),
+            (0x19352C, "a5031df8"),  # stur x5, [x29, #-0x30]
+            (0x193814, "087140f9 a0035ff8 216941f9 222146f9 a3835af8 a4c35db8 a5835db8 a6035df8 00013fd6")):
+        if not data.startswith(bytes.fromhex(words), next(elf.address_offsets(pc))):
+            raise ValueError(f"review NC13 ResultInfo arguments at {pc:#x}")
+    print("  NC13 passes null resultWho and forwards the supplied Intent to ResultInfo")
     verify(cases[14], 0xF0, [0x18AD70, 0x158C30, 0x191C54, 0x19151C])
     verify(cases[20], cases[22] - cases[20], [0x18ADB0, 0x158C30])
     verify(cases[22], cases[16] - cases[22], [0x7E0C4, 0x1981C8])

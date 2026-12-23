@@ -4,6 +4,7 @@
 #include <mutex>
 #include <array>
 #include <cstdint>
+#include <utility>
 #include "../binder_identity.h"
 
 namespace desk::host {
@@ -84,8 +85,8 @@ class ActivityOwners {
     }
   }
 
-  // Stack-owned by forward_launch until finish(). These links only
-  // invalidate rollback data. They never select a callback recipient.
+  // Stack-owned by forward_launch until finish(). Only the eight live
+  // pairs can select a callback recipient, never the rollback records.
   struct Change {
     Change() = default;
     Change(const Change&) = delete;
@@ -94,6 +95,7 @@ class ActivityOwners {
     uint64_t generation = 0;
     Entry displaced;
     Change* next = nullptr;
+    bool evicted = false;
     bool consumed = false;
   };
 
@@ -106,7 +108,10 @@ class ActivityOwners {
       change.displaced = entries_[pos];
       entries_[pos] = next;
     } else {
-      if (count_ == kCapacity) change.displaced = remove(0);
+      if (count_ == kCapacity) {
+        change.evicted = true;
+        change.displaced = remove(0);
+      }
       entries_[count_++] = next;
     }
     if (change.displaced.owner) {
@@ -122,7 +127,20 @@ class ActivityOwners {
       while (*link && *link != &change) link = &(*link)->next;
       if (*link) *link = change.next;
     }
-    if (!failed) return;
+    if (!failed) {
+      // A successful nested insertion permanently evicts the oldest
+      // displaced pair. Shift the newer candidates to enclosing launches
+      // so a later rejection restores the most recent eviction first.
+      // Same-code replacements did not consume capacity.
+      if (change.evicted) {
+        for (auto* outer = change.next; outer; outer = outer->next) {
+          if (!outer->evicted) continue;
+          std::swap(change.displaced, outer->displaced);
+          std::swap(change.consumed, outer->consumed);
+        }
+      }
+      return;
+    }
     for (int i = 0; i < count_; ++i) {
       if (entries_[i].generation != change.generation) continue;
       // Preserve a reentrant consumption, replacement or retirement.
