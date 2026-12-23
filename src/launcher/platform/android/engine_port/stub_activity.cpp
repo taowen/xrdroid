@@ -91,33 +91,16 @@ static void observe_worker(JNIEnv* env, jobject app) {
 jobject engine_app_init(JNIEnv* env, jobject app) {
   if (!env || !app)
     return nullptr;
-  {
-    char data_dir[512] = {};
-    if (context_get_data_dir(env, app, data_dir, sizeof(data_dir)) &&
-        data_dir[0]) {
-      snprintf(g_data_dir, sizeof(g_data_dir), "%s", data_dir);
-      refresh_target_paths();
-      if (g_engine_root[0])
-        ensure_dir(g_engine_root);
-      if (g_data_dir[0]) {
-        char virt_dir[700];
-        snprintf(virt_dir, sizeof(virt_dir), "%s/virtual", g_data_dir);
-        ensure_dir(virt_dir);
-      }
-    }
-  }
-  // The library and launcher have no guest. Scanning their private
-  // directories here could select an unrelated installed application.
-  // libvhost 0xb7a10 always returns null, including after successful setup.
   const char* role = stub_role_from_cmdline();
+  if (strcmp(role, "wvr") == 0) return renderer_package(env);
+  initialize_application_paths(env, app);
+  // libvhost 0xb7a10 returns null even after successful setup.
   if (strcmp(role, "host") == 0) return nullptr;
-  if (strcmp(role, "wvr") != 0) {
-    venture::xr_art::report_capabilities("nativeExc(1)");
-    const bool published = host::publish_package_manager(env, app);
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    __android_log_print(published ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, "XrGame",
-                        "nativeExc(1) package manager verified=%d", int(published));
-  }
+  venture::xr_art::report_capabilities("nativeExc(1)");
+  const bool published = host::publish_package_manager(env, app);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  __android_log_print(published ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, "XrGame",
+                      "nativeExc(1) package manager verified=%d", int(published));
   if (strcmp(role, "svc") == 0 || strcmp(role, "rcv") == 0) {
     observe_worker(env, app);
     if (env->ExceptionCheck()) return nullptr;

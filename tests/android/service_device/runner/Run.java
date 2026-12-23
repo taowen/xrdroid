@@ -2097,6 +2097,20 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private void checkNc1Reentry(Class<?> app) throws Exception {
+        File alternate = new File(host.getCacheDir(), "nc1-alternate");
+        require(alternate.mkdir(), "alternate directory");
+        Context wrapper = new android.content.ContextWrapper(host) {
+            @Override public File getDataDir() { return alternate; }
+        };
+        Object selected = call(app, "nativeExc",
+                new Class<?>[]{int.class, Object.class, Object.class, Object.class},
+                1, wrapper, null, null);
+        require(PKG.equals(selected), "NC1 lost selected package on reentry");
+        require(!new File(alternate, "virtual").exists(), "NC1 adopted a second data root");
+        trace.append("nc1-retained-root ");
+    }
+
     private void checkImagePaths() throws Exception {
         require(android.app.Application.getProcessName().endsWith(":stub1"), "wrong image worker");
         Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
@@ -2139,6 +2153,7 @@ public final class Run extends Instrumentation {
                     new Class<?>[]{int.class, Object.class, Object.class, Object.class},
                     1, host, null, null);
             require(PKG.equals(selected), "rejected path changed the selected package");
+            checkNc1Reentry(app);
             require(new File(host.getFilesDir(), "xrdroid/" + rejected).mkdirs(), "fixture folder");
             File leaked = new File("/data/user/0/" + rejected + "/files");
             require(!leaked.isDirectory(), "dirty rejected mapping");
@@ -2254,6 +2269,7 @@ public final class Run extends Instrumentation {
                 require((prefix + ":" + lib).equals(android.system.Os.getenv(key)), "invalid profile published");
             }
             trace.append("renderer-profile ");
+            checkNc1Reentry(app);
             call(app, "nativeExc", signature, 15, host, PKG, "default");
             require((prefix + ":" + lib).equals(android.system.Os.getenv(key)), "duplicate NC15 path");
             Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");

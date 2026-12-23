@@ -833,6 +833,23 @@ XrStubRuntime and a file blocking the native directory setup. It checks
 the old package via NC1, the environment and the original data directory
 inode. The rejected package must have no visible guest mapping.
 
+### Application reentry and data ownership
+
+NC1 calls 0x1a724c with local storage. Its method cache at 0x1a70bc
+resolves getDataDir and getAbsolutePath. The renderer at 0x1bcf38
+uses getPath. The reference call sequence does not establish the behavior
+of a second synthetic Application callback with a different Context.
+
+On PICO B3110, 32a9b95 retained the selected package but created virtual
+under a second Context during NC1. XRDroid now initializes the bootstrap
+directory under the target selection lock only when no root is present.
+Repeated NC1 still retries package manager publication in workers. In a
+renderer it reads the package under the renderer lock without running
+worker initialization. The paths and renderer fixtures both check the
+package and absence of the alternate directory. The fallback and rollback
+fixtures also passed with APK SHA256
+bcbba051506227852381110b5196d22292920d0591f0dd6d943b26e669737719.
+
 ### Binding a target to a worker
 
 The original ARM64 NC1 selects process-specific records and reaches the

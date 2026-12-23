@@ -7,12 +7,15 @@
 #include "library_path.h"
 #include <cstdio>
 #include <cerrno>
+#include <mutex>
 #include <string>
 #include <sys/stat.h>
 
 namespace desk {
 
 namespace {
+std::mutex renderer_mutex;
+
 bool valid_component(const char* value, size_t capacity) {
   return strlen(value) < capacity && !strpbrk(value, "/:") &&
          strcmp(value, ".") != 0 && strcmp(value, "..") != 0;
@@ -25,6 +28,16 @@ bool renderer_directory(const char* path) {
 }
 }  // namespace
 
+// NC1 can query the renderer package but cannot adopt a worker launch Intent.
+jstring renderer_package(JNIEnv* env) {
+  char package[sizeof(g_target_package)];
+  {
+    std::lock_guard lock(renderer_mutex);
+    snprintf(package, sizeof(package), "%s", g_target_package);
+  }
+  return env->NewStringUTF(package);
+}
+
 // 0x1bccf4 uses a profile-specific data root but a package-wide image.
 int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
                          const char* profile, const char* process_name) {
@@ -36,8 +49,9 @@ int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
   if (!valid_component(package, sizeof(g_target_package)) ||
       !valid_component(profile, sizeof(g_target_profile))) return -1;
   char data[sizeof(g_data_dir)] = {};
-  if (!context_get_data_dir(env, view, data, sizeof(data)) || !data[0]) return -1;
+  if (!renderer_data_dir(env, view, data, sizeof(data)) || !data[0]) return -1;
   venture::xr_art::report_capabilities("renderer");
+  std::lock_guard lock(renderer_mutex);
   try {
     const std::string base = std::string(data) + "/virtual";
     const std::string root = *profile ? base + "/" + profile : base;

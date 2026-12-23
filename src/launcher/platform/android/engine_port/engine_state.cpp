@@ -95,12 +95,13 @@ jstring jni_call_string(JNIEnv* env, jobject obj, const char* name,
 
 // 0x1bcf38 uses the supplied Context's data directory verbatim. A
 // trailing "files" can be the actual directory name, not a filesDir suffix.
-bool context_get_data_dir(JNIEnv* env, jobject ctx, char* out, size_t size) {
+static bool context_data_dir(JNIEnv* env, jobject ctx, char* out, size_t size,
+                             const char* path_method) {
   if (!env || !ctx || !out || size == 0) return false;
   out[0] = 0;
   jobject dir = jni_call_object(env, ctx, "getDataDir", "()Ljava/io/File;");
   if (!dir) return false;
-  jstring path = jni_call_string(env, dir, "getPath", "()Ljava/lang/String;");
+  jstring path = jni_call_string(env, dir, path_method, "()Ljava/lang/String;");
   env->DeleteLocalRef(dir);
   if (!path) return false;
   const bool copied = static_cast<size_t>(env->GetStringUTFLength(path)) < size &&
@@ -140,7 +141,7 @@ bool intent_get_string_extra(JNIEnv* env, jobject intent, const char* key,
   return ok && out[0] != 0;
 }
 
-void refresh_target_paths() {
+static void refresh_target_paths() {
   if (!g_data_dir[0])
     return;
   // XRDroid isolates each guest package under its own layout root
@@ -172,6 +173,23 @@ std::mutex target_mutex;
 std::optional<GuestTarget> selected_target;
 bool target_bound = false;
 }  // namespace
+
+// NC1 uses Context.getDataDir().getAbsolutePath() (0x1a70bc/0x1a724c).
+// The Application root is only a bootstrap value. In particular a repeated
+// NC1 must not replace storage already published by configure_guest_target.
+void initialize_application_paths(JNIEnv* env, jobject app) {
+  char data[sizeof(g_data_dir)] = {};
+  if (!context_data_dir(env, app, data, sizeof(data), "getAbsolutePath")) return;
+  std::lock_guard lock(target_mutex);
+  if (target_bound || selected_target || g_data_dir[0]) return;
+  snprintf(g_data_dir, sizeof(g_data_dir), "%s", data);
+  refresh_target_paths();
+  ensure_dir(g_engine_root);
+}
+
+bool renderer_data_dir(JNIEnv* env, jobject ctx, char* out, size_t size) {
+  return context_data_dir(env, ctx, out, size, "getPath");
+}
 
 // Once binding starts, even failed Application code may retain the loader.
 // Never hold this lock across Application, provider or other Java callbacks.

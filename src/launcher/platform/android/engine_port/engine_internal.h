@@ -83,10 +83,11 @@ jobject jni_call_object(JNIEnv* env, jobject obj, const char* name,
                         const char* sig, jvalue* args = nullptr);
 jstring jni_call_string(JNIEnv* env, jobject obj, const char* name,
                         const char* sig);
-bool context_get_data_dir(JNIEnv* env, jobject ctx, char* out, size_t size);
+void initialize_application_paths(JNIEnv* env, jobject app);
+bool renderer_data_dir(JNIEnv* env, jobject ctx, char* out, size_t size);
+jstring renderer_package(JNIEnv* env);
 bool intent_get_string_extra(JNIEnv* env, jobject intent, const char* key,
                              char* out, size_t size);
-void refresh_target_paths();
 void ensure_dir(const char* path);
 void ensure_default_data_dir();
 bool current_launch_intent(JNIEnv* env, jobject* out);

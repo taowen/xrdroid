@@ -19,7 +19,9 @@ Binder death notification after unbinding. No webpage is opened.
 `-Suite paths` checks APK-relative
 and explicit library paths in :stub1, rejects oversized or multi-component
 values, and queries the selected package through NC1 after rejection.
-Both suites restore the original environment before leaving.
+Both suites repeat NC1 with another Context after selection. They check
+the package and reject creation of a second virtual directory, then
+restore the original environment before leaving.
 
 Use `-Suite diagnostics` after one minute of device uptime. It runs in a
 fresh fixture host, forwards a synthetic crash to a test delegate and
