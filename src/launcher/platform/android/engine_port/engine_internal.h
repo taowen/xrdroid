@@ -220,14 +220,12 @@ void engine_stub_activity_result(JNIEnv* env, int request_code,
 void engine_stub_permission_result(JNIEnv* env, int request_code,
                                    jobject permissions, jobject grants);
 int engine_stub_lifecycle_index();
-void engine_record_page_request(int index, int request_code);
 jobject engine_stub_find_activity(JNIEnv* env, int index);
 int engine_stub_slot_of_activity(JNIEnv* env, jobject activity);
 int engine_stub_slot_of_token(JNIEnv* env, jobject token);
 jobject engine_stub_token_for_index(JNIEnv* env, int index);
 void engine_retire_page_requests(int index);
 jobject current_stub_activity(JNIEnv* env);
-void target_host_clear_pending_results(JNIEnv* env, jobject host);
 int stub_activity_index_from_instance(JNIEnv* env, jobject activity);
 bool engine_stub_host_registered(JNIEnv* env, jobject host);
 int engine_renderer_init(JNIEnv* env, jobject view, const char* package,

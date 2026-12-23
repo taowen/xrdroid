@@ -1,8 +1,19 @@
 #pragma once
 
 #include "engine_internal.h"
+#include <list>
+#include <string>
 
 namespace desk::host {
+
+// Only asynchronous ClientTransaction receipts need correlation.
+// All accesses are on the Activity main thread.
+struct ResultReceipt {
+  int request;
+  int result;
+  jobject data;  // global ref until receipt or session teardown
+  std::string uri;
+};
 
 struct HostState {
   bool used = false;
@@ -18,6 +29,7 @@ struct HostState {
   bool resumed = false;
   char pkg[256] = {};
   char cls[256] = {};
+  std::list<ResultReceipt> receipts;
   jmethodID tx_schedule = nullptr;
   jmethodID tx_obtain = nullptr;
   jmethodID tx_add_callback = nullptr;
@@ -30,6 +42,7 @@ void delete_global(JNIEnv* env, jobject& ref);
 int allocate_page_index();
 HostState* page_owner(int index, jobject* recipient);
 HostState* host_state_for(JNIEnv* env, jobject host);
+void clear_result_receipts(JNIEnv* env, HostState* state);
 void clear_host_state(JNIEnv* env, HostState* st);
 void destroy_session(JNIEnv* env, HostState* st);
 HostState* alloc_host_state(JNIEnv* env);

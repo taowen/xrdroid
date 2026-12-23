@@ -696,6 +696,58 @@ public final class Run extends Instrumentation {
         }
         trace.append("fallback-dispatch ");
     }
+    // Exercise the real adapter without launching a permission dialog.
+    public static final class LaunchProbe extends Instrumentation {
+        Runnable during;
+        boolean invoked;
+
+        public ActivityResult execStartActivity(Context who, IBinder thread, IBinder token,
+                String caller, Intent intent, int request, Bundle options) {
+            invoked = "fixture".equals(caller) && request == 81;
+            return null;
+        }
+
+        public ActivityResult execStartActivity(Context who, IBinder thread, IBinder token,
+                String caller, Intent intent, int request, Bundle options, UserHandle user) {
+            invoked = "fixture".equals(caller) && request == 82
+                    && android.os.Process.myUserHandle().equals(user);
+            return null;
+        }
+
+        public ActivityResult execStartActivity(Context who, IBinder thread, IBinder token,
+                android.app.Activity caller, Intent intent, int request, Bundle options) {
+            invoked = true;
+            if (during != null) during.run();
+            return null;
+        }
+    }
+
+    private static void launch(Class<?> adapter, int owner, int code, Runnable during) throws Exception {
+        LaunchProbe probe = new LaunchProbe();
+        probe.during = during;
+        Object instance = adapter.getConstructor(int.class, Instrumentation.class).newInstance(owner, probe);
+        Method start = adapter.getMethod("execStartActivity", Context.class, IBinder.class,
+                IBinder.class, android.app.Activity.class, Intent.class, int.class, Bundle.class);
+        try {
+            start.invoke(instance, null, null, null, null, new Intent("fixture"), code, null);
+        } catch (java.lang.reflect.InvocationTargetException error) {
+            if (error.getCause() instanceof RuntimeException)
+                throw (RuntimeException) error.getCause();
+            throw error;
+        }
+        require(probe.invoked, "launch delegate not invoked");
+    }
+
+    private static void rejectLaunch(Class<?> adapter, int owner, int code) throws Exception {
+        RuntimeException failure = new IllegalArgumentException("fixture rejection");
+        try {
+            launch(adapter, owner, code, () -> { throw failure; });
+            throw new AssertionError("delegate failure swallowed");
+        } catch (RuntimeException caught) {
+            require(caught == failure, "delegate failure replaced");
+        }
+    }
+
     private void checkResultClaims(Class<?> app, Method dispatch) throws Exception {
         ClassLoader loader = host.getClassLoader();
         Class<?> adapter = loader.loadClass("com.xrdroid.venture.XrActivityInstrumentation");
@@ -704,16 +756,53 @@ public final class Run extends Instrumentation {
         // identity before exercising the production registration method.
         require(current != null && call(adapter, "resolveHost", new Class[]{int.class}, 1) == current,
                 "root registration missing");
-        Method record = adapter.getDeclaredMethod("recordRequest", int.class, int.class);
-        record.setAccessible(true);
         String key = "com.xrdroid.fixture.claims";
         System.clearProperty(key);
         // A result for the retired Detail must never reach its successor.
         dispatch.invoke(null, 20, 87, new String[]{"fixture"}, new int[]{-1});
         require(System.getProperty(key) == null, "retired request delivered to root");
-        for (int code = 80; code < 88; code++) record.invoke(null, 1, code);
-        record.invoke(null, 1, 80); // update in place, no change to eviction order
-        record.invoke(null, 1, 88);
+        launch(adapter, 1, 80, () -> {
+            try {
+                dispatch.invoke(null, 20, 80, new String[]{"fixture"}, new int[]{-1});
+            } catch (ReflectiveOperationException error) {
+                throw new AssertionError(error);
+            }
+        });
+        require("P80 ".equals(System.getProperty(key)), "request missing during launch");
+        dispatch.invoke(null, 20, 80, new String[]{"fixture"}, new int[]{-1});
+        require("P80 ".equals(System.getProperty(key)), "consumed request restored");
+        LaunchProbe named = new LaunchProbe();
+        Object launcher = adapter.getConstructor(int.class, Instrumentation.class).newInstance(1, named);
+        adapter.getMethod("execStartActivity", Context.class, IBinder.class, IBinder.class,
+                String.class, Intent.class, int.class, Bundle.class)
+                .invoke(launcher, null, null, null, "fixture", new Intent(), 81, null);
+        require(named.invoked, "missing named launch");
+        named.invoked = false;
+        adapter.getMethod("execStartActivity", Context.class, IBinder.class, IBinder.class,
+                String.class, Intent.class, int.class, Bundle.class, UserHandle.class)
+                .invoke(launcher, null, null, null, "fixture", new Intent(), 82, null,
+                        android.os.Process.myUserHandle());
+        require(named.invoked, "missing user launch");
+        for (int code : new int[]{81, 82})
+            dispatch.invoke(null, 20, code, new String[]{"fixture"}, new int[]{-1});
+        require("P80 P81 P82 ".equals(System.getProperty(key)), "named result lost");
+        trace.append("named-launch ");
+        System.clearProperty(key);
+        for (int code = 80; code < 88; code++) launch(adapter, 1, code, null);
+        rejectLaunch(adapter, 1, 88);
+        dispatch.invoke(null, 20, 88, new String[]{"fixture"}, new int[]{-1});
+        require(System.getProperty(key) == null, "failed launch retained");
+        dispatch.invoke(null, 20, 80, new String[]{"fixture"}, new int[]{-1});
+        require("P80 ".equals(System.getProperty(key)), "failed launch lost evicted request");
+        System.clearProperty(key);
+        for (int code = 81; code < 88; ++code)
+            dispatch.invoke(null, 20, code, new String[]{"fixture"}, new int[]{-1});
+        require("P81 P82 P83 P84 P85 P86 P87 ".equals(System.getProperty(key)),
+                "failed launch changed other entries");
+        System.clearProperty(key);
+        for (int code = 80; code < 88; code++) launch(adapter, 1, code, null);
+        launch(adapter, 1, 80, null); // update in place, no change to eviction order
+        launch(adapter, 1, 88, null);
         for (int code = 80; code <= 88; code++) {
             dispatch.invoke(null, 13, code, -1, "wrong-type");
             dispatch.invoke(null, 20, code, new int[0], new String[0]);
@@ -740,7 +829,7 @@ public final class Run extends Instrumentation {
                 require(root != null && root != foreground && foreground != null
                         && foreground == call(adapter, "resolveHost", new Class[]{int.class}, 2),
                         "missing live caller or detail " + code);
-                call(adapter, "recordRequest", new Class[]{int.class, int.class}, 1, code);
+                launch(adapter, 1, code, null);
                 Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
                 Intent data = new Intent("cross");
                 call(app, "nativeExc", signature, 13, code, -1, data);
@@ -760,19 +849,25 @@ public final class Run extends Instrumentation {
             require(received.equals(System.getProperty(key)), "cross result " + System.getProperty(key));
         }
         FutureTask<Void> permission = new FutureTask<>(() -> {
-            call(adapter, "recordRequest", new Class[]{int.class, int.class}, 1, 93);
+            launch(adapter, 1, 93, null);
+            rejectLaunch(adapter, 2, 93);
             Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
             call(app, "nativeExc", signature, 20, 93, new String[]{"fixture"}, new int[]{-1});
             call(app, "nativeExc", signature, 13, 93, -1, new Intent("cross"));
             call(app, "nativeExc", signature, 20, 93, new String[]{"fixture"}, new int[]{-1});
-            call(adapter, "recordRequest", new Class[]{int.class, int.class}, 2, 87);
+            launch(adapter, 2, 87, null);
             // Re-register while the first receipt is queued, with identical data.
-            Intent same = new Intent("cross");
+            Intent same = new Intent("cross") {
+                @Override public String toUri(int flags) {
+                    System.setProperty(key, "serialized-local-result");
+                    return super.toUri(flags);
+                }
+            };
             for (int i = 0; i < 2; ++i) {
-                call(adapter, "recordRequest", new Class[]{int.class, int.class}, 1, 91);
+                launch(adapter, 1, 91, null);
                 call(app, "nativeExc", signature, 13, 91, -1, same);
             }
-            call(adapter, "recordRequest", new Class[]{int.class, int.class}, 1, 91);
+            launch(adapter, 1, 91, null);
             return null;
         });
         runOnMainSync(permission);
@@ -844,7 +939,7 @@ public final class Run extends Instrumentation {
                 String claims = System.getProperty("com.xrdroid.fixture.claims");
                 require("P81 P83 P85 P87 A82 A84 A86 A88 ".equals(claims), "queued claims " + claims);
                 require("ready".equals(System.getProperty(key)), "unclaimed callback " + System.getProperty(key));
-                trace.append("fallback-resumed detail-result instant-result replay-rejected shared-claims ");
+                trace.append("launch-reentry launch-rollback fallback-resumed detail-result instant-result replay-rejected shared-claims ");
                 return;
             }
             SystemClock.sleep(80);

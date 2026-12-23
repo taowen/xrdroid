@@ -4,7 +4,7 @@
 
 #include "engine_internal.h"
 #include "service/process_slots.h"
-#include <mutex>
+#include "host/activity_requests.h"
 #include <android/log.h>
 
 namespace desk {
@@ -213,52 +213,6 @@ int g_stub_lifecycle_current = 0;
 // Activity identity is owned here: root slots come from nativeAllocateActIdx
 // (1..10) and every other hosted Activity receives a monotonic index from 16.
 int g_next_activity_index = 16;
-
-// ARM64 1.6, 0x1580c0 and 0x157bf8. Operations 13 and 20 share
-// eight {instance, request} pairs. Lookups consume the pair before JNI.
-class ActivityRequests {
- public:
-  void record(int index, int code) {
-    if (index <= 0 || code < 0) return;
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (int i = 0; i < count_; ++i) {
-      if (entries_[i].code == code) {
-        entries_[i].owner = index;
-        return;
-      }
-    }
-    if (count_ == kCapacity) remove(0);
-    entries_[count_++] = {index, code};
-  }
-
-  int take(int code) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (int i = 0; i < count_; ++i)
-      if (entries_[i].code == code) return remove(i);
-    return -1;
-  }
-
-  void retire(int index) {
-    std::lock_guard<std::mutex> lock(mutex_);
-    for (int i = count_ - 1; i >= 0; --i)
-      if (entries_[i].owner == index) remove(i);
-  }
-
- private:
-  int remove(int pos) {
-    int owner = entries_[pos].owner;
-    for (int i = pos + 1; i < count_; ++i) entries_[i - 1] = entries_[i];
-    --count_;
-    return owner;
-  }
-
-  static constexpr int kCapacity = 8;
-  struct Entry { int owner, code; };
-  Entry entries_[kCapacity]{};
-  int count_ = 0;
-  std::mutex mutex_;
-};
-ActivityRequests requests;
 
 // --- g_stub_activities helpers (callers hold g_stub_activity_mutex) --------
 
@@ -496,7 +450,7 @@ void engine_stub_activity_result(JNIEnv* env, int request_code,
                                  int result_code, jobject data) {
   if (!env)
     return;
-  const int index = requests.take(request_code);
+  const int index = host::activity_requests.take(request_code);
   if (index > 0)
     target_host_on_activity_result(env, index, request_code, result_code, data);
 }
@@ -505,7 +459,7 @@ void engine_stub_permission_result(JNIEnv* env, int request_code,
                                    jobject permissions, jobject grants) {
   if (!env)
     return;
-  const int index = requests.take(request_code);
+  const int index = host::activity_requests.take(request_code);
   if (index < 1)
     return;
   target_host_on_permission_result(env, index, request_code, permissions, grants);
@@ -516,12 +470,8 @@ int engine_stub_lifecycle_index() {
   return current_lifecycle_index();
 }
 
-void engine_record_page_request(int index, int code) {
-  requests.record(index, code);
-}
-
 void engine_retire_page_requests(int index) {
-  requests.retire(index);
+  host::activity_requests.retire(index);
 }
 
 // 0x158c30 - resolve a stub activity object by index.

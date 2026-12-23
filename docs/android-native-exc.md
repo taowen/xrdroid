@@ -42,21 +42,37 @@ claiming every branch executes or that the candidate uses identical code.
   pairs. A duplicate code updates in place. A ninth distinct code evicts
   the first record. A missing code returns -1 from the consuming lookup.
 
-XRDroid registers after a successful launch. Both operations consume the
+In the forwarding branch of 0x1c6204, the original resolves the caller
+from the incoming Binder at 0x156684. It records the code through 0x18ad84,
+0x1586c8 and 0x1580c0 before writing the outgoing parcel. The earlier
+handled branch at 0x1c8434 can return without this registration.
+
+XRDroid uses the attached Activity and checks its host and supplied token
+at the Instrumentation boundary. C++ records the caller before entering
+the delegate. If the delegate throws, rollback is limited to that launch
+generation. A synchronous callback may already have consumed the entry.
+This failure handling is a local adaptation. Both operations consume the
 same C++ request table before resolving the instance. The latest registration
 wins when two live callers reuse a code. An unknown or retired code cannot
 select a recipient. In 1.6, operation 20 resolves the positive owner via
 0x158c30 and calls onRequestPermissionsResult. It does not schedule an
 ActivityResultItem.
 
+The reference resolves the transaction token via 0x158b08 and 0x1566bc.
+Ghidra's INDEX.tsv counts body bytes, including non-contiguous blocks.
+Check the fallback BL at 0x158bf4 directly against the APK.
+
 Operation 13 queues delivery even for the foreground caller. A Framework
 receipt belongs to its registered stub and completes a pending delivery
 without consuming a new request. On PICO API 36, ActivityResultItem may
 request RESUMED as its post-execution state (compatibility change 78294732).
 For that case XRDroid posts ActivityThread.deliverResults on the main looper
-after checking the original token, stub and guest. This is a platform
+after checking the original token, stub and guest. The synchronous
+Framework callback consumes a scoped page and request pair. No global
+delivery table or Intent serialization is needed on this path. This is a platform
 adaptation. The regular ClientTransaction path remains for items that do
-not force a resume.
+not force a resume. Only that asynchronous path retains per-session
+receipts for a potential parcel round trip. Teardown releases them.
 
 ## Activity completion
 

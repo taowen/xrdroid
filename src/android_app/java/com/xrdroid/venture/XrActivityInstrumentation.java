@@ -9,7 +9,6 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.UserHandle;
-import java.lang.reflect.InvocationTargetException;
 
 /** Translate explicit guest components at the Android launch boundary. */
 public final class XrActivityInstrumentation extends Instrumentation {
@@ -23,7 +22,9 @@ public final class XrActivityInstrumentation extends Instrumentation {
     }
 
     private static native Activity resolveHost(int owner);
-    private static native void recordRequest(int owner, int request);
+    private static native ActivityResult startActivity(int owner, Instrumentation delegate,
+            Activity host, IBinder thread, IBinder token, Object target, boolean byName,
+            Intent intent, int request, Bundle options, UserHandle user);
 
     private Intent route(Activity host, Intent intent) {
         ComponentName target = intent.getComponent();
@@ -75,50 +76,26 @@ public final class XrActivityInstrumentation extends Instrumentation {
         return launch;
     }
 
-    private ActivityResult start(IBinder thread, IBinder token, Object target, Class<?> type,
+    private ActivityResult start(IBinder thread, IBinder token, Object target, boolean byName,
                                  Intent intent, int request, Bundle options, UserHandle user) {
         Activity host = resolveHost(owner);
         if (host == null) throw new IllegalStateException("Activity already destroyed");
-        Intent launch = route(host, intent);
-        Class<?>[] types = {Context.class, IBinder.class, IBinder.class, type,
-                            Intent.class, int.class, Bundle.class};
-        Object[] args = {host, thread, token, target, launch, request, options};
-        if (user != null) {
-            types = java.util.Arrays.copyOf(types, 8);
-            args = java.util.Arrays.copyOf(args, 8);
-            types[7] = UserHandle.class;
-            args[7] = user;
-        }
-        try {
-            java.lang.reflect.Method method = Instrumentation.class.getDeclaredMethod("execStartActivity", types);
-            method.setAccessible(true);
-            ActivityResult result = (ActivityResult) method.invoke(delegate, args);
-            // Register only after Android accepted the start. An exception
-            // must not replace a valid request with the same code.
-            if (request >= 0) recordRequest(owner, request);
-            return result;
-        } catch (InvocationTargetException error) {
-            Throwable cause = error.getCause();
-            if (cause instanceof RuntimeException) throw (RuntimeException) cause;
-            if (cause instanceof Error) throw (Error) cause;
-            throw new IllegalStateException(cause);
-        } catch (ReflectiveOperationException error) {
-            throw new IllegalStateException(error);
-        }
+        return startActivity(owner, delegate, host, thread, token, target, byName,
+                route(host, intent), request, options, user);
     }
 
     public ActivityResult execStartActivity(Context who, IBinder thread, IBinder token, Activity target,
                                             Intent intent, int request, Bundle options) {
-        return start(thread, token, target, Activity.class, intent, request, options, null);
+        return start(thread, token, target, false, intent, request, options, null);
     }
 
     public ActivityResult execStartActivity(Context who, IBinder thread, IBinder token, String target,
                                             Intent intent, int request, Bundle options) {
-        return start(thread, token, target, String.class, intent, request, options, null);
+        return start(thread, token, target, true, intent, request, options, null);
     }
 
     public ActivityResult execStartActivity(Context who, IBinder thread, IBinder token, String target,
                                             Intent intent, int request, Bundle options, UserHandle user) {
-        return start(thread, token, target, String.class, intent, request, options, user);
+        return start(thread, token, target, true, intent, request, options, user);
     }
 }

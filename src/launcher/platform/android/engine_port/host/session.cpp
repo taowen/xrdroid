@@ -55,6 +55,7 @@ HostState* host_state_for(JNIEnv* env, jobject host) {
 void clear_host_state(JNIEnv* env, HostState* st) {
   if (!st)
     return;
+  clear_result_receipts(env, st);
   engine_retire_page_requests(st->page_index);
   delete_global(env, st->activity);
   delete_global(env, st->instr);
@@ -84,7 +85,6 @@ void destroy_session(JNIEnv* env, HostState* st) {
     destroy_one(st->activity, st->instr, st->started, st->created);
     env->DeleteLocalRef(icls);
   }
-  target_host_clear_pending_results(env, st->host);
   clear_host_state(env, st);
 }
 

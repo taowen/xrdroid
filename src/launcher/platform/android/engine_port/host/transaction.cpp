@@ -1,5 +1,6 @@
 #include "engine_internal.h"
 #include "schedule.h"
+#include "result_payload.h"
 #include "session.h"
 #include "transaction.h"
 
@@ -23,9 +24,19 @@ jmethodID find_method_try(JNIEnv* env, jclass cls, const char* name,
   return nullptr;
 }
 
-static bool schedule_client_transaction(JNIEnv* env, jobject tx, HostState* st,
-                                        jclass ct_cls) {
-  return schedule_once(env, tx, ct_cls, st ? st->tx_schedule : nullptr, [&] {
+static bool schedule_client_transaction(JNIEnv* env, jobject tx, jclass ct_cls,
+                                        jobject host, int page, int request, int result, jobject data) {
+  // Only the asynchronous path may receive a parcelled copy. Computing
+  // the URI can re-enter the guest, so resolve the session afterwards.
+  auto key = result_uri(env, data);
+  if (env->ExceptionCheck()) return false;
+  auto* state = page_owner(page, nullptr);
+  if (!state || !env->IsSameObject(state->host, host)) return false;
+  jobject saved = data ? env->NewGlobalRef(data) : nullptr;
+  if (data && !saved) return false;
+  state->receipts.push_back({request, result, saved, std::move(key)});
+  auto* pending = &state->receipts.back();
+  bool ok = schedule_once(env, tx, ct_cls, state->tx_schedule, [&] {
     // Use the shared Framework cache for ROM-specific reference returns.
     bool is_static = false;
     char desc[256] = {};
@@ -37,6 +48,15 @@ static bool schedule_client_transaction(JNIEnv* env, jobject tx, HostState* st,
       return ScheduleMethod{};
     return ScheduleMethod{id, desc[2] == 'V'};
   });
+  if (!ok && page_owner(page, nullptr) == state) {
+    for (auto it = state->receipts.begin(); it != state->receipts.end(); ++it) {
+      if (&*it != pending) continue;
+      delete_global(env, it->data);
+      state->receipts.erase(it);
+      break;
+    }
+  }
+  return ok;
 }
 
 // ResultInfo(null, requestCode, resultCode, data) -> ArrayList ->
@@ -76,10 +96,11 @@ void deliver_framework_results(JNIEnv* env, jobject host, jobject token, jobject
 }
 
 bool schedule_activity_result_transaction(JNIEnv* env, jobject host,
-                                          HostState* st, jlong ticket, int request_code,
+                                          HostState* st, int request_code,
                                           int result_code, jobject data) {
   if (!env || !host || !st)
     return false;
+  const int page = st->page_index;
   jclass at_cls = local_framework_class(env, "android/app/ActivityThread");
   if (!at_cls) {
     at_cls = env->FindClass("android/app/ActivityThread");
@@ -286,9 +307,8 @@ bool schedule_activity_result_transaction(JNIEnv* env, jobject host,
     if (force_resume) {
       auto cls = env->GetObjectClass(host);
       auto post = cls ? env->GetMethodID(cls, "postScheduledResult",
-          "(JLjava/lang/Object;Ljava/lang/Object;)Z") : nullptr;
-      if (post && mark_posted_result(ticket))
-        posted = env->CallBooleanMethod(host, post, ticket, token, list);
+          "(IILjava/lang/Object;Ljava/lang/Object;)Z") : nullptr;
+      if (post) posted = env->CallBooleanMethod(host, post, page, request_code, token, list);
       if (cls) env->DeleteLocalRef(cls);
     }
   }
@@ -401,7 +421,7 @@ bool schedule_activity_result_transaction(JNIEnv* env, jobject host,
         }
       }
       if (tx) {
-        if (!schedule_client_transaction(env, tx, st, ct_cls)) {
+        if (!schedule_client_transaction(env, tx, ct_cls, host, page, request_code, result_code, data)) {
           env->DeleteLocalRef(tx);
           tx = nullptr;
         }

@@ -214,11 +214,11 @@ public class StubActivity extends Activity {
     }
 
     private native boolean consumeScheduledResult(int request, int result, Intent data);
-    private native void deliverScheduledResult(long ticket, Object token, Object results);
+    private native void deliverScheduledResult(int page, int request, Object token, Object results);
 
-    private boolean postScheduledResult(long ticket, Object token, Object results) {
+    private boolean postScheduledResult(int page, int request, Object token, Object results) {
         return new android.os.Handler(android.os.Looper.getMainLooper()).post(
-                () -> deliverScheduledResult(ticket, token, results));
+                () -> deliverScheduledResult(page, request, token, results));
     }
 
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {

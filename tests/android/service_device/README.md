@@ -177,6 +177,11 @@ launch may resume the finished page. Each must return its own result.
 
 ### Activity and permission results
 
+A device Instrumentation delegate consumes a permission result before
+execStartActivity returns. A throwing delegate also exercises rollback
+after replacing a different caller and after evicting a full table entry.
+These calls use the production launch adapter without opening system UI.
+
 The fallback probe replays a completed request and submits an unknown code.
 It also registers codes 80–87, updates 80 and inserts 88. Code 80 must be
 evicted. The probe sends incompatible payloads before valid results and
