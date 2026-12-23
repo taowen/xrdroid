@@ -89,6 +89,8 @@ bool prepare_pool(int fd) {
 }
 
 using desk::service::Worker;
+using desk::service::ReceiverRows;
+using desk::service::ReceiverRow;
 
 off_t worker_offset(Worker role, int slot) {
   const off_t base = role == Worker::receiver ? offsetof(Pool, receivers) : offsetof(Pool, services);
@@ -119,7 +121,10 @@ bool same_session(int fd, const std::string& id) {
   return read_session(fd, session) && id == session.id;
 }
 
-bool publish_at(int fd, off_t pos, Record& row, int lease = -1, const char* id = nullptr) {
+// Keep the session header at offset zero. A fresh reservation replaces the
+// entire tail, including when the new guest has no receivers.
+bool publish_at(int fd, off_t pos, Record& row, int lease = -1, const char* id = nullptr,
+                const ReceiverRows& rows = {}) {
   // Serialize readers with flock. Invalidate before a potentially short
   // write so an interrupted replacement cannot publish mixed identities.
   uint32_t state = 2;
@@ -130,7 +135,10 @@ bool publish_at(int fd, off_t pos, Record& row, int lease = -1, const char* id =
     Session session{};
     if (!*id || strlen(id) >= sizeof(session.id)) return false;
     strcpy(session.id, id);
-    if (pwrite(lease, &session, sizeof(session), 0) != sizeof(session)) return false;
+    const size_t bytes = rows.size() * sizeof(ReceiverRow);
+    if (ftruncate(lease, sizeof(session)) ||
+        pwrite(lease, &session, sizeof(session), 0) != sizeof(session) ||
+        (bytes && pwrite(lease, rows.data(), bytes, sizeof(session)) != ssize_t(bytes))) return false;
   }
   return pwrite(fd, &row, sizeof(row), pos) == sizeof(row) &&
          pwrite(fd, &state, sizeof(state), pos) == sizeof(state);
@@ -238,10 +246,43 @@ int claim_worker(int fd, const std::string& dir, Worker role, int slot, Record& 
   return slot;
 }
 
+constexpr size_t kMaxReceivers = 512;
+
+ReceiverRows receiver_rows(JNIEnv* env, jobjectArray filters) {
+  ReceiverRows result;
+  if (!filters) return result;
+  int count = env->GetArrayLength(filters);
+  for (int i = 0; i < count && result.size() < kMaxReceivers; ++i) {
+    auto fields = static_cast<jobjectArray>(env->GetObjectArrayElement(filters, i));
+    if (!fields) break;
+    int length = env->GetArrayLength(fields);
+    auto copy = [&](int index, auto& out) {
+      auto field = static_cast<jstring>(env->GetObjectArrayElement(fields, index));
+      if (!field) return false;
+      auto value = utf(env, field);
+      env->DeleteLocalRef(field);
+      if (env->ExceptionCheck() || value.size() >= sizeof(out)) return false;
+      memcpy(out, value.c_str(), value.size() + 1);
+      return true;
+    };
+    ReceiverRow row{};
+    if (length > 2 && copy(0, row.name) && row.name[0] && copy(1, row.permission)) {
+      int used = 0;
+      for (int j = 2; j < length && used < 16 && !env->ExceptionCheck(); ++j)
+        if (copy(j, row.actions[used]) && row.actions[used][0]) ++used;
+      if (used) result.push_back(row);
+    }
+    env->DeleteLocalRef(fields);
+    if (env->ExceptionCheck()) break;
+  }
+  return result;
+}
+
 int allocate(const std::string& dir, const std::string& id,
              const std::string& pkg, const std::string& profile,
              const std::string& name, int count, bool reserve, bool claim,
-             const std::string& cls, bool stop = false, Worker role = Worker::service) {
+             const std::string& cls, bool stop = false, Worker role = Worker::service,
+             const ReceiverRows& rows = {}) {
   if (role == Worker::receiver && (stop || reserve == claim)) return 0;
   if (dir.empty() || id.empty() || pkg.empty() || name.empty() ||
       count <= 0 || count > kSlots || profile.size() >= sizeof(Record::profile) || id.size() >= sizeof(Session::id) ||
@@ -306,7 +347,7 @@ int allocate(const std::string& dir, const std::string& id,
   strcpy(row.profile, profile.c_str());
   File lease(worker_lease(dir, role, available));
   if (lease.fd < 0 || flock(lease.fd, LOCK_EX | LOCK_NB)) return 0;
-  return publish_at(gate.fd, worker_offset(role, available), row, lease.fd, id.c_str()) ? available : 0;
+  return publish_at(gate.fd, worker_offset(role, available), row, lease.fd, id.c_str(), rows) ? available : 0;
 }
 
 // Activity rows occupy the first bank of the same pool as services.
@@ -416,7 +457,8 @@ std::string desk::service::claim_activity(const std::string& dir, int slot,
 // nativeExc(1) precedes the Service or Receiver Intent. Claim only an unexpired,
 // complete reservation for this process slot. The later Intent must still
 // match package, profile, process and session before loading any guest code.
-std::string desk::service::claim_startup(const std::string& dir, int slot, Worker role) {
+std::string desk::service::claim_startup(const std::string& dir, int slot, Worker role,
+                                         ReceiverRows& rows) {
   if (dir.empty() || slot < 1 || slot > kSlots) return {};
   File gate(dir + "/pool.ipc");
   if (gate.fd < 0 || flock(gate.fd, LOCK_EX | LOCK_NB)) return {};
@@ -438,7 +480,15 @@ std::string desk::service::claim_startup(const std::string& dir, int slot, Worke
   Session session{};
   if (lease.fd < 0 || flock(lease.fd, LOCK_EX | LOCK_NB) ||
       !read_session(lease.fd, session)) return {};
+  const int held = lease.fd;  // claim_worker retains this fd for the life of the process
   if (!claim_worker(gate.fd, dir, role, slot, row, lease, true, true)) return {};
+  if (!fstat(held, &st) && st.st_size > off_t(sizeof(Session))) {
+    size_t bytes = st.st_size - sizeof(Session);
+    if (bytes % sizeof(ReceiverRow) == 0 && bytes / sizeof(ReceiverRow) <= kMaxReceivers) {
+      rows.resize(bytes / sizeof(ReceiverRow));
+      if (pread(held, rows.data(), bytes, sizeof(Session)) != ssize_t(bytes)) rows.clear();
+    }
+  }
   return row.package;
 }
 
@@ -652,9 +702,11 @@ Java_com_xrdroid_venture_XrRuntime_requestServiceStop(JNIEnv* env, jclass, jstri
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_xrdroid_venture_XrRuntime_serviceSlot(JNIEnv* env, jclass, jstring root,
-    jstring session, jstring package, jstring profile, jstring process, jstring cls, jint count, jboolean reserve) {
+    jstring session, jstring package, jstring profile, jstring process, jstring cls, jint count, jboolean reserve,
+    jobjectArray filters) {
   return allocate(utf(env, root), utf(env, session), utf(env, package),
-                  utf(env, profile), utf(env, process), count, reserve, false, utf(env, cls));
+                  utf(env, profile), utf(env, process), count, reserve, false, utf(env, cls),
+                  false, Worker::service, receiver_rows(env, filters));
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
@@ -693,10 +745,12 @@ Java_com_xrdroid_venture_XrRuntime_confirmActivitySlot(JNIEnv* env, jclass, jstr
 
 extern "C" JNIEXPORT jint JNICALL
 Java_com_xrdroid_venture_XrRuntime_receiverSlot(JNIEnv* env, jclass, jstring root,
-    jstring session, jstring package, jstring profile, jstring process, jstring cls, jint slot) {
+    jstring session, jstring package, jstring profile, jstring process, jstring cls, jint slot,
+    jobjectArray filters) {
   // Only a sender passes zero. A recipient must identify its concrete RcvN.
   if (slot < 0 || slot > kSlots) return 0;
   return allocate(utf(env, root), utf(env, session), utf(env, package),
                   utf(env, profile), utf(env, process), slot ? slot : kSlots,
-                  !slot, slot != 0, utf(env, cls), false, Worker::receiver);
+                  !slot, slot != 0, utf(env, cls), false, Worker::receiver,
+                  receiver_rows(env, filters));
 }

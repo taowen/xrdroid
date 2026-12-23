@@ -3,6 +3,7 @@
 #include <jni.h>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace desk::service {
 int reserve_activity(const std::string& dir, const std::string& pkg,
@@ -10,7 +11,13 @@ int reserve_activity(const std::string& dir, const std::string& pkg,
 std::string claim_activity(const std::string& dir, int slot,
                            const std::string& pkg = {}, const std::string& profile = {});
 enum class Worker { service, receiver };
-std::string claim_startup(const std::string& dir, int slot, Worker role = Worker::service);
+// Per-process slice of the reference class and action tables (0x100 and
+// 0x800 strides). The process and session already belong to the lease.
+struct ReceiverRow {
+  char name[256], permission[256], actions[16][128];
+};
+using ReceiverRows = std::vector<ReceiverRow>;
+std::string claim_startup(const std::string& dir, int slot, Worker role, ReceiverRows& rows);
 void start_stop_monitor(JNIEnv* env);
 std::string take_pool_stop(uint32_t sequence);
 bool record_start_receipt(int32_t start_id);

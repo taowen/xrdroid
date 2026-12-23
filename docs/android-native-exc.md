@@ -128,14 +128,39 @@ For ordered sends, a one-shot Framework dispatcher waits for each intermediate
 result before passing code, data and extras to the next system call.
 Only the last delivery receives the caller's final dispatcher.
 
-NC1 has a separate process registration path in the reference. The ARM64
-entry at 0x7d134 calls 0x1a6728. For a positive slot and a nonempty action
-derived from getProcName, it calls 0x1af380, then 0x183e68 on a negative
-return. The Ghidra export 002af380 constructs StubReceiverBase and calls
-LoadedApk.getReceiverDispatcher with registered=true. The audit checks
-both direct call targets against the original APK. XRDroid still selects
-manifest receiver slots for this traffic. Guest dynamic registration below
-does not establish parity with the NC1 process registration.
+### NC1 process receivers
+
+ARM64 NC1 at 0x7d134 calls 0x1a6728. The getProcName helper at 0x1a3b50
+reads field 1 at record offset 0x128. This is the process selection key.
+At 0x18041c the reference reads up to 512 receiver entries with up to 16
+actions per entry. In the Ghidra listing, 002af380 compares the process
+name against DAT_017a1a80, checks the class at DAT_01560a70 and populates
+IntentFilter from DAT_01460a70 (0x800 bytes per receiver, 0x80 per action).
+It creates StubReceiverBase and calls LoadedApk.getReceiverDispatcher with
+registered=true. A negative return leads to 0x183e68, which constructs
+the filters again and calls Context.registerReceiver. The audit checks
+the getter and direct registration branches in the APK.
+
+XRDroid snapshots enabled manifest rows for the assigned logical process
+at reservation. The lease stores these rows after the session ID. Replacing
+a reservation truncates the previous rows. NC1 claims the slot, releases
+the pool lock and constructs one filter and StubReceiverBase per row in
+C++. Registration uses Context with the declared permission and
+RECEIVER_NOT_EXPORTED. Android owns the registered endpoint. The process
+can accept these broadcasts only after guest configuration. A matching
+session, full guest filter and live lease are required before handing the
+result to scheduleReceiver. A service lease takes precedence if both
+worker types are registered for the same logical process.
+
+This implements the Context branch for service and receiver workers on
+API 33+. The direct system transaction and activity-process registration
+remain separate gaps. Older systems retain explicit manifest delivery.
+The limits apply per selected process here. Overlong names or actions
+are skipped instead of being truncated. Categories and data are checked
+on receipt, but the NC1 action-only filter cannot accept a data-bearing
+broadcast that Android filters out before the callback.
+
+### Guest dynamic receivers
 
 For package-directed sends without a component or selector, the worker
 first issues a registered-only send to the host package. A category derived

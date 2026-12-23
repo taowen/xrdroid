@@ -16,6 +16,20 @@ public class StubReceiverBase extends BroadcastReceiver {
 
     public StubReceiverBase() {}
 
+    private String registeredClass;
+    private int registeredSlot;
+    private boolean serviceWorker;
+
+    // Called once by nativeExc(1). Framework retains the receiver for the
+    // lifetime of the Application and owns its dispatcher and pending result.
+    private void register(Context app, String name, android.content.IntentFilter filter,
+                          String permission, int slot, boolean service) {
+        registeredClass = name;
+        registeredSlot = slot;
+        serviceWorker = service;
+        app.registerReceiver(this, filter, permission, null, Context.RECEIVER_NOT_EXPORTED);
+    }
+
     // A private holder keeps the original stub empty while ActivityThread
     // checks it on the sending thread. The guest may still take goAsync().
     private static native boolean attachResult(StubReceiverBase holder, PendingResult result);
@@ -42,6 +56,11 @@ public class StubReceiverBase extends BroadcastReceiver {
 
     @Override public void onReceive(Context context, Intent intent) {
         try {
+            if (registeredClass != null) {
+                intent = XrStubRuntime.processBroadcast(context, intent, registeredClass,
+                        registeredSlot, serviceWorker);
+                if (intent == null) return;
+            }
             Intent pending;
             synchronized (StubReceiverBase.class) {
                 sLastStub = this;

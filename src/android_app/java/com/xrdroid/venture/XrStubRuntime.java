@@ -297,7 +297,7 @@ public final class XrStubRuntime {
             // Recheck the lease even when the Application is already prepared.
             int actual = XrRuntime.receiverSlot(host.getNoBackupFilesDir().getPath(),
                     session, pkg, profile, extra(envelope, "TARGET_GUEST_PROCESS"),
-                    extra(envelope, "TARGET_RECEIVER_CLASS"), slot);
+                    extra(envelope, "TARGET_RECEIVER_CLASS"), slot, null);
             if (actual != slot) {
                 Log.w(TAG, "Receiver reservation mismatch slot=" + slot);
                 return false;
@@ -400,6 +400,12 @@ public final class XrStubRuntime {
                 "TARGET_GUEST_PROCESS", "XR_RECEIVER_WORKER", "VDSK_ORIG_INTENT", XrProcessProviders.EXTRA})
             payload.removeExtra(key);
         return payload;
+    }
+
+    public static synchronized Intent processBroadcast(Context host, Intent intent, String name,
+                                                        int slot, boolean service) {
+        if (sPreparedKey == null) return null;
+        return XrStubRoutes.processBroadcast(host, intent, name, slot, service);
     }
 
     /** Prepares StubReceiverRcvN/SvcN and dispatches the target receiver. */

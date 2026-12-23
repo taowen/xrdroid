@@ -131,6 +131,13 @@ FLAG_RECEIVER_REGISTERED_ONLY must each return the initial 41/initial/7
 without invoking manifest receivers. No dynamic receiver is installed for
 these two checks.
 
+The NC1 check uses the host Context directly with REGISTERED_ONLY,
+without a stub component or routing extras. MAIL must finish asynchronously
+with 53. DATA_ONLY lacks its required scheme and must preserve 42. CHAIN
+must reach Mail and FirstMail once each, including when both receiver and
+service workers are live. This checks registrations created by NC1 before
+any guest call to registerReceiver.
+
 In each worker role a guest listener registers on a HandlerThread. A
 matching host listener must remain silent. The guest checks its Context,
 Intent, categories and registered-only bit, then completes asynchronously.

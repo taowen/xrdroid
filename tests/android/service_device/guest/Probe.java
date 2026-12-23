@@ -29,7 +29,10 @@ public class Probe extends Service {
         ResultReceiver observer = intent.getParcelableExtra("observer");
         Bundle event = new Bundle();
         boolean valid = !ordered && Bootstrap.owns(context.getApplicationContext())
-                && intent.getIntExtra("origin", 0) == android.os.Process.myPid()
+                && (intent.getBooleanExtra("systemFanout", false)
+                    ? (context.getApplicationContext() == boundApplication)
+                        == intent.getBooleanExtra("requireService", false)
+                    : intent.getIntExtra("origin", 0) == android.os.Process.myPid())
                 && !intent.hasExtra("TARGET_SESSION");
         event.putString("event", "fanout/" + intent.getComponent().getClassName() + "/" + valid);
         observer.send(0, event);
@@ -106,6 +109,22 @@ public class Probe extends Service {
         @Override public void onReceive(Context context, Intent intent) {
             ResultReceiver observer = intent.getParcelableExtra("observer");
             Bundle state = new Bundle();
+            if (intent.getBooleanExtra("registered", false)) {
+                Context app = context.getApplicationContext();
+                boolean valid = Bootstrap.owns(app) && isOrderedBroadcast() && getResultCode() == 41
+                        && new ComponentName(context, Mail.class).equals(intent.getComponent())
+                        && "com.xrdroid.fixture.MAIL".equals(intent.getAction())
+                        && !intent.hasExtra("TARGET_SESSION") && !intent.hasExtra("TARGET_APK")
+                        && "android.app.ReceiverRestrictedContext".equals(context.getClass().getName());
+                state.putString("event", "system-mail/" + (app == boundApplication) + "/" + valid);
+                observer.send(0, state);
+                PendingResult pending = goAsync();
+                new Handler(Looper.getMainLooper()).post(() -> {
+                    pending.setResultCode(53);
+                    pending.finish();
+                });
+                return;
+            }
             if ("com.xrdroid.fixture.DYNAMIC_PROBE".equals(intent.getAction())) {
                 dynamic(context.getApplicationContext(), observer);
                 return;

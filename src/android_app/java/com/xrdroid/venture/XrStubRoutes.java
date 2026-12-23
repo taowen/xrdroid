@@ -65,6 +65,7 @@ final class XrStubRoutes {
     static String hostPackage() { return config.hostPkg; }
     private static Map<String, ServiceInfo> services = new LinkedHashMap<>();
     private static Map<String, List<IntentFilter>> serviceFilters = new LinkedHashMap<>();
+    private static final Map<String, String[][]> processFilters = new LinkedHashMap<>();
     private static Map<String, Component> receivers = new LinkedHashMap<>();
     private static Map<String, List<IntentFilter>> receiverFilters = new LinkedHashMap<>();
 
@@ -106,6 +107,7 @@ final class XrStubRoutes {
         archivePath = config.apk;
         archive = null;
         services = new LinkedHashMap<>();
+        processFilters.clear();
         receivers = new LinkedHashMap<>();
         serviceFilters = new LinkedHashMap<>();
         receiverFilters = new LinkedHashMap<>();
@@ -275,9 +277,39 @@ final class XrStubRoutes {
         return services.containsKey(found) ? found : null;
     }
 
+    // Snapshot only the selected process. NC1 runs before the first component
+    // Intent, so it cannot consult the worker's guest Application yet.
+    private static synchronized String[][] processReceivers(Context host, String process) {
+        ensureArchive(host);
+        if (archive == null || archive.receivers == null) return null;
+        String[][] cached = processFilters.get(process);
+        if (cached != null) return cached;
+        List<String[]> rows = new ArrayList<>();
+        for (android.content.pm.ActivityInfo info : archive.receivers) {
+            if (info == null || !info.enabled) continue;
+            Component component = receivers.get(info.name);
+            if (component == null || !component.process.equals(process)) continue;
+            List<IntentFilter> filters = receiverFilters.get(component.name);
+            if (filters == null) continue;
+            java.util.LinkedHashSet<String> actions = new java.util.LinkedHashSet<>();
+            for (IntentFilter filter : filters)
+                for (int i = 0; i < filter.countActions(); ++i) actions.add(filter.getAction(i));
+            if (actions.isEmpty()) continue;
+            List<String> row = new ArrayList<>();
+            row.add(component.name);
+            row.add(nonNull(info.permission));
+            row.addAll(actions);
+            rows.add(row.toArray(new String[0]));
+        }
+        String[][] snapshot = rows.toArray(new String[0][]);
+        processFilters.put(process, snapshot);
+        return snapshot;
+    }
+
     private static String reserveReceiver(Context host, Component receiver) {
         int slot = XrRuntime.receiverSlot(host.getNoBackupFilesDir().getPath(),
-                config.session, config.pkg, config.profile, receiver.process, receiver.name, 0);
+                config.session, config.pkg, config.profile, receiver.process, receiver.name, 0,
+                processReceivers(host, receiver.process));
         if (slot <= 0 || slot > SLOTS) {
             Log.e(TAG, "No receiver slot for process " + receiver.process);
             return null;
@@ -296,8 +328,10 @@ final class XrStubRoutes {
     }
 
     private static String serviceStub(Context host, String service, boolean reserve) {
+        String process = guestProcess(service);
         int index = XrRuntime.serviceSlot(host.getNoBackupFilesDir().getPath(),
-                config.session, config.pkg, config.profile, guestProcess(service), service, SLOTS, reserve);
+                config.session, config.pkg, config.profile, process, service, SLOTS, reserve,
+                reserve ? processReceivers(host, process) : null);
         if (index <= 0) {
             if (reserve) Log.e(TAG, "No available service process for " + service);
             return null;
@@ -502,6 +536,38 @@ final class XrStubRoutes {
             return copy;
         }
         return null;
+    }
+
+    // The host registration can outlive the original component. Recheck the
+    // selected session. Use the lease rather than a changing importance
+    // score so two registered processes agree on who delivers the event.
+    static Intent processBroadcast(Context host, Intent source, String name, int slot, boolean service) {
+        ensureArchive(host);
+        Component receiver = receivers.get(name);
+        List<IntentFilter> filters = receiverFilters.get(name);
+        if (receiver == null || !receiver.process.equals(config.process) || filters == null
+                || source.getComponent() != null || source.getAction() == null) return null;
+        boolean matches = false;
+        for (IntentFilter filter : filters)
+            if (matchFilter(host, source, filter) >= 0) { matches = true; break; }
+        if (!matches) return null;
+        try {
+            XrRuntime.Session selected = XrRuntime.selected(host);
+            if (selected == null || !selected.id.equals(config.session)
+                    || !selected.pkg.equals(config.pkg) || !selected.profile.equals(config.profile))
+                return null;
+        } catch (java.io.IOException unavailable) {
+            return null;
+        }
+        long worker = XrRuntime.receiverWorker(host.getNoBackupFilesDir().getPath(),
+                config.session, config.pkg, config.profile, receiver.process);
+        if (service != (worker != 0) || (service && (int) worker != slot)) return null;
+        Intent original = new Intent(source);
+        if (config.hostPkg.equals(original.getPackage())) original.setPackage(config.pkg);
+        Intent routed = buildStubIntent((service ? SERVICE_RECEIVER : STUB_RECEIVER) + slot,
+                original, "TARGET_RECEIVER_CLASS", name, receiver.process);
+        if (service) routed.putExtra("XR_RECEIVER_WORKER", worker);
+        return routed;
     }
 
     // Receiver-side fallback for an already assigned worker. Never reserve

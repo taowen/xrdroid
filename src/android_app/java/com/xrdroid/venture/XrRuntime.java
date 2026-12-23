@@ -27,14 +27,14 @@ final class XrRuntime {
             String profile, int pid);
     // Zero reserves a dedicated worker. A positive slot confirms delivery.
     static native int receiverSlot(String root, String session, String pkg, String profile,
-                                   String process, String receiver, int slot);
+                                   String process, String receiver, int slot, String[][] filters);
     static native long receiverWorker(String root, String session, String pkg,
                                       String profile, String process);
     static native int reserveImmersiveSlot(String root, String pkg, String profile);
     static native boolean confirmActivitySlot(String root, int slot, String pkg, String profile);
     static native int serviceSlot(String root, String session, String pkg,
             String profile, String process, String service, int count,
-                                  boolean reserve);
+                                  boolean reserve, String[][] filters);
     // -1 means the service worker accepted a shared stop notification.
     static native int requestServiceStop(String root, String session, String pkg,
             String profile, String process, String service, int count);

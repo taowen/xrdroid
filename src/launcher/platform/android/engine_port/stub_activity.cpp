@@ -7,6 +7,7 @@
 #include "host/activity_requests.h"
 #include "host/attach.h"
 #include <android/log.h>
+#include "host/receiver.h"
 
 namespace desk {
 
@@ -116,9 +117,12 @@ static jstring startup_package(JNIEnv* env, jobject app, const char* role) {
   auto dir = pool_directory(env, app);
   const bool activity = strcmp(role, "act") == 0;
   const bool receiver = strcmp(role, "rcv") == 0;
+  service::ReceiverRows rows;
   auto package = activity ? service::claim_activity(dir, slot)
       : service::claim_startup(dir, slot, receiver ? service::Worker::receiver
-                                                  : service::Worker::service);
+                                                  : service::Worker::service, rows);
+  if (!package.empty() && !activity)
+    host::register_process_receivers(env, app, slot, !receiver, rows);
   __android_log_print(ANDROID_LOG_INFO, "XrGame", "nativeExc(1) %s slot=%d claimed=%d",
                       activity ? "activity" : receiver ? "receiver" : "service",
                       slot, int(!package.empty()));

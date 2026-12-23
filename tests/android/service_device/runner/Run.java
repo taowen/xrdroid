@@ -176,6 +176,7 @@ public final class Run extends Instrumentation {
         checkReceiverClaim();
         trace.append("dedicated-receiver ");
         orderedMail(true, false, true);
+        registeredMail(false);
         orderedMail(false, false, false);
         orderedMail(true, false, false);
         failedMail(false);
@@ -188,6 +189,7 @@ public final class Run extends Instrumentation {
         try {
             id = expect("bind", null);
             trace.append("service-receiver ");
+            registeredMail(true);
             orderedMail(true, true, true);
             orderedMail(false, true, false);
             orderedMail(true, true, false);
@@ -252,6 +254,45 @@ public final class Run extends Instrumentation {
         } finally {
             host.unregisterReceiver(unrelated);
         }
+    }
+
+    // Direct system send. No manifest component, guest wrapper or XR extras.
+    private void registeredMail(boolean service) throws Exception {
+        Intent request = new Intent(PKG + ".MAIL").setPackage(host.getPackageName())
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND | Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+                .putExtra("registered", true).putExtra("observer", endpoint());
+        host.sendOrderedBroadcast(request, null, new BroadcastReceiver() {
+            @Override public void onReceive(Context owner, Intent received) {
+                events.offer("system-result/" + getResultCode());
+            }
+        }, new Handler(Looper.getMainLooper()), 41, null, null);
+        String first = events.poll(7, TimeUnit.SECONDS);
+        require(!"system-result/41".equals(first), "no NC1 registration " + service);
+        String second = events.poll(7, TimeUnit.SECONDS);
+        java.util.List<String> pair = java.util.Arrays.asList(first, second);
+        require(pair.contains("system-mail/" + service + "/true") && pair.contains("system-result/53"),
+                "registered delivery " + pair);
+        require(events.poll(250, TimeUnit.MILLISECONDS) == null, "duplicate system mail");
+        // The NC1 filter contains the action, but the full guest manifest
+        // also requires a data scheme. No receiver may consume this send.
+        host.sendOrderedBroadcast(new Intent(request).setAction(PKG + ".DATA_ONLY"), null,
+                new BroadcastReceiver() {
+                    @Override public void onReceive(Context owner, Intent received) {
+                        events.offer("data-miss/" + getResultCode());
+                    }
+                }, new Handler(Looper.getMainLooper()), 42, null, null);
+        require("data-miss/42".equals(events.poll(7, TimeUnit.SECONDS)), "receiver data mismatch");
+        request.removeExtra("registered");
+        host.sendBroadcast(new Intent(request).setAction(PKG + ".CHAIN")
+                .putExtra("fanout", true).putExtra("systemFanout", true)
+                .putExtra("requireService", service));
+        java.util.List<String> fanout = java.util.Arrays.asList(events.poll(7, TimeUnit.SECONDS),
+                events.poll(7, TimeUnit.SECONDS));
+        require(fanout.contains("fanout/" + PKG + ".Probe$Mail/true")
+                && fanout.contains("fanout/" + PKG + ".Probe$FirstMail/true"), "NC1 fanout " + fanout);
+        require(events.poll(250, TimeUnit.MILLISECONDS) == null, "duplicate NC1 fanout");
+        trace.append("nc1-").append(service ? "service " : "dedicated ").append("data-miss fanout ");
+
     }
 
     private void failedMail(boolean worker) throws Exception {
