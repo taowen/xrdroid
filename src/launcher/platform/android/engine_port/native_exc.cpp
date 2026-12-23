@@ -6,7 +6,6 @@
 #include "service/dispatch_internal.h"
 #endif
 
-#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -234,51 +233,16 @@ jobject dispatch_chromium_locate(JNIEnv* env, jobject a, jobject b, jobject) {
   return result;
 }
 
-enum class Scope { shared, stub };
-struct Operation {
-  jint code;
-  Scope scope;
-  jobject (*invoke)(JNIEnv*, jobject, jobject, jobject);
-};
-
-constexpr Operation operations[] = {
-    {1, Scope::shared, dispatch_app_init},
-#ifndef XRDROID_VHOST
-    {13, Scope::stub, dispatch_stub_activity_result},
-    {14, Scope::stub, dispatch_stub_lifecycle},
-    {15, Scope::stub, dispatch_renderer_init},
-    {16, Scope::stub, dispatch_renderer_bind},
-#endif
-    {17, Scope::shared, dispatch_profile_summary},
-    {18, Scope::shared, dispatch_profile_webjs},
-    {19, Scope::shared, dispatch_profile_websummary},
-#ifndef XRDROID_VHOST
-    {20, Scope::stub, dispatch_stub_permission_result},
-#endif
-    {21, Scope::shared, dispatch_prop},
-#ifndef XRDROID_VHOST
-    {22, Scope::stub, dispatch_stub_svc_args},
-#endif
-    {23, Scope::shared, dispatch_chromium_locate},
-};
-
-// Each engine compiles its own sparse command index. Missing slots have
-// the same null result as the reference default branch.
-constexpr auto command_index = [] {
-  std::array<const Operation*, 24> slots{};
-  for (const auto& op : operations) {
-    if (op.code <= 0 || op.code >= static_cast<jint>(slots.size()) || slots[op.code])
-      return std::array<const Operation*, 24>{};
-    slots[op.code] = &op;
+// Keep initialization behind the switch. Reserved codes must have no
+// side effects, including when the process engine has not started yet.
+template <auto handler>
+jobject invoke(JNIEnv* env, jobject a, jobject b, jobject c) {
+  if (!ensure_engine_initialized(env)) {
+    throw_engine_unavailable(env);
+    return nullptr;
   }
-  return slots;
-}();
-static_assert(command_index[1] && command_index[23], "Invalid or duplicate nativeExc command");
-#ifdef XRDROID_VHOST
-static_assert(!command_index[13] && !command_index[20] && !command_index[22]);
-#else
-static_assert(command_index[13] && command_index[20] && command_index[22]);
-#endif
+  return handler(env, a, b, c);
+}
 
 }  // namespace
 }  // namespace desk
@@ -286,13 +250,22 @@ static_assert(command_index[13] && command_index[20] && command_index[22]);
 extern "C" JNIEXPORT jobject JNICALL
 Java_com_sanbuff_virtual_VApp_nativeExc(JNIEnv* env, jclass, jint code,
                                         jobject a, jobject b, jobject c) {
-  if (code < 0 || static_cast<size_t>(code) >= desk::command_index.size()) return nullptr;
-  const auto* op = desk::command_index[code];
-  if (!op || (op->scope == desk::Scope::stub && !strcmp(desk::stub_role_from_cmdline(), "host")))
-    return nullptr;
-  if (!desk::ensure_engine_initialized(env)) {
-    desk::throw_engine_unavailable(env);
-    return nullptr;
+  using namespace desk;
+  switch (code) {
+    case 1: return invoke<dispatch_app_init>(env, a, b, c);
+    case 17: return invoke<dispatch_profile_summary>(env, a, b, c);
+    case 18: return invoke<dispatch_profile_webjs>(env, a, b, c);
+    case 19: return invoke<dispatch_profile_websummary>(env, a, b, c);
+    case 21: return invoke<dispatch_prop>(env, a, b, c);
+    case 23: return invoke<dispatch_chromium_locate>(env, a, b, c);
+#ifndef XRDROID_VHOST
+    case 13: return invoke<dispatch_stub_activity_result>(env, a, b, c);
+    case 14: return invoke<dispatch_stub_lifecycle>(env, a, b, c);
+    case 15: return invoke<dispatch_renderer_init>(env, a, b, c);
+    case 16: return invoke<dispatch_renderer_bind>(env, a, b, c);
+    case 20: return invoke<dispatch_stub_permission_result>(env, a, b, c);
+    case 22: return invoke<dispatch_stub_svc_args>(env, a, b, c);
+#endif
+    default: return nullptr;
   }
-  return op->invoke(env, a, b, c);
 }

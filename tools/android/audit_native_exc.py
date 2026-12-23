@@ -584,9 +584,19 @@ def check_dispatch(branches):
     src = Path(__file__).resolve().parents[2] / "src"
     cpp = (src / "launcher/platform/android/engine_port/native_exc.cpp").read_text(encoding="utf8")
     java = (src / "android_app/java/com/sanbuff/virtual/VApp.java").read_text(encoding="utf8")
-    entries = re.findall(r"^\s*\{(\d+),\s*Scope::(\w+),\s*dispatch_(\w+)\},", cpp, re.M)
+    switch = cpp.split("switch (code) {", 1)[1].split("default:", 1)[0]
+    shared, guarded = switch.split("#ifndef XRDROID_VHOST")
+    stub, tail = guarded.split("#endif")
+    if tail.strip():
+        raise ValueError("unexpected nativeExc cases after the worker guard")
+    actual = []
+    for scope, block in (("shared", shared), ("stub", stub)):
+        for line in block.strip().splitlines():
+            entry = re.fullmatch(r"case (\d+): return invoke<dispatch_(\w+)>\(env, a, b, c\);", line.strip())
+            if not entry:
+                raise ValueError(f"unrecognized nativeExc case: {line}")
+            actual.append((int(entry[1]), scope, entry[2]))
     constants = re.findall(r"public static final int NC_(\w+)\s*=\s*(\d+);", java)
-    actual = [(int(code), scope, handler) for code, scope, handler in entries]
     native, host = branches["libnative"], branches["libvhost"]
     if not host <= native:
         raise ValueError(f"unmapped host-only operations: {sorted(host - native)}")

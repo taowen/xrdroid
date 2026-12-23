@@ -746,6 +746,20 @@ The base :stub1 component does not own a numbered Activity lease.
 
 ## Dispatch boundaries
 
+The two reference entry points select on the integer command. XRDroid
+compiles the worker-only switch cases out of libvhost. VApp selects the
+engine at load time. The JNI entry has no second process-name check or
+runtime operation table. Reserved codes return before lazy initialization.
+Initialization and JNI argument validation are local safeguards.
+
+The table describes the JNI boundary only. A startActivity interception
+reaches the same-top decision through the ActivityTaskManager handler
+(0x1c6204 to 0x18c324), outside nativeExc. NC14 reads the selected owner
+to request pause or resume. NC13 and NC20 consume pending result requests.
+NC22 submits start arguments. Binding and service completion have distinct
+entry points. Adding cases to nativeExc for those paths would change the
+reference interface.
+
 | Operations | libnative | libvhost | Role |
 | --- | --- | --- | --- |
 | 1 | yes | yes | process initialization |
