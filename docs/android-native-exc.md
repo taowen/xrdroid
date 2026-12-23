@@ -406,6 +406,25 @@ exact lease length. The installed APK SHA-256 for these runs was
 `f5fbf2b595ddf79e975b1811ae8874aa3b411c5a23ac0805960a68211df5d186`.
 These tests exercise a failed pool open, not a mid-write storage failure.
 
+For manifest broadcasts, a started service still owns its Application
+after the last client unbinds. On B3110, PID 19338 stayed started while
+its importance changed to 300. On 5af673f the foreground-service cutoff
+sent explicit MAIL to a separate receiver process. Both process names
+matched the guest name, but the Application identity comparison failed.
+XRDroid now accepts importance through IMPORTANCE_SERVICE after checking
+the committed lease, session, process, PID, UID and host stub name. The
+dedicated route remains available for cached workers. On r256 PID 19925
+received MAIL in the bound Application after unbind and returned 33/sync/8.
+The explicit stop destroyed the service via handleStopService.
+
+This importance check is a platform adaptation. The ARM64 reference
+libraries contain getRunningAppProcesses but no literal importance field
+name. The libnative function at 0x1b9920 accesses processName and pkgList.
+This does not establish a corresponding numeric cutoff in Sanbuff.
+The r230 Douyin ANR showed eight threads in the same runBlocking path
+through X.1aeM.LJJJJLL, including the main thread. The available trace
+does not link those waits to a worker at importance 300.
+
 On B3110 r240pre, binding with a missing session started service PID 29570
 but returned a null publication. A registered-only MAIL send kept its
 initial result 41 even though the dedicated receiver was live. With r240

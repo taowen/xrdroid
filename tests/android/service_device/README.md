@@ -416,6 +416,13 @@ reach the dedicated receiver. Look for cold-null, nc1-dedicated and
 cold-receiver-fallback. The first valid bind must use that same service PID
 before the nc1-service checks run.
 
+The ordered suites then start the bound service and release the client.
+On B3110 look for started-mail/300 after unbind. The stub must still be
+started, and an explicit ordered MAIL must use the same Application
+observed at bind. Both the dedicated and service processes report the
+same logical process name, so comparing those names alone is insufficient.
+An explicit stop must remove the instance and its system stub.
+
 The ordered suite reserves the service with the fifth and eighteenth
 actions swapped in its private copy. The dedicated receiver retains the
 original order. A registered-only send to the fifth action must return

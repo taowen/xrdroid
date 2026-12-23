@@ -350,6 +350,8 @@ public final class Run extends Instrumentation {
             if (lateOrdered) host.unbindService(early);
         }
         if (retryService) require(retryMarker().createNewFile(), "service retry marker");
+        Intent keepRunning = new Intent(PKG + ".KEEP_RUNNING").setClassName(PKG, PKG + ".Probe")
+                .putExtra("receiver", endpoint());
         Client client = new Client();
         client.bind(new Intent("com.xrdroid.fixture.BROADCAST").setClassName(PKG,PKG+".Probe")
                 .putExtra("receiver", endpoint()));
@@ -369,12 +371,35 @@ public final class Run extends Instrumentation {
             orderedMail(true, true, false);
             failedMail(true);
             relayMail(true);
+            launch(keepRunning);
+            expect("start", id);
         } finally {
             client.release();
         }
         expect("unbind", id);
+        expectStub(true);
+        checkStartedMail(coldWorker);
+        require(Boolean.TRUE.equals(call(routes, "stopService", new Class[]{Context.class,Intent.class},
+                host, keepRunning)), "stop rejected");
         expect("destroy", id);
         expectStub(false);
+    }
+
+    private void checkStartedMail(int worker) throws Exception {
+        android.app.ActivityManager manager = host.getSystemService(android.app.ActivityManager.class);
+        long until = SystemClock.elapsedRealtime() + 3000;
+        int importance;
+        do {
+            importance = -1;
+            for (android.app.ActivityManager.RunningAppProcessInfo info : manager.getRunningAppProcesses())
+                if (info.pid == worker) importance = info.importance;
+            if (importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE) break;
+            SystemClock.sleep(50);
+        } while (SystemClock.elapsedRealtime() < until);
+        trace.append("started-mail/").append(importance).append(' ');
+        require(importance == android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_SERVICE,
+                "started worker did not reach service importance");
+        orderedMail(false, true, false);
     }
     private void relayMail(boolean service) throws Exception {
         Context guest = (Context) host.getClassLoader().loadClass("com.xrdroid.venture.XrStubContext")
