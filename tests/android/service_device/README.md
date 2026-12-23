@@ -175,7 +175,13 @@ explicit dataSync notification and then calls stopForeground. The guest
 checks getForegroundServiceType at both steps. The runner requires
 foreground/true followed by foreground/false from the installed slot in
 the same PID, and removes the per-instance fixture channel.
-During mixed binding the worker calls the real native reservation and
+During mixed binding the worker first creates an immutable broadcast
+PendingIntent through an SDK-style ContextWrapper reporting the guest
+package. The runner supplies the expected host package. The worker checks
+the system-reported creator package and UID and the original destination,
+sets and cancels an inexact non-wakeup alarm via the guest Application,
+then cancels the sender without sending it.
+The worker then calls the real native reservation and
 dispatch methods. It tries a cloned Intent, the reserved object and a replay
 with one token. Only the reserved object may succeed, exactly once. The
 cached Binder must match the live service and the initial client must survive

@@ -1,5 +1,7 @@
 package com.xrdroid.fixture;
 import android.app.Service;
+import android.app.PendingIntent;
+import android.app.AlarmManager;
 import android.content.*;
 import android.os.*;
 import android.util.Log;
@@ -679,6 +681,26 @@ public class Probe extends Service {
             return START_NOT_STICKY;
         }
         if (i.getBooleanExtra("checkReservation", false)) {
+            // An SDK wrapper can report the guest package without going through
+            // the container's Context. The system still owns the creator UID.
+            Context sdk = new ContextWrapper(this) {
+                @Override public String getPackageName() { return "com.xrdroid.fixture"; }
+            };
+            Intent payload = new Intent("com.xrdroid.fixture.CREATOR").setPackage(sdk.getPackageName());
+            PendingIntent sender = PendingIntent.getBroadcast(sdk, id, payload, PendingIntent.FLAG_IMMUTABLE);
+            try {
+                if (!i.getStringExtra("expectedCreator").equals(sender.getCreatorPackage())
+                        || sender.getCreatorUid() != android.os.Process.myUid()
+                        || !sdk.getPackageName().equals(payload.getPackage())) {
+                    signal("wrong-creator", i, id);
+                    return START_NOT_STICKY;
+                }
+                AlarmManager alarms = getApplication().getSystemService(AlarmManager.class);
+                alarms.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + 3600000L, sender);
+                alarms.cancel(sender);
+            } finally {
+                sender.cancel();
+            }
             signal("start", i, id);
             checkReservation(i);
             return START_NOT_STICKY;

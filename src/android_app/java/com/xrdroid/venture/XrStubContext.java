@@ -72,14 +72,14 @@ public final class XrStubContext extends ContextWrapper {
         java.lang.reflect.Field services = impl.getDeclaredField("mServiceCache");
         services.setAccessible(true);
         Object[] cache = (Object[]) services.get(base);
-        // Channel creation uses getPackageName(), even with the right op package.
+        // Notification channels and alarms use the manager's owning package
+        // even when the calling context has the correct op package.
         // Keep the installed owner and never retain a stub Activity in the cache.
         Context host = getBaseContext().getApplicationContext();
         if (host != null && host.getPackageName().equals(getOpPackageName())
                 && !mPkg.equals(host.getPackageName())) {
-            android.app.NotificationManager guest = base.getSystemService(android.app.NotificationManager.class);
-            android.app.NotificationManager installed = host.getSystemService(android.app.NotificationManager.class);
-            if (guest != null && installed != null) replaceGuestService(cache, guest, installed);
+            useInstalledManager(cache, base, host, android.app.NotificationManager.class);
+            useInstalledManager(cache, base, host, android.app.AlarmManager.class);
         }
         android.appwidget.AppWidgetManager widgets =
                 base.getSystemService(android.appwidget.AppWidgetManager.class);
@@ -91,6 +91,13 @@ public final class XrStubContext extends ContextWrapper {
                 android.util.Log.w("XrGame", "Guest locale manager unavailable", e);
             }
         }
+    }
+
+    private static <T> void useInstalledManager(Object[] cache, Context base, Context host, Class<T> type) {
+        T guest = base.getSystemService(type);
+        T installed = host.getSystemService(type);
+        if (guest != null && installed != null && guest != installed)
+            replaceGuestService(cache, guest, installed);
     }
 
     static void replaceGuestService(Object[] cache, Object expected, Object replacement) {
@@ -274,12 +281,10 @@ public final class XrStubContext extends ContextWrapper {
     }
     @Override public String getPackageName() {
         if (mPkg == null) return super.getPackageName();
-        // Android attributes PendingIntent and Toast windows to the installed
-        // UID. ToastPresenter snapshots the context package in its constructor,
+        // ToastPresenter snapshots the context package in its constructor,
         // even when Activity.getSystemService returns its own WindowManager.
         for (StackTraceElement frame : Thread.currentThread().getStackTrace()) {
             String type = frame.getClassName();
-            if ("android.app.PendingIntent".equals(type)) return super.getPackageName();
             if (("android.widget.ToastPresenter".equals(type) || "android.widget.Toast".equals(type))
                     && "<init>".equals(frame.getMethodName())) {
                 String owner = XrStubRoutes.hostPackage();

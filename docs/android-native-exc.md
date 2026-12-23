@@ -1291,12 +1291,57 @@ tabs were selected. Two DownloadService requests targeted Panel1 at
 00:47:38. At 00:50:39 the same PID accepted scheduleReceiver for
 SearchWidgetWordWithToolsProvider and SearchWidgetWordWithToolsProvider2.
 The process remained foreground past 00:52:04 with no new ANR or crash.
-Back dismissed search suggestions but did not reliably exit search.
+Back dismissed search suggestions. PICO SystemUI decor PID 7659 received
+the tap at (70, 66) inside its touchable region. At 00:55:18 a Back key
+reached PID 24131. Android recorded app-request finish for 102092529
+and recreated 44067498 in task 514 after a low-mem destroy. The feed
+returned in the same process. Opening Featured showed a rate-limit
+dialog at 00:55:41 and testing stopped there.
 The real DownloadService target receipt was not observed. The separate
 fixture PID 20660 verified the full service callback, shared Application,
 loader, explicit broadcast, WebView visual callback and two ordered results.
 Service, ordered, webview and immersive suites passed. This test does not
 cover every gesture, cold worker handoff or prove a specific mapping race.
+
+### PendingIntent ownership in service workers
+
+B3110 run r232 recorded two push worker crashes (30424 and 30852) on
+Bilibili HD. PendingIntent.getBroadcastAsUser reached the Android
+getIntentSenderWithFeature call with the guest package and host UID.
+The same SecurityException reproduced in the mixed-binding fixture on
+the old APK (31910) when a ContextWrapper supplied the guest name.
+
+NC1 publishes routing state. NC22 can start a service, but a later SDK
+thread can create a sender independently of the service callback.
+XrActivityManager therefore attributes the creator package at the two
+getIntentSender entry points, only for the active guest. No other package,
+feature, flags, user or destination is translated here. The fixture checks
+creation and cancellation, not subsequent delivery. The audit resolves
+Sanbuff 1.6 arm64 TRANSACTION_getIntentSender rows at libnative.so
+0x254058 and libvhost.so 0xccc68. Both +0x18 slots are zero on disk
+without a relocation. Neither row proves runtime argument handling.
+
+In r233 the fixture passed, but Bilibili HD worker 1140 then failed at
+IAlarmManager.set from XMPushService. The fresh guest Application now
+uses the installed Application's AlarmManager under the same ownership
+check as NotificationManager. Android retains its scheduling policies.
+
+B3110 r234 installed SHA-256
+`ad60204536150173e01497dc9e4ab498f948618e6ec898968fcf0f18eb383b42`.
+Service (including a non-wakeup alarm set and cancel) and WebView passed.
+Bilibili HD started at 01:03:28. The push worker PID 6270 created
+XMPushService and survived through 01:04:38 without a restart. PID 6198
+used c2.qti.hevc.decoder.low_latency on the detail page. Back returned
+to recommendations. No XRDroid crash or ANR was recorded in this interval.
+
+On the same r234 APK, Douyin 41.1.0 PID 4782 opened and closed comments,
+changed feed item, entered search and returned after two Back keys.
+At 01:05:25 DownloadService reached Panel1, Framework CREATE returned,
+local completion kinds 0 and 1 arrived and ticket 1 was published.
+Android destroyed the stopped feed record 108152690 for low memory,
+finished search 236512696 by app request and resumed the feed in task
+603 at 01:06:06. The same process remained responsive through 01:06:16
+without an ANR or crash. Featured was excluded after the earlier rate limit.
 
 The two reference entry points select on the integer command. XRDroid
 compiles the worker-only switch cases out of libvhost. VApp selects the

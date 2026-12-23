@@ -334,6 +334,16 @@ final class XrActivityManager implements InvocationHandler {
         String guest = routing == null ? null : routing.guest;
         if (guest != null && history.matches(method, args, guest, host))
             return history.empty();
+        // Both IActivityManager variants take (type, creatorPackage, ...).
+        // Attribute creation to the installed UID without rewriting the
+        // feature ID, destination Intents, flags or user.
+        if (guest != null && args != null && args.length >= 2
+                && args[0] instanceof Integer && guest.equals(args[1])
+                && ("getIntentSender".equals(method.getName())
+                    || "getIntentSenderWithFeature".equals(method.getName()))) {
+            args = args.clone();
+            args[1] = host;
+        }
         try {
             Context worker = routing == null ? null : routing.worker;
             if (worker != null && args != null) {

@@ -840,7 +840,8 @@ public final class Run extends Instrumentation {
         String id = expect("start",null);
         expect("bind",id);
         expect("local-connected",id);
-        launch(new Intent(i).putExtra("checkReservation",true));
+        launch(new Intent(i).putExtra("checkReservation",true)
+                .putExtra("expectedCreator", host.getPackageName()));
         expect("start",id);
         expect("reservation-connected",id);
         expect("reservation-checked",id);

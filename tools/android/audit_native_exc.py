@@ -704,19 +704,22 @@ def inspect_library(archive, name, exports):
     else:
         verify_calls(elf, data, loader["st_value"], loader["st_size"],
                      [0x150DC0, 0x150E80, 0x150DC0, 0x150D8C, 0x14E378, 0x7C9FC, 0x150F90])
+    # These rows identify transactions. A zero slot in the file cannot
+    # establish whether the runtime installs a handler later.
+    reloc = {r["r_offset"]: r["r_addend"]
+             for r in elf.get_section_by_name(".rela.dyn").iter_relocations()}
+    rows = [(0x254058 if name == "libnative" else 0xCCC68, "getIntentSender")]
     if name == "libvhost":
-        # The host table retains transaction names. Unlike libnative, its
-        # finishReceiver row has no static handler pointer at +0x18.
-        reloc = {r["r_offset"]: r["r_addend"]
-                 for r in elf.get_section_by_name(".rela.dyn").iter_relocations()}
-        for slot, value in ((0xCC7C8, b"android/app/IActivityManager$Stub"),
-                            (0xCC7D0, b"TRANSACTION_finishReceiver")):
+        rows.append((0xCC7C8, "finishReceiver"))
+    for row, operation in rows:
+        for slot, value in ((row, b"android/app/IActivityManager$Stub"),
+                            (row + 8, b"TRANSACTION_" + operation.encode("ascii"))):
             if slot not in reloc or not data.startswith(value + b"\0", next(elf.address_offsets(reloc[slot]))):
-                raise ValueError(f"review libvhost receiver entry at {slot:#x}")
-        slot = 0xCC7E0
+                raise ValueError(f"review {name} {operation} entry at {slot:#x}")
+        slot = row + 0x18
         if slot in reloc or struct.unpack_from("<Q", data, next(elf.address_offsets(slot)))[0] != 0:
-            raise ValueError("review libvhost finishReceiver handler slot")
-        print("  libvhost finishReceiver row at 0xcc7c8 has zero unrelocated +0x18 slot")
+            raise ValueError(f"review {name} {operation} handler slot")
+        print(f"  {name} {operation} row at {row:#x} has zero unrelocated +0x18 slot")
     if name == "libnative" and exports:
         inspect_framework_calls(exports, elf, data, delta, cases)
     return set(cases)
