@@ -31,23 +31,30 @@ public final class Entry extends android.app.Activity {
             getWindow().getDecorView().post(() -> startActivityForResult(
                     new Intent().setClassName("com.xrdroid.fixture", Detail.class.getName()), 42));
         } else {
-            // Inspect both lifecycles after the complete main-thread transaction.
-            getWindow().getDecorView().post(() -> {
-                if (System.getProperty(KEY) != null) return;
-                String trace = callbacks.toString();
-                if (!repeated || destroyed != 1 || results != nextRequest - 42
-                        || (results == 2 && !"CD".equals(trace))
-                        || (results == 3 && !"CDCSTD".equals(trace))) {
-                    System.setProperty(KEY, "bad-return-" + results + "-" + repeated
-                            + "-" + destroyed + "-" + trace);
-                } else if (results == 3) {
-                    System.setProperty(KEY, "ready");
-                } else {
-                    int request = nextRequest++;
-                    startActivityForResult(new Intent(request == 43 ? "create" : "start")
-                            .setClassName("com.xrdroid.fixture", Instant.class.getName()), request);
-                }
-            });
+            // Android may resume the caller before destroying the callee.
+            getWindow().getDecorView().post(this::checkReturn);
+        }
+    }
+
+    private void checkReturn() {
+        if (System.getProperty(KEY) != null) return;
+        String trace = callbacks.toString();
+        if (results != nextRequest - 42 || !repeated || destroyed > 1) {
+            System.setProperty(KEY, "bad-return-" + results + "-" + repeated + "-" + destroyed);
+            return;
+        }
+        if (destroyed == 0 || (results > 1 && !trace.endsWith("D"))) {
+            getWindow().getDecorView().postDelayed(this::checkReturn, 25);
+            return;
+        }
+        if ((results == 2 && !"CD".equals(trace)) || (results == 3 && !"CDCSTD".equals(trace))) {
+            System.setProperty(KEY, "bad-lifecycle-" + trace);
+        } else if (results == 3) {
+            System.setProperty(KEY, "ready");
+        } else {
+            int request = nextRequest++;
+            startActivityForResult(new Intent(request == 43 ? "create" : "start")
+                    .setClassName("com.xrdroid.fixture", Instant.class.getName()), request);
         }
     }
 
@@ -105,14 +112,17 @@ public final class Entry extends android.app.Activity {
     public static final class Detail extends android.app.Activity {
         @Override protected void onResume() {
             super.onResume();
-            android.util.Log.i("XrServiceProbe", "Detail.onResume");
+            android.util.Log.i("XrServiceProbe", "Detail task=" + getTaskId()
+                    + " root=" + isTaskRoot() + " caller=" + getCallingActivity());
+            if (isTaskRoot() || getCallingActivity() == null || getIntent().getAction() != null)
+                System.setProperty(KEY, "missing-system-caller");
             setResult(RESULT_OK, new Intent("detail"));
             getWindow().getDecorView().post(this::finish);
         }
 
         @Override protected void onPause() {
             super.onPause();
-            // Repeat finish during the pending pop. It still belongs to Detail.
+            // The second finish must still address the child token.
             repeated = true;
             finish();
         }

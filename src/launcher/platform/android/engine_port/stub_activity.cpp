@@ -4,6 +4,8 @@
 
 #include "engine_internal.h"
 #include "service/process_slots.h"
+#include "host/session.h"
+#include "host/activity_result.h"
 #include <android/log.h>
 
 namespace desk {
@@ -467,10 +469,19 @@ void engine_stub_activity_result(JNIEnv* env, int request_code,
                              env, current, request_code, result_code, data)
                        : target_host_deliver_pending_result(
                              env, request_code, result_code, data);
-    if (current)
-      env->DeleteLocalRef(current);
-    if (pending)
-      return;
+    // The system has already delivered this result to its caller token.
+    // Never enqueue a second ActivityResultItem for that same host.
+    if (!pending && current) {
+      if (auto* state = host::host_state_for(env, current)) {
+        engine_discard_page_request(state->page_index, request_code);
+        if (!host::deliver_activity_result(env, state->activity, request_code, result_code,
+                                           data, [](jint) {}))
+          env->ExceptionClear();
+        pending = true;
+      }
+    }
+    if (current) env->DeleteLocalRef(current);
+    if (pending) return;
   }
   int index = engine_stub_permission_index(request_code);
   if (index < 1)

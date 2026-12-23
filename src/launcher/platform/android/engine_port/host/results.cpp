@@ -156,14 +156,8 @@ void pending_result_remove_slot(JNIEnv* env, unsigned long long expected) {
   pthread_mutex_unlock(&g_pending_result_mutex);
 }
 
-// The Android transaction may return after navigation changed the stack.
-// Select the recipient once and only deliver while that instance is live.
 bool still_attached(JNIEnv* env, HostState* st, jobject target) {
-  if (!st || !target) return false;
-  if (env->IsSameObject(st->activity, target)) return true;
-  for (int i = 0; i < st->prev_count; ++i)
-    if (env->IsSameObject(st->prev_activity[i], target)) return true;
-  return false;
+  return st && target && env->IsSameObject(st->activity, target);
 }
 
 // Returning true means the transaction was consumed. A retired recipient
@@ -220,7 +214,7 @@ bool target_host_on_activity_result(JNIEnv* env, int page_index, int request_cod
     return false;
   }
   auto ticket = pending_result_store_slot(env, host, recipient, request_code, result_code, data);
-  // Intent serialization may re-enter the host and change its Activity stack.
+  // Intent serialization may re-enter the host and retire the recipient.
   HostState* current = ticket ? host_state_for(env, host) : nullptr;
   bool scheduled = ticket && still_attached(env, current, recipient) &&
       schedule_activity_result_transaction(env, host, current, request_code, result_code, data);

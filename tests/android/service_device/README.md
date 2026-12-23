@@ -166,8 +166,10 @@ boxed non-sticky result for a null Intent, reject non-Integer arguments,
 and launch the unnumbered StubActivity. A final guest Activity records
 onResume only after validating its Application and Provider order.
 It launches a final detail Activity for result. The detail finishes again
-from onPause during the pop. The probe checks the returned request, code
+from onPause while Android closes its own ActivityRecord. The probe checks the returned request, code
 and Intent, one detail destruction and survival of the resumed root.
+The detail must report a system caller and a non-root task position.
+The test waits for both caller resume and child destruction, in either order.
 It then launches another final Activity twice. Finishing in onCreate must
 produce CD and finishing in onStart must produce CSTD. The trace uses C for
 create, S for start, R for resume, T for stop and D for destroy. Neither

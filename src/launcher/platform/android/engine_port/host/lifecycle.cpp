@@ -36,7 +36,6 @@ bool target_host_launch(JNIEnv* env, jobject host, jobject stub_intent) {
     env->DeleteLocalRef(activity_cls);
     return false;
   }
-  install_activity_client_proxy(env, host);
 
   HostState* existing = host_state_for(env, host);
   if (existing && existing->used && existing->created && launch_pkg[0] &&
@@ -99,34 +98,48 @@ Java_com_sanbuff_stub_StubActivity_releaseRegisteredHost(JNIEnv* env, jobject ho
   destroy_session(env, &retired);
 }
 
+static bool guest_finishing(JNIEnv* env, jobject activity) {
+  auto type = env->FindClass("android/app/Activity");
+  auto method = type ? env->GetMethodID(type, "isFinishing", "()Z") : nullptr;
+  return !method || env->CallBooleanMethod(activity, method);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_sanbuff_stub_StubActivity_setRegisteredStarted(JNIEnv* env, jobject host, jboolean start) {
+  auto* st = host_state_for(env, host);
+  if (!st || !st->created || !st->activity || !st->instr || st->started == bool(start)) return;
+  jclass cls = env->FindClass("android/app/Instrumentation");
+  if (!cls) return;
+  jvalue args[2]{};
+  args[0].l = st->activity;
+  constexpr auto sig = "(Landroid/app/Activity;)V";
+  if (!start) {
+    st->started = false;
+    call_void(env, st->instr, cls, "callActivityOnStop", sig, args);
+    return;
+  }
+  if (guest_finishing(env, st->activity)) return;
+  if (st->started_once && !call_void(env, st->instr, cls, "callActivityOnRestart", sig, args))
+    return;
+  if (!call_void(env, st->instr, cls, "callActivityOnStart", sig, args)) return;
+  st->started = true;
+  if (!st->started_once && !guest_finishing(env, st->activity))
+    call_void(env, st->instr, cls, "callActivityOnPostCreate",
+              "(Landroid/app/Activity;Landroid/os/Bundle;)V", args);
+  st->started_once = true;
+}
+
 void target_host_on_resume(JNIEnv* env, jobject host) {
-  HostState* st = host_state_for(env, host);
-  if (!env || !st || !st->activity || !st->instr || !st->created)
-    return;
-  jclass icls = env->FindClass("android/app/Instrumentation");
-  if (!icls)
-    return;
-  if (!st->started) {
-    jvalue a[1];
-    a[0].l = st->activity;
-    if (!call_void(env, st->instr, icls, "callActivityOnStart",
-                   "(Landroid/app/Activity;)V", a)) {
-      host_log("resume: target activity onStart failed");
-      env->DeleteLocalRef(icls);
-      return;
-    }
-    st->started = true;
+  auto* st = host_state_for(env, host);
+  if (!st || !st->started || st->resumed || guest_finishing(env, st->activity)) return;
+  jclass cls = env->FindClass("android/app/Instrumentation");
+  if (!cls) return;
+  jvalue args[1]{};
+  args[0].l = st->activity;
+  if (call_void(env, st->instr, cls, "callActivityOnResume", "(Landroid/app/Activity;)V", args)) {
+    st->resumed = true;
   }
-  if (!st->resumed) {
-    jvalue a[1];
-    a[0].l = st->activity;
-    if (call_void(env, st->instr, icls, "callActivityOnResume",
-                  "(Landroid/app/Activity;)V", a)) {
-      st->resumed = true;
-      update_record_paused(env, st, JNI_FALSE);
-    }
-  }
-  env->DeleteLocalRef(icls);
+  env->DeleteLocalRef(cls);
 }
 
 void target_host_on_pause(JNIEnv* env, jobject host) {
@@ -141,7 +154,6 @@ void target_host_on_pause(JNIEnv* env, jobject host) {
   call_void(env, st->instr, icls, "callActivityOnPause",
             "(Landroid/app/Activity;)V", a);
   st->resumed = false;
-  update_record_paused(env, st, JNI_TRUE);
   env->DeleteLocalRef(icls);
 }
 jclass target_load_helper_class(JNIEnv* env, jobject host,

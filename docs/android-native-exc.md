@@ -39,26 +39,32 @@ below include the Ghidra image base.
 - 00258a60 leads through 002576d4 and 00256758 to 00255c04. The last
   function counts entries with a nonzero first word at a 24-byte stride.
 
-This identifies a count check on that path. It does not establish that a
-record corresponds one-to-one to an XR page. XRDroid shares a system token
-across guest pages. ActivityClient and Instrumentation use dispatch_finish
-to consume duplicate requests during outgoing lifecycle callbacks. Requests
-from the restored page can be replayed only while its page ID remains current
-after a successful pop. Explicit root finish still delegates to Android.
+This identifies a count check on that path. It does not establish the
+complete Android task routing policy in the original APK.
 
-### Finish during launch
+### System Activity ownership
 
-PICO API 36 ActivityThread.handleStartActivity and performResumeActivity
-both return early when Activity.mFinished is set. Sanbuff 1.6 caches
-Instrumentation.callActivityOnCreate and ActivityThread.performLaunchActivity
-in 00182460. The cached IDs alone cannot establish the original callback order.
+For an explicit launch within the guest package, XrActivityInstrumentation
+passes a new Intent addressed to the caller's registered stub component
+to Android's Instrumentation. It carries an independent copy of the guest
+Intent, including its original action and extras. Each launch receives a
+system ActivityRecord and token. Android owns the task order, finish, Back
+and caller relationship. The C++ registry associates a live host with its
+guest and keeps no previous page, decor or synthetic ActivityClientRecord.
 
-For an in-process launch, hold a finish result until the current callback
-returns and the page records which lifecycle steps completed. If it finished,
-skip the remaining steps and pop it before presenting its decor. Each nested
-transition owns its pending result reference. The device probe checks
-onCreate → onDestroy and onCreate → onStart → onStop → onDestroy, with
-distinct request codes and result Intents for the two cases.
+StubActivity selects the receiving instance before nativeExc(13) and
+nativeExc(14). A result already received from Android is delivered once to
+that instance. A new child can finish before its caller is stopped. When
+the caller resumes, the outgoing child may still be awaiting onDestroy.
+The device fixture checks both callbacks independently and verifies the
+system caller and non-root status of the detail Activity.
+
+The guest Activity object is still attached by the container. Several
+guest classes share the same registered component within one worker.
+SINGLE_TOP, CLEAR_TOP and REORDER_TO_FRONT cannot safely identify a guest
+class by that component alone. The adapter currently clears those three
+flags on the outer Intent and preserves them on the inner Intent. Guest
+manifest launch modes and cross-process Activity routing remain incomplete.
 
 ## Application and thread class loaders
 

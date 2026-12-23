@@ -420,11 +420,13 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
     goto done;
   {
     page_index = allocate_page_index();
-    jobject facade = create_host_instrumentation(env, host, instr, page_index);
-    if (facade) {
-      env->DeleteLocalRef(instr);
-      instr = facade;
+    jobject facade = create_host_instrumentation(env, instr, page_index);
+    if (!facade) {
+      clear_exception(env, "create activity instrumentation");
+      goto done;
     }
+    env->DeleteLocalRef(instr);
+    instr = facade;
   }
   token = get_obj_field(env, host, activity_cls, "mToken",
                         "Landroid/os/IBinder;");
@@ -439,95 +441,14 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
       clear_exception(env, "mIdent lookup");
     }
   }
-  // Build the target launch Intent.
   {
-    jclass intent_cls = env->FindClass("android/content/Intent");
-    if (intent_cls) {
-      jmethodID copy_ctor = env->GetMethodID(
-          intent_cls, "<init>", "(Landroid/content/Intent;)V");
-      if (copy_ctor) {
-        target_intent = env->NewObject(intent_cls, copy_ctor, stub_intent);
-        if (env->ExceptionCheck()) {
-          clear_exception(env, "Intent copy");
-          target_intent = nullptr;
-        }
-      }
-      if (!target_intent) {
-        jmethodID ctor = env->GetMethodID(intent_cls, "<init>", "()V");
-        if (ctor)
-          target_intent = env->NewObject(intent_cls, ctor);
-        if (env->ExceptionCheck()) {
-          clear_exception(env, "Intent ctor");
-          target_intent = nullptr;
-        }
-      }
-      if (target_intent) {
-        jmethodID remove_extra =
-            env->GetMethodID(intent_cls, "removeExtra",
-                             "(Ljava/lang/String;)V");
-        static const char* kExtras[] = {
-            "TARGET_PACKAGE", "TARGET_APK",       "TARGET_CLASS",
-            "TARGET_LABEL",   "TARGET_APP_CLASS", "TARGET_NATIVE_DIR",
-            "TARGET_PROFILE", "TARGET_PANEL", "TARGET_DISPLAY",   "TARGET_FLOAT_MODE"};
-        if (remove_extra) {
-          for (const char* key : kExtras) {
-            jstring jk = static_cast<jstring>(new_jstring(env, key));
-            env->CallVoidMethod(target_intent, remove_extra, jk);
-            if (env->ExceptionCheck())
-              env->ExceptionClear();
-            env->DeleteLocalRef(jk);
-          }
-        }
-        jmethodID set_class = env->GetMethodID(
-            intent_cls, "setClassName",
-            "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;");
-        if (set_class) {
-          jstring jp = static_cast<jstring>(new_jstring(env, launch_pkg));
-          jstring jc = static_cast<jstring>(new_jstring(env, launch_cls));
-          env->CallObjectMethod(target_intent, set_class, jp, jc);
-          if (env->ExceptionCheck())
-            clear_exception(env, "Intent.setClassName");
-          env->DeleteLocalRef(jp);
-          env->DeleteLocalRef(jc);
-        }
-        jmethodID get_action =
-            env->GetMethodID(intent_cls, "getAction",
-                             "()Ljava/lang/String;");
-        jobject action = get_action
-                             ? env->CallObjectMethod(target_intent, get_action)
-                             : nullptr;
-        if (env->ExceptionCheck()) {
-          env->ExceptionClear();
-          action = nullptr;
-        }
-        if (!action) {
-          jmethodID set_action = env->GetMethodID(
-              intent_cls, "setAction",
-              "(Ljava/lang/String;)Landroid/content/Intent;");
-          if (set_action) {
-            jstring ja = static_cast<jstring>(
-                new_jstring(env, "android.intent.action.MAIN"));
-            env->CallObjectMethod(target_intent, set_action, ja);
-            if (env->ExceptionCheck())
-              env->ExceptionClear();
-            env->DeleteLocalRef(ja);
-          }
-          jmethodID add_cat = env->GetMethodID(
-              intent_cls, "addCategory",
-              "(Ljava/lang/String;)Landroid/content/Intent;");
-          if (add_cat) {
-            jstring jcat = static_cast<jstring>(
-                new_jstring(env, "android.intent.category.LAUNCHER"));
-            env->CallObjectMethod(target_intent, add_cat, jcat);
-            if (env->ExceptionCheck())
-              env->ExceptionClear();
-            env->DeleteLocalRef(jcat);
-          }
-        }
-        if (action)
-          env->DeleteLocalRef(action);
-      }
-      env->DeleteLocalRef(intent_cls);
+    auto type = env->FindClass("com/xrdroid/venture/XrActivityInstrumentation");
+    auto unpack = type ? env->GetStaticMethodID(type, "guestIntent",
+        "(Landroid/content/Intent;Ljava/lang/ClassLoader;)Landroid/content/Intent;") : nullptr;
+    if (unpack) target_intent = env->CallStaticObjectMethod(type, unpack, stub_intent, loader);
+    if (!target_intent || env->ExceptionCheck()) {
+      clear_exception(env, "resolve guest activity intent");
+      goto done;
     }
   }
   target_activity = instantiate_component(env, loaded_apk, loader, launch_impl, target_intent, false);
@@ -638,12 +559,9 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
 
   // Publish session state before onCreate so re-entrant callbacks see it.
   state->used = true;
-  touch_session(state);
   state->host = env->NewGlobalRef(host);
   state->page_index = page_index;
   state->activity = env->NewGlobalRef(target_activity);
-  state->app = env->NewGlobalRef(target_app);
-  state->loaded_apk = env->NewGlobalRef(loaded_apk);
   state->instr = env->NewGlobalRef(instr);
   if (token)
     state->token = env->NewGlobalRef(token);
@@ -652,12 +570,7 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   state->resumed = false;
   snprintf(state->pkg, sizeof(state->pkg), "%s", launch_pkg);
   snprintf(state->cls, sizeof(state->cls), "%s", launch_cls);
-  snprintf(state->apk_path, sizeof(state->apk_path), "%s", apk);
-  snprintf(state->native_dir, sizeof(state->native_dir), "%s", native_dir);
-  snprintf(state->app_class, sizeof(state->app_class), "%s", app_class);
-  if (app_info)
-    state->app_info = env->NewGlobalRef(app_info);
-  framework_prepare_session(env, state, token, target_ai);
+  prepare_result_methods(env, state);
 
   created_ok = false;
   {

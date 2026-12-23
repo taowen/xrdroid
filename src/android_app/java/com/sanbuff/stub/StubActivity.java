@@ -36,6 +36,7 @@ public class StubActivity extends Activity {
 
     // Select only a live owner. Keep the original nativeExc(14) arguments.
     private native boolean selectRegisteredHost();
+    private native void setRegisteredStarted(boolean started);
     private native void releaseRegisteredHost(boolean changing);
 
     public static void nativeStubLifecycle(int event) {
@@ -215,7 +216,7 @@ public class StubActivity extends Activity {
     @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
         try {
-            nativeStubActivityResult(requestCode, resultCode, data);
+            if (selectRegisteredHost()) nativeStubActivityResult(requestCode, resultCode, data);
         } catch (Throwable error) {
             Log.w(TAG, "nativeStubActivityResult failed: " + error);
         }
@@ -240,6 +241,16 @@ public class StubActivity extends Activity {
         }
     }
 
+    @Override protected void onStart() {
+        super.onStart();
+        setRegisteredStarted(true);
+    }
+
+    @Override protected void onStop() {
+        setRegisteredStarted(false);
+        super.onStop();
+    }
+
     @Override protected void onPause() {
         super.onPause();
         try {
@@ -251,6 +262,8 @@ public class StubActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
+        sInstance = this;
+        sLaunchIntent = getIntent();
         try {
             if (selectRegisteredHost()) nativeStubLifecycle(STUB_EV_RESUME);
         } catch (Throwable error) {

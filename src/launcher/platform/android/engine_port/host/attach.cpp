@@ -1,7 +1,7 @@
 #include "attach.h"
 #include "context.h"
 #include "engine_internal.h"
-#include "instrumentation.h"
+#include "session.h"
 #include "jni_support.h"
 
 namespace desk::host {
@@ -243,45 +243,23 @@ done:
   return invoked;
 }
 
-void JNICALL host_instr_note_request(JNIEnv*, jclass, jint activity_index,
-                                     jint request_code) {
-  engine_stub_permission_record(static_cast<int>(activity_index),
-                                static_cast<int>(request_code));
+static jobject JNICALL resolve_launch_host(JNIEnv* env, jclass, jint index, jint request) {
+  auto* state = page_owner(index, nullptr);
+  if (!state) return nullptr;
+  auto host = env->NewLocalRef(state->host);
+  if (host && request >= 0) engine_stub_permission_record(index, request);
+  return host;
 }
 
-jobject create_host_instrumentation(JNIEnv* env, jobject host,
-                                    jobject delegate, jint activity_index) {
-  if (!env || !host || !delegate)
-    return nullptr;
-  jclass cls = helper_load_class(env, host,
-                                 "com.sanbuff.stub.HostInstrumentation");
-  if (!cls)
-    return nullptr;
-  JNINativeMethod methods[] = {
-      {const_cast<char*>("nativeNoteRequest"), const_cast<char*>("(II)V"),
-       reinterpret_cast<void*>(host_instr_note_request)},
-      {const_cast<char*>("nativeStartActivity"),
-       const_cast<char*>("(ILandroid/content/Intent;I)Z"),
-       reinterpret_cast<void*>(host_instr_start_activity)},
-      {const_cast<char*>("nativeFinishActivity"),
-       const_cast<char*>("(IILandroid/content/Intent;)Z"),
-       reinterpret_cast<void*>(host_instr_finish_activity)}};
-  if (env->RegisterNatives(cls, methods, 3) != JNI_OK)
-    clear_exception(env, "HostInstrumentation.RegisterNatives");
-  jmethodID ctor = env->GetMethodID(
-      cls, "<init>", "(ILandroid/app/Instrumentation;)V");
-  jobject facade = nullptr;
-  if (ctor) {
-    facade = env->NewObject(cls, ctor, activity_index, delegate);
-    if (env->ExceptionCheck()) {
-      clear_exception(env, "HostInstrumentation.<init>");
-      facade = nullptr;
-    }
-  } else {
-    clear_exception(env, "HostInstrumentation.<init> lookup");
-  }
-  env->DeleteLocalRef(cls);
-  return facade;
+jobject create_host_instrumentation(JNIEnv* env, jobject delegate, jint index) {
+  auto cls = env->FindClass("com/xrdroid/venture/XrActivityInstrumentation");
+  if (!cls) return nullptr;
+  JNINativeMethod method = {const_cast<char*>("resolveHost"),
+      const_cast<char*>("(II)Landroid/app/Activity;"),
+      reinterpret_cast<void*>(resolve_launch_host)};
+  if (env->RegisterNatives(cls, &method, 1) != JNI_OK) return nullptr;
+  auto ctor = env->GetMethodID(cls, "<init>", "(ILandroid/app/Instrumentation;)V");
+  return ctor ? env->NewObject(cls, ctor, index, delegate) : nullptr;
 }
 
 }  // namespace desk::host
