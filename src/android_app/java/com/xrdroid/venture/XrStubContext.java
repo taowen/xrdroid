@@ -70,6 +70,7 @@ public final class XrStubContext extends ContextWrapper {
         packages.setAccessible(true);
         PackageManager manager = XrArchivePackages.create(base, mAppInfo, true);
         packages.set(base, manager);
+        XrStubRuntime.preparePanelMailbox(getBaseContext());
         Object[] cache = serviceCache(impl, base);
         // Notification channels and alarms use the manager's owning package
         // even when the calling context has the correct op package.
@@ -237,6 +238,7 @@ public final class XrStubContext extends ContextWrapper {
     // Only the first Application owns the process routing policy.
     public void discardActivityManagerRouting() {
         XrActivityManager.discard(mPkg);
+        XrStubRuntime.discardPanel();
     }
 
     // Called by native bootstrap if provider or Application setup fails.

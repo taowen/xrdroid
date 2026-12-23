@@ -32,6 +32,15 @@ public final class XrStubRuntime {
     private static volatile int panelSlot;
     static boolean inPanelProcess() { return panelSlot > 0; }
 
+    static void preparePanelMailbox(Context host) {
+        if (panelSlot > 0) XrStubRoutes.registerPanelMailbox(host.getApplicationContext(), panelSlot);
+    }
+
+    static void discardPanel() {
+        panelSlot = 0;
+        XrStubRoutes.discardPanelMailbox();
+    }
+
     private XrStubRuntime() {}
 
     private static synchronized void startWatchdog() {
@@ -274,7 +283,6 @@ public final class XrStubRuntime {
             if (component.startsWith(prefix)) {
                 intent.putExtra("TARGET_SESSION", sessionId).putExtra("TARGET_PROFILE", profileId);
                 panelSlot = Integer.parseInt(component.substring(prefix.length()));
-                XrStubRoutes.registerPanelMailbox(stub.getApplication(), panelSlot);
             }
             Log.i(TAG, "Stub bootstrap pkg=" + pkg + " profile=" + profileId
                     + " apk=" + apk + " slot=" + stub.getClass().getSimpleName());

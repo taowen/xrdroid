@@ -23,7 +23,7 @@ public final class Run extends Instrumentation {
     private boolean leaseSeed, lease, panelReleased, retryRegistration, connectivity;
     private boolean diagnostics, dexHelper, renderer, paths, selection;
     private boolean panelProbe, webProbe, routeProbe, questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, displaced, providerProbe;
-    private boolean lateProvider, emptyWorker;
+    private boolean lateProvider, emptyWorker, panelRollback;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         leaseSeed = args != null && "leaseSeed".equals(args.getString("suite"));
@@ -35,7 +35,8 @@ public final class Run extends Instrumentation {
         diagnostics = args != null && "diagnostics".equals(args.getString("suite"));
         dexHelper = args != null && "dex".equals(args.getString("suite"));
         displaced = args != null && "displaced".equals(args.getString("suite"));
-        rollbackProbe = displaced || (args != null && "rollback".equals(args.getString("suite")));
+        panelRollback = args != null && "panelrollback".equals(args.getString("suite"));
+        rollbackProbe = displaced || panelRollback || (args != null && "rollback".equals(args.getString("suite")));
         providerProbe = args != null && "provider".equals(args.getString("suite"));
         fallbackProbe = providerProbe || rollbackProbe || (args != null && "fallback".equals(args.getString("suite")));
         questProbe = args != null && "quest".equals(args.getString("suite"));
@@ -186,7 +187,7 @@ public final class Run extends Instrumentation {
                 activityProbe ? PKG+".Entry$Inbox" : PKG+".Entry",
                 activityProbe ? PKG+".Entry$Inbox" : PKG+".Entry", PKG+".Bootstrap", Intent.CATEGORY_LAUNCHER,
                 IMAGE_ID, true, 0, PKG, new String[0], new String[]{PKG+":worker"},
-                new String[0], "", "default", activityProbe ? "com.sanbuff.stub.StubActivityAct1" : "");
+                new String[0], "", "default", activityProbe || panelRollback ? "com.sanbuff.stub.StubActivityAct1" : "");
         java.lang.reflect.Field field = selected.getClass().getDeclaredField("id");
         field.setAccessible(true);
         String id = (String) field.get(selected);
@@ -2532,9 +2533,33 @@ public final class Run extends Instrumentation {
         return task.get();
     }
 
+    private void checkPanelCleanup() throws Exception {
+        Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrStubRuntime");
+        require(Boolean.FALSE.equals(call(runtime, "inPanelProcess", new Class<?>[0])),
+                "failed panel still claims the process");
+        java.lang.reflect.Field owner = android.app.Application.class.getDeclaredField("mLoadedApk");
+        owner.setAccessible(true);
+        Object loaded = owner.get(host);
+        java.lang.reflect.Field field = loaded.getClass().getDeclaredField("mReceivers");
+        field.setAccessible(true);
+        java.util.Map<?, ?> receivers = (java.util.Map<?, ?>) field.get(loaded);
+        synchronized (receivers) {
+            for (Object map : receivers.values())
+                for (Object receiver : ((java.util.Map<?, ?>) map).keySet())
+                    require(!receiver.getClass().getName().startsWith(routes.getName() + "$"),
+                            "failed panel retained host receiver " + receiver.getClass().getName());
+        }
+        trace.append("rollback-panel-mail ");
+    }
+
     private void launchFallback(File apk) throws Exception {
+        if (panelRollback) {
+            Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
+            require(Integer.valueOf(1).equals(call(app, "nativeAllocateActIdx",
+                    new Class[]{String.class, String.class}, PKG, "default")), "panel reservation failed");
+        }
         publishFixture();
-        String base = "com.sanbuff.stub.StubActivity";
+        String base = "com.sanbuff.stub.StubActivity" + (panelRollback ? "Act1" : "");
         String key = "com.xrdroid.fixture.resumed";
         System.clearProperty(key);
         System.clearProperty("com.xrdroid.fixture.cross");
@@ -2601,6 +2626,7 @@ public final class Run extends Instrumentation {
                     } else require(packageOwner() == initialPackage, "failed LoadedApk retained in mPackages");
                     trace.append("rollback-loaded-apk ");
                     require(!guestPublished(), "failed guest still published to ActivityManager");
+                    if (panelRollback) checkPanelCleanup();
                     checkBoundTarget(apk);
                     trace.append("rollback-loader rollback-app rollback-packages rollback-provider rollback-manager ");
                     return;
@@ -3496,12 +3522,14 @@ public final class Run extends Instrumentation {
                 require(retriedPackages, "NC1 failed to retry initial conflict");
                 trace.append("nc1-retry ");
             }
-            if (fallbackProbe) checkFallbackDispatch();
+            if (panelRollback) require(android.app.Application.getProcessName().endsWith(":actstub1"),
+                    "wrong panel rollback process");
+            else if (fallbackProbe) checkFallbackDispatch();
             else checkHostDispatch();
             routes = host.getClassLoader().loadClass("com.xrdroid.venture.XrStubRoutes");
             File folder = new File(host.getFilesDir(), "xrdroid/" + PKG);
             require(folder.isDirectory() || folder.mkdirs(), "fixture folder");
-            if (activityProbe || immersiveProbe) {
+            if (activityProbe || immersiveProbe || panelRollback) {
                 File runtime = new File(folder, ".runtime");
                 require(runtime.mkdirs(), "fresh activity fixture runtime");
                 try (FileOutputStream stamp = new FileOutputStream(new File(runtime, "image.json"))) {

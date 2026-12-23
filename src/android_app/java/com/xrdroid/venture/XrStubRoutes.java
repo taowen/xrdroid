@@ -40,24 +40,41 @@ final class XrStubRoutes {
     static final String SERVICE_RECEIVER = "com.sanbuff.stub.StubReceiverSvc";
     static final String STUB_RECEIVER = "com.sanbuff.stub.StubReceiverRcv";
     private static final int SLOTS = 10;
-    private static volatile String panelAction;
+    private static volatile PanelMailbox panelMailbox;
 
     // Let Android deliver local mail to an existing instance. Sending it
     // through a manifest class lookup in ActivityThread would mix
     // host component creation with guest receiver dispatch.
-    static synchronized void registerPanelMailbox(Context application, int slot) {
-        if (panelAction != null) return;
-        String action = config.hostPkg + ".PANEL_MAIL/" + config.session + "/" + slot;
-        ComponentName panel = new ComponentName(config.hostPkg, PANEL_RECEIVER + slot);
-        application.registerReceiver(new android.content.BroadcastReceiver() {
-            @Override public void onReceive(Context context, Intent envelope) {
-                if (!action.equals(envelope.getAction()) || isOrderedBroadcast()) return;
-                Intent request = new Intent(envelope).setComponent(panel);
-                if (XrStubRuntime.receive(context, request, this))
-                    Log.i(TAG, "Local panel receiver scheduled slot=" + slot);
-            }
-        }, new IntentFilter(action), Context.RECEIVER_NOT_EXPORTED);
-        panelAction = action;
+    private static final class PanelMailbox extends android.content.BroadcastReceiver {
+        final Context owner;
+        final String action;
+        final ComponentName panel;
+
+        PanelMailbox(Context owner, int slot) {
+            this.owner = owner;
+            action = config.hostPkg + ".PANEL_MAIL/" + config.session + "/" + slot;
+            panel = new ComponentName(config.hostPkg, PANEL_RECEIVER + slot);
+        }
+
+        @Override public void onReceive(Context context, Intent envelope) {
+            if (this != panelMailbox || !action.equals(envelope.getAction()) || isOrderedBroadcast()) return;
+            Intent request = new Intent(envelope).setComponent(panel);
+            if (XrStubRuntime.receive(context, request, this))
+                Log.i(TAG, "Local panel receiver scheduled " + panel.getClassName());
+        }
+    }
+
+    // Only the cold Application transaction registers or retires this instance.
+    static void registerPanelMailbox(Context application, int slot) {
+        PanelMailbox mailbox = new PanelMailbox(application, slot);
+        application.registerReceiver(mailbox, new IntentFilter(mailbox.action), Context.RECEIVER_NOT_EXPORTED);
+        panelMailbox = mailbox;
+    }
+
+    static void discardPanelMailbox() {
+        PanelMailbox mailbox = panelMailbox;
+        panelMailbox = null;
+        if (mailbox != null) mailbox.owner.unregisterReceiver(mailbox);
     }
 
     private static final class Config {
@@ -832,10 +849,10 @@ final class XrStubRoutes {
                     receiver.name, receiver.process);
             // Preserve the manifest route for other processes, result chains
             // and URI/type routing that needs the original resolution data.
-            String action = panelAction;
-            if (!ordered && action != null && destination.stub.startsWith(PANEL_RECEIVER)
+            PanelMailbox mailbox = panelMailbox;
+            if (!ordered && mailbox != null && mailbox.panel.equals(routed.getComponent())
                     && source.getData() == null && source.getType() == null && source.getClipData() == null) {
-                routed = new Intent(action).setPackage(config.hostPkg).replaceExtras(routed)
+                routed = new Intent(mailbox.action).setPackage(config.hostPkg).replaceExtras(routed)
                         .setFlags(routed.getFlags() | Intent.FLAG_RECEIVER_REGISTERED_ONLY);
             }
             if (destination.worker != 0) {

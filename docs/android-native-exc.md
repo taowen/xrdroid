@@ -2640,3 +2640,53 @@ created the Qualcomm low-latency HEVC output pool at 05:58:06 and Back
 returned the panel to recommendations. Activity, panel and rollback
 fixtures passed. Installed SHA-256
 `cb90816dbf190cac26a3028f12ec047718bc3b3ace46b4474bc18447598c1134`.
+
+### Application failure in a numbered panel
+
+Sanbuff 1.6 publishes a stub and Intent from StubReceiverBase.onReceive.
+XRDroid's extra local registration belongs to the host Application.
+Rolling back the guest LoadedApk cannot remove that registration.
+On 8845e88 the panelrollback fixture found XrStubRoutes$1 still present
+in the host LoadedApk after the guest Application threw, even though
+the guest package and ActivityManager routing had already rolled back.
+
+The registration now happens while preparing the cold Application
+context, before attach. The native failure branch in host/context.cpp
+calls discardActivityManagerRouting, which clears the local panel slot
+and withdraws the exact receiver through its registering context.
+A queued callback checks that the published instance is still its own.
+The NC1 filter registrations and the native process lease remain
+process-scoped. Child launches reuse the committed Application.
+
+On B3110 r269 the panelrollback test verified that no panel receiver
+remained in the host map, the panel flag cleared and a control receiver
+still ran exactly once. Panel, activity, retryregistration, rollback and
+lateempty also passed. Installed SHA-256
+`2472a5c8f53048a0f1e39aa4338c9ed703ea0925200f9d35c122e6bd75e53bcb`.
+Douyin PID 23304 opened comments and search and returned to the feed.
+At 06:07:28.933 and .934 Framework accepted both search widget receivers
+in that PID. The next feed swipe changed videos and the PID remained
+alive at 06:07:48. The test then stopped the host. The comments network
+error and AppOps package ownership warning persist.
+On the same build Bilibili HD started four service workers. PID 26586
+created a c2.qti.hevc.decoder.low_latency output pool at 06:08:35.347.
+Back returned PID 23620 to recommendations.
+
+### PICO hover failure evidence
+
+On API 36 the device hashes match the inspected framework.jar
+(`28f044530608` prefix) and pico-ext-framework.jar (`627544d378f3`).
+In r268 PID 14915, TID 15816 ran FeedAsyncPresenter.asyncBind through
+CollectClient.bind and View.setOnClickListener at 05:53:54.783.
+View.notifyViewAccessibilityStateChangedIfNeeded invokes the hover
+extension before checking accessibility settings. SpaceViewImpl passes
+its base View to the current root on the calling thread. With custom
+hover enabled the root adds it to mAndroidHoverStateChangedViews.
+The draw path iterates and clears that ArraySet on the main thread.
+Neither method posts to the UI thread or takes a common lock.
+
+At 05:53:54.845 TID 14915 dereferenced a null View during iteration.
+The thread warning also occurred in runs without this crash. The logs
+do not identify the root instance for both stacks or establish a
+concurrent mutation of that particular set. No guest or vendor code
+was changed.

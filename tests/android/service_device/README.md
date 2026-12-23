@@ -18,6 +18,13 @@ the Framework scheduling event for Entry$PanelMail in the same PID.
 The guest rejects leaked routing flags or session fields. A subsequent
 send from the instrumentation process still uses the manifest stub.
 
+Use `-Suite panelrollback -HostApk <apk>` for the failure path in the
+numbered panel process. The runner reserves Act1, starts the managed
+fixture and makes Application.onCreate throw. It checks that the panel
+flag is clear and the host LoadedApk has no XrStubRoutes receiver left.
+The independent control receiver on the host must still run exactly once.
+Use `rollback` for the unnumbered stub and `panel` for successful reuse.
+
 The `common-dispatch` event verifies reserved and out-of-range nativeExc
 commands, invalid name arguments and the missing-property response. Look
 for it before `host-dispatch` in service and `fallback-dispatch` in fallback
