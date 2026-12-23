@@ -106,10 +106,24 @@ The audit checks ELF 0x848f4 loading "flags" at 0x2676e, the cache
 store and both JNI writes at 0x190688 and 0x190748. The cache mapping
 comes from the Ghidra exports.
 
-XRDroid keeps the active LoadedApk's ApplicationInfo and copies the
-matching manifest receiver in XrStubRoutes. It does not apply that mask
-to shared process metadata. Only a cold worker prepares the Application
-and its context. Before each enqueue, including an ordered continuation,
+XRDroid now constructs a fresh ActivityInfo in C++ for every hop. Both
+packageName and processName use ApplicationInfo.packageName. The actual
+worker process stays on ApplicationInfo. The class comes from the validated
+route because the Intent may still name the previous hop. The secondary
+JNI cache at 0x18e990..0x18e9f8 maps fields back to the initializer.
+The audit checks the stores, transfers and loads. The reference consults
+PackageInfo.activities (0x358c70 in Ghidra), so XrStubRoutes validates the
+receiver against the receiver index and uses a same-name activity only
+for theme, targetActivity, screenOrientation and configChanges.
+
+The Java package lookup requests zero flags and falls back to the
+Application's info on a miss. XRDroid additionally rejects metadata from
+a different UID, package, source, data directory or worker and uses the
+published owner instead. C++ applies 0x20000000 to a delivery copy and
+sets ActivityInfo.flags to 0x200. The observer consumes only the exact
+ActivityInfo registered before enqueue, including single-hop broadcasts.
+No change to the process-wide ApplicationInfo is required.
+Only a cold worker prepares the Application and its context. Before each enqueue, including an ordered continuation,
 native code verifies the published ApplicationInfo, the Application and
 LoadedApk links in both directions, and currentApplication (the retained
 host for OpenXR). Java checks the base context and class loader. Rejecting
@@ -152,8 +166,8 @@ The ordered result retains
 the caller's original filter. XR normally nests the payload. Flat input
 preserves application extras while removing XR routing and provider keys.
 XRDroid calls ApplicationThread.scheduleReceiver through the same native
-signature dispatcher as services. It passes the declared guest ActivityInfo
-and the worker's ApplicationInfo. Receiver-specific parameters preserve
+signature dispatcher as services. It passes the native receiver descriptor
+and the delivery copy of ApplicationInfo. Receiver-specific parameters preserve
 result data, ordering, sending user and API 36 sender metadata without
 changing the layout of ScheduleArgs. Only after successful submission does
 the incoming stub release its PendingResult. Framework creates its own

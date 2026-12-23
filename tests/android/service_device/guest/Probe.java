@@ -55,6 +55,27 @@ public class Probe extends Service {
         return true;
     }
 
+    private static boolean receiverMetadata(Context context, BroadcastReceiver.PendingResult pending) {
+        try {
+            java.lang.reflect.Field field = pending.getClass().getDeclaredField("info");
+            field.setAccessible(true);
+            android.content.pm.ActivityInfo info = (android.content.pm.ActivityInfo) field.get(pending);
+            android.content.pm.ApplicationInfo live = context.getApplicationInfo();
+            android.content.pm.ApplicationInfo delivery = info.applicationInfo;
+            Log.i("XrServiceProbe", "receiver metadata " + info.name + " flags=" + info.flags
+                    + " process=" + info.processName + " appFlags=" + Integer.toHexString(delivery.flags)
+                    + " liveFlags=" + Integer.toHexString(live.flags) + " shared=" + (live == delivery));
+            return FirstMail.class.getName().equals(info.name) && info.flags == 0x200
+                    && live.packageName.equals(info.packageName) && live.packageName.equals(info.processName)
+                    && (live.flags & android.content.pm.ApplicationInfo.FLAG_HARDWARE_ACCELERATED) == 0
+                    && delivery != live && delivery.flags == (live.flags | 0x20000000)
+                    && live.packageName.equals(delivery.packageName) && live.sourceDir.equals(delivery.sourceDir)
+                    && live.processName.equals(delivery.processName) && live.uid == delivery.uid;
+        } catch (ReflectiveOperationException failure) {
+            throw new AssertionError(failure);
+        }
+    }
+
     // Declared after Mail, but with higher priority and two matching filters.
     public static final class FirstMail extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {
@@ -73,11 +94,12 @@ public class Probe extends Service {
             // Mutations belong to this receiver only.
             intent.setComponent(null).putExtra("firstOnly", true);
             PendingResult pending = goAsync();
+            boolean metadata = receiverMetadata(context, pending);
             new Handler(Looper.getMainLooper()).post(() -> {
                 Bundle extras = new Bundle();
                 extras.putInt("seed", 9);
                 extras.putParcelable("payload", new Payload(43));
-                pending.setResult(valid ? 43 : 99, "first", extras);
+                pending.setResult(valid && metadata ? 43 : 99, "first", extras);
                 String mode = intent.getStringExtra("mode");
                 if ("abort".equals(mode) || "noAbort".equals(mode)) pending.abortBroadcast();
                 if (!"staleOwner".equals(mode)) {

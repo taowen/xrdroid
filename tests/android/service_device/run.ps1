@@ -14,6 +14,12 @@ function Build-ProbeApk([string]$Name) {
     $assets = @()
     if ($Name -eq 'runner') { $assets = @('-A', "$work/assets") }
     $manifest = "$src/AndroidManifest.xml"
+    if ($Name -eq 'guest' -and $Suite -eq 'ordered') {
+        # Exercise the receiver-only hardware acceleration bit with a clear input.
+        $xml = (Get-Content -Raw $manifest).Replace('<application ', '<application android:hardwareAccelerated="false" ')
+        $manifest = "$stage/AndroidManifest.xml"
+        [IO.File]::WriteAllText($manifest, $xml)
+    }
     if ($Name -eq 'runner' -and $Suite -ne 'service') {
         $xml = (Get-Content -Raw $manifest).Replace("com.xrdroid.venture","com.xrdroid.fixturehost")
         if ($Suite -in 'fallback','rollback','provider') { $xml = $xml.Replace(':venture', ':stub1') }

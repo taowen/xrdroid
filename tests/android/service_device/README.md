@@ -214,6 +214,13 @@ Parcelable. With FLAG_RECEIVER_NO_ABORT the same call must allow Mail to
 return 42/delivered/8. The runner checks for a duplicate after each send.
 These cases cover two manifest receivers in one process.
 
+The ordered guest is packaged with hardware acceleration disabled.
+FirstMail reads the actual ReceiverData.info via goAsync. It checks
+ActivityInfo.flags == 0x200 and the package as processName, then checks
+the distinct delivery ApplicationInfo keeps the worker process, UID and
+APK path and adds only FLAG_HARDWARE_ACCELERATED. The live Application
+must still have that bit clear.
+
 The staleOwner case temporarily clears the fixture Application's
 mLoadedApk only during PendingResult.finish and restores it in finally.
 It never calls abortBroadcast. The detached owner must end the chain

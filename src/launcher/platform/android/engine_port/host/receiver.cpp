@@ -143,6 +143,36 @@ bool enqueue_receiver(JNIEnv* env, jobject thread, jobject pending, jobject inte
 
 // Keep guest class loading and the initial Handler observer installation
 // on the owning thread. No caller-local reference may reach XRReceiver.
+// ELF 0x190308 builds a fresh ActivityInfo. The process identity stays on
+// the LoadedApk, while the receiver descriptor uses the package as process.
+jobject receiver_info(JNIEnv* env, jclass runtime, jobject owner, jobject app_info, jstring name) {
+  auto resolve = env->GetStaticMethodID(runtime, "receiverApplication",
+      "(Landroid/app/Application;Landroid/content/pm/ApplicationInfo;)Landroid/content/pm/ApplicationInfo;");
+  if (!resolve || !name) return nullptr;
+  auto delivery = env->CallStaticObjectMethod(runtime, resolve, owner, app_info);
+  if (env->ExceptionCheck() || !delivery || env->IsSameObject(delivery, app_info)) return nullptr;
+  auto app_type = env->GetObjectClass(delivery);
+  auto flags = app_type ? env->GetFieldID(app_type, "flags", "I") : nullptr;
+  if (!flags) return nullptr;
+  jint value = env->GetIntField(delivery, flags);
+  if (env->ExceptionCheck()) return nullptr;
+  env->SetIntField(delivery, flags, value | 0x20000000);
+  if (env->ExceptionCheck()) return nullptr;
+  auto package = get_obj_field(env, delivery, app_type, "packageName", "Ljava/lang/String;");
+  if (!package) return nullptr;
+  auto type = env->FindClass("android/content/pm/ActivityInfo");
+  auto ctor = type ? env->GetMethodID(type, "<init>", "()V") : nullptr;
+  auto info = ctor ? env->NewObject(type, ctor) : nullptr;
+  constexpr auto string_sig = "Ljava/lang/String;";
+  if (!info || !set_int_field(env, info, type, "flags", 0x200) ||
+      !set_obj_field(env, info, type, "packageName", string_sig, package) ||
+      !set_obj_field(env, info, type, "processName", string_sig, package) ||
+      !set_obj_field(env, info, type, "name", string_sig, name) ||
+      !set_obj_field(env, info, type, "applicationInfo", "Landroid/content/pm/ApplicationInfo;", delivery))
+    return nullptr;
+  return info;
+}
+
 bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_info,
                        jstring name, jobject intent, jobjectArray remaining) {
   auto at = env->FindClass("android/app/ActivityThread");
@@ -158,17 +188,20 @@ bool schedule_receiver(JNIEnv* env, jobject pending, jobject app, jobject app_in
   auto runtime = env->FindClass("com/xrdroid/venture/XrStubRuntime");
   auto prepare = runtime ? env->GetStaticMethodID(runtime, "prepareReceiverInfo",
       "(Ljava/lang/Object;Landroid/app/Application;"
-      "Landroid/content/pm/ApplicationInfo;Ljava/lang/String;"
-      "Landroid/content/Intent;[Ljava/lang/String;)Landroid/content/pm/ActivityInfo;") : nullptr;
+      "Landroid/content/pm/ApplicationInfo;Landroid/content/pm/ActivityInfo;"
+      "Landroid/content/Intent;[Ljava/lang/String;)Z") : nullptr;
   if (!prepare) return false;
   auto owner = ready_worker_application(env, app_info);
   if (!owner || (app && !env->IsSameObject(app, owner))) {
     host_log("receiver: stale worker application");
     return false;
   }
-  auto activity = env->CallStaticObjectMethod(runtime, prepare, thread, owner, app_info, name, intent,
-                                              chain ? remaining : nullptr);
-  if (!activity || env->ExceptionCheck()) return false;
+  auto activity = receiver_info(env, runtime, owner, app_info, name);
+  // PackageManager can re-enter guest code before we publish the delivery.
+  if (!activity || env->ExceptionCheck() || !ready_worker_application(env, app_info)) return false;
+  auto prepared = env->CallStaticBooleanMethod(runtime, prepare, thread, owner, app_info, activity,
+                                                intent, chain ? remaining : nullptr);
+  if (env->ExceptionCheck() || !prepared) return false;
   auto at_ref = env->NewGlobalRef(thread);
   auto pending_ref = at_ref ? env->NewGlobalRef(pending) : nullptr;
   auto intent_ref = pending_ref ? env->NewGlobalRef(intent) : nullptr;

@@ -329,6 +329,12 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         print(f"  ELF {pc:#x} selects callback {handler:#x} in x{reg}")
     for pc, reg, value in (
             (0x194924, 1, b"scheduleReceiver"),
+            (0x84944, 2, b"theme"),
+            (0x84960, 2, b"packageName"),
+            (0x84990, 2, b"processName"),
+            (0x849D4, 2, b"targetActivity"),
+            (0x849F4, 2, b"screenOrientation"),
+            (0x84A14, 2, b"configChanges"),
             (0x1C4F74, 2, b"com.sanbuff.stub.StubServiceSvc%d"),
             (0x1C4FBC, 1, b"com.vdesk"),
             (0x1C3FF0, 2, b"android/app/ContentProviderHolder"),
@@ -377,6 +383,21 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         if not data.startswith(bytes.fromhex(words), next(elf.address_offsets(pc))):
             raise ValueError(f"review receiver pending Intent condition at {pc:#x}")
     print("  receiver requires non-null sLastIntent before clearing sLastStub and sLastIntent")
+    # ActivityInfo IDs pass through a second cache before Set*Field.
+    for field, store, slot, copy, dest, use in (
+            ("flags", 0x8491C, 0x1318, 0x18E9C0, 0xE48, 0x190740),
+            ("packageName", 0x84988, 0x1330, 0x18E990, 0xE28, 0x1907A8),
+            ("processName", 0x849AC, 0x1338, 0x18E9A8, 0xE38, 0x190964),
+            ("theme", 0x84958, 0x1328, 0x18E9CC, 0xE50, 0x190AF0),
+            ("targetActivity", 0x849EC, 0x1348, 0x18E9D8, 0xE58, 0x190B90),
+            ("screenOrientation", 0x84A0C, 0x1350, 0x18E9E4, 0xCA8, 0x190C3C),
+            ("configChanges", 0x84A2C, 0x1358, 0x18E9F0, 0xE60, 0x190CE4)):
+        for pc, opcode, offset in ((store, 0xF9000100, slot), (copy, 0xF9400109, slot),
+                                   (copy + 8, 0xF9000149, dest), (use, 0xF9400122, dest)):
+            word, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
+            if word != opcode | ((offset // 8) << 10):
+                raise ValueError(f"review receiver {field} cache at {pc:#x}")
+        print(f"  receiver {field} cache {slot:#x} -> {dest:#x} used at {use:#x}")
     # Receiver field reads, clears and method calls all load the cached
     # JNI ID in x2. Match the store in the cache initializer to each use.
     for label, store, slot, uses in (

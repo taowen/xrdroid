@@ -552,20 +552,24 @@ final class XrStubRoutes {
         return 0;
     }
 
-    static synchronized android.content.pm.ActivityInfo receiverInfo(Context host, String name,
+    static synchronized boolean resolveReceiver(Context host, android.content.pm.ActivityInfo info,
             android.content.pm.ApplicationInfo app) {
         ensureArchive(host);
-        Component component = receivers.get(name);
+        Component component = receivers.get(info.name);
         if (component == null || !component.process.equals(app.processName)
-                || !config.pkg.equals(app.packageName) || archive == null) return null;
-        for (android.content.pm.ActivityInfo info : archive.receivers) {
-            if (!name.equals(info.name)) continue;
-            android.content.pm.ActivityInfo copy = new android.content.pm.ActivityInfo(info);
-            copy.applicationInfo = app;
-            copy.processName = app.processName;
-            return copy;
+                || !config.pkg.equals(app.packageName) || archive == null) return false;
+        // The reference looks up optional fields in PackageInfo.activities.
+        if (archive.activities != null) {
+            for (android.content.pm.ActivityInfo activity : archive.activities) {
+                if (!info.name.equals(activity.name)) continue;
+                if (activity.theme != 0) info.theme = activity.theme;
+                info.targetActivity = activity.targetActivity;
+                info.screenOrientation = activity.screenOrientation;
+                info.configChanges = activity.configChanges;
+                break;
+            }
         }
-        return null;
+        return true;
     }
 
     // The host registration can outlive the original component. Recheck the

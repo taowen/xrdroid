@@ -351,8 +351,8 @@ public final class XrStubRuntime {
 
     // scheduleReceiver posts the same ActivityInfo to the main Handler.
     // Keep unconsumed metadata weak, including when a schedule is rejected.
-    private static final java.util.Map<android.content.pm.ActivityInfo, OrderedToken> ordered =
-            java.util.Collections.synchronizedMap(new java.util.WeakHashMap<>());
+    private static final java.util.Map<android.content.pm.ActivityInfo, OrderedToken> deliveries =
+            new java.util.WeakHashMap<>();
 
     private static native boolean scheduleNextReceiver(android.content.BroadcastReceiver.PendingResult pending,
             android.app.Application app, android.content.pm.ApplicationInfo info, String name,
@@ -397,21 +397,38 @@ public final class XrStubRuntime {
         }
     }
 
+    private static android.content.pm.ApplicationInfo receiverApplication(android.app.Application app,
+            android.content.pm.ApplicationInfo owner) {
+        android.content.pm.ApplicationInfo selected;
+        try {
+            selected = app.getPackageManager().getApplicationInfo(owner.packageName, 0);
+        } catch (android.content.pm.PackageManager.NameNotFoundException | SecurityException missing) {
+            selected = null;
+        }
+        if (selected == null) selected = app.getApplicationInfo();
+        // The installed package can coexist with a private import. Never use
+        // its UID or paths for a delivery in the imported worker.
+        if (selected == null || selected.uid != owner.uid || !owner.packageName.equals(selected.packageName)
+                || !owner.sourceDir.equals(selected.sourceDir) || !owner.processName.equals(selected.processName)
+                || !java.util.Objects.equals(owner.dataDir, selected.dataDir)) selected = owner;
+        return new android.content.pm.ApplicationInfo(selected);
+    }
+
     // Observe completed guest exceptions only. Never change the application's
     // context or replace the ReceiverData passed to ActivityThread.
-    private static android.content.pm.ActivityInfo prepareReceiverInfo(Object thread,
+    private static boolean prepareReceiverInfo(Object thread,
             android.app.Application app, android.content.pm.ApplicationInfo ai,
-            String name, Intent intent, String[] remaining) throws ReflectiveOperationException {
-        android.content.pm.ActivityInfo info = XrStubRoutes.receiverInfo(app, name, ai);
-        if (info == null) return null;
+            android.content.pm.ActivityInfo info, Intent intent, String[] remaining) throws ReflectiveOperationException {
+        if (!XrStubRoutes.resolveReceiver(app, info, ai)) return false;
         Context base = app.getBaseContext();
         if (!Class.forName("android.app.ContextImpl").isInstance(base)
                 || base.getApplicationContext() != app || base.getClassLoader() != app.getClassLoader())
-            return null;
-        if (receiverOwner != null && receiverOwner != ai) return null;
-        if (remaining != null && remaining.length != 0)
-            ordered.put(info, new OrderedToken(app, intent, remaining));
-        if (receiverOwner != null) return info;
+            return false;
+        if (receiverOwner != null && receiverOwner != ai) return false;
+        OrderedToken continuation = remaining != null && remaining.length != 0
+                ? new OrderedToken(app, intent, remaining) : null;
+        synchronized (deliveries) { deliveries.put(info, continuation); }
+        if (receiverOwner != null) return true;
         java.lang.reflect.Field h = thread.getClass().getDeclaredField("mH");
         h.setAccessible(true);
         Handler handler = (Handler) h.get(thread);
@@ -428,8 +445,11 @@ public final class XrStubRuntime {
                     if (!metadata.getDeclaringClass().isInstance(message.obj)) return false;
                     android.content.pm.ActivityInfo current =
                             (android.content.pm.ActivityInfo) metadata.get(message.obj);
-                    if (current == null || current.applicationInfo != ai) return false;
-                    OrderedToken token = ordered.remove(current);
+                    OrderedToken token;
+                    synchronized (deliveries) {
+                        if (!deliveries.containsKey(current)) return false;
+                        token = deliveries.remove(current);
+                    }
                     if (token != null) token.attach(message.obj);
                     try {
                         handler.handleMessage(message);
@@ -445,7 +465,7 @@ public final class XrStubRuntime {
         };
         callback.set(handler, observer);
         receiverOwner = ai;
-        return info;
+        return true;
     }
 
     // The reference copies the routed Intent. A flat delivery must retain
