@@ -24,15 +24,48 @@ public class Probe extends Service {
         }
     }
     private static Context boundApplication;
+    private static boolean fanout(Context context, Intent intent, boolean ordered) {
+        if (!intent.getBooleanExtra("fanout", false)) return false;
+        ResultReceiver observer = intent.getParcelableExtra("observer");
+        Bundle event = new Bundle();
+        boolean valid = !ordered && Bootstrap.owns(context.getApplicationContext())
+                && intent.getIntExtra("origin", 0) == android.os.Process.myPid()
+                && !intent.hasExtra("TARGET_SESSION");
+        event.putString("event", "fanout/" + intent.getComponent().getClassName() + "/" + valid);
+        observer.send(0, event);
+        return true;
+    }
+
+    // Declared after Mail, but with higher priority and two matching filters.
+    public static final class FirstMail extends BroadcastReceiver {
+        @Override public void onReceive(Context context, Intent intent) {
+            if (fanout(context, intent, isOrderedBroadcast())) return;
+            boolean valid = isOrderedBroadcast() && getResultCode() == 41
+                    && "initial".equals(getResultData()) && getResultExtras(true).getInt("seed") == 7
+                    && intent.getIntExtra("origin", 0) == android.os.Process.myPid()
+                    && !intent.hasExtra("TARGET_SESSION") && Bootstrap.owns(context.getApplicationContext());
+            PendingResult pending = goAsync();
+            new Handler(Looper.getMainLooper()).post(() -> {
+                Bundle extras = new Bundle();
+                extras.putInt("seed", 9);
+                pending.setResult(valid ? 43 : 99, "first", extras);
+                pending.finish();
+            });
+        }
+    }
+
     public static final class Mail extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {
             ResultReceiver observer = intent.getParcelableExtra("observer");
             Bundle state = new Bundle();
-            if ("com.xrdroid.fixture.ORDERED_RELAY".equals(intent.getAction())) {
+            boolean chain = "com.xrdroid.fixture.CHAIN".equals(intent.getAction());
+            if (chain && fanout(context, intent, isOrderedBroadcast())) return;
+            if ("com.xrdroid.fixture.ORDERED_RELAY".equals(intent.getAction()) || chain) {
                 Context app = context.getApplicationContext();
                 if (intent.hasExtra("origin")) {
-                    boolean valid = isOrderedBroadcast() && getResultCode() == 41
-                            && "initial".equals(getResultData()) && getResultExtras(true).getInt("seed") == 7
+                    boolean valid = isOrderedBroadcast() && getResultCode() == (chain ? 43 : 41)
+                            && (chain ? "first" : "initial").equals(getResultData())
+                            && getResultExtras(true).getInt("seed") == (chain ? 9 : 7)
                             && intent.getIntExtra("origin", 0) == android.os.Process.myPid()
                             && !intent.hasExtra("TARGET_SESSION") && Bootstrap.owns(app);
                     PendingResult pending = goAsync();
@@ -44,16 +77,30 @@ public class Probe extends Service {
                     });
                     return;
                 }
+                if (intent.getBooleanExtra("fanout", false)) {
+                    app.sendBroadcast(new Intent(intent).setComponent(null).setPackage(app.getPackageName())
+                            .setAction("com.xrdroid.fixture.CHAIN").putExtra("origin", android.os.Process.myPid()));
+                    return;
+                }
                 HandlerThread thread = new HandlerThread("private-result");
                 thread.start();
                 Intent original = new Intent(intent).putExtra("origin", android.os.Process.myPid());
-                boolean miss = intent.getBooleanExtra("missing", false);
-                if (miss) original.setClassName("com.xrdroid.fixture", "com.xrdroid.fixture.Absent");
+                String mode = intent.getStringExtra("mode");
+                boolean miss = !"explicit".equals(mode) && !"chain".equals(mode);
+                if ("missing".equals(mode)) {
+                    original.setClassName("com.xrdroid.fixture", "com.xrdroid.fixture.Absent");
+                } else if (!"explicit".equals(mode)) {
+                    original.setComponent(null).setPackage(app.getPackageName())
+                            .setAction("unmatched".equals(mode) ? "com.xrdroid.fixture.NO_MATCH"
+                                    : "com.xrdroid.fixture.CHAIN");
+                    if ("registered".equals(mode)) original.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+                }
                 Bundle seed = new Bundle();
                 seed.putInt("seed", 7);
+                Intent expected = new Intent(original);
                 app.sendOrderedBroadcast(original, null, new BroadcastReceiver() {
                     @Override public void onReceive(Context owner, Intent result) {
-                        boolean valid = original.filterEquals(result) && !result.hasExtra("TARGET_SESSION")
+                        boolean valid = expected.filterEquals(result) && !result.hasExtra("TARGET_SESSION")
                                 && result.getIntExtra("origin", 0) == android.os.Process.myPid();
                         state.putString("event", "ordered-relay/" + (app == boundApplication)
                                 + "/" + getResultCode() + "/" + getResultData() + "/"
@@ -72,6 +119,7 @@ public class Probe extends Service {
                         }
                     }
                 }, new Handler(thread.getLooper()), 41, "initial", seed);
+                original.putExtra("origin", -1);
                 return;
             }
             if ("com.xrdroid.fixture.RELAY".equals(intent.getAction())) {

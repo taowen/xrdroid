@@ -108,8 +108,8 @@ system dispatcher retains its executor. Activity and immersive launch
 policies remain separate.
 
 Worker ContextImpl also calls ActivityManager directly for broadcasts.
-For an explicit private component, both ordered and unordered non-sticky
-sends use the manifest and slot resolver. Permissions, user, options,
+For a private component or a package-scoped guest Intent, ordered and
+unordered non-sticky sends use the manifest and slot resolver. Permissions, user, options,
 attribution and resolved type stay on the original system call. The
 incoming receiver still goes through scheduleReceiver.
 
@@ -121,9 +121,17 @@ ownership. The original dispatcher and registered receivers stay untouched.
 A private component miss with a final callback uses a registered-only
 send addressed to a host class with no manifest entry. Android returns
 the initial result without resolving a separately installed guest.
-The adapter requires the local Framework endpoint shape. Package-only,
-implicit and sticky worker sends remain outside it. Preferences and package lookups in
-worker ContextImpl still need parity checks. PICO uses the 12-argument form of
+For package-scoped sends the resolver keeps each manifest receiver once
+at its highest matching filter priority. Ties retain manifest order. A copy of
+the Intent protects later deliveries from a sender replacing its extras.
+For ordered sends, a one-shot Framework dispatcher waits for each intermediate
+result before passing code, data and extras to the next system call.
+Only the last delivery receives the caller's final dispatcher.
+
+This adapter requires the local Framework endpoint shape. Unscoped implicit
+and sticky worker sends remain outside it. It does not implement private
+dynamic receiver matching or propagate abort across separate system sends.
+Preferences and package lookups in worker ContextImpl still need parity checks. PICO uses the 12-argument form of
 scheduleReceiver. The older 9-argument signature remains unverified.
 These ownership rules are based on Framework code and device observations.
 The reference APK's exact implementation has not been established.

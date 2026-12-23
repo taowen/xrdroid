@@ -27,6 +27,11 @@
     <service android:name=".Probe$Sibling" android:process=":worker" android:exported="false"/>
     <receiver android:name=".Probe$Mail" android:process=":worker" android:exported="false">
       <intent-filter><action android:name="com.xrdroid.fixture.MAIL"/></intent-filter>
+      <intent-filter><action android:name="com.xrdroid.fixture.CHAIN"/></intent-filter>
+    </receiver>
+    <receiver android:name=".Probe$FirstMail" android:process=":worker" android:exported="false">
+      <intent-filter android:priority="20"><action android:name="com.xrdroid.fixture.CHAIN"/></intent-filter>
+      <intent-filter><action android:name="com.xrdroid.fixture.CHAIN"/></intent-filter>
     </receiver>
   </application>
 </manifest>

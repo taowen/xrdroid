@@ -211,16 +211,26 @@ public final class Run extends Instrumentation {
         require(("receive/" + service + "/true/true").equals(reply), "worker relay " + reply);
         require(events.poll(200, TimeUnit.MILLISECONDS) == null, "duplicate worker relay");
         trace.append("relay-").append(service ? "service " : "dedicated ");
-        for (boolean missing : new boolean[]{false, true}) {
+        guest.sendBroadcast(new Intent(PKG + ".ORDERED_RELAY").setClassName(PKG, PKG + ".Probe$Mail")
+                .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("observer", endpoint())
+                .putExtra("fanout", true));
+        java.util.List<String> fanout = java.util.Arrays.asList(events.poll(6, TimeUnit.SECONDS),
+                events.poll(6, TimeUnit.SECONDS));
+        require(fanout.contains("fanout/" + PKG + ".Probe$Mail/true")
+                && fanout.contains("fanout/" + PKG + ".Probe$FirstMail/true"), "worker fanout " + fanout);
+        require(events.poll(200, TimeUnit.MILLISECONDS) == null, "duplicate worker fanout");
+        trace.append("worker-fanout ");
+        for (String mode : new String[]{"explicit", "missing", "chain", "unmatched", "registered"}) {
+            boolean missing = !mode.equals("explicit") && !mode.equals("chain");
             guest.sendBroadcast(new Intent(PKG + ".ORDERED_RELAY").setClassName(PKG, PKG + ".Probe$Mail")
                     .addFlags(Intent.FLAG_RECEIVER_FOREGROUND).putExtra("observer", endpoint())
-                    .putExtra("missing", missing));
+                    .putExtra("mode", mode));
             String result = events.poll(7, TimeUnit.SECONDS);
             String expected = missing ? "41/initial/7" : "42/delivered/8";
             require(("ordered-relay/" + service + "/" + expected + "/true/true/true").equals(result),
-                    "ordered worker relay " + result);
+                    "ordered worker relay " + mode + " " + result);
             require(events.poll(200, TimeUnit.MILLISECONDS) == null, "duplicate ordered relay");
-            trace.append(result).append(' ');
+            trace.append(mode).append('/').append(result).append(' ');
         }
     }
 

@@ -121,6 +121,16 @@ uses a dedicated HandlerThread and takes its result with goAsync. A second
 send to an absent component must return 41/initial/7 exactly once. Both
 callbacks verify the original filter, payload, Application and thread.
 
+For a package-scoped broadcast the fixture declares FirstMail after Mail,
+with two matching filters and a higher priority. The unordered test expects
+one event per receiver in either order. In the ordered test FirstMail
+finishes asynchronously with 43/first/9. Mail must see those values and the
+sender PID even though the sender overwrites that extra after sending.
+The final callback then receives 42/delivered/8. An unmatched action and
+FLAG_RECEIVER_REGISTERED_ONLY must each return the initial 41/initial/7
+without invoking manifest receivers. No dynamic receiver is installed for
+these two checks.
+
 Look for dynamic scheduleReceiver calls and the ActivityThread handler
 stack without any StubReceiverBase callback. The sync failure, finish before
 throw and goAsync without finish all return code 36 exactly once. Errors

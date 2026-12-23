@@ -138,38 +138,89 @@ final class XrExitHistory implements InvocationHandler {
         }
     }
 
-    // Worker applications own a Framework ContextImpl. Explicit sends
-    // therefore reach ActivityManager without passing XrStubContext.
-    private static Object[] routeWorkerBroadcast(android.content.Context worker,
-            Method method, Object[] args) {
+    // Every hop uses the original ActivityManager method, caller, user,
+    // permissions and options. Only the component and result fields change.
+    private final class WorkerChain extends BroadcastReceiver {
+        private final Context worker;
+        private final Method method;
+        private final Object[] args;
+        private final int index;
+        private final List<Intent> targets;
+        private final Object completion;
+        private int next;
+
+        WorkerChain(Context worker, Method method, Object[] args, int index, List<Intent> targets) {
+            this.worker = worker;
+            this.method = method;
+            this.args = args;
+            this.index = index;
+            this.targets = targets;
+            completion = args[index + 2];
+        }
+
+        Object send() throws ReflectiveOperationException {
+            args[index] = targets.get(next++);
+            if (next < targets.size()) {
+                Object dispatcher = XrRuntime.relayDispatcher(worker, this,
+                        new android.os.Handler(worker.getMainLooper()));
+                if (dispatcher == null) throw new IllegalStateException("Missing relay dispatcher");
+                args[index + 2] = dispatcher;
+            } else {
+                args[index + 2] = completion;
+            }
+            return method.invoke(system, args);
+        }
+
+        @Override public void onReceive(Context context, Intent ignored) {
+            args[index + 3] = getResultCode();
+            args[index + 4] = getResultData();
+            args[index + 5] = getResultExtras(false);
+            try {
+                send();
+            } catch (ReflectiveOperationException error) {
+                Log.e("XrGame", "Private ordered broadcast continuation failed", error);
+            }
+        }
+    }
+
+    // A worker ContextImpl reaches ActivityManager without XrStubContext.
+    private Object workerBroadcast(Context worker, Method method, Object[] args)
+            throws ReflectiveOperationException {
         int index = "broadcastIntentWithFeature".equals(method.getName()) ? 2 : 1;
         int end = args.length;
         if (end < index + 12 || method.getReturnType() != int.class
                 || !(args[index] instanceof Intent) || !(args[end - 3] instanceof Boolean)
-                || !Boolean.FALSE.equals(args[end - 2])
-                || !(args[end - 1] instanceof Integer)) return args;
+                || !Boolean.FALSE.equals(args[end - 2]) || !(args[end - 1] instanceof Integer))
+            return method.invoke(system, args);
         Intent source = (Intent) args[index];
-        if (source.getComponent() == null || !XrStubRoutes.isGuestTarget(source)) return args;
-        List<Intent> targets = XrStubRoutes.broadcastTargets(worker, source);
+        boolean ordered = (Boolean) args[end - 3];
         Object endpoint = args[index + 2];
+        if (!XrStubRoutes.isGuestTarget(source) || (!ordered && endpoint != null))
+            return method.invoke(system, args);
+        List<Intent> targets = (source.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0
+                ? XrStubRoutes.broadcastTargets(worker, source) : Collections.emptyList();
         Object[] routed = args.clone();
         if (endpoint != null) {
-            if (!Boolean.TRUE.equals(args[end - 3])) return args;
             routed[index + 2] = XrRuntime.orderedDispatcher(endpoint, new Intent(source));
             if (routed[index + 2] == null)
                 throw new IllegalStateException("No private ordered broadcast dispatcher");
         }
-        if (targets.size() != 1) {
-            if (endpoint == null) return null;
-            // Let Android finish the ordered send unchanged without resolving
-            // an installed copy of the guest or starting a manifest receiver.
+        if (targets.isEmpty()) {
+            if (endpoint == null) return 0;
+            // Preserve the initial result without resolving an installed namesake.
             routed[index] = new Intent(source).setPackage(null)
                     .setComponent(new android.content.ComponentName(worker, OrderedReply.class))
                     .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
-        } else {
-            routed[index] = targets.get(0);
+            return method.invoke(system, routed);
         }
-        return routed;
+        if (ordered && targets.size() > 1)
+            return new WorkerChain(worker, method, routed, index, targets).send();
+        Object result = 0;
+        for (Intent target : targets) {
+            routed[index] = target;
+            result = method.invoke(system, routed);
+        }
+        return result;
     }
 
     @Override public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
@@ -190,9 +241,7 @@ final class XrExitHistory implements InvocationHandler {
             if (worker != null && args != null) {
                 String operation = method.getName();
                 if ("broadcastIntentWithFeature".equals(operation) || "broadcastIntent".equals(operation)) {
-                    args = routeWorkerBroadcast(worker, method, args);
-                    // An explicit private miss must not reach an installed namesake.
-                    if (args == null) return 0;
+                    return workerBroadcast(worker, method, args);
                 }
                 if ("unbindService".equals(operation) && args.length == 1
                         && XrServiceConnection.releaseFramework(worker, args[0])) return true;

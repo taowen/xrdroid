@@ -53,6 +53,8 @@ final class XrRuntime {
     // Virtual storage/memory quotas (Sanbuff 0x3380ac); MiB, 0 disables.
     static native void configureQuota(int statfsDataMb, int statfsSystemMb, int memoryMb);
     static native boolean dispatchActivity(android.app.Activity stub);
+    static native Object relayDispatcher(Context context, android.content.BroadcastReceiver receiver,
+            android.os.Handler handler);
     static native Object orderedDispatcher(Object endpoint, Intent original);
     static native Intent claimReceiver(android.content.BroadcastReceiver stub);
     // Delivers a stub-routed broadcast to the target receiver in the stub

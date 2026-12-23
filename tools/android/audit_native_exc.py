@@ -208,7 +208,8 @@ def check_dispatch(branches):
 def check_engine_exports(path):
     """Verify the APK itself, including the ordered reply used by the host."""
     replies = {"Java_com_xrdroid_venture_XrStubContext_deliverOrderedResult",
-               "Java_com_xrdroid_venture_XrRuntime_orderedDispatcher"}
+               "Java_com_xrdroid_venture_XrRuntime_orderedDispatcher",
+               "Java_com_xrdroid_venture_XrRuntime_relayDispatcher"}
     binding = "Java_com_sanbuff_stub_StubService_beginBinding"
     with ZipFile(path) as archive:
         # Earlier APKs also carried a DEX array inside the native engines.

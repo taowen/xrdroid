@@ -531,23 +531,30 @@ final class XrStubRoutes {
         } else if (source.getPackage() != null && !isGuestPackage(source.getPackage())) {
             return java.util.Collections.emptyList();
         } else if (!receiverFilters.isEmpty()) {
+            // A component can have multiple matching filters. Use its
+            // highest matching priority once and keep manifest order on ties.
+            Map<Component, Integer> priorities = new LinkedHashMap<>();
             for (Map.Entry<String, List<IntentFilter>> entry : receiverFilters.entrySet()) {
+                Component receiver = receivers.get(entry.getKey());
+                if (receiver == null) continue;
                 for (IntentFilter filter : entry.getValue()) {
-                    if (matchFilter(host, source, filter) >= 0) {
-                        Component receiver = receivers.get(entry.getKey());
-                        if (receiver != null) matched.add(receiver);
-                        break;
-                    }
+                    if (matchFilter(host, source, filter) >= 0)
+                        priorities.merge(receiver, filter.getPriority(), Math::max);
                 }
             }
+            matched.addAll(priorities.keySet());
+            matched.sort((a, b) -> Integer.compare(priorities.get(b), priorities.get(a)));
         }
+        // Ordered receivers can run after the sender has reused its Intent.
+        // Freeze the nested payload before any asynchronous continuation.
+        Intent payload = new Intent(source);
         List<Intent> targets = new ArrayList<>();
         for (Component receiver : matched) {
             long worker = activeReceiverWorker(host, receiver.process);
             String stub = worker != 0 ? SERVICE_RECEIVER + (int) worker
                     : reserveReceiver(host, receiver);
             if (stub == null) continue;
-            Intent routed = buildStubIntent(stub, source, "TARGET_RECEIVER_CLASS",
+            Intent routed = buildStubIntent(stub, payload, "TARGET_RECEIVER_CLASS",
                     receiver.name, receiver.process);
             if (worker != 0) {
                 routed.putExtra("XR_RECEIVER_WORKER", worker);
