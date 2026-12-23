@@ -23,6 +23,7 @@ public class Probe extends Service {
             Log.i("XrServiceProbe", "stopSelf returned during onCreate");
         }
     }
+    private static Context boundApplication;
     public static final class Mail extends BroadcastReceiver {
         @Override public void onReceive(Context context, Intent intent) {
             ResultReceiver observer = intent.getParcelableExtra("observer");
@@ -33,7 +34,16 @@ public class Probe extends Service {
                     && getResultExtras(false) != null && getResultExtras(false).getInt("seed") == 7
                     && Looper.myLooper() == Looper.getMainLooper()
                     && "com.xrdroid.fixture".equals(context.getPackageName());
-            state.putString("event", "mail/" + ordered + "/" + valid + "/" + async);
+            Context app = context.getApplicationContext();
+            String process = context.getApplicationInfo().processName;
+            boolean owner = app != null && context.getApplicationInfo() == app.getApplicationInfo()
+                    && (!intent.getBooleanExtra("requireService",false) || app == boundApplication)
+                    && context.getClassLoader() == app.getClassLoader()
+                    && context.getClassLoader() == Mail.class.getClassLoader()
+                    && "com.xrdroid.fixture:worker".equals(process)
+                    && process.equals(app.getApplicationInfo().processName);
+            state.putString("event", "mail/" + ordered + "/" + valid + "/" + async
+                    + "/" + owner + "/" + process + "/" + (app == null ? null : app.getApplicationInfo().processName));
             observer.send(0, state);
             if (!valid) return;
             Bundle extras = new Bundle();
@@ -112,6 +122,7 @@ public class Probe extends Service {
         return released.block(2000);
     }
     @Override public IBinder onBind(Intent i) {
+        if ("com.xrdroid.fixture.BROADCAST".equals(i.getAction())) boundApplication = getApplication();
         if ("com.xrdroid.fixture.ACTION".equals(i.getAction())) {
             Bundle snapshot = i.getBundleExtra("snapshot");
             IBinder peer = snapshot == null ? null : snapshot.getBinder("peer");

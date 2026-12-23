@@ -477,7 +477,7 @@ final class XrStubRoutes {
                         || !name.equals(info.processName)) continue;
                 // A bound worker may be ranked as a foreground service (125).
                 // Keep its Application and process-local broadcast state.
-                if (info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND)
+                if (info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE)
                     return worker;
                 Log.i(TAG, "Receiver using dedicated slot for worker importance=" + info.importance);
                 break;

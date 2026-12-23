@@ -49,6 +49,117 @@ bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject cont
   }
   return !failed;
 }
+
+bool load_receiver_package(JNIEnv* env, jobject host_context, const char* pkg, const char* apk,
+                           const char* native_dir, const char* process, char (&app_class)[256],
+                           jobject& app_info, jobjectArray& providers, jobject& loaded_apk) {
+  jclass context_cls = env->FindClass("android/content/Context");
+  jclass pm_cls = env->FindClass("android/content/pm/PackageManager");
+  jclass pkg_cls = env->FindClass("android/content/pm/PackageInfo");
+  jclass at_cls = env->FindClass("android/app/ActivityThread");
+  if (!context_cls || !pm_cls || !pkg_cls || !at_cls) {
+    clear_exception(env, "receiver classes");
+    return false;
+  }
+  jobject pm = call_obj(env, host_context, context_cls, "getPackageManager",
+                        "()Landroid/content/pm/PackageManager;");
+  jobject archive = nullptr;
+  jobject archive_app = nullptr;
+  if (pm) {
+    jmethodID get_archive = env->GetMethodID(
+        pm_cls, "getPackageArchiveInfo",
+        "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;");
+    if (get_archive) {
+      jstring jpath = static_cast<jstring>(new_jstring(env, apk));
+      // GET_ACTIVITIES|GET_PROVIDERS|GET_RECEIVERS|GET_SERVICES|GET_META_DATA
+      archive = env->CallObjectMethod(pm, get_archive, jpath, jint(0x137 | 0x008 | 0x400));
+      if (env->ExceptionCheck()) {
+        clear_exception(env, "getPackageArchiveInfo");
+        archive = nullptr;
+      }
+      if (jpath)
+        env->DeleteLocalRef(jpath);
+    } else {
+      clear_exception(env, "getPackageArchiveInfo lookup");
+    }
+  }
+  if (archive) {
+    archive_app = get_obj_field(env, archive, pkg_cls, "applicationInfo",
+                                "Landroid/content/pm/ApplicationInfo;");
+    providers = static_cast<jobjectArray>(
+        get_obj_field(env, archive, pkg_cls, "providers",
+                      "[Landroid/content/pm/ProviderInfo;"));
+  }
+  if (!app_class[0] && archive_app) {
+    jclass acls = env->GetObjectClass(archive_app);
+    if (acls) {
+      read_string_field(env, archive_app, acls, "className", app_class,
+                        sizeof(app_class));
+      env->DeleteLocalRef(acls);
+    }
+  }
+  if (!app_class[0])
+    snprintf(app_class, sizeof(app_class), "%s",
+             g_app_class[0] ? g_app_class : "android.app.Application");
+
+  app_info = make_application_info(env, host_context, archive_app,
+                                           pkg, apk, native_dir, app_class);
+  if (!app_info) {
+    host_log("receiver: ApplicationInfo failed");
+    return false;
+  }
+  // An uninstalled archive can have a null nativeLibraryDir. Give a cold
+  // receiver the same non-null path and process identity as service CREATE.
+  auto info_cls = env->GetObjectClass(app_info);
+  if (!info_cls || !set_string_field(env, app_info, info_cls, "nativeLibraryDir", native_dir) ||
+      !set_string_field(env, app_info, info_cls, "processName", process))
+    return false;
+  env->DeleteLocalRef(info_cls);
+  jmethodID current = framework_get_method(
+      env, "android/app/ActivityThread", "currentActivityThread",
+      "()Landroid/app/ActivityThread;", true);
+  if (!current) {
+    clear_exception(env, "currentActivityThread lookup");
+    return false;
+  }
+  jobject at = env->CallStaticObjectMethod(at_cls, current);
+  if (env->ExceptionCheck()) {
+    clear_exception(env, "currentActivityThread");
+    return false;
+  }
+  jobject compat = nullptr;
+  {
+    jclass compat_cls =
+        env->FindClass("android/content/res/CompatibilityInfo");
+    if (compat_cls) {
+      jfieldID def = env->GetStaticFieldID(
+          compat_cls, "DEFAULT_COMPATIBILITY_INFO",
+          "Landroid/content/res/CompatibilityInfo;");
+      if (def) {
+        compat = env->GetStaticObjectField(compat_cls, def);
+        if (env->ExceptionCheck()) {
+          clear_exception(env, "DEFAULT_COMPATIBILITY_INFO");
+          compat = nullptr;
+        }
+      }
+      env->DeleteLocalRef(compat_cls);
+    }
+  }
+  jmethodID get_pkg = env->GetMethodID(
+      at_cls, "getPackageInfoNoCheck",
+      "(Landroid/content/pm/ApplicationInfo;Landroid/content/res/CompatibilityInfo;)Landroid/app/LoadedApk;");
+  if (get_pkg && at)
+    loaded_apk = env->CallObjectMethod(at, get_pkg, app_info, compat);
+  if (env->ExceptionCheck()) {
+    clear_exception(env, "getPackageInfoNoCheck");
+    return false;
+  }
+  if (!loaded_apk) {
+    host_log("receiver: getPackageInfoNoCheck failed");
+    return false;
+  }
+  return true;
+}
 }  // namespace
 
 // Deliver a broadcast routed through StubReceiverRcvN/SvcN to the target
@@ -95,116 +206,31 @@ bool target_host_dispatch_receiver(JNIEnv* env, jobject host_context,
   jobject loaded_apk = ready_worker_package(env);
   if (env->ExceptionCheck()) return false;
 
-  jclass context_cls = env->FindClass("android/content/Context");
-  jclass pm_cls = env->FindClass("android/content/pm/PackageManager");
-  jclass pkg_cls = env->FindClass("android/content/pm/PackageInfo");
-  jclass at_cls = env->FindClass("android/app/ActivityThread");
-  if (!context_cls || !pm_cls || !pkg_cls || !at_cls) {
-    clear_exception(env, "receiver classes");
-    return false;
-  }
-  jobject pm = call_obj(env, host_context, context_cls, "getPackageManager",
-                        "()Landroid/content/pm/PackageManager;");
-  jobject archive = nullptr;
-  jobject archive_app = nullptr;
+  char process[256] = {};
+  intent_get_string_extra(env, envelope, "TARGET_GUEST_PROCESS", process, sizeof(process));
+  if (!process[0]) snprintf(process, sizeof(process), "%s", pkg);
+  jobject app_info = nullptr;
   jobjectArray providers = nullptr;
-  if (pm) {
-    jmethodID get_archive = env->GetMethodID(
-        pm_cls, "getPackageArchiveInfo",
-        "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;");
-    if (get_archive) {
-      jstring jpath = static_cast<jstring>(new_jstring(env, apk));
-      // GET_ACTIVITIES|GET_PROVIDERS|GET_RECEIVERS|GET_SERVICES|GET_META_DATA
-      archive = env->CallObjectMethod(pm, get_archive, jpath, jint(0x137 | 0x008 | 0x400));
-      if (env->ExceptionCheck()) {
-        clear_exception(env, "getPackageArchiveInfo");
-        archive = nullptr;
-      }
-      if (jpath)
-        env->DeleteLocalRef(jpath);
-    } else {
-      clear_exception(env, "getPackageArchiveInfo lookup");
-    }
-  }
-  if (archive) {
-    archive_app = get_obj_field(env, archive, pkg_cls, "applicationInfo",
-                                "Landroid/content/pm/ApplicationInfo;");
-    providers = static_cast<jobjectArray>(
-        get_obj_field(env, archive, pkg_cls, "providers",
-                      "[Landroid/content/pm/ProviderInfo;"));
-  }
-  if (!app_class[0] && archive_app) {
-    jclass acls = env->GetObjectClass(archive_app);
-    if (acls) {
-      read_string_field(env, archive_app, acls, "className", app_class,
-                        sizeof(app_class));
-      env->DeleteLocalRef(acls);
-    }
-  }
-  if (!app_class[0])
-    snprintf(app_class, sizeof(app_class), "%s",
-             g_app_class[0] ? g_app_class : "android.app.Application");
-
-  jobject app_info = make_application_info(env, host_context, archive_app,
-                                           pkg, apk, native_dir, app_class);
-  if (!app_info) {
-    host_log("receiver: ApplicationInfo failed");
-    return false;
-  }
-  // An uninstalled archive can have a null nativeLibraryDir. Give a cold
-  // receiver the same non-null path and process identity as service CREATE.
-  if (!loaded_apk) {
-    char process[256] = {};
-    intent_get_string_extra(env, envelope, "TARGET_GUEST_PROCESS", process, sizeof(process));
-    auto info_cls = env->GetObjectClass(app_info);
-    if (!info_cls || !set_string_field(env, app_info, info_cls, "nativeLibraryDir", native_dir) ||
-        !set_string_field(env, app_info, info_cls, "processName", process[0] ? process : pkg))
+  if (loaded_apk) {
+    // Rebuilding from the archive resets processName to the package and
+    // loses worker-specific data paths. Use the active LoadedApk's metadata.
+    auto type = env->GetObjectClass(loaded_apk);
+    if (!type) return false;
+    app_info = call_obj(env, loaded_apk, type, "getApplicationInfo",
+                        "()Landroid/content/pm/ApplicationInfo;");
+    if (!app_info || env->ExceptionCheck()) return false;
+    auto info_type = env->GetObjectClass(app_info);
+    char actual_pkg[256], actual_process[256], actual_apk[1024];
+    if (!info_type ||
+        !read_string_field(env, app_info, info_type, "packageName", actual_pkg, sizeof(actual_pkg)) ||
+        !read_string_field(env, app_info, info_type, "processName", actual_process, sizeof(actual_process)) ||
+        !read_string_field(env, app_info, info_type, "sourceDir", actual_apk, sizeof(actual_apk)) ||
+        strcmp(actual_pkg, pkg) || strcmp(actual_process, process) || strcmp(actual_apk, apk)) {
+      host_log("receiver: worker metadata mismatch for %s", cls);
       return false;
-    env->DeleteLocalRef(info_cls);
-  }
-  jmethodID current = framework_get_method(
-      env, "android/app/ActivityThread", "currentActivityThread",
-      "()Landroid/app/ActivityThread;", true);
-  if (!current) {
-    clear_exception(env, "currentActivityThread lookup");
-    return false;
-  }
-  jobject at = env->CallStaticObjectMethod(at_cls, current);
-  if (env->ExceptionCheck()) {
-    clear_exception(env, "currentActivityThread");
-    return false;
-  }
-  jobject compat = nullptr;
-  {
-    jclass compat_cls =
-        env->FindClass("android/content/res/CompatibilityInfo");
-    if (compat_cls) {
-      jfieldID def = env->GetStaticFieldID(
-          compat_cls, "DEFAULT_COMPATIBILITY_INFO",
-          "Landroid/content/res/CompatibilityInfo;");
-      if (def) {
-        compat = env->GetStaticObjectField(compat_cls, def);
-        if (env->ExceptionCheck()) {
-          clear_exception(env, "DEFAULT_COMPATIBILITY_INFO");
-          compat = nullptr;
-        }
-      }
-      env->DeleteLocalRef(compat_cls);
     }
-  }
-  if (!loaded_apk) {
-    jmethodID get_pkg = env->GetMethodID(
-        at_cls, "getPackageInfoNoCheck",
-        "(Landroid/content/pm/ApplicationInfo;Landroid/content/res/CompatibilityInfo;)Landroid/app/LoadedApk;");
-    if (get_pkg && at)
-      loaded_apk = env->CallObjectMethod(at, get_pkg, app_info, compat);
-    if (env->ExceptionCheck()) {
-      clear_exception(env, "getPackageInfoNoCheck");
-      loaded_apk = nullptr;
-    }
-  }
-  if (!loaded_apk) {
-    host_log("receiver: getPackageInfoNoCheck failed");
+  } else if (!load_receiver_package(env, host_context, pkg, apk, native_dir, process,
+                                    app_class, app_info, providers, loaded_apk)) {
     return false;
   }
   jclass loaded_cls = env->GetObjectClass(loaded_apk);

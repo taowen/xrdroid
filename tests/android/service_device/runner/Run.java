@@ -138,6 +138,9 @@ public final class Run extends Instrumentation {
         return id;
     }
     private void orderedWorker() throws Exception {
+        trace.append("dedicated-receiver ");
+        orderedMail(false, false);
+        orderedMail(true, false);
         trace.append("ordered-worker ");
         Client client = new Client();
         client.bind(new Intent("com.xrdroid.fixture.BROADCAST").setClassName(PKG,PKG+".Probe")
@@ -145,8 +148,9 @@ public final class Run extends Instrumentation {
         String id;
         try {
             id = expect("bind", null);
-            orderedMail(false);
-            orderedMail(true);
+            trace.append("service-receiver ");
+            orderedMail(false, true);
+            orderedMail(true, true);
         } finally {
             client.release();
         }
@@ -154,7 +158,7 @@ public final class Run extends Instrumentation {
         expect("destroy", id);
         expectStub(false);
     }
-    private void orderedMail(boolean async) throws Exception {
+    private void orderedMail(boolean async, boolean serviceWorker) throws Exception {
         Context guest = (Context) host.getClassLoader().loadClass("com.xrdroid.venture.XrStubContext")
                 .getConstructor(Context.class).newInstance(host);
         Intent request = new Intent("com.xrdroid.fixture.MAIL").addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
@@ -162,6 +166,7 @@ public final class Run extends Instrumentation {
                 .putExtra("observer", endpoint());
         Bundle seed = new Bundle();
         seed.putInt("seed", 7);
+        request.putExtra("requireService",serviceWorker);
         BroadcastReceiver result = new BroadcastReceiver() {
             public void onReceive(Context context, Intent intent) {
                 Bundle extras = getResultExtras(false);
@@ -170,15 +175,16 @@ public final class Run extends Instrumentation {
                         + request.filterEquals(intent) + "/" + (Looper.myLooper() == Looper.getMainLooper()));
             }
         };
-        guest.sendOrderedBroadcast(request, null, result, new Handler(Looper.getMainLooper()),
-                32, "initial", seed);
+        guest.sendOrderedBroadcast(request, null, result,
+                new Handler(Looper.getMainLooper()),32,"initial",seed);
         String event = events.poll(10, TimeUnit.SECONDS);
         trace.append(event).append(' ');
         if (event != null && event.startsWith("final/32/")) {
             android.util.Log.w("XrServiceProbe","early result, waiting for late receiver");
             trace.append("late=").append(events.poll(8,TimeUnit.SECONDS));
         }
-        require(("mail/true/true/" + async).equals(event), "lost ordered input " + event);
+        require(("mail/true/true/" + async + "/true/" + PKG + ":worker/" + PKG + ":worker").equals(event),
+                "incorrect receiver state or process " + event);
         String reply = events.poll(10, TimeUnit.SECONDS);
         trace.append(reply).append(' ');
         require((async ? "final/34/async/8/true/true" : "final/33/sync/8/true/true").equals(reply),

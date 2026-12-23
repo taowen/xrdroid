@@ -73,6 +73,12 @@ assets and native libraries into a temporary package with a minimal manifest.
 Its separate UID publishes the fixture session through XrRuntime.select and runs
 the real service and receiver workers. The script removes both test packages
 after the run. It never changes the selected session of com.xrdroid.venture.
+The ordered suite sends synchronous and asynchronous broadcasts before
+binding the fixture service and again while the service is bound. On PICO,
+expect two dedicated-worker deliveries followed by two in the service worker.
+Both contexts must agree with the Application on process name, ApplicationInfo
+identity and ClassLoader. The second pair also checks that the receiver sees
+the exact Application that owns the live service.
 
 The service suite checks simultaneous direct and remote binding to one started
 service. The direct client must receive the same Binder object as the service.
