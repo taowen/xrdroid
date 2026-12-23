@@ -625,8 +625,9 @@ handled branch at 0x1c8434 can return without this registration.
 
 XRDroid uses the attached Activity and checks its host and supplied token
 at the ActivityTaskManager boundary. C++ records the caller before entering
-the delegate. If the delegate throws, rollback is limited to that launch
-generation. A synchronous callback may already have consumed the entry.
+the delegate. If the delegate throws or rejects the start, rollback
+excludes only that insertion. A synchronous callback may already have
+consumed the entry.
 This failure handling is a local adaptation. The reference ARM64
 instructions at 0x158138 compare the code at offset 4 in an eight-byte
 pair and update the owner in place. At capacity the count returns to
@@ -634,12 +635,14 @@ seven before append. Both commands reach 0x157bf8, which compacts the
 pairs and decrements the count on a match. The audit checks these
 operations in the reference APK.
 
-Only the eight live entries can supply a result owner. While a delegate
-is running, its stack frame retains the displaced pair for rollback.
-Taking a live request invalidates all pending restorations of the same
-code under the table mutex. Otherwise a nested launch could consume a
-replacement, then a failed outer launch could restore the earlier request
-and deliver a duplicate. No lock spans the Java delegate call. Both
+Only the eight live entries can supply a result owner. While delegates
+are outstanding, C++ retains the original pairs and the ordered edits in
+a temporary journal. A rejection rebuilds the pairs without the failed
+insertion. A consumption removes its code at the same point in the
+sequence, even if the owner changed during rollback. No Java callback
+is replayed. Retirement, restoration, detachment and rebinding follow
+the same ordering. The journal is cleared when the last delegate returns.
+No lock spans the Java delegate call. Both
 operations consume the same C++ request table before resolving the instance. The latest registration
 wins when two live callers reuse a code. An unknown or retired code cannot
 select a recipient. In 1.6, operation 20 resolves the positive owner via
@@ -652,8 +655,8 @@ inside its delegate. NC20 delivered 80 and 82 through 88. The failed
 outer insertion had restored 80 while the successful inner one discarded
 81. Only 88 should have changed the original FIFO.
 
-When an insertion into a full table succeeds, C++ now charges the oldest
-eviction to that insertion. The enclosing launches retain the newer
+In r252 a successful full-table insertion was charged the oldest
+eviction. The enclosing launches retained the newer
 displaced pairs and their consumption state for possible rollback.
 Replacing a code in place does not shift the candidates. This preserves
 the eight-entry order observed at ELF 0x1580c0. Rollback of a rejected
@@ -664,6 +667,22 @@ Installed SHA-256 `8a2500921f8935a3af97b5dedfefe25fb3355f3c3c6f301523541c5726a06
 The fallback probe delivered 81 through 88 once each with one and two
 rejected enclosing launches and an in-place update of 87. It also
 exercised queued NC13 delivery, replay rejection and caller recreation.
+
+Displaced updates (B3110 r262). On 9bcf883, two rejected starts (79,
+78) temporarily displaced 80 and 81 from a full table. Their delegate
+successfully registered 80 again. A subsequent 88 evicted 81, leaving
+P80 and P82 through P88. Swapping displaced pairs had treated 80 as a
+new insertion. Reapplying the surviving edits makes it an in-place
+update. NC20 then delivered P81 through P88. As with r252, the reference
+establishes the normal table operations, not the delegate rollback policy.
+
+The fallback fixture read the native saved order for updates of both
+80 and 81 with 78 accepted and rejected. All four passed, along with
+eviction-reentry, activity restoration (PID 17319) and displaced package
+rollback. Installed APK SHA-256 was
+`66e738afc6f3522ae807f2ee99123dd11d315e916e1043906b4a638882bd11df`.
+Journal storage scales with edits during overlapping launches. A delegate
+that never returns delays release of those edits and any pinned tokens.
 
 Stopped Activity release on B3110 (r241). On the previous APK, Android
 destroyed stopped caller 15197059 without finishing it at 01:56:35.280.

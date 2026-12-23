@@ -1558,6 +1558,41 @@ public final class Run extends Instrumentation {
                     "nested launch depth " + depth + " changed FIFO eviction " + System.getProperty(key));
         }
         trace.append("nested-fifo ");
+        Method snapshot = loader.loadClass("com.sanbuff.stub.StubActivity")
+                .getDeclaredMethod("saveRegisteredRequests");
+        snapshot.setAccessible(true);
+        // A nested update may find its original code temporarily displaced.
+        // Once both wrappers fail, 80 and 81 must still head the FIFO.
+        for (int middle : new int[]{-92, 0}) for (int update : new int[]{80, 81}) {
+            System.clearProperty(key);
+            for (int code = 80; code < 88; ++code) launch(adapter, 1, code, null);
+            taskStart(adapter, 1, 79, () -> {
+                try {
+                    taskStart(adapter, 1, 78, () -> {
+                        try { launch(adapter, 1, update, null); }
+                        catch (Exception failure) { throw new AssertionError(failure); }
+                    }, middle, true);
+                } catch (Exception failure) { throw new AssertionError(failure); }
+            }, -92, false);
+            int[] saved = (int[]) snapshot.invoke(current);
+            int[] expected = middle < 0 ? new int[]{80, 81, 82, 83, 84, 85, 86, 87}
+                    : update == 80 ? new int[]{82, 83, 84, 85, 86, 87, 78, 80}
+                    : new int[]{81, 82, 83, 84, 85, 86, 87, 78};
+            require(java.util.Arrays.equals(saved, expected),
+                    "saved FIFO " + middle + "/" + update + " " + java.util.Arrays.toString(saved));
+            if (middle == 0) {
+                for (int code : saved)
+                    dispatch.invoke(null, 20, code, new String[]{"fixture"}, new int[]{-1});
+                require(snapshot.invoke(current) == null, "saved requests survived consumption");
+                continue;
+            }
+            launch(adapter, 1, 88, null);
+            for (int code = 80; code <= 88; ++code)
+                dispatch.invoke(null, 20, code, new String[]{"fixture"}, new int[]{-1});
+            require("P81 P82 P83 P84 P85 P86 P87 P88 ".equals(System.getProperty(key)),
+                    "displaced update " + update + " changed FIFO " + System.getProperty(key));
+        }
+        trace.append("displaced-update ");
         System.clearProperty(key);
         for (int code = 80; code < 88; code++) launch(adapter, 1, code, null);
         // The rejected launch temporarily evicts 80. During its delegate

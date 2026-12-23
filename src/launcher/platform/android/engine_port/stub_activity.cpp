@@ -377,7 +377,7 @@ static jboolean JNICALL reuse_top(JNIEnv* env, jclass, jobject token, jint slot,
 }
 
 // Record before forwarding, as in 0x1c6204. The system may return a
-// negative start status or throw. Do not resurrect a consumed generation.
+// negative start status or throw. Do not resurrect a consumed request.
 static jobject JNICALL forward_launch(JNIEnv* env, jclass, jobject system, jobject method,
                                       jobjectArray args, jobject token, jint index, jint request) {
   auto cls = env->GetObjectClass(method);
@@ -400,14 +400,12 @@ static jobject JNICALL forward_launch(JNIEnv* env, jclass, jobject system, jobje
     if (error) env->ThrowNew(error, "Activity no longer owns the launch token");
     return nullptr;
   }
-  host::ActivityOwners::Change change;
-  host::activity_owners.begin(change, index, request);
+  const auto change = host::activity_owners.begin(index, request);
   pthread_mutex_unlock(&g_stub_activity_mutex);
   auto result = env->CallObjectMethod(method, invoke, system, args);
   bool failed = env->ExceptionCheck() || !result || env->CallIntMethod(result, value) < 0;
   pthread_mutex_lock(&g_stub_activity_mutex);
-  bool owner_live = failed && bound_slot_locked(change.displaced.owner);
-  host::activity_owners.finish(change, failed, owner_live);
+  host::activity_owners.finish(change, failed);
   pthread_mutex_unlock(&g_stub_activity_mutex);
   return result;
 }

@@ -661,6 +661,12 @@ to fail. After restoring the Java fields it sends NC14 pause and resume
 without reselecting the root. The root must observe exactly one Pause
 and one Resume via ActivityThread.H and the matching lifecycle items.
 
+The displaced-update cases start with 80–87 and reject 79. Inside its
+delegate the fixture starts 78 and updates either 80 or 81. It checks
+the actual saved request order for both a successful and a rejected 78.
+If both starts fail, the next 88 must evict 80 regardless of which code
+was updated. The checks read the same native snapshot as onSaveInstanceState.
+
 The eviction-reentry cases fill 80–87. A launch of 88 temporarily
 displaces 80. Its delegate consumes 81, launches 80 again and completes
 that request before rejecting 88. A negative status follows NC20 and a
