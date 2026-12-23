@@ -784,6 +784,27 @@ This is partial parity. XRDroid does not change ART debugging or verifier
 state or preload a library from a debug property. Library path selection
 still requires a target directory, which may be unknown at NC1.
 
+### Guest image and storage publication
+
+The ARM64 reference helper at ELF 0x7eab4 calls directory preparation at
+0x7e238. The decompilation places it after library search path handling.
+This establishes the shared native entry, but does not prove rollback
+semantics on the reference device.
+
+XRDroid resolves scoped storage through the installed Android Context.
+A single configureEngineTarget call supplies the selected image and
+guest layout. Under the path writer lock C++ stages mappings in the
+inactive table, validates image paths and prepares directories before
+appending to LD_LIBRARY_PATH. Only successful target selection publishes
+the new table. This order deliberately preserves the previous search
+path when directory creation fails. It does not undo directories already
+created or roll back failures later in Application initialization.
+
+The PICO paths probe exercises a rejected library directory via
+XrStubRuntime and a file blocking the native directory setup. It checks
+the old package via NC1, the environment and the original data directory
+inode. The rejected package must have no visible guest mapping.
+
 ### Library directory selection
 
 The reference NC16 bind path calls 0x1bbff4, then the same 0x1bccf4

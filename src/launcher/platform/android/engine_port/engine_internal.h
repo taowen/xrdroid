@@ -91,12 +91,6 @@ void ensure_dir(const char* path);
 void ensure_default_data_dir();
 bool current_launch_intent(JNIEnv* env, jobject* out);
 bool engine_configure_from_intent(JNIEnv* env, jobject intent);
-bool engine_configure_target(const char* package, const char* apk,
-                             const char* lib_dir, const char* app_class,
-                             const char* guest_data_dir,
-                             const char* host_package,
-                             const char* host_data_dir,
-                             const char* profile);
 bool engine_prepare_stub_reentry(JNIEnv* env);
 
 // --- process_env.cpp --------------------------------------------------------

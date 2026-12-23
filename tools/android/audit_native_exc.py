@@ -211,7 +211,7 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(cases[16], cases[15] - cases[16], [0x1BBFF4])
     verify(0x1BBFF4, sizes[0x1BBFF4], [0x1BCCF4, 0x1BCA38])
     verify(0x1BCCF4, sizes[0x1BCCF4], [0x7EAB4])
-    verify(0x7EAB4, sizes[0x7EAB4], [0x80D50, 0x7EFEC])
+    verify(0x7EAB4, sizes[0x7EAB4], [0x80D50, 0x7EFEC, 0x7E238])
     # Ghidra names the ApplicationPackageManager field DAT_00124b3e.
     pos = next(elf.address_offsets(0x24B3E))
     if data[pos:pos + 4] != b"mPM\0":
@@ -638,7 +638,7 @@ def check_engine_exports(path):
     with ZipFile(path) as archive:
         # Earlier APKs also carried a DEX array inside the native engines.
         # Checking only classes.dex misses dormant Instrumentation overrides.
-        retired = (b"prepareArtNative", b"restrictProcess",
+        retired = (b"prepareArtNative", b"restrictProcess", b"configureGuest\x00",
                    b"com.sanbuff.renderer.IWebViewRenderer",
                    b"Lcom/sanbuff/stub/StubReceiverBase$Delivery;",
                    b"Lcom/sanbuff/stub/StubReceiverBase$DeliveryIntent;",

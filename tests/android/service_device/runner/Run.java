@@ -1901,7 +1901,7 @@ public final class Run extends Instrumentation {
         require(android.app.Application.getProcessName().endsWith(":stub1"), "wrong image worker");
         Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
         Class<?> s = String.class;
-        Class<?>[] signature = {s, s, s, s, s, s, s, s};
+        Class<?>[] signature = {s, s, s, s, s, s, s, s, s, s, s, s};
         String root = host.getCacheDir().getPath();
         String image = root + "/image/game.apk";
         String key = "LD_LIBRARY_PATH";
@@ -1913,8 +1913,9 @@ public final class Run extends Instrumentation {
                     root + ":invalid", root + new String(new char[700]).replace('\0', 'x')}) {
                 boolean accepted = (boolean) call(runtime, "configureEngineTarget", signature,
                         dir.contains(":") ? PKG + ".rejected" : PKG, image, dir,
-                        "android.app.Application", root,
-                        host.getPackageName(), host.getApplicationInfo().dataDir, "default");
+                        "android.app.Application", root + "/valid",
+                        host.getPackageName(), host.getApplicationInfo().dataDir, "default",
+                        "", "", "", "");
                 require(accepted == (dir.length() < 700 && !dir.contains(":")), "invalid path decision");
                 if (dir.isEmpty()) expected += ":" + root + "/image/lib";
                 else if (accepted && !expected.endsWith(":" + dir)) expected += ":" + dir;
@@ -1925,6 +1926,52 @@ public final class Run extends Instrumentation {
                     new Class<?>[]{int.class, Object.class, Object.class, Object.class},
                     1, host, null, null);
             require(PKG.equals(selected), "rejected path changed the selected package");
+            String rejected = PKG + ".rejected";
+            require(new File(host.getFilesDir(), "xrdroid/" + rejected).mkdirs(), "fixture folder");
+            File leaked = new File("/data/user/0/" + rejected + "/files");
+            require(!leaked.isDirectory(), "dirty rejected mapping");
+            Class<?> stub = host.getClassLoader().loadClass("com.xrdroid.venture.XrStubRuntime");
+            try {
+                call(stub, "configureTarget", new Class<?>[]{Context.class, s,s,s,s,s,s,s,boolean.class,s},
+                        host, rejected, image, root + ":invalid", null, "default", rejected,
+                        "stub", false, "invalid-image");
+                throw new AssertionError("invalid guest accepted");
+            } catch (java.lang.reflect.InvocationTargetException failure) {
+                require(failure.getCause() instanceof IllegalStateException &&
+                        "Cannot configure native engine target".equals(failure.getCause().getMessage()),
+                        "unexpected rejection: " + failure.getCause());
+            }
+            require(!leaked.isDirectory(), "rejected guest mapping published");
+            if (Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())) {
+                File scoped = new File(Environment.getExternalStorageDirectory(),
+                        "Android/data/" + host.getPackageName());
+                require(new File(scoped, "files").isDirectory() && new File(scoped, "cache").isDirectory(),
+                        "Android did not provision scoped storage");
+                require(!new File(scoped, "files/xrdroid/" + rejected).exists(),
+                        "invalid image created guest external storage");
+                trace.append("scoped-storage ");
+            }
+            File blocked = new File(root, "not-a-directory");
+            require(blocked.createNewFile(), "layout blocker");
+            try {
+                call(runtime, "configureEngineTarget", signature, rejected, image, root + "/uncommitted",
+                        "android.app.Application", blocked.getPath(), host.getPackageName(),
+                        host.getApplicationInfo().dataDir, "default", "", "", "", "");
+                throw new AssertionError("blocked layout accepted");
+            } catch (java.lang.reflect.InvocationTargetException failure) {
+                require(failure.getCause() instanceof IllegalStateException &&
+                        failure.getCause().getMessage().contains(blocked.getPath()),
+                        "unexpected layout error: " + failure.getCause());
+            }
+            require(expected.equals(android.system.Os.getenv(key)), "layout failure changed library path");
+            require(PKG.equals(call(app, "nativeExc",
+                    new Class<?>[]{int.class, Object.class, Object.class, Object.class},
+                    1, host, null, null)), "layout failure changed target");
+            trace.append("layout-rollback ");
+            File valid = new File("/data/user/0/" + PKG + "/files");
+            require(android.system.Os.stat(valid.getPath()).st_ino ==
+                    android.system.Os.stat(root + "/valid/files").st_ino, "valid mapping lost");
+            trace.append("rejected-mapping-clean ");
             trace.append("apk-sibling explicit-lib invalid-lib retained-target ");
         } finally {
             if (saved == null) android.system.Os.unsetenv(key);

@@ -26,11 +26,8 @@ final class XrGuestLayout {
     }
 
     static XrGuestLayout resolve(Context base, String pkg, File gameFolder) {
-        return resolve(base.getPackageName(), base.getApplicationInfo(), pkg, gameFolder);
-    }
-
-    private static XrGuestLayout resolve(String hostPackage, ApplicationInfo host, String pkg,
-                                         File gameFolder) {
+        String hostPackage = base.getPackageName();
+        ApplicationInfo host = base.getApplicationInfo();
         if (host == null || hostPackage == null || hostPackage.isEmpty())
             throw new IllegalStateException("Host application info unavailable");
         if (pkg == null || !pkg.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))
@@ -43,12 +40,12 @@ final class XrGuestLayout {
         File dataRoot = new File(new File(dataBase, "app_xrdroid"), pkg);
         File deviceRoot = new File(new File(deviceBase, "app_xrdroid"), pkg);
         File externalFiles = null, externalCache = null;
-        File storage = Environment.getExternalStorageDirectory();
-        if (storage != null &&
-                Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(storage))) {
-            File hostData = new File(storage, "Android/data/" + hostPackage);
-            externalFiles = new File(new File(hostData, "files/xrdroid"), pkg);
-            externalCache = new File(new File(hostData, "cache/xrdroid"), pkg);
+        if (Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState())) {
+            // Let Android provision the installed package's scoped storage.
+            File files = base.getExternalFilesDir(null);
+            File cache = base.getExternalCacheDir();
+            if (files != null) externalFiles = new File(new File(files, "xrdroid"), pkg);
+            if (cache != null) externalCache = new File(new File(cache, "xrdroid"), pkg);
         }
         return new XrGuestLayout(dataRoot, deviceRoot, externalFiles, externalCache,
                 new File(gameFolder, "obb"));

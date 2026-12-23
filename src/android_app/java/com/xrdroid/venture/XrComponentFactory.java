@@ -39,13 +39,6 @@ public final class XrComponentFactory extends AppComponentFactory {
 
     static native void pinGame(String path, String imageId);
 
-    // Prepare the guest directory layout (Sanbuff 0x17e238) and install the
-    // path table read by the native seccomp SIGSYS handler to map virtual
-    // /data and external paths onto the private roots.  Called before the
-    // process filter is armed and before any guest class is loaded.
-    static native void configureGuest(String pkg, String dataDir, String deviceDataDir,
-            String externalFilesDir, String externalCacheDir, String obbDir);
-
     private static boolean isStubRoot(String name) {
         return name.startsWith("com.sanbuff.stub.StubActivity")
                 || XrImmersiveActivity.class.getName().equals(name);

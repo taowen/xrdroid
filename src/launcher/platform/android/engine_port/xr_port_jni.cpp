@@ -23,15 +23,6 @@ void set_stub_registry_enabled(bool enabled);
 void select_stub_slot(int slot);
 void enter_host_attach(JNIEnv* env);
 void configure_quota(int statfs_data_mb, int statfs_system_mb, int memory_mb);
-bool configure_guest_paths(const char* package, const char* data,
-                           const char* device_data, const char* external_files,
-                           const char* external_cache, const char* obb);
-bool engine_configure_target(const char* package, const char* apk,
-                             const char* lib_dir, const char* app_class,
-                             const char* guest_data_dir,
-                             const char* host_package,
-                             const char* host_data_dir,
-                             const char* profile);
 }  // namespace desk
 
 namespace desk {
@@ -97,24 +88,19 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
     JNIEnv* env, jclass, jstring package, jstring apk, jstring lib_dir,
     jstring app_class, jstring guest_data, jstring host_package,
-    jstring host_data, jstring profile) {
+    jstring host_data, jstring profile, jstring device_data, jstring external_files,
+    jstring external_cache, jstring obb) {
   try {
-    const auto pkg = venture::android::utf8(env, package);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid target package");
-    const auto apk_path = venture::android::utf8(env, apk);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid target apk");
-    const auto libraries = venture::android::utf8(env, lib_dir);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid library directory");
-    const auto app = venture::android::utf8(env, app_class);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid application class");
-    const auto data = venture::android::utf8(env, guest_data);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid guest data directory");
-    const auto host_pkg = venture::android::utf8(env, host_package);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid host package");
-    const auto host_data_dir = venture::android::utf8(env, host_data);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid host data directory");
-    const auto profile_id = venture::android::utf8(env, profile);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid device profile");
+    auto value = [env](jstring text) {
+      auto result = venture::android::utf8(env, text);
+      if (env->ExceptionCheck()) throw std::runtime_error("invalid target argument");
+      return result;
+    };
+    const desk::GuestTarget target{
+        {value(package), value(guest_data), value(device_data), value(external_files),
+         value(external_cache), value(obb)},
+        value(apk), value(lib_dir), value(app_class), value(host_package), value(host_data),
+        value(profile)};
     // Host attach did the first cache pass. Retry incomplete entries
     // while the process still has its host ClassLoader.
     if (!desk::ensure_engine_initialized(env)) {
@@ -124,13 +110,7 @@ Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
     desk::framework_cache_init(env);
     if (env->ExceptionCheck()) return JNI_FALSE;
     venture::log::info("xrdroid", "Framework cache {}", desk::framework_cache_status());
-    return desk::engine_configure_target(pkg.c_str(), apk_path.c_str(),
-                                         libraries.c_str(), app.c_str(),
-                                         data.c_str(), host_pkg.c_str(),
-                                         host_data_dir.c_str(),
-                                         profile_id.c_str())
-               ? JNI_TRUE
-               : JNI_FALSE;
+    return desk::configure_guest_target(target) ? JNI_TRUE : JNI_FALSE;
   } catch (const std::exception& e) {
     if (env->ExceptionCheck()) env->ExceptionClear();
     if (auto type = env->FindClass("java/lang/IllegalStateException"))
@@ -190,42 +170,4 @@ extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrRuntime_configureQu
   desk::configure_quota(static_cast<int>(statfs_data_mb),
                         static_cast<int>(statfs_system_mb),
                         static_cast<int>(memory_mb));
-}
-
-extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrComponentFactory_configureGuest(
-    JNIEnv* env, jclass, jstring package, jstring data, jstring device_data,
-    jstring external_files, jstring external_cache, jstring obb) {
-  using venture::xr_guest_dirs::Layout;
-  try {
-    Layout layout;
-    layout.package = venture::android::utf8(env, package);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid package name");
-    const auto data_dir = venture::android::utf8(env, data);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid data directory");
-    const auto device_dir = venture::android::utf8(env, device_data);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid device data directory");
-    const auto external_files_dir = venture::android::utf8(env, external_files);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid external files directory");
-    const auto external_cache_dir = venture::android::utf8(env, external_cache);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid external cache directory");
-    const auto obb_dir = venture::android::utf8(env, obb);
-    if (env->ExceptionCheck()) throw std::runtime_error("invalid obb directory");
-
-    layout.data_root = data_dir;
-    layout.device_root = device_dir;
-    layout.external_files_root = external_files_dir;
-    layout.external_cache_root = external_cache_dir;
-    layout.obb_root = obb_dir;
-    venture::xr_guest_dirs::prepare(layout);
-    // Publish the complete mapping to the active filter before guest code runs.
-    desk::configure_guest_paths(layout.package.c_str(), layout.data_root.c_str(),
-                                layout.device_root.c_str(),
-                                layout.external_files_root.c_str(),
-                                layout.external_cache_root.c_str(),
-                                layout.obb_root.c_str());
-  } catch (const std::exception& e) {
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    if (auto type = env->FindClass("java/lang/IllegalStateException"))
-      env->ThrowNew(type, (std::string("Guest layout: ") + e.what()).c_str());
-  }
 }

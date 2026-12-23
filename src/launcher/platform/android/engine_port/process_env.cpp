@@ -4,6 +4,7 @@
 
 #include "engine_internal.h"
 #include "xr_guest_paths.h"
+#include "xr_guest_dirs.h"
 
 #include <atomic>
 #include <mutex>
@@ -188,8 +189,7 @@ void engine_publish_cmdline_marker(const char* fallback) {
 // external files/cache/obb roots) onto the host app's private storage.  The
 // external /files and /cache subtrees map to the same directories Java's
 // XrStubContext.getExternalFilesDir()/getExternalCacheDir() expose.  The
-// table is published with a release store before the seccomp filters are
-// armed and is only read with an acquire load from the SIGSYS handler.
+// table is published only after target selection and directory preparation.
 namespace {
 struct XrGuestMapping {
   char from[256];
@@ -226,23 +226,21 @@ void add_xr_guest_mapping(XrGuestTable& table, const std::string& from,
 
 std::mutex g_xr_guest_mutex;
 
-bool configure_guest_paths(const char* package, const char* data,
-                           const char* device_data, const char* external_files,
-                           const char* external_cache, const char* obb) {
+bool configure_guest_target(const GuestTarget& target) {
   std::lock_guard<std::mutex> lock(g_xr_guest_mutex);
-  if (!package || !*package || !data || !*data)
-    throw std::runtime_error("Guest path mapping requires package and data root");
+  const auto& layout = target.layout;
   const int slot = (g_xr_guest_writer + 1) % 2;
   XrGuestTable& table = g_xr_guest_tables[slot];
   table.count = 0;
   const auto mappings = venture::xr_guest_paths::build_mappings(
-      package, data, device_data ? device_data : "",
-      external_files ? external_files : "",
-      external_cache ? external_cache : "", obb ? obb : "");
+      layout.package, layout.data_root, layout.device_root, layout.external_files_root,
+      layout.external_cache_root, layout.obb_root);
   for (const auto& mapping : mappings)
     add_xr_guest_mapping(table, mapping.from, mapping.to);
   if (table.count == 0)
     throw std::runtime_error("Guest path mapping is empty");
+  // Failure must leave the previous mapping visible to every reader.
+  if (!engine_configure_target(target)) return false;
   g_xr_guest_writer = slot;
   g_xr_guest_index.store(slot, std::memory_order_release);
   return true;

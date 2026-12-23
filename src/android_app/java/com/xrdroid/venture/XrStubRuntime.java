@@ -114,18 +114,16 @@ public final class XrStubRuntime {
         if (reportStatus) XrLaunchStatus.enter("准备应用目录");
         File folder = new File(new File(host.getFilesDir(), "xrdroid"), pkg);
         XrGuestLayout layout = XrGuestLayout.resolve(host, pkg, folder);
-        XrComponentFactory.configureGuest(pkg, layout.dataRoot.getPath(),
-                layout.deviceRoot.getPath(),
-                layout.externalFilesRoot == null ? "" : layout.externalFilesRoot.getPath(),
-                layout.externalCacheRoot == null ? "" : layout.externalCacheRoot.getPath(),
-                layout.obbRoot.getPath());
-
         if (reportStatus) XrLaunchStatus.enter("配置原生目标");
         String application = appClass == null || appClass.isEmpty()
                 ? "android.app.Application" : appClass;
         if (!XrRuntime.configureEngineTarget(pkg, apk, libDir, application,
                 layout.dataRoot.getPath(), host.getPackageName(),
-                host.getApplicationInfo().dataDir, profileId))
+                host.getApplicationInfo().dataDir, profileId,
+                layout.deviceRoot.getPath(),
+                layout.externalFilesRoot == null ? "" : layout.externalFilesRoot.getPath(),
+                layout.externalCacheRoot == null ? "" : layout.externalCacheRoot.getPath(),
+                layout.obbRoot.getPath()))
             throw new IllegalStateException("Cannot configure native engine target");
         XrStubRoutes.setConfig(pkg, apk, application, nonNull(libDir),
                 profileId, host.getPackageName(), processName, sessionId);

@@ -4,6 +4,7 @@
 
 #include "engine_internal.h"
 #include "library_path.h"
+#include "xr_guest_dirs.h"
 
 namespace desk {
 
@@ -188,7 +189,8 @@ void ensure_dir(const char* path) {
 // ---------------------------------------------------------------------------
 // Publish the APK and its library directory together. 0x7eab4 resolves
 // an absent directory beside the selected image, even for a private APK.
-static bool select_image(const char* package, const char* apk, const char* directory) {
+static bool select_image(const char* package, const char* apk, const char* directory,
+                         const venture::xr_guest_dirs::Layout* layout = nullptr) {
   if (!package || !*package || strlen(package) >= sizeof(g_target_package) ||
       !apk || !*apk || strlen(apk) >= sizeof(g_target_apk)) return false;
   char sibling[sizeof(g_target_lib)];
@@ -201,8 +203,9 @@ static bool select_image(const char* package, const char* apk, const char* direc
     memcpy(sibling + prefix, "lib", sizeof("lib"));
     directory = sibling;
   }
-  if (strlen(directory) >= sizeof(g_target_lib) ||
-      append_library_path(directory) == PathUpdate::failed) return false;
+  if (strlen(directory) >= sizeof(g_target_lib) || strchr(directory, ':')) return false;
+  if (layout) venture::xr_guest_dirs::prepare(*layout);
+  if (append_library_path(directory) == PathUpdate::failed) return false;
   snprintf(g_target_package, sizeof(g_target_package), "%s", package);
   snprintf(g_target_apk, sizeof(g_target_apk), "%s", apk);
   snprintf(g_target_lib, sizeof(g_target_lib), "%s", directory);
@@ -214,13 +217,20 @@ static bool select_image(const char* package, const char* apk, const char* direc
 // private package image (<pkg>/.runtime/game.apk and .runtime/lib) and the
 // guest data root; publish them with explicit flags so refresh_target_paths()
 // never falls back to the original Sanbuff target_apk/base.apk layout.
-bool engine_configure_target(const char* package, const char* apk,
-                             const char* lib_dir, const char* app_class,
-                             const char* guest_data_dir,
-                             const char* host_package,
-                             const char* host_data_dir,
-                             const char* profile) {
-  if (!select_image(package, apk, lib_dir)) return false;
+bool engine_configure_target(const GuestTarget& target) {
+  const auto& layout = target.layout;
+  if (layout.data_root.size() >= sizeof(g_data_dir) ||
+      target.application.size() >= sizeof(g_app_class) ||
+      target.profile.size() >= sizeof(g_target_profile) ||
+      target.host_package.size() >= sizeof(g_host_package) ||
+      target.host_data.size() >= sizeof(g_host_data_dir)) return false;
+  if (!select_image(layout.package.c_str(), target.apk.c_str(), target.library.c_str(), &layout))
+    return false;
+  const auto* app_class = target.application.c_str();
+  const auto* profile = target.profile.c_str();
+  const auto* guest_data_dir = layout.data_root.c_str();
+  const auto* host_package = target.host_package.c_str();
+  const auto* host_data_dir = target.host_data.c_str();
   cache_self_cmdline();
   if (app_class && *app_class) {
     snprintf(g_app_class, sizeof(g_app_class), "%s", app_class);
@@ -245,7 +255,7 @@ bool engine_configure_target(const char* package, const char* apk,
   if (g_engine_root[0]) {
     ensure_dir(g_engine_root);
     // Guest /proc/<pid>/cmdline reads are redirected to the sandbox
-    // .cmdline marker; publish the identity before seccomp is armed.
+    // .cmdline marker; publish the identity before publishing the guest path table.
     engine_publish_cmdline_marker(g_target_package);
   }
   return true;

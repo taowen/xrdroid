@@ -33,3 +33,15 @@ struct Layout {
 void prepare(const Layout& layout);
 
 }  // namespace venture::xr_guest_dirs
+
+namespace desk {
+
+struct GuestTarget {
+  venture::xr_guest_dirs::Layout layout;
+  std::string apk, library, application, host_package, host_data, profile;
+};
+
+bool configure_guest_target(const GuestTarget& target);
+bool engine_configure_target(const GuestTarget& target);
+
+}  // namespace desk

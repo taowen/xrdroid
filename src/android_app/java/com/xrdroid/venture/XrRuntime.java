@@ -16,7 +16,8 @@ final class XrRuntime {
     // root, and the host application identity/data directory.
     static native boolean configureEngineTarget(String pkg, String apk, String libDir,
             String application, String guestDataDir, String hostPackage, String hostDataDir,
-            String deviceProfile);
+            String deviceProfile, String deviceDataDir, String externalFilesDir,
+            String externalCacheDir, String obbDir);
     // Per-process guest identity for /proc/<pid>/cmdline (primary = package,
     // worker = mapped guest process name such as pkg:push).
     static native int requestWorkerExit(String root, String session, String pkg,
