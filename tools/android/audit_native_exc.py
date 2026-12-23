@@ -98,6 +98,30 @@ def inspect_interface_tables(elf, data, sizes):
             raise ValueError(f"invalid registrar for {descriptor}")
         interfaces[descriptor] = registrar
         print(f"  interface {descriptor} registrar {registrar:#x}")
+    # The interface-specific registrar is separate from the 0x146e94
+    # callbacks. The 10 and 5 rows are adjacent in the packaged ELF.
+    pm = "android.content.pm.IPackageManager"
+    if interfaces.get(pm) != 0x1CFCA8:
+        raise ValueError("unexpected IPackageManager registrar")
+    for pc, code in ((0x1CFCB8, "c09d3e10 41018052"), (0x1CFCCC, "a0ae3e10 a1008052")):
+        if not data.startswith(bytes.fromhex(code), at(pc)):
+            raise ValueError(f"unexpected package table selection at {pc:#x}")
+    package_rows = (
+        ("notifyDexLoad", 0x1CD9E0), ("getApplicationInfo", 0x1CBD40),
+        ("getPackageInfo", 0x1CC6AC), ("getActivityInfo", 0x1CC9EC),
+        ("getServiceInfo", 0x1CCDA0), ("getProviderInfo", 0x1CD240),
+        ("getInstallerPackageName", 0x1CD284), ("getPackageUid", 0x1CD478),
+        ("getPackagesForUid", 0x1CD664), ("getNameForUid", 0x1CD8A8),
+        ("resolveContentProvider", 0x1CE154), ("resolveIntent", 0x1CE554),
+        ("resolveService", 0x1CEF00), ("queryIntentServices", 0x1CF3F0),
+        ("queryIntentReceivers", 0x1CFC64),
+    )
+    for i, (operation, handler) in enumerate(package_rows):
+        row = 0x24D070 + i * 0x38
+        if (string(reloc[row]) != pm or string(reloc[row + 8]) != "android/content/pm/IPackageManager$Stub"
+                or string(reloc[row + 16]) != "TRANSACTION_" + operation or reloc[row + 32] != handler):
+            raise ValueError(f"unexpected package manager row at {row:#x}")
+        print(f"  IPackageManager {operation} handler {handler:#x}")
     task = "android.app.IActivityTaskManager"
     if interfaces[task] != 0x1C9920:
         raise ValueError("unexpected IActivityTaskManager registrar")
@@ -363,10 +387,17 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     if data[pos:pos + 4] != b"mPM\0":
         raise ValueError("Unexpected ApplicationPackageManager field")
     # ActivityThread.sPackageManager read, replacement and identity checks.
+    # Resolve the actual parcel imports instead of treating a transaction
+    # name as proof of the handler's behavior. ARM64 PLT0 occupies 32 bytes.
+    symbols = elf.get_section_by_name(".dynsym")
+    first = elf.get_section_by_name(".plt")["sh_addr"] + 32
+    imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
+               for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
     verify(0x1E0A5C, sizes[0x1E0A5C], [0x1CB740])
     # The instance endpoint follows global read-back. Verify both field
     # accesses and the second read, not only the two identity comparisons.
     verify(0x1CB740, sizes[0x1CB740], [
+        0x1DE994, 0x1CB728, 0x1CB728, imports["AIBinder_toJavaBinder"], 0x94184,
         0x931E8, 0x93170, 0x931E8, 0x15651C,
         0x194EA0, 0x93CAC, 0x15BF40, 0x15BD30, 0x15BF40, 0x15651C,
     ])
@@ -381,12 +412,6 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     inspect_interface_tables(elf, data, sizes)
     verify(0x1C5428, sizes[0x1C5428], [0x1BD3BC, 0x14C30C, 0x150448, 0x1B0EA0])
     verify(0x1BEA34, sizes[0x1BEA34], [0x984F8] * 3)
-    # Resolve the actual parcel imports instead of treating a transaction
-    # name as proof of the handler's behavior. ARM64 PLT0 occupies 32 bytes.
-    symbols = elf.get_section_by_name(".dynsym")
-    first = elf.get_section_by_name(".plt")["sh_addr"] + 32
-    imports = {symbols.get_symbol(r["r_info_sym"]).name: first + i * 16
-               for i, r in enumerate(elf.get_section_by_name(".rela.plt").iter_relocations())}
     # NC1 resolves registerContentObserver but registers a wildcard callback.
     # Follow its URI check independently of the transaction name.
     verify(0x13D118, sizes[0x13D118], [0x1419D8])
@@ -475,6 +500,9 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     verify(0x1AD8D4, sizes[0x1AD8D4], [0x1ACED4, 0x1ACED4, 0x1AD128])
     verify(0x1DF584, sizes[0x1DF584], [0x1DF32C])
     verify(0x1DF32C, sizes[0x1DF32C], [0x1CAD10, imports["strcmp"], 0x1DA63C, 0x1DA9F4])
+    verify(0x1DA63C, sizes[0x1DA63C], [imports["AIBinder_Class_define"],
+           0x1DBFE8, imports["AIBinder_new"]])
+    verify(0x1DA1CC, sizes[0x1DA1CC], [imports["AIBinder_getUserData"], 0x1DA3B0, 0x1DA458])
     for pc, encoded in (
             (0x1BE38C, "a8c35bb8 08010071 e8179f1a e8000037 01000014 "
                        "a0035df8 a1835df8 4bbdff97 a0c31fb8 9c010014"),
@@ -609,17 +637,42 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     package_queries = (
         (0x146EB0, b"getComponentEnabledSetting", 0x1474DC),
         (0x146EF4, b"setComponentEnabledSetting", 0x147578),
+        (0x146F38, b"notifyDexLoad", 0x14763C),
         (0x146F7C, b"getActivityInfo", 0x147670),
         (0x146FC0, b"getPackageInfo", 0x1479A0),
+        (0x147004, b"checkUidPermission", 0x147C14),
+        (0x147048, b"checkPermission", 0x147C9C),
+        (0x14708C, b"checkSignatures", 0x147D44),
         (0x1470D0, b"getApplicationInfo", 0x147DC8),
         (0x147114, b"getServiceInfo", 0x147FE0),
         (0x147158, b"getProviderInfo", 0x148020),
         (0x14719C, b"resolveContentProvider", 0x148060),
+        (0x1471E0, b"getInstallerPackageName", 0x1483F0),
+        (0x147224, b"getPackagesForUid", 0x1484A0),
+        (0x1472D8, b"getNameForUid", 0x148648),
+        (0x14731C, b"isInstantApp", 0x148730),
+        (0x147360, b"queryIntentServices", 0x1487C0),
+        (0x1473A4, b"queryIntentReceivers", 0x148EE8),
+        (0x1473E8, b"resolveIntent", 0x149610),
+        (0x14742C, b"resolveService", 0x149CE8),
     )
     # Each registration resolves the transaction field in x1, then loads
     # its callback in x2 at +0x34 before calling the registrar.
     for pc, _, _ in package_queries:
         verify(pc + 8, 0x34, [0x14C30C, 0x13CAF8])
+    # Two exceptional layouts. The UID aliases share one callback and
+    # the final registration belongs to the separate installer interface.
+    verify(0x147270, 0x60, [0x14C30C, 0x14C30C, 0x13CAF8])
+    verify(0x147484, 0x4C, [0x14C30C, 0x13CAF8])
+    registrations = sum(addr == 0x13CAF8 for addr in direct_calls(
+        elf, data, 0x146E94, sizes[0x146E94]))
+    if registrations != len(package_queries) + 2:
+        raise ValueError(f"unexpected package registrar count {registrations}")
+    print(f"  0x146e94 IPackageManager callbacks {registrations - 1}, IPackageInstaller 1")
+    verify(0x1CFCA8, sizes[0x1CFCA8], [0x1BD3BC, 0x1BD3BC, 0x1D0480])
+    verify(0x1CEF00, sizes[0x1CEF00], [0x1CEAD8, 0x1CED5C, 0x1CEBEC,
+           0x14BF50, 0x14BF50, 0x17FBB0, 0x17F1F4, 0x1CECA4, 0x183D18,
+           0x1CEDA4, 0x17AA54, 0x1CEDEC, 0x1CC2F0])
     # NC1 reaches the IPackageManager registrar through 0x7f4ac / 0x13d118.
     verify(0x13D118, sizes[0x13D118], [0x146E94])
     # The package and application queries share a typed reply writer.
@@ -645,13 +698,27 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         verify(handler, sizes[handler], [imports["AParcel_readString"]] * 2 + [writer])
         verify(writer, sizes[writer], [imports["AParcel_writeInt32"]] * count
                + [imports["AParcel_setDataPosition"]])
-    for pc, encoded in ((0x14755C, "e1031f2a 8f0c0094 20008052"),
+    verify(0x148730, sizes[0x148730], [imports["AParcel_readString"],
+           imports["AParcel_readInt32"], 0x14A79C])
+    verify(0x149CE8, sizes[0x149CE8], [0x14ACCC, imports["AParcel_readString"],
+           imports["AParcel_readInt32"], imports["AParcel_readInt32"],
+           0x14AD08, 0x14AE48, 0x14BF50, 0x14BF50, 0x17FBB0, 0x17F1F4,
+           0x14A79C, 0x14B018, 0x183D18, 0x14B1E8, 0x14A79C, 0x17F370,
+           0x14BF44, 0x17F370, 0x14A844])
+    # GetObjectArrayElement(services, 0) after checking the action and length.
+    if not data.startswith(bytes.fromhex("08b542f9 a0035df8 e12f41f9 e2031f2a 00013fd6"),
+                           next(elf.address_offsets(0x14A03C))):
+        raise ValueError("review resolveService action fallback")
+    for pc, encoded in ((0x1487A4, "e1031f2a fd070094 20008052"),
+                        (0x14755C, "e1031f2a 8f0c0094 20008052"),
                         (0x147624, "750c0094 20008052"),
                         (0x14A7C8, "e1031f2a"), (0x14A820, "e1031f2a")):
         if not data.startswith(bytes.fromhex(encoded), next(elf.address_offsets(pc))):
             raise ValueError(f"review component setting response at {pc:#x}")
     for pc, reg, handler in (
             *((pc + 0x34, 2, handler) for pc, _, handler in package_queries),
+            (0x1472C8, 2, 0x148570), (0x1474C8, 2, 0x14A21C),
+            (0x1DA6A4, 3, 0x1DA1CC),
             (0x1C54B4, 2, 0x1BE290), (0x1C41D4, 0, 0x1C4640),
             (0x13CE54, 2, 0x13CF78)):
         insn, = struct.unpack_from("<I", data, next(elf.address_offsets(pc)))
@@ -661,6 +728,9 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         print(f"  ELF {pc:#x} selects callback {handler:#x} in x{reg}")
     for pc, reg, value in (
             *((pc, 1, b"TRANSACTION_" + name) for pc, name, _ in package_queries),
+            (0x147268, 1, b"TRANSACTION_getPackageUid"),
+            (0x147290, 1, b"TRANSACTION_getPackageUidAsUser"),
+            (0x14747C, 1, b"TRANSACTION_createSession"),
             (0x83484, 2, b"writeTypedObject"),
             (0x8348C, 3, b"(Landroid/os/Parcelable;I)V"),
             (0x194924, 1, b"scheduleReceiver"),
@@ -1073,12 +1143,16 @@ def check_engine_exports(path):
             names = {s.name for s in elf.get_section_by_name(".dynsym").iter_symbols()
                      if s["st_shndx"] != "SHN_UNDEF"}
             required = {"SDL_main"} if lib == "venture" else {SYMBOL, "JNI_OnLoad", *replies}
+            package_api = {f"Java_com_xrdroid_venture_XrArchivePackages_{entry}"
+                           for entry in ("registerQueries", "newEndpoint", "owner", "onTransact")}
             if lib == "native":
                 required.add(binding)
+                required.update(package_api)
                 imports = {s.name for s in elf.get_section_by_name(".dynsym").iter_symbols()
                            if s["st_shndx"] == "SHN_UNDEF"}
                 binder = {"AIBinder_fromJavaBinder", "AIBinder_toJavaBinder",
-                          "AIBinder_incStrong", "AIBinder_decStrong"}
+                          "AIBinder_incStrong", "AIBinder_decStrong", "AIBinder_Class_define",
+                          "AIBinder_new", "AIBinder_getUserData", "AIBinder_getClass"}
                 if binder - imports:
                     raise ValueError(f"missing NDK Binder imports: {binder - imports}")
                 print("libnative.so: NDK Binder conversions and strong reference imports present")
@@ -1086,6 +1160,7 @@ def check_engine_exports(path):
             forbidden.update({"Java_com_xrdroid_venture_XrRuntime_initEngineNative",
                               "Java_com_xrdroid_venture_XrRuntime_prepareFrameworkCacheNative"})
             if lib != "native":
+                forbidden.update(package_api)
                 forbidden.update(n for n in names if n.startswith("Java_com_sanbuff_stub_"))
             if required - names or forbidden & names:
                 raise ValueError(f"lib{lib} missing {required - names}, unexpected {forbidden & names}")
@@ -1255,6 +1330,7 @@ def show_calls(path, reference=False, strict=False):
     # alone do not establish the argument value across control-flow joins.
     publication = None
     checked_start = checked_bind = False
+    package_endpoint = False
     activity = {}
     prefix = None
     callers = Counter()
@@ -1264,6 +1340,18 @@ def show_calls(path, reference=False, strict=False):
             if not (name.startswith("classes") and name.endswith(".dex")):
                 continue
             for cls in DEX(archive.read(name)).get_classes():
+                if not reference and cls.get_name() == "Lcom/xrdroid/venture/XrArchivePackages;":
+                    if ("Ljava/lang/reflect/InvocationHandler;" in cls.get_interfaces()
+                            or cls.get_superclassname() != "Landroid/os/Binder;"):
+                        raise ValueError("unexpected archive package endpoint")
+                    methods = {m.get_name(): m for m in cls.get_methods()}
+                    if not all(methods[n].get_access_flags() & 0x100 for n in
+                               ("registerQueries", "newEndpoint", "owner", "onTransact")):
+                        raise ValueError("archive package transport is not native")
+                    calls = [i.get_output() for m in cls.get_methods() for i in m.get_instructions()]
+                    if any("Ljava/lang/reflect/Proxy;" in i for i in calls):
+                        raise ValueError("archive package proxy remains in DEX")
+                    package_endpoint = any("->newEndpoint()" in i for i in calls)
                 for method in cls.get_methods():
                     edge = cls.get_name(), method.get_name()
                     if edge == ("Lcom/sanbuff/stub/StubReceiverBase;", "onReceive"):
@@ -1298,6 +1386,8 @@ def show_calls(path, reference=False, strict=False):
                             print(path.name, name, cls.get_name(), method.get_name())
                             print(*previous, text, sep="\n    ")
                         previous.append(text)
+    if not reference and not package_endpoint:
+        raise ValueError("missing native archive package endpoint call")
     if not publication:
         raise ValueError(f"{path} missing StubReceiverBase.onReceive")
     print(path.name, "StubReceiverBase.onReceive", publication)

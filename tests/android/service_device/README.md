@@ -706,6 +706,17 @@ a disabled override for the archive receiver. The override must still
 read DEFAULT and the receiver must retain its manifest state. The runner
 refuses these suites if com.xrdroid.fixture is installed on the device.
 
+On B3110, `nc1-recovery` requires the generated Framework client backed
+by the NDK endpoint. The runner reads its native owner and checks
+restoration with either or both package endpoints displaced.
+`archive-resolve-service` covers an explicit class, mutable reply
+isolation and an archive-scoped action. `package-transactions` checks
+handled-null replies, foreign users, foreign packages and conflicting
+Intent targets. `package-binder-echo` sends a Binder object and an
+integer both ways. `package-oneway` checks notifyPackageUse flags and
+arguments. These last two use a private test delegate, never the
+device package service.
+
 The probe uses the device IActivityTaskManager interface with a controlled
 delegate and real Activity tokens. It checks startActivity, startActivityAsUser,
 foreign tokens, unchanged arguments, negative status and a permission result

@@ -1312,17 +1312,16 @@ public final class Run extends Instrumentation {
         global.setAccessible(true);
         Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
         Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
-        // Find the real endpoint captured by the process adapter without
-        // assuming a compiler-generated field name or creating a new Binder.
-        Object handler = java.lang.reflect.Proxy.getInvocationHandler(adapter);
-        Object original = null;
-        for (java.lang.reflect.Field field : handler.getClass().getDeclaredFields()) {
-            field.setAccessible(true);
-            Object value = field.get(handler);
-            if (member.getType().isInstance(value)) original = value;
-        }
-        require(original != null && original != adapter, "no package delegate");
-        Object delegate = original;
+        android.os.IBinder binder = ((android.os.IInterface) adapter).asBinder();
+        Class<?> packages = host.getClassLoader().loadClass("com.xrdroid.venture.XrArchivePackages");
+        Method owner = packages.getDeclaredMethod("owner", android.os.IBinder.class);
+        owner.setAccessible(true);
+        Object state = owner.invoke(null, binder);
+        require(state != null, "NC1 missing native package endpoint");
+        java.lang.reflect.Field captured = packages.getDeclaredField("system");
+        captured.setAccessible(true);
+        Object delegate = captured.get(state);
+        require(member.getType().isInstance(delegate) && delegate != adapter, "no package delegate");
         FutureTask<Void> probe = new FutureTask<>(() -> {
             try {
                 for (int mask : new int[]{0, 1, 2, 3}) {
@@ -1334,7 +1333,7 @@ public final class Run extends Instrumentation {
                 }
                 Object foreign = java.lang.reflect.Proxy.newProxyInstance(
                         member.getType().getClassLoader(), new Class<?>[]{member.getType()},
-                        java.lang.reflect.Proxy.getInvocationHandler(adapter));
+                        (proxy, method, args) -> method.invoke(delegate, args));
                 member.set(manager, foreign);
                 call(app, "nativeExc", signature, 1, host, null, null);
                 require(member.get(manager) == foreign && global.get(null) == adapter,
@@ -2602,6 +2601,95 @@ public final class Run extends Instrumentation {
             checkComponentReplies(api, endpoint, live, user);
         }
         trace.append("component-replies ");
+        checkPackageTransactions(api, process, user);
+    }
+
+    private void checkPackageTransactions(Class<?> api, Object process, int user) throws Exception {
+        Class<?> adapter = host.getClassLoader().loadClass("com.xrdroid.venture.XrArchivePackages");
+        Class<?> stub = Class.forName(api.getName() + "$Stub");
+        Method resolve = api.getMethod("resolveService", Intent.class, String.class, long.class, int.class);
+        Intent request = new Intent().setClassName(PKG, PKG + ".Probe");
+        for (int i = 0; i < 2; ++i) {
+            android.content.pm.ResolveInfo result = (android.content.pm.ResolveInfo)
+                    resolve.invoke(process, request, null, 0L, user);
+            require(result != null && PKG.equals(result.resolvePackageName)
+                    && result.serviceInfo != null && (PKG + ".Probe").equals(result.serviceInfo.name),
+                    "archive resolveService missing");
+            result.serviceInfo.name = "changed";
+        }
+        Intent action = new Intent(PKG + ".ONLY").setPackage(PKG);
+        android.content.pm.ResolveInfo first = (android.content.pm.ResolveInfo)
+                resolve.invoke(process, action, null, 0L, user);
+        android.content.pm.PackageInfo archive = (android.content.pm.PackageInfo)
+                api.getMethod("getPackageInfo", String.class, long.class, int.class)
+                        .invoke(process, PKG, (long) PackageManager.GET_SERVICES, user);
+        require(first != null && archive.services[0].name.equals(first.serviceInfo.name),
+                "archive action did not resolve first service");
+        int[] forwards = {0};
+        android.os.Binder token = new android.os.Binder();
+        java.util.concurrent.CountDownLatch notified = new java.util.concurrent.CountDownLatch(1);
+        java.lang.reflect.Field notifyField = stub.getDeclaredField("TRANSACTION_notifyPackageUse");
+        notifyField.setAccessible(true);
+        int notify = notifyField.getInt(null);
+        final int echo = android.os.IBinder.LAST_CALL_TRANSACTION - 7;
+        android.os.Binder delegate = new android.os.Binder() {
+            @Override protected boolean onTransact(int code, android.os.Parcel data,
+                                                    android.os.Parcel reply, int flags) {
+                require(data.dataPosition() == 0, "forwarded parcel cursor");
+                data.enforceInterface(api.getName());
+                if (code == echo) {
+                    require(data.readStrongBinder() == token && data.readInt() == 73, "lost Binder request");
+                    reply.writeNoException();
+                    reply.writeStrongBinder(token);
+                    reply.writeInt(74);
+                    return true;
+                }
+                if (code == notify) {
+                    if (flags == android.os.IBinder.FLAG_ONEWAY && reply == null
+                            && PKG.equals(data.readString()) && data.readInt() == 3) notified.countDown();
+                    return true;
+                }
+                ++forwards[0];
+                reply.writeNoException();
+                reply.writeInt(forwards[0] <= 2 ? 1 : 0);
+                return true;
+            }
+        };
+        Method asInterface = stub.getMethod("asInterface", android.os.IBinder.class);
+        Method view = adapter.getDeclaredMethod("processView", Object.class);
+        view.setAccessible(true);
+        Object endpoint = view.invoke(null, asInterface.invoke(null, delegate));
+        Method instant = api.getMethod("isInstantApp", String.class, int.class);
+        require(Boolean.FALSE.equals(instant.invoke(endpoint, PKG, user)), "archive reported instant");
+        Method activity = api.getMethod("getActivityInfo", ComponentName.class, long.class, int.class);
+        activity.invoke(endpoint, new ComponentName(PKG, ".NotDeclared"), 0L, user);
+        require(forwards[0] == 0, "handled archive query escaped");
+        require(Boolean.TRUE.equals(instant.invoke(endpoint, PKG, user + 1))
+                && Boolean.TRUE.equals(instant.invoke(endpoint, "android", user)), "foreign query intercepted");
+        activity.invoke(endpoint, new ComponentName(PKG, ".Entry$Detail"), 0L, user + 1);
+        require(forwards[0] == 3, "delegate call count " + forwards[0]);
+        resolve.invoke(endpoint, request, null, 0L, user + 1);
+        resolve.invoke(endpoint, new Intent("system.action"), null, 0L, user);
+        resolve.invoke(endpoint, new Intent(request).setPackage("android"), null, 0L, user);
+        require(forwards[0] == 6, "service resolution escaped scope");
+        android.os.IBinder binder = ((android.os.IInterface) endpoint).asBinder();
+        android.os.Parcel in = android.os.Parcel.obtain(), out = android.os.Parcel.obtain();
+        try {
+            in.writeInterfaceToken(api.getName());
+            in.writeStrongBinder(token);
+            in.writeInt(73);
+            require(binder.transact(echo, in, out, 0), "missing private echo reply");
+            out.readException();
+            require(out.readStrongBinder() == token && out.readInt() == 74, "lost Binder reply");
+        } finally {
+            in.recycle();
+            out.recycle();
+        }
+        api.getMethod("notifyPackageUse", String.class, int.class).invoke(endpoint, PKG, 3);
+        require(notified.await(2, java.util.concurrent.TimeUnit.SECONDS), "oneway lost flags or payload");
+        trace.append("package-binder-echo package-oneway ");
+        trace.append("archive-resolve-service ");
+        trace.append("package-transactions ");
     }
 
     private void checkComponentReplies(Class<?> api, Object endpoint,
@@ -2673,7 +2761,8 @@ public final class Run extends Instrumentation {
         Object initialPackage = packageOwner();
         Class<?> at = Class.forName("android.app.ActivityThread");
         Object initialManager = call(at, "getPackageManager", new Class<?>[0]);
-        require(java.lang.reflect.Proxy.isProxyClass(initialManager.getClass()),
+        require(initialManager.getClass().getName().equals("android.content.pm.IPackageManager$Stub$Proxy")
+                && !(((android.os.IInterface) initialManager).asBinder() instanceof android.os.Binder),
                 "NC1 did not install the process package manager");
         java.lang.reflect.Field member = Class.forName("android.app.ApplicationPackageManager")
                 .getDeclaredField("mPM");

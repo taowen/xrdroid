@@ -2993,3 +2993,86 @@ activity, ordered, connectivity and immersive also passed. The installed
 APK matched local SHA256
 `c67371f5a28af2097589c6bcdcfed016e367a21187d2657160763e73e6905339`.
 These probes do not establish a cause for Douyin ANRs.
+
+### Native package transaction endpoint (B3110 r285)
+
+NC1 publishes a generated IPackageManager.Stub client for an NDK Binder.
+The process endpoint follows the selected archive. A context endpoint
+holds its own LoadedApk snapshot and unwraps the process endpoint so
+unhandled calls go straight to the captured Android manager. No service
+is added to ServiceManager. XrArchivePackages no longer implements
+InvocationHandler or constructs a Java dynamic proxy.
+
+The original has two related registration paths. In the ARM64 APK,
+0x146e94 pairs 21 IPackageManager callbacks and a separate installer
+callback with transaction IDs. The interface registrar 0x1cfca8 visits
+two tables at 0x24d070 and 0x24d2a0 with 10 and 5 rows of 56 bytes.
+These overlap the first set. The audit checks the ELF relocations,
+both counts and the transaction names, including two names for the
+same UID callback. 0x1da63c passes 0x1da1cc to AIBinder_Class_define
+and calls AIBinder_new. 0x1cb740 converts the endpoint with
+AIBinder_toJavaBinder before Stub.asInterface and publication.
+
+* host/package_endpoint.cpp owns the Binder state and strong reference,
+  transaction transport, system delegation and cursor restoration.
+  AParcel_appendFrom preserves embedded Binder objects. API 29 and 30
+  lack this operation and use Binder.onTransact implemented in JNI.
+  Both paths enter the same callbacks. Only the NDK path was tested.
+* host/package_queries.cpp binds transaction codes from the device Stub.
+  The callbacks read the actual Parcel, distinguish 32 and 64 bit flags,
+  scope requests by package and user, and write the exception header
+  and scalar or typed result. Java still owns Parcelable construction,
+  archive selection and metadata lookup helpers.
+* The B3110 API 36 framework.jar client uses long flags and four
+  one-way methods. The native transport recognizes notifyDataChange,
+  notifyDexLoad, notifyPackageUse and registerDexModule by device field.
+  The NDK callback lacks a flags parameter. Other ROMs may need a
+  different one-way list.
+
+Ten operations overlap the original registration set. Package,
+application, activity, service and provider info, authority resolution,
+single-component get/set, isInstantApp and resolveService are handled.
+Receiver info is the eleventh operation and remains a local extension.
+Permissions, signatures, installer, UID mapping, dex notifications,
+resolveIntent and intent list queries still go to Android. Registration
+alone does not prove the original handlers' results for these calls.
+
+The service probe failed on the previous method-based client with
+`archive resolveService missing`. Both 0x149ce8 and 0x1cef00 look up
+the explicit service first and select the first entry on a miss with
+a nonempty action. The reply includes serviceInfo and resolvePackageName.
+XRDroid limits this behavior to an explicit archive package or component.
+Unscoped and conflicting requests go to Android. isInstantApp returns
+false for the archive. The original 0x148730 also writes zero, with
+no package guard visible in that callback.
+
+The tested APK SHA256 is
+`67d908e0f350188659c7e720a096ddff988e9bf430f76378af6d8c61f507f3fb`.
+The device tests recover the endpoint through AIBinder_getUserData,
+check NC1 reentry and verify an embedded Binder round trip and
+one-way forwarding to an isolated delegate.
+
+B3110 r285b passed fallback, provider, rollback, service, immersive,
+webview, ordered and activity. Both fallback and provider recorded
+`package-binder-echo`, `package-oneway`, `package-transactions`,
+`archive-resolve-service` and `private-component-default`. The runner
+checks native endpoint ownership on this device. An earlier build
+using the Java Binder transport passed fallback and provider before
+the NDK transport landed, but does not verify Android 10 or 11.
+
+On the same installed APK, Douyin process 20657 attached in 213 ms
+and completed Application bootstrap in 415 ms. The feed appeared, then
+a login sheet appeared. Testing stopped at that sheet. After opening
+the library via am start, two taps on the Bilibili tile produced no
+confirmation dialog. Cold starting the library restored the dialog.
+There is no evidence yet distinguishing an input routing issue from
+a retained activity state issue. Bilibili HD process 20758 completed
+bootstrap in 590 ms. Opening a feed video reached details and process
+23958 created c2.qti.hevc.decoder.low_latency at 07:45:17. Back
+returned to the feed. No ANR or fatal crash was observed in the
+captured interval. Douyin multi-feature navigation remains unverified.
+
+Local evidence in recover/nativeexc-direct-audit includes the original
+API 36 client instructions in r284-pm.txt, r285-audit.txt, r285b suite
+logs, r285-apps.txt, r285-decoder.txt and r285-view snapshots. The
+temporary snapshot instrumentation was uninstalled after the run.

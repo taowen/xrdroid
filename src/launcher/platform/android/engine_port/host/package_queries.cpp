@@ -1,0 +1,266 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "jni_support.h"
+#include "package_endpoint.h"
+
+#include <android/binder_parcel_jni.h>
+#include <dlfcn.h>
+#include <string>
+
+namespace desk::host {
+namespace {
+
+// Resolved by XrArchivePackages.<clinit>. No guest objects survive a transaction.
+struct Methods {
+  jmethodID enforce, available, read_int, read_long, read_string, write_int, write_object;
+  jmethodID equals, component_package, component, action, package;
+  jmethodID read_component, read_intent, find, resolve, service_reply;
+  jfieldID owner, enabled;
+  AParcel* (*from_java)(JNIEnv*, jobject);
+} ids{};
+
+// API 29 lacks AParcel_fromJavaParcel. Both paths use the same Parcel cursor.
+struct Parcel {
+  JNIEnv* env;
+  jobject object;
+  AParcel* native;
+  Parcel(JNIEnv* e, jobject p) : env(e), object(p), native(ids.from_java ? ids.from_java(e, p) : nullptr) {}
+  ~Parcel() { if (native) AParcel_delete(native); }
+
+  bool read(jint& n) const {
+    if (native) return AParcel_readInt32(native, &n) == STATUS_OK;
+    n = env->CallIntMethod(object, ids.read_int);
+    return !env->ExceptionCheck();
+  }
+  bool write(jint n) const {
+    if (native) return AParcel_writeInt32(native, n) == STATUS_OK;
+    env->CallVoidMethod(object, ids.write_int, n);
+    return !env->ExceptionCheck();
+  }
+};
+
+struct Request {
+  JNIEnv* env;
+  jclass type;
+  jobject archive, owner;
+  const Parcel& in;
+  const Parcel& out;
+  jint user;
+  bool disabled = false;
+
+  bool own(jobject name) const {
+    return name && env->CallBooleanMethod(owner, ids.equals, name) && !env->ExceptionCheck();
+  }
+  bool current_user() const {
+    jint value;
+    return in.read(value) && value == user;
+  }
+  bool flags_and_user() {
+    // AIDL flags widened from int to long. Only userId follows them.
+    const jint remaining = env->CallIntMethod(in.object, ids.available);
+    if (env->ExceptionCheck()) return false;
+    int64_t flags;
+    if (remaining == 12) {
+      if (in.native) {
+        if (AParcel_readInt64(in.native, &flags) != STATUS_OK) return false;
+      } else {
+        flags = env->CallLongMethod(in.object, ids.read_long);
+        if (env->ExceptionCheck()) return false;
+      }
+    } else if (remaining == 8) {
+      jint word;
+      if (!in.read(word)) return false;
+      flags = word;
+    } else return false;
+    disabled = (flags & 0x200) != 0;  // PackageManager.MATCH_DISABLED_COMPONENTS
+    return current_user();
+  }
+  bool typed(jobject result) const {
+    if (env->ExceptionCheck() || !out.write(0)) return false;
+    env->CallVoidMethod(out.object, ids.write_object, result, 0);
+    return true;
+  }
+};
+
+struct Query {
+  const char* name;
+  bool (*callback)(Request&, jfieldID);
+  const char* field = nullptr;
+  const char* signature = nullptr;
+  jint code = 0;
+  jfieldID member = nullptr;
+};
+
+bool metadata(Request& r, jfieldID member) {
+  auto key = r.env->CallObjectMethod(r.in.object, ids.read_string);
+  if (r.env->ExceptionCheck() || !r.own(key) || !r.flags_and_user()) return false;
+  return r.typed(member ? r.env->GetObjectField(r.archive, member) : r.archive);
+}
+
+bool instant(Request& r, jfieldID) {
+  auto key = r.env->CallObjectMethod(r.in.object, ids.read_string);
+  return !r.env->ExceptionCheck() && r.own(key) && r.current_user() && r.out.write(0) && r.out.write(0);
+}
+
+jobject owned_component(Request& r) {
+  auto key = r.env->CallStaticObjectMethod(r.type, ids.read_component, r.in.object);
+  if (!key || r.env->ExceptionCheck()) return nullptr;
+  auto pkg = r.env->CallObjectMethod(key, ids.component_package);
+  return !r.env->ExceptionCheck() && r.own(pkg) ? key : nullptr;
+}
+
+bool get_setting(Request& r, jfieldID) {
+  return owned_component(r) && r.current_user() && r.out.write(0) && r.out.write(0);
+}
+
+bool set_setting(Request& r, jfieldID) {
+  jint state, flags;
+  return owned_component(r) && r.in.read(state) && r.in.read(flags) && r.current_user() && r.out.write(0);
+}
+
+bool component(Request& r, jfieldID member) {
+  auto key = owned_component(r);
+  if (!key || !r.flags_and_user()) return false;
+  auto entries = r.env->GetObjectField(r.archive, member);
+  if (r.env->ExceptionCheck()) return false;
+  return r.typed(r.env->CallStaticObjectMethod(r.type, ids.find, entries, key, r.disabled));
+}
+
+bool provider(Request& r, jfieldID member) {
+  auto key = r.env->CallObjectMethod(r.in.object, ids.read_string);
+  if (!key || r.env->ExceptionCheck() || !r.flags_and_user()) return false;
+  auto entries = r.env->GetObjectField(r.archive, member);
+  if (r.env->ExceptionCheck()) return false;
+  auto match = r.env->CallStaticObjectMethod(r.type, ids.resolve, entries, key);
+  if (!match || r.env->ExceptionCheck()) return false;
+  return r.typed(r.disabled || r.env->GetBooleanField(match, ids.enabled) ? match : nullptr);
+}
+
+// 0x149ce8. Check both package sources before reading the service array.
+// Leave unscoped Android intents with the real package manager.
+bool service(Request& r, jfieldID member) {
+  auto env = r.env;
+  auto intent = env->CallStaticObjectMethod(r.type, ids.read_intent, r.in.object);
+  if (!intent || env->ExceptionCheck()) return false;
+  auto pkg = env->CallObjectMethod(intent, ids.package);
+  if (env->ExceptionCheck() || (pkg && !r.own(pkg))) return false;
+  auto key = env->CallObjectMethod(intent, ids.component);
+  if (env->ExceptionCheck() || (!pkg && !key)) return false;
+  if (key) {
+    auto owner = env->CallObjectMethod(key, ids.component_package);
+    if (env->ExceptionCheck() || !r.own(owner)) return false;
+  }
+  env->CallObjectMethod(r.in.object, ids.read_string);  // resolvedType
+  if (env->ExceptionCheck() || !r.flags_and_user()) return false;
+  auto entries = static_cast<jobjectArray>(env->GetObjectField(r.archive, member));
+  if (env->ExceptionCheck()) return false;
+  if (!entries || !env->GetArrayLength(entries)) return r.typed(nullptr);
+  auto match = key ? env->CallStaticObjectMethod(r.type, ids.find, entries, key, JNI_TRUE) : nullptr;
+  if (env->ExceptionCheck()) return false;
+  if (!match) {
+    auto action = static_cast<jstring>(env->CallObjectMethod(intent, ids.action));
+    if (env->ExceptionCheck()) return false;
+    if (!action || !env->GetStringLength(action)) return r.typed(nullptr);
+    match = env->GetObjectArrayElement(entries, 0);
+    if (!match || env->ExceptionCheck()) return r.typed(nullptr);
+  }
+  return r.typed(env->CallStaticObjectMethod(r.type, ids.service_reply, match, r.disabled));
+}
+
+// 0x146e94. The device Stub owns the transaction numbers.
+Query queries[] = {
+    {"getComponentEnabledSetting", get_setting},
+    {"setComponentEnabledSetting", set_setting},
+    {"isInstantApp", instant},
+    {"getPackageInfo", metadata},
+    {"getApplicationInfo", metadata, "applicationInfo", "Landroid/content/pm/ApplicationInfo;"},
+    {"getActivityInfo", component, "activities", "[Landroid/content/pm/ActivityInfo;"},
+    {"getReceiverInfo", component, "receivers", "[Landroid/content/pm/ActivityInfo;"},
+    {"getServiceInfo", component, "services", "[Landroid/content/pm/ServiceInfo;"},
+    {"getProviderInfo", component, "providers", "[Landroid/content/pm/ProviderInfo;"},
+    {"resolveContentProvider", provider, "providers", "[Landroid/content/pm/ProviderInfo;"},
+    {"resolveService", service, "services", "[Landroid/content/pm/ServiceInfo;"},
+};
+
+}  // namespace
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_xrdroid_venture_XrArchivePackages_registerQueries(JNIEnv* env, jclass type) {
+  auto stub = env->FindClass("android/content/pm/IPackageManager$Stub");
+  auto info = stub ? env->FindClass("android/content/pm/PackageInfo") : nullptr;
+  auto entry = info ? env->FindClass("android/content/pm/ComponentInfo") : nullptr;
+  auto parcel = entry ? env->FindClass("android/os/Parcel") : nullptr;
+  auto key = parcel ? env->FindClass("android/content/ComponentName") : nullptr;
+  auto intent = key ? env->FindClass("android/content/Intent") : nullptr;
+  auto string = intent ? env->FindClass("java/lang/String") : nullptr;
+  if (!string) return;
+  ids.from_java = reinterpret_cast<decltype(ids.from_java)>(dlsym(RTLD_DEFAULT, "AParcel_fromJavaParcel"));
+  ids.owner = env->GetFieldID(info, "packageName", "Ljava/lang/String;");
+  if (!ids.owner) return;
+  ids.enabled = env->GetFieldID(entry, "enabled", "Z");
+  if (!ids.enabled) return;
+  auto method = [&](jclass cls, const char* name, const char* sig) {
+    if (env->ExceptionCheck()) return jmethodID{};
+    return cls == type ? env->GetStaticMethodID(cls, name, sig) : env->GetMethodID(cls, name, sig);
+  };
+  ids.enforce = method(parcel, "enforceInterface", "(Ljava/lang/String;)V");
+  ids.available = method(parcel, "dataAvail", "()I");
+  ids.read_int = method(parcel, "readInt", "()I");
+  ids.read_long = method(parcel, "readLong", "()J");
+  ids.read_string = method(parcel, "readString", "()Ljava/lang/String;");
+  ids.write_int = method(parcel, "writeInt", "(I)V");
+  ids.write_object = method(parcel, "writeTypedObject", "(Landroid/os/Parcelable;I)V");
+  ids.equals = method(string, "equals", "(Ljava/lang/Object;)Z");
+  ids.component_package = method(key, "getPackageName", "()Ljava/lang/String;");
+  ids.component = method(intent, "getComponent", "()Landroid/content/ComponentName;");
+  ids.package = method(intent, "getPackage", "()Ljava/lang/String;");
+  ids.action = method(intent, "getAction", "()Ljava/lang/String;");
+  ids.read_component = method(type, "readComponent", "(Landroid/os/Parcel;)Landroid/content/ComponentName;");
+  ids.read_intent = method(type, "readIntent", "(Landroid/os/Parcel;)Landroid/content/Intent;");
+  ids.find = method(type, "find",
+      "([Landroid/content/pm/ComponentInfo;Landroid/content/ComponentName;Z)Landroid/content/pm/ComponentInfo;");
+  ids.resolve = method(type, "resolve",
+      "([Landroid/content/pm/ProviderInfo;Ljava/lang/String;)Landroid/content/pm/ProviderInfo;");
+  ids.service_reply = method(type, "serviceReply",
+      "(Landroid/content/pm/ServiceInfo;Z)Landroid/content/pm/ResolveInfo;");
+  if (env->ExceptionCheck()) return;
+  if (!init_package_endpoint(env, type, stub, parcel)) return;
+  int count = 0;
+  for (auto& query : queries) {
+    const auto field = std::string("TRANSACTION_") + query.name;
+    auto id = env->GetStaticFieldID(stub, field.c_str(), "I");
+    if (!id) {
+      clear_exception(env, field.c_str());
+      continue;
+    }
+    jint code = env->GetStaticIntField(stub, id);
+    if (env->ExceptionCheck()) return;
+    if (code <= 0) continue;
+    if (query.field) {
+      query.member = env->GetFieldID(info, query.field, query.signature);
+      if (!query.member) return;
+    }
+    query.code = code;
+    ++count;
+  }
+  host_log("NC1 IPackageManager registered %d transactions, AParcel=%d", count, ids.from_java != nullptr);
+}
+
+bool dispatch_package_query(JNIEnv* env, jclass type, jint code,
+    jobject archive, jobject data, jobject reply, jint user) {
+  if (code <= 0) return false;
+  for (const auto& query : queries) {
+    if (query.code != code) continue;
+    auto descriptor = env->NewStringUTF("android.content.pm.IPackageManager");
+    if (!descriptor) return false;
+    env->CallVoidMethod(data, ids.enforce, descriptor);
+    if (env->ExceptionCheck()) return false;
+    auto owner = env->GetObjectField(archive, ids.owner);
+    if (!owner || env->ExceptionCheck()) return false;
+    Parcel in(env, data), out(env, reply);
+    Request request{env, type, archive, owner, in, out, user};
+    return query.callback(request, query.member);
+  }
+  return false;
+}
+
+}  // namespace desk::host
