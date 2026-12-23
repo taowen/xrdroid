@@ -794,6 +794,27 @@ These are deliberate robustness improvements over the reference's bounded
 append. A successful update only establishes the environment value. It
 does not establish dynamic linker namespace resolution or ART availability.
 
+### Renderer binding
+
+The reference NC16 creates ServiceInfo and CreateServiceData, invokes
+ActivityThread.handleCreateService, looks up the token in mServices and
+returns Service.onBind's IBinder. A successful package lookup alone
+does not establish a renderer connection. The reference assumes
+com.google.android.webview. PICO B3110 uses com.android.webview with
+exported, isolated, external Chromium services.
+
+XRDroid keeps NC16 and its target initialization in C++. The stub binds
+the numbered Chromium service on the current WebView provider through
+Android bindIsolatedService and returns the child Binder unchanged.
+This deliberately delegates service creation and isolation to Android.
+The four stub services are app-private to avoid exposing this binding
+to unrelated callers. The original exported them. Routing keys are
+removed and the child always receives a Bundle. The synchronous onBind
+wait is bounded to two seconds in the renderer stub process. Unbind or
+destruction releases the connection. The fixture checks binding and
+release directly. It does not prove that guest browser requests use the
+stub, that a page renders, or that another provider is compatible.
+
 ## Dispatch boundaries
 
 The two reference entry points select on the integer command. XRDroid

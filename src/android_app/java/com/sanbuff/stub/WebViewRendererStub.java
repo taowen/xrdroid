@@ -2,33 +2,92 @@
 package com.sanbuff.stub;
 
 import android.app.Service;
+import android.content.ComponentName;
 import android.content.Intent;
+import android.content.ServiceConnection;
+import android.content.pm.PackageInfo;
 import android.os.IBinder;
 import android.util.Log;
+import android.webkit.WebView;
+import com.sanbuff.virtual.VApp;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
-/** WebView renderer service stub mirroring Sanbuff's WebViewRendererStub.
- * onBind forwards to the ported native callback (NC_RENDERER_BIND). */
+/** NC16 owns renderer selection. Android owns the isolated child process. */
 public class WebViewRendererStub extends Service {
     private static final String TAG = "WVRendererStub";
+    private Child child;
 
-    @Override
-    public IBinder onBind(Intent intent) {
-        Log.e(TAG, "onBind comp=" + (intent == null ? null : intent.getComponent()));
+    private static final class Child implements ServiceConnection {
+        final CountDownLatch ready = new CountDownLatch(1);
+        volatile IBinder binder;
+
+        @Override public void onServiceConnected(ComponentName name, IBinder service) {
+            binder = service;
+            ready.countDown();
+        }
+        @Override public void onServiceDisconnected(ComponentName name) {
+            binder = null;
+            ready.countDown();
+        }
+        @Override public void onNullBinding(ComponentName name) { onServiceDisconnected(name); }
+        @Override public void onBindingDied(ComponentName name) { onServiceDisconnected(name); }
+    }
+
+    @Override public IBinder onBind(Intent intent) {
         try {
-            Object result = com.sanbuff.virtual.VApp.nativeExc(
-                    com.sanbuff.virtual.VApp.NC_RENDERER_BIND, this, intent, null);
-            Log.e(TAG, "onBind → native binder=" + result);
-            return result instanceof IBinder ? (IBinder) result : null;
-        } catch (Throwable error) {
-            Log.e(TAG, "onBind native 失败: " + Log.getStackTraceString(error));
+            return (IBinder) VApp.nativeExc(VApp.NC_RENDERER_BIND, this, intent, null);
+        } catch (RuntimeException | LinkageError failure) {
+            Log.w(TAG, "Renderer binding failed", failure);
             return null;
         }
     }
 
-    @Override
-    public void onCreate() {
-        super.onCreate();
-        Log.e(TAG, "onCreate pid=" + android.os.Process.myPid()
-                + " uid=" + android.os.Process.myUid());
+    // Called by NC16 on this stub's main thread. The direct executor allows
+    // Binder callbacks to complete independently of the waiting main looper.
+    private IBinder bindRenderer(String name, Intent original) {
+        if (child != null || !name.matches("org\\.chromium\\.content\\.app\\.SandboxedProcessService[0-9]+"))
+            return null;
+        PackageInfo provider = WebView.getCurrentWebViewPackage();
+        if (provider == null) return null;
+        Intent target = new Intent(original).setComponent(new ComponentName(provider.packageName, name))
+                .setPackage(provider.packageName);
+        for (String key : new String[]{"TARGET_PACKAGE", "TARGET_PROFILE", "TARGET_WV_SERVICE"})
+            target.removeExtra(key);
+        // Chromium reads its optional bind parameters from a non-null
+        // Bundle even when the caller supplied only the routing extras.
+        if (target.getExtras() == null) target.replaceExtras(new android.os.Bundle());
+        Child pending = new Child();
+        boolean bound = false;
+        try {
+            bound = bindIsolatedService(target, BIND_AUTO_CREATE | BIND_EXTERNAL_SERVICE,
+                    "xr" + android.os.Process.myPid(), Runnable::run, pending);
+            if (!bound || !pending.ready.await(2, TimeUnit.SECONDS)) return null;
+            IBinder binder = pending.binder;
+            if (binder == null || !binder.isBinderAlive()) return null;
+            child = pending;
+            return binder;
+        } catch (InterruptedException stop) {
+            Thread.currentThread().interrupt();
+            return null;
+        } finally {
+            if (bound && child != pending) unbindService(pending);
+        }
+    }
+
+    private void release() {
+        Child current = child;
+        child = null;
+        if (current != null) unbindService(current);
+    }
+
+    @Override public boolean onUnbind(Intent intent) {
+        release();
+        return false;
+    }
+
+    @Override public void onDestroy() {
+        release();
+        super.onDestroy();
     }
 }

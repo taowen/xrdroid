@@ -31,7 +31,6 @@ char g_target_profile[128] = {};
 char g_target_apk[700] = {};
 char g_target_lib[700] = {};
 char g_app_class[256] = "android.app.Application";
-int g_renderer_ready = 0;
 jobject g_agent_controller = nullptr;
 
 // True once TARGET_APK / TARGET_NATIVE_DIR / TARGET_APP_CLASS were supplied by

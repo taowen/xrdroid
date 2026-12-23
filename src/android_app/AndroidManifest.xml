@@ -159,10 +159,10 @@
 
         <!-- Sanbuff-compatible WebView renderer stubs (onBind forwards to
              NC_RENDERER_BIND, libnative case 16). -->
-        <service android:name="com.sanbuff.stub.WebViewRendererStub0" android:exported="true" android:process=":wvr0" />
-        <service android:name="com.sanbuff.stub.WebViewRendererStub1" android:exported="true" android:process=":wvr1" />
-        <service android:name="com.sanbuff.stub.WebViewRendererStub2" android:exported="true" android:process=":wvr2" />
-        <service android:name="com.sanbuff.stub.WebViewRendererStub3" android:exported="true" android:process=":wvr3" />
+        <service android:name="com.sanbuff.stub.WebViewRendererStub0" android:exported="false" android:process=":wvr0" />
+        <service android:name="com.sanbuff.stub.WebViewRendererStub1" android:exported="false" android:process=":wvr1" />
+        <service android:name="com.sanbuff.stub.WebViewRendererStub2" android:exported="false" android:process=":wvr2" />
+        <service android:name="com.sanbuff.stub.WebViewRendererStub3" android:exported="false" android:process=":wvr3" />
 
         <service android:name=".XrInspector" android:exported="false"
             android:isolatedProcess="true" android:process=":xr_inspector" />

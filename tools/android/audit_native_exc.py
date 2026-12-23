@@ -638,7 +638,8 @@ def check_engine_exports(path):
     with ZipFile(path) as archive:
         # Earlier APKs also carried a DEX array inside the native engines.
         # Checking only classes.dex misses dormant Instrumentation overrides.
-        retired = (b"Lcom/sanbuff/stub/StubReceiverBase$Delivery;",
+        retired = (b"com.sanbuff.renderer.IWebViewRenderer",
+                   b"Lcom/sanbuff/stub/StubReceiverBase$Delivery;",
                    b"Lcom/sanbuff/stub/StubReceiverBase$DeliveryIntent;",
                    b"Java_com_sanbuff_stub_StubReceiverBase_deliverGuest",
                    b"Lcom/sanbuff/stub/HostInstrumentation;",
@@ -748,7 +749,8 @@ def argument_trace(method, stop):
     raise ValueError(f"{method.get_name()} missing {stop}")
 
 
-PROFILE_EDGES = {
+DIRECT_EDGES = {
+    ("Lcom/sanbuff/stub/WebViewRendererStub;", "onBind"): (16,),
     ("Lcom/vdesk/DeviceProfileEditActivity;", "onCreate"): (17, 19),
     ("Lcom/sanbuff/virtual/fingerprint/WebFpInjector;", "scriptFor"): (18,),
     ("Lcom/vdesk/ChromiumSslDb;", "locateNative"): (23,),
@@ -833,7 +835,7 @@ def show_calls(path, reference=False, strict=False):
     activity = {}
     prefix = None
     callers = Counter()
-    profiles = {}
+    commands = {}
     with ZipFile(path) as archive:
         for name in archive.namelist():
             if not (name.startswith("classes") and name.endswith(".dex")):
@@ -868,8 +870,8 @@ def show_calls(path, reference=False, strict=False):
                         text = ins.get_name() + " " + ins.get_output()
                         if text.startswith("invoke") and "VApp;->nativeExc(" in text:
                             callers[edge] += 1
-                            if edge in PROFILE_EDGES:
-                                profiles.setdefault(edge, []).append(direct_command(previous, ins))
+                            if edge in DIRECT_EDGES:
+                                commands.setdefault(edge, []).append(direct_command(previous, ins))
                             print(path.name, name, cls.get_name(), method.get_name())
                             print(*previous, text, sep="\n    ")
                         previous.append(text)
@@ -883,7 +885,7 @@ def show_calls(path, reference=False, strict=False):
     if not prefix or "Lcom/sanbuff/virtual/VApp;->nativePrepareDirs" not in prefix:
         raise ValueError(f"{path} missing VApp.nativePrepareDirs before NC1")
     print(path.name, "DEX calls before NC1 (includes conditional sites):", *prefix)
-    return activity, callers, profiles, prefix
+    return activity, callers, commands, prefix
 
 
 def main():
@@ -904,10 +906,10 @@ def main():
         if args.candidate:
             check_engine_exports(args.candidate)
     if args.calls or args.candidate:
-        reference, original, ref_profiles, ref_prefix = show_calls(
+        reference, original, ref_commands, ref_prefix = show_calls(
             args.reference, reference=True, strict=args.check_dispatch)
     if args.candidate:
-        candidate, current, profiles, prefix = show_calls(
+        candidate, current, commands, prefix = show_calls(
             args.candidate, strict=args.check_dispatch)
         for label, sites in (("reference-only", Counter(ref_prefix) - Counter(prefix)),
                              ("candidate-only", Counter(prefix) - Counter(ref_prefix))):
@@ -922,11 +924,11 @@ def main():
                 raise ValueError(f"VApp calls before NC1 differ: {ref_prefix} vs {prefix}")
             if original != current:
                 raise ValueError("direct nativeExc caller inventory differs")
-            for edge, expected in PROFILE_EDGES.items():
-                if ref_profiles.get(edge) != list(expected) or profiles.get(edge) != list(expected):
+            for edge, expected in DIRECT_EDGES.items():
+                if ref_commands.get(edge) != list(expected) or commands.get(edge) != list(expected):
                     raise ValueError(f"unexpected nativeExc commands for {edge}: "
-                                     f"{ref_profiles.get(edge)} vs {profiles.get(edge)}")
-            print("Direct command registers match: 17, 18, 19, 23")
+                                     f"{ref_commands.get(edge)} vs {commands.get(edge)}")
+            print("Direct command registers match: 16, 17, 18, 19, 23")
             for edge in ACTIVITY_EDGES:
                 if edge not in reference or reference[edge] != candidate.get(edge):
                     raise ValueError(f"DEX argument mismatch {edge}: "

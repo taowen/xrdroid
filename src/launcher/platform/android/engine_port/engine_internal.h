@@ -13,7 +13,7 @@
 //   capture_runtime.cpp   capture wait/notify state and ring counters
 //   zygote_bridge.cpp     zygote preload helpers, credentials and SELinux label
 //   stub_activity.cpp     VApp engine delegates and stub activity registry
-//   renderer_proxy.cpp    WebView renderer init and AIBinder proxy
+//   renderer_proxy.cpp    WebView renderer init and Framework binding
 //   device_profile.cpp    debug.vdesk device profiles, WebJS/WebSummary
 //   service/              target Service dispatch and framework integration
 //   host/                 in-process target Application / Activity hosting
@@ -71,7 +71,6 @@ extern char g_target_profile[128];
 extern char g_target_apk[700];
 extern char g_target_lib[700];
 extern char g_app_class[256];
-extern int g_renderer_ready;
 extern jclass g_svc_args_class;
 extern jmethodID g_svc_args_method;
 extern bool g_target_apk_explicit;

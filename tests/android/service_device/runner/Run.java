@@ -1932,6 +1932,32 @@ public final class Run extends Instrumentation {
         }
     }
 
+    private void checkRendererBinding() throws Exception {
+        Intent intent = new Intent().setClassName(host, "com.sanbuff.stub.WebViewRendererStub1")
+                .putExtra("TARGET_PACKAGE", PKG).putExtra("TARGET_PROFILE", "default");
+        CompletableFuture<IBinder> result = new CompletableFuture<>();
+        ServiceConnection connection = new ServiceConnection() {
+            public void onServiceConnected(ComponentName name, IBinder binder) { result.complete(binder); }
+            public void onNullBinding(ComponentName name) { result.complete(null); }
+            public void onServiceDisconnected(ComponentName name) { result.complete(null); }
+        };
+        require(host.bindService(intent, connection, Context.BIND_AUTO_CREATE), "renderer bind rejected");
+        CountDownLatch died = new CountDownLatch(1);
+        try {
+            IBinder binder = result.get(6, TimeUnit.SECONDS);
+            require(binder != null && binder.isBinderAlive(), "no live renderer Binder");
+            binder.linkToDeath(died::countDown, 0);
+            String descriptor = binder.getInterfaceDescriptor();
+            require("org.chromium.base.process_launcher.IChildProcessService".equals(descriptor),
+                    "unexpected renderer interface " + descriptor);
+            trace.append("renderer-bound/").append(descriptor).append(' ');
+        } finally {
+            host.unbindService(connection);
+        }
+        require(died.await(5, TimeUnit.SECONDS), "no isolated renderer death after unbind");
+        trace.append("renderer-released ");
+    }
+
     private void checkRendererPaths() throws Exception {
         require(android.app.Application.getProcessName().endsWith(":wvr0"), "wrong renderer process");
         Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
@@ -2033,7 +2059,10 @@ public final class Run extends Instrumentation {
             host = getTargetContext().getApplicationContext();
             if (diagnostics || dexHelper || renderer || paths) {
                 if (paths) checkImagePaths();
-                else if (renderer) checkRendererPaths();
+                else if (renderer) {
+                    checkRendererPaths();
+                    checkRendererBinding();
+                }
                 else checkStartup();
                 report.putString("status", "PASS");
                 result = -1;

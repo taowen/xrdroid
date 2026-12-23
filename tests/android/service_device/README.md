@@ -9,7 +9,11 @@ VENTURE_APK_KEY_ALIAS, SDK platform 36, build tools 36.0.0 and adb.
 
 Use `-Suite renderer` to invoke NC15 in an isolated :wvr0 fixture process.
 It checks repeated setup, a similarly named directory and a long existing
-search path. It does not start Chromium. `-Suite paths` checks APK-relative
+search path. It then binds the fixture's :wvr1 stub, which calls NC16.
+This starts an isolated child of the current system WebView provider.
+The fixture requires Chromium's IChildProcessService descriptor and a
+Binder death notification after unbinding. No webpage is opened.
+`-Suite paths` checks APK-relative
 and explicit library paths in :stub1, rejects oversized or multi-component
 values, and queries the selected package through NC1 after rejection.
 Both suites restore the original environment before leaving.

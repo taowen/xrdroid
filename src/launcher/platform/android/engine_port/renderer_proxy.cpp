@@ -1,4 +1,4 @@
-// WebView renderer process init and AIBinder proxy.
+// WebView renderer initialization and Framework binding.
 //
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
@@ -38,198 +38,17 @@ int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
     write_cmdline_marker(process_name);
   write_selinux_context("u:r:isolated_app:s0:c512,c768");
   init_host_features();
-  g_renderer_ready = 1;
   return 0;
 }
-
-// ---------------------------------------------------------------------------
-// Renderer binding proxy (0x1bbff4 / 0x1bca38).
-//
-// WebViewRendererStub.onBind() returns the IBinder produced here to the
-// virtual WebView client.  The proxy is a native AIBinder whose transaction
-// handler serves the renderer connection established by
-// engine_renderer_init(): descriptor publication, renderer status, runtime
-// configuration and target WebView command submission.  Every binding owns a
-// context carrying the package/profile/process identity, so the client can
-// verify the live renderer endpoint instead of receiving a plain local
-// android.os.Binder.
-// ---------------------------------------------------------------------------
-namespace {
-
-struct RendererProxyContext {
-  char package[256];
-  char profile[128];
-  char process_name[512];
-  char apk[700];
-  int initialized;
-};
-
-bool renderer_parcel_string_alloc(void* data, int32_t length, char** buffer) {
-  if (length < 0) {
-    *static_cast<char**>(data) = nullptr;
-    if (buffer)
-      *buffer = nullptr;
-    return true;
-  }
-  char* p = static_cast<char*>(malloc(static_cast<size_t>(length) + 1));
-  if (buffer)
-    *buffer = p;
-  if (!p)
-    return false;
-  p[length] = '\0';
-  *static_cast<char**>(data) = p;
-  return true;
-}
-
-void renderer_proxy_write_text(AParcel* out, const char* text) {
-  if (!out || !text)
-    return;
-  AParcel_writeString(out, text, static_cast<int32_t>(strlen(text)));
-}
-
-void renderer_proxy_status(const RendererProxyContext* ctx, char* out,
-                           size_t size) {
-  if (!ctx) {
-    snprintf(out, size, "ERR renderer context");
-    return;
-  }
-  snprintf(out, size,
-           "{\"renderer\":\"webview\",\"alive\":%d,"
-           "\"pid\":%d,\"package\":\"%s\",\"profile\":\"%s\","
-           "\"apk\":\"%s\",\"process\":\"%s\"}",
-           ctx->initialized ? 1 : 0, static_cast<int>(getpid()),
-           ctx->package, ctx->profile, ctx->apk, ctx->process_name);
-}
-
-binder_status_t renderer_proxy_on_transact(AIBinder* binder,
-                                           transaction_code_t code,
-                                           const AParcel* in, AParcel* out) {
-  RendererProxyContext* ctx =
-      binder ? static_cast<RendererProxyContext*>(AIBinder_getUserData(binder))
-             : nullptr;
-  if (code == 1) {  // getRendererStatus()
-    char status[1600];
-    renderer_proxy_status(ctx, status, sizeof(status));
-    renderer_proxy_write_text(out, status);
-    return STATUS_OK;
-  }
-  if (code == 2) {  // configure(name, value)
-    if (!in || !ctx)
-      return STATUS_UNKNOWN_TRANSACTION;
-    char* name = nullptr;
-    char* value = nullptr;
-    binder_status_t rs1 =
-        AParcel_readString(in, &name, renderer_parcel_string_alloc);
-    binder_status_t rs2 =
-        AParcel_readString(in, &value, renderer_parcel_string_alloc);
-    if (rs1 != STATUS_OK || rs2 != STATUS_OK || !name || !value) {
-      free(name);
-      free(value);
-      renderer_proxy_write_text(out, "ERR configure read");
-      return STATUS_BAD_VALUE;
-    }
-    bool known = true;
-    if (strcmp(name, "package") == 0) {
-      snprintf(ctx->package, sizeof(ctx->package), "%s", value);
-      if (g_data_dir[0]) {
-        snprintf(ctx->apk, sizeof(ctx->apk), "%s/files/target_apk/%s/base.apk",
-                 g_data_dir, ctx->package);
-      }
-    } else if (strcmp(name, "profile") == 0) {
-      snprintf(ctx->profile, sizeof(ctx->profile), "%s", value);
-    } else if (strcmp(name, "apk") == 0) {
-      snprintf(ctx->apk, sizeof(ctx->apk), "%s", value);
-    } else if (strcmp(name, "process") == 0 ||
-               strcmp(name, "process_name") == 0) {
-      snprintf(ctx->process_name, sizeof(ctx->process_name), "%s", value);
-    } else {
-      known = false;
-    }
-    free(name);
-    free(value);
-    if (!known) {
-      renderer_proxy_write_text(out, "ERR unknown configure name");
-      return STATUS_OK;
-    }
-    renderer_proxy_write_text(out, "ok");
-    return STATUS_OK;
-  }
-  if (code == 3) {  // getTargetPackage()
-    renderer_proxy_write_text(out, ctx ? ctx->package : "");
-    return STATUS_OK;
-  }
-  if (code == 4) {  // submitCommand(command)
-    if (!in || !ctx)
-      return STATUS_UNKNOWN_TRANSACTION;
-    char* command = nullptr;
-    AParcel_readString(in, &command, renderer_parcel_string_alloc);
-    char reply[512];
-    if (command && *command) {
-      // Renderer commands share the target dispatch grammar (ping / js /
-      // dump / shot / ...).  Dispatch locally in this process when the
-      // command targets the renderer itself.
-      char* result = nullptr;
-      if (strcmp(command, "ping") == 0) {
-        result = strdup("renderer pong");
-      } else if (strncmp(command, "js ", 3) == 0) {
-        result = strdup("ERR renderer js channel unavailable");
-      } else {
-        result = engine_target_dispatch(ctx->package, command, 0);
-      }
-      snprintf(reply, sizeof(reply), "%s", result ? result : "ERR null");
-      free(result);
-    } else {
-      snprintf(reply, sizeof(reply), "ERR empty command");
-    }
-    free(command);
-    renderer_proxy_write_text(out, reply);
-    return STATUS_OK;
-  }
-  return STATUS_UNKNOWN_TRANSACTION;
-}
-
-void* renderer_proxy_on_create(void* args) {
-  return args;
-}
-
-void renderer_proxy_on_destroy(void* userdata) {
-  free(userdata);
-}
-
-AIBinder* renderer_proxy_create(const char* package, const char* profile,
-                                const char* process_name) {
-  static AIBinder_Class* proxy_class = nullptr;
-  if (!proxy_class) {
-    proxy_class = AIBinder_Class_define(
-        "com.sanbuff.renderer.IWebViewRenderer", renderer_proxy_on_create,
-        renderer_proxy_on_destroy, renderer_proxy_on_transact);
-    if (!proxy_class)
-      return nullptr;
-  }
-  RendererProxyContext* ctx =
-      static_cast<RendererProxyContext*>(calloc(1, sizeof(RendererProxyContext)));
-  if (!ctx)
-    return nullptr;
-  snprintf(ctx->package, sizeof(ctx->package), "%s", package ? package : "");
-  snprintf(ctx->profile, sizeof(ctx->profile), "%s", profile ? profile : "");
-  snprintf(ctx->process_name, sizeof(ctx->process_name), "%s",
-           process_name ? process_name : "");
-  snprintf(ctx->apk, sizeof(ctx->apk), "%s", g_target_apk);
-  ctx->initialized = 1;
-  AIBinder* binder = AIBinder_new(proxy_class, ctx);
-  if (!binder)
-    free(ctx);
-  return binder;
-}
-
-}  // namespace
 
 // 0x1bbff4 - bind the renderer: read TARGET_PACKAGE / TARGET_PROFILE /
 // TARGET_WV_SERVICE via Intent.getStringExtra (0x24de8c), initialise the
 // sandboxed process and return the renderer connection IBinder.
 jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
-  if (!env || !service || !intent)
+  if (!env || !service || !intent || strcmp(stub_role_from_cmdline(), "wvr") != 0)
     return nullptr;
+  auto intent_type = env->FindClass("android/content/Intent");
+  if (!intent_type || !env->IsInstanceOf(intent, intent_type)) return nullptr;
   char package[256] = {};
   char profile[128] = {};
   char wv_service[256] = {};
@@ -239,8 +58,6 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
                           sizeof(profile));
   intent_get_string_extra(env, intent, "TARGET_WV_SERVICE", wv_service,
                           sizeof(wv_service));
-  if (!package[0] && g_target_package[0])
-    snprintf(package, sizeof(package), "%s", g_target_package);
   if (!package[0])
     return nullptr;
   if (!wv_service[0])
@@ -251,65 +68,14 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
            "com.google.android.webview:sandboxed_process0:%s:0", wv_service);
   if (engine_renderer_init(env, service, package, profile, process_name) != 0)
     return nullptr;
-  {
-    jclass ctx_cls = env->FindClass("android/content/Context");
-    jobject pm = nullptr;
-    if (ctx_cls) {
-      jmethodID get_pm = env->GetMethodID(
-          ctx_cls, "getPackageManager",
-          "()Landroid/content/pm/PackageManager;");
-      if (get_pm)
-        pm = env->CallObjectMethod(service, get_pm);
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        pm = nullptr;
-      }
-      env->DeleteLocalRef(ctx_cls);
-    } else {
-      env->ExceptionClear();
-    }
-    if (!pm)
-      return nullptr;
-    jclass pm_cls = env->FindClass("android/content/pm/PackageManager");
-    jstring webview_pkg = env->NewStringUTF("com.google.android.webview");
-    jobject app_info = nullptr;
-    if (pm_cls && webview_pkg) {
-      jmethodID get_info = env->GetMethodID(
-          pm_cls, "getApplicationInfo",
-          "(Ljava/lang/String;I)Landroid/content/pm/ApplicationInfo;");
-      if (get_info)
-        app_info = env->CallObjectMethod(pm, get_info, webview_pkg, jint(0));
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        app_info = nullptr;
-      }
-    }
-    if (webview_pkg)
-      env->DeleteLocalRef(webview_pkg);
-    if (pm_cls)
-      env->DeleteLocalRef(pm_cls);
-    env->DeleteLocalRef(pm);
-    if (!app_info)
-      return nullptr;
-    env->DeleteLocalRef(app_info);
-  }
-
-  AIBinder* binder = renderer_proxy_create(package, profile, process_name);
-  if (!binder)
-    return nullptr;
-  jobject jbinder = AIBinder_toJavaBinder(env, binder);
-  if (!jbinder) {
-    AIBinder_decStrong(binder);
-    jni_clear(env);
-    return nullptr;
-  }
-  AIBinder_decStrong(binder);
-  return jbinder;
+  // Return the provider's published Binder. Android owns creation and
+  // teardown of the isolated service, including its external-service UID.
+  auto type = env->FindClass("com/sanbuff/stub/WebViewRendererStub");
+  if (!type || !env->IsInstanceOf(service, type)) return nullptr;
+  auto bind = env->GetMethodID(type, "bindRenderer",
+      "(Ljava/lang/String;Landroid/content/Intent;)Landroid/os/IBinder;");
+  auto name = bind ? env->NewStringUTF(wv_service) : nullptr;
+  return name ? env->CallObjectMethod(service, bind, name, intent) : nullptr;
 }
-
-// 0x1946b8 / 0x1949a4 / 0x194e18 - debug.vdesk device profile summaries.
-// "p0" and "native" are the built-in native profile (no device spoofing);
-// "p1".."p9" come from the nine-entry static table in libnative .data.rel.ro
-// (PTR_DAT_003480c8); unknown ids would resolve through the runtime profile DB.
 
 }  // namespace desk
