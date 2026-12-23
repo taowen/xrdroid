@@ -69,7 +69,8 @@ final class XrExitHistory implements InvocationHandler {
         String host = context.getPackageName();
         if (guest == null || guest.isEmpty() || guest.equals(host) || !observe(guest, host))
             return false;
-        if ("svcstub".equals(role) || "rcvstub".equals(role))
+        if ("svcstub".equals(role) || "rcvstub".equals(role)
+                || context instanceof com.sanbuff.stub.StubActivity && !(context instanceof XrImmersiveActivity))
             workerHost = context.getApplicationContext();
         return true;
     }

@@ -227,11 +227,17 @@ bool load_receiver_package(JNIEnv* env, jobject host_context, const char* pkg, c
 }
 }  // namespace
 
+// Written during Application.onCreate and read when confirming the slot
+// on the same main thread.
+static bool panel_receivers = false;
+bool host::has_panel_receivers() { return panel_receivers; }
+
 // NC1 0x1a6728 -> 0x1af380 / 0x183e68. The reservation has already
 // selected rows for getProcName. Use the Context registration path so
 // Android owns the registered dispatcher, filter and caller identity.
-void host::register_process_receivers(JNIEnv* env, jobject app, int slot, bool service_worker,
-                                       const service::ReceiverRows& rows) {
+void host::register_process_receivers(JNIEnv* env, jobject app, int slot, const char* role,
+                                      const service::ReceiverRows& rows) {
+  const bool service_worker = !strcmp(role, "svc");
   if (rows.empty() || android_get_device_api_level() < 33) return;
   auto stub = env->FindClass("com/sanbuff/stub/StubReceiverBase");
   auto ctor = stub ? env->GetMethodID(stub, "<init>", "()V") : nullptr;
@@ -268,8 +274,9 @@ void host::register_process_receivers(JNIEnv* env, jobject app, int slot, bool s
     }
     env->PopLocalFrame(nullptr);
   }
+  if (!strcmp(role, "act")) panel_receivers = registered > 0;
   __android_log_print(ANDROID_LOG_INFO, "XrGame", "nativeExc(1) %s slot=%d receivers=%d/%zu",
-                      service_worker ? "service" : "receiver", slot, registered, rows.size());
+                      role, slot, registered, rows.size());
 }
 
 // Deliver a broadcast routed through StubReceiverRcvN/SvcN to the target

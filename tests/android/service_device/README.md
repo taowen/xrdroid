@@ -1,4 +1,4 @@
-# Service lifecycle on a headset
+# Android component lifecycle on a headset
 
 Install a development build of com.xrdroid.venture signed with the same keystore as the probe.
 Use an idle device. Android instrumentation starts a new target process and ends it after testing.
@@ -11,6 +11,22 @@ PowerShell packages an uninstalled fixture APK inside an instrumentation APK. Th
 executes all lifecycle assertions on Android, using XrStubRoutes and the real worker process.
 The default service suite installs only the runner and removes it after the run.
 It never selects an application from the private library.
+
+Use `-Suite activity -HostApk <apk>` for the numbered panel probe. It
+publishes a fixture in a separate UID, reserves slot 1, launches
+StubActivityAct1 and waits for the guest Activity to report its PID.
+The fixture packages have conflicting string resources. The host must
+still resolve its own value after manifest parsing, and the guest must
+resolve its value on resume.
+Two direct registered-only sends must both return 54 from asynchronous
+completion. The receiver checks the Activity PID, Application identity,
+stable ContextImpl, class loader, host operation package, guest package,
+archive metadata and a preference written by the Activity. The rollback
+suite primes the guest package cache, fails Application.onCreate and
+checks that the original NC1 manager stays installed and guest package
+lookup is cleared. The fallback suite checks the same object in both
+ActivityThread and the host manager before launching the guest, then
+verifies that Application creation preserves it.
 
 The service suite first binds the system stub with the session removed.
 It requires a null binding and no guest callback, then runs a valid

@@ -90,7 +90,7 @@ two-argument registerReceiver overload exercises this boundary. The flags
 overload did not reproduce the exception.
 
 PICO handleReceiver casts Application.getBaseContext() to ContextImpl.
-Service and receiver workers create a ContextImpl from their LoadedApk
+Panel, service and receiver processes create a ContextImpl from their LoadedApk
 once in C++, then follow Application.attach and setOuterContext before
 provider installation. Application.attach sets its own mLoadedApk. The
 worker does not write ContextWrapper.mBase during delivery. The callback
@@ -141,8 +141,24 @@ registered=true. A negative return leads to 0x183e68, which constructs
 the filters again and calls Context.registerReceiver. The audit checks
 the getter and direct registration branches in the APK.
 
-XRDroid snapshots enabled manifest rows for the assigned logical process
-at reservation. The lease stores these rows after the session ID. Replacing
+The role selection at 0x1a18ec checks act (0x1a4900) and rcv
+(0x1a4960). For a numbered panel, XRDroid claims the Activity row at
+NC1 and reads only the selected root's private archive. An installed
+registration records the session in the Activity lease on confirmation.
+Incoming broadcasts check the lease, PID, package, profile and session
+before reusing the panel Application. The panel has priority for primary
+process actions. Unnumbered fallback and OpenXR do not use this registration.
+
+NC1 must not add the archive as a loader on the host Resources. Both
+packages can define 0x7f010000. With Bilibili HD, resolving the stub theme
+after registration found a guest drawable where the host expected a color.
+The manifest reader obtains separate resources from PackageManager using
+the private APK path. The Activity fixture deliberately assigns the same
+resource ID to different host and guest strings.
+
+For services and receivers XRDroid snapshots enabled manifest rows for
+the assigned logical process at reservation. The lease stores these rows
+after the session ID. Replacing
 a reservation truncates the previous rows. NC1 claims the slot, releases
 the pool lock and constructs one filter and StubReceiverBase per row in
 C++. Registration uses Context with the declared permission and
@@ -152,9 +168,8 @@ session, full guest filter and live lease are required before handing the
 result to scheduleReceiver. A service lease takes precedence if both
 worker types are registered for the same logical process.
 
-This implements the Context branch for service and receiver workers on
-API 33+. The direct system transaction and activity-process registration
-remain separate gaps. Older systems retain explicit manifest delivery.
+This implements the Context branch for numbered panels, services and
+receivers on API 33+. The direct system transaction remains a gap. Older systems retain explicit manifest delivery.
 The limits apply per selected process here. Overlong names or actions
 are skipped instead of being truncated. Categories and data are checked
 on receipt, but the NC1 action-only filter cannot accept a data-bearing
@@ -181,7 +196,8 @@ confirmed in the reference ELF.
 Unscoped implicit and sticky worker sends remain outside this adapter.
 Dynamic and manifest priorities are not interleaved, and abort does not
 propagate across separate system sends.
-Preferences and package lookups in worker ContextImpl still need parity checks. PICO uses the 12-argument form of
+The panel fixture covers fresh preferences and a package lookup. Worker storage
+and cross-process migration are unverified. PICO uses the 12-argument form of
 scheduleReceiver. The older 9-argument signature remains unverified.
 These ownership rules are based on Framework code and device observations.
 The reference APK's exact implementation has not been established.
@@ -374,6 +390,47 @@ SINGLE_TOP, CLEAR_TOP and REORDER_TO_FRONT cannot safely identify a guest
 class by that component alone. The adapter currently clears those three
 flags on the outer Intent and preserves them on the inner Intent. Guest
 manifest launch modes and cross-process Activity routing remain incomplete.
+
+## Application identity and package queries
+
+The reference NC1 calls 0x1e0a5c before registering receivers. That routine
+calls 0x1cb740, which reads, replaces and checks ActivityThread.sPackageManager
+and ApplicationPackageManager.mPM. The field name mPM is at ELF 0x24b3e.
+The audit checks those direct calls and the field string. This does not
+identify every method handled by the original replacement.
+
+XRDroid now publishes during NC1. Before registering receivers, C++
+installs one adapter in ActivityThread.sPackageManager and the host
+ApplicationPackageManager.mPM, then verifies both object identities.
+A competing owner prevents installation. A partial publication restores
+only fields that still refer to this adapter. The guest Application does
+not install a second process adapter. The unnumbered fallback starts
+without metadata and delegates to Android until a launch is selected.
+
+PICO API 36 creates a ContextImpl with three arguments. The optional string
+supplies the operation package used to build AttributionSource. The two
+argument form caused a SecurityException on resume when Autofill read
+DeviceConfig through Settings. C++ now supplies the installed host's
+operation package and retains the guest LoadedApk, resources and package
+name. The legacy two-argument fallback has not been exercised. The OpenXR
+Application retains the host-backed context.
+
+ApplicationPackageManager.getPackageInfoAsUserCached reaches the process
+package manager on a cache miss. A guest context adapter alone failed the
+device test. The two process queries cover getPackageInfo
+and getApplicationInfo for the current user and selected package. Other
+users, permissions and UID checks stay with Android. For a claimed slot,
+NC1 checks the selected private archive and queries its package before
+registering filters. An envelope with a different verified archive path
+can supply metadata when the standard private image is absent. The local
+ContextImpl adapter also resolves archive components and providers.
+A failed guest bootstrap discards selected metadata and clears the local
+caches, leaving the original NC1 adapter in place. The guest ContextImpl has
+its own widget manager. The host manager stays intact.
+
+The panel Activity delegates preferences to the guest Application base.
+Earlier package-prefixed preference files under the host are not migrated.
+The fixture checks a fresh write and read in the same process.
 
 ## Application and thread class loaders
 

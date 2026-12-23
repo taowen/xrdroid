@@ -20,11 +20,12 @@ public final class Run extends Instrumentation {
         }
     };
     private final StringBuilder trace = new StringBuilder();
-    private boolean orderedProbe, fallbackProbe, rollbackProbe;
+    private boolean activityProbe, orderedProbe, fallbackProbe, rollbackProbe;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         rollbackProbe = args != null && "rollback".equals(args.getString("suite"));
         fallbackProbe = rollbackProbe || (args != null && "fallback".equals(args.getString("suite")));
+        activityProbe = args != null && "activity".equals(args.getString("suite"));
         orderedProbe = args != null && "ordered".equals(args.getString("suite"));
         start();
     }
@@ -131,9 +132,10 @@ public final class Run extends Instrumentation {
         Class<?> s = String.class, list = String[].class;
         Object selected = call(runtime, "select", new Class[]{s,s,s,s,s,s,s,boolean.class,
                 int.class,s,list,list,list,s,s,s}, host.getFilesDir().getPath(), PKG,
-                PKG+".Entry", PKG+".Entry", PKG+".Bootstrap", Intent.CATEGORY_LAUNCHER,
+                activityProbe ? PKG+".Entry$Inbox" : PKG+".Entry",
+                activityProbe ? PKG+".Entry$Inbox" : PKG+".Entry", PKG+".Bootstrap", Intent.CATEGORY_LAUNCHER,
                 "fixture", true, 0, PKG, new String[0], new String[]{PKG+":worker"},
-                new String[0], "", "default", "");
+                new String[0], "", "default", activityProbe ? "com.sanbuff.stub.StubActivityAct1" : "");
         java.lang.reflect.Field field = selected.getClass().getDeclaredField("id");
         field.setAccessible(true);
         String id = (String) field.get(selected);
@@ -1021,7 +1023,7 @@ public final class Run extends Instrumentation {
         Object base = ctor.newInstance(host, service);
         android.appwidget.AppWidgetManager manager = (android.appwidget.AppWidgetManager) call(
                 loader.loadClass("com.xrdroid.venture.XrGuestWidgets"), "create",
-                new Class[]{ctx, type}, guest, base);
+                new Class[]{Context.class, String.class, type}, guest, PKG, base);
         java.lang.reflect.Field field = type.getDeclaredField("mService");
         field.setAccessible(true);
         require(manager != base && field.get(base) == service, "mutated shared widget manager");
@@ -1241,6 +1243,54 @@ public final class Run extends Instrumentation {
         trace.append("background-results stub-input ");
     }
 
+    private void activityMail(File apk) throws Exception {
+        Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
+        int slot = (Integer) call(app, "nativeAllocateActIdx",
+                new Class[]{String.class, String.class}, PKG, "default");
+        require(slot == 1, "unexpected Activity slot " + slot);
+        publishFixture();
+        int id = host.getResources().getIdentifier("fixture_identity", "string", host.getPackageName());
+        require(id != 0 && "host".equals(host.getString(id)), "missing host sentinel");
+        call(routes, "ensureArchive", new Class[]{Context.class, String.class}, host, apk.getPath());
+        String[][] rows = (String[][]) call(routes, "receiverRows", new Class[]{String.class}, PKG);
+        require(rows != null && rows.length == 1, "primary receiver filters");
+        require("host".equals(host.getString(id)), "archive overlaid host resources");
+        trace.append("isolated-resources ");
+        File libs = new File(apk.getParentFile(), "lib");
+        require(libs.isDirectory() || libs.mkdirs(), "fixture native directory");
+        BlockingQueue<Integer> ready = new LinkedBlockingQueue<>();
+        BroadcastReceiver listener = new BroadcastReceiver() {
+            @Override public void onReceive(Context context, Intent message) {
+                ready.offer(message.getIntExtra("pid", -1));
+            }
+        };
+        host.registerReceiver(listener, new IntentFilter(PKG + ".PRIMARY_READY"), Context.RECEIVER_NOT_EXPORTED);
+        try {
+            host.startActivity(new Intent().setClassName(host, "com.sanbuff.stub.StubActivityAct1")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("TARGET_NATIVE_DIR", libs.getPath())
+                    .putExtra("TARGET_PACKAGE", PKG).putExtra("TARGET_CLASS", PKG+".Entry$Inbox")
+                    .putExtra("TARGET_APK", apk.getPath()).putExtra("TARGET_APP_CLASS", PKG+".Bootstrap")
+                    .putExtra("TARGET_PANEL", true).putExtra("TARGET_PROFILE", "default"));
+            Integer pid = ready.poll(15, TimeUnit.SECONDS);
+            require(pid != null && pid > 0 && pid != android.os.Process.myPid(), "Activity not ready " + pid);
+            trace.append("actstub1/").append(pid).append(' ');
+            for (int i = 0; i < 2; i++) {
+                host.sendOrderedBroadcast(new Intent(PKG + ".PRIMARY_MAIL").setPackage(host.getPackageName())
+                        .putExtra("pid", pid).addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY
+                                | Intent.FLAG_RECEIVER_FOREGROUND), null, new BroadcastReceiver() {
+                    @Override public void onReceive(Context owner, Intent received) {
+                        events.offer("activity-mail/" + getResultCode());
+                    }
+                }, new Handler(Looper.getMainLooper()), 42, null, null);
+                String result = events.poll(6, TimeUnit.SECONDS);
+                require("activity-mail/54".equals(result), "NC1 Activity receiver " + result);
+                trace.append(result).append(' ');
+            }
+        } finally {
+            host.unregisterReceiver(listener);
+        }
+    }
+
     private void launchFallback(File apk) throws Exception {
         publishFixture();
         String base = "com.sanbuff.stub.StubActivity";
@@ -1249,6 +1299,15 @@ public final class Run extends Instrumentation {
         System.clearProperty("com.xrdroid.fixture.cross");
         Thread main = Looper.getMainLooper().getThread();
         ClassLoader before = main.getContextClassLoader();
+        Class<?> at = Class.forName("android.app.ActivityThread");
+        Object initialManager = call(at, "getPackageManager", new Class<?>[0]);
+        require(java.lang.reflect.Proxy.isProxyClass(initialManager.getClass()),
+                "NC1 did not install the process package manager");
+        java.lang.reflect.Field member = Class.forName("android.app.ApplicationPackageManager")
+                .getDeclaredField("mPM");
+        member.setAccessible(true);
+        require(member.get(host.getPackageManager()) == initialManager, "NC1 package endpoints differ");
+        trace.append("nc1-packages ");
         if (rollbackProbe) System.setProperty("com.xrdroid.fixture.failCreate", "true");
         File libs = new File(host.getCacheDir(), "fixture-libs");
         require(libs.isDirectory() || libs.mkdirs(), "fixture native directory");
@@ -1271,10 +1330,18 @@ public final class Run extends Instrumentation {
                     require(call(thread, "currentApplication", new Class<?>[0]) == host,
                             "failed guest still owns ActivityThread");
                     require("throwing-onCreate".equals(System.getProperty(key)), "failed guest resumed");
-                    trace.append("rollback-loader rollback-app ");
+                    require(call(at, "getPackageManager", new Class<?>[0]) == initialManager,
+                            "archive manager retained after failure");
+                    try {
+                        host.getPackageManager().getPackageInfo(PKG, 0);
+                        throw new AssertionError("failed guest retained in package cache");
+                    } catch (android.content.pm.PackageManager.NameNotFoundException expected) {}
+                    trace.append("rollback-loader rollback-app rollback-packages ");
                     return;
                 }
                 require("ready".equals(state), "Activity round trip failed " + state);
+                require(call(at, "getPackageManager", new Class<?>[0]) == initialManager,
+                        "Application creation replaced the NC1 manager");
                 try (ContentProviderClient client = host.getContentResolver()
                         .acquireUnstableContentProviderClient("com.xrdroid.fixture.first")) {
                     require(client == null, "unavailable worker resolved outside guest");
@@ -1395,12 +1462,23 @@ public final class Run extends Instrumentation {
             routes = host.getClassLoader().loadClass("com.xrdroid.venture.XrStubRoutes");
             File folder = new File(host.getFilesDir(), "xrdroid/" + PKG);
             require(folder.isDirectory() || folder.mkdirs(), "fixture folder");
-            apk = File.createTempFile("xr-service-fixture-", ".apk", host.getCacheDir());
+            if (activityProbe) {
+                File runtime = new File(folder, ".runtime");
+                require(runtime.mkdirs(), "fresh activity fixture runtime");
+                apk = new File(runtime, "game.apk");
+                require(apk.createNewFile(), "activity fixture APK");
+            } else apk = File.createTempFile("xr-service-fixture-", ".apk", host.getCacheDir());
             try (InputStream in = getContext().getAssets().open("guest.apk");
                  FileOutputStream stream = new FileOutputStream(apk)) {
                 require(apk.setReadOnly(), "read-only fixture");
                 byte[] chunk = new byte[16384];
                 for (int n; (n = in.read(chunk)) > 0;) stream.write(chunk,0,n);
+            }
+            if (activityProbe) {
+                activityMail(apk);
+                report.putString("status","PASS");
+                result = -1;
+                return;
             }
             if (!fallbackProbe && !orderedProbe) checkProfiles(apk);
             if (fallbackProbe) {

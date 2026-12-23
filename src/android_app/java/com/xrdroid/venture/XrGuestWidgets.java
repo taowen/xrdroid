@@ -14,8 +14,8 @@ import java.lang.reflect.Proxy;
 final class XrGuestWidgets {
     private XrGuestWidgets() {}
 
-    static AppWidgetManager create(XrStubContext context, AppWidgetManager manager) {
-        String guest = context.mPkg;
+    static AppWidgetManager create(android.content.Context context, String guest,
+                                   AppWidgetManager manager) {
         String host = XrStubRoutes.hostPackage();
         if (host.isEmpty() || host.equals(guest)) return manager;
         try {

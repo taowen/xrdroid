@@ -124,9 +124,18 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     # actual filter actions. The getter reads process at slot offset 0x128.
     verify(0x1A3B50, sizes[0x1A3B50], [0x1A3BA8])
     verify(0x1A3BA8, sizes[0x1A3BA8], [0x1A18EC, 0x1A1B78])
+    # The act and rcv predicates select the first and last record banks.
+    verify(0x1A18EC, sizes[0x1A18EC], [0x1A4900, 0x1A4960])
     verify(0x1A1B78, sizes[0x1A1B78], [0x1A49C0])
     # This is separate from guest Context.registerReceiver calls.
-    verify(0x1A6728, sizes[0x1A6728], [0x1AF380, 0x183E68])
+    verify(0x1A6728, sizes[0x1A6728], [0x1E0A5C, 0x1AF380, 0x183E68])
+    # Ghidra names the ApplicationPackageManager field DAT_00124b3e.
+    pos = next(elf.address_offsets(0x24B3E))
+    if data[pos:pos + 4] != b"mPM\0":
+        raise ValueError("Unexpected ApplicationPackageManager field")
+    # ActivityThread.sPackageManager read, replacement and identity checks.
+    verify(0x1E0A5C, sizes[0x1E0A5C], [0x1CB740])
+    verify(0x1CB740, sizes[0x1CB740], [0x931E8, 0x93170, 0x931E8, 0x15651C, 0x15651C])
     verify(cases[13], cases[20] - cases[13], [0x15892C])
     verify(cases[14], 0xF0, [0x18AD70, 0x158C30, 0x191C54, 0x19151C])
     verify(cases[20], cases[22] - cases[20], [0x18ADB0, 0x158C30])

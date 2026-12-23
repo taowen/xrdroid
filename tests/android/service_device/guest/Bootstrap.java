@@ -56,6 +56,11 @@ public final class Bootstrap extends Application {
             sequence += "/restricted";
         }
         if (Boolean.getBoolean("com.xrdroid.fixture.failCreate")) {
+            try {
+                getPackageManager().getPackageInfo(getPackageName(), 0);
+            } catch (android.content.pm.PackageManager.NameNotFoundException missing) {
+                throw new IllegalStateException("missing package before rollback", missing);
+            }
             System.setProperty("com.xrdroid.fixture.resumed",
                     owns(this) ? "throwing-onCreate" : "bad-owner");
             throw new IllegalStateException("fixture onCreate failure");

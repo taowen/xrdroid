@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback")][string]$Suite="service",
+param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","fallback","rollback","activity")][string]$Suite="service",
     [string]$HostApk)
 $ErrorActionPreference = 'Stop'
 $tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
@@ -25,7 +25,9 @@ function Build-ProbeApk([string]$Name) {
         $manifest = "$stage/AndroidManifest.xml"
         [IO.File]::WriteAllText($manifest, $xml)
     }
-    & "$tools/aapt.exe" package -f -M $manifest -I $jar @assets -F "$stage/base.apk"
+    $resources = @()
+    if (Test-Path "$src/res") { $resources = @('-S', "$src/res") }
+    & "$tools/aapt.exe" package -f -M $manifest -I $jar @assets @resources -F "$stage/base.apk"
     Assert-ProbeCommand 'manifest'
     if ($Name -eq 'host') {
         if (!$HostApk) {

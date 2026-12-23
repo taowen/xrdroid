@@ -3,6 +3,7 @@
 #include "service/process_slots.h"
 
 namespace desk::host {
-void register_process_receivers(JNIEnv* env, jobject app, int slot, bool service_worker,
+bool has_panel_receivers();
+void register_process_receivers(JNIEnv* env, jobject app, int slot, const char* role,
                                 const service::ReceiverRows& rows);
 }

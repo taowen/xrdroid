@@ -302,6 +302,25 @@ struct ApplicationRegistration {
   }
 };
 
+jobject create_application_context(JNIEnv* env, jclass impl, jobject loaded, jclass type,
+                                   jobject context, jclass ctx) {
+  auto field = env->GetFieldID(type, "mActivityThread", "Landroid/app/ActivityThread;");
+  auto thread = field ? env->GetObjectField(loaded, field) : nullptr;
+  if (!thread) return nullptr;
+  // LoadedApk supplies the guest package. System services validate the
+  // operation package against the UID of the installed host.
+  auto create = env->GetStaticMethodID(impl, "createAppContext",
+      "(Landroid/app/ActivityThread;Landroid/app/LoadedApk;Ljava/lang/String;)Landroid/app/ContextImpl;");
+  if (create) {
+    auto owner = call_obj(env, context, ctx, "getOpPackageName", "()Ljava/lang/String;");
+    return owner ? env->CallStaticObjectMethod(impl, create, thread, loaded, owner) : nullptr;
+  }
+  env->ExceptionClear();
+  auto legacy = env->GetStaticMethodID(impl, "createAppContext",
+      "(Landroid/app/ActivityThread;Landroid/app/LoadedApk;)Landroid/app/ContextImpl;");
+  return legacy ? env->CallStaticObjectMethod(impl, legacy, thread, loaded) : nullptr;
+}
+
 jobject prepare_application_impl(JNIEnv* env, jobject loaded, jobject context,
                                  jobject& loader, const char* name, jobjectArray providers,
                                    jobject envelope, bool immersive, bool reuse) {
@@ -324,8 +343,7 @@ jobject prepare_application_impl(JNIEnv* env, jobject loaded, jobject context,
   if (env->ExceptionCheck()) return nullptr;
   auto previous_app = env->GetObjectField(context, app_field);
   if (env->ExceptionCheck()) return nullptr;
-  // Activity wrappers still unwrap to the host. Service and receiver workers
-  // attach with their own ContextImpl and let Application set mLoadedApk.
+  // Only OpenXR retains the host-backed Application context.
   jclass app_type = env->FindClass("android/app/Application");
   if (!app_type) return nullptr;
   auto package_field = env->GetFieldID(app_type, "mLoadedApk", "Landroid/app/LoadedApk;");
@@ -374,19 +392,15 @@ jobject prepare_application_impl(JNIEnv* env, jobject loaded, jobject context,
     return nullptr;
   }
   if (!set_obj_field(env, context, ctx, "mApp", app_sig, app)) return nullptr;
-  // Only the two background entry points carry a worker envelope.
   // ActivityThread.handleReceiver casts Application.getBaseContext() to
   // ContextImpl. Establish it once, before providers and Application.onCreate.
   jvalue base[1]{};
   bool ok = false;
-  if (envelope) {
-    auto thread_field = env->GetFieldID(type, "mActivityThread", "Landroid/app/ActivityThread;");
-    auto thread = thread_field ? env->GetObjectField(loaded, thread_field) : nullptr;
-    auto impl = thread ? env->FindClass("android/app/ContextImpl") : nullptr;
-    auto create = impl ? env->GetStaticMethodID(impl, "createAppContext",
-        "(Landroid/app/ActivityThread;Landroid/app/LoadedApk;)Landroid/app/ContextImpl;") : nullptr;
-    base[0].l = create ? env->CallStaticObjectMethod(impl, create, thread, loaded) : nullptr;
+  if (!immersive) {
+    auto impl = env->FindClass("android/app/ContextImpl");
+    base[0].l = impl ? create_application_context(env, impl, loaded, type, context, ctx) : nullptr;
     ok = base[0].l && !env->ExceptionCheck() &&
+         call_void(env, context, ctx, "prepareApplicationContext", "(Landroid/content/Context;)V", base) &&
          call_void(env, app, app_type, "attach", "(Landroid/content/Context;)V", base) &&
          ApplicationRegistration::owns(env, app, package_field, loaded);
     if (ok) {
@@ -477,6 +491,47 @@ jobject prepare_application_impl(JNIEnv* env, jobject loaded, jobject context,
   return app;
 }
 }  // namespace
+
+// NC1, 0x1a6728 -> 0x1e0a5c -> 0x1cb740. Install one process adapter
+// before the receiver pass. Do not retain an Activity, guest Application or
+// its ClassLoader. Reject a competing owner instead of overwriting it.
+bool publish_package_manager(JNIEnv* env, jobject app) {
+  auto manager = call_obj(env, app, env->GetObjectClass(app), "getPackageManager",
+                          "()Landroid/content/pm/PackageManager;");
+  if (!manager) return false;
+  constexpr auto sig = "Landroid/content/pm/IPackageManager;";
+  auto member = env->GetFieldID(env->GetObjectClass(manager), "mPM", sig);
+  auto thread = member ? env->FindClass("android/app/ActivityThread") : nullptr;
+  auto field = thread ? env->GetStaticFieldID(thread, "sPackageManager", sig) : nullptr;
+  auto previous = field ? env->GetStaticObjectField(thread, field) : nullptr;
+  if (!previous) return false;
+  auto packages = env->FindClass("com/xrdroid/venture/XrArchivePackages");
+  auto create = packages ? env->GetStaticMethodID(packages, "processView",
+      "(Ljava/lang/Object;)Ljava/lang/Object;") : nullptr;
+  auto scoped = create ? env->CallStaticObjectMethod(packages, create, previous) : nullptr;
+  if (!scoped || env->ExceptionCheck() || env->MonitorEnter(thread) != JNI_OK) return false;
+  auto owns = [&](jobject owner) {
+    auto global = env->GetStaticObjectField(thread, field);
+    auto local = env->ExceptionCheck() ? nullptr : env->GetObjectField(manager, member);
+    return local && !env->ExceptionCheck() && env->IsSameObject(global, owner) &&
+           env->IsSameObject(local, owner);
+  };
+  bool ok = owns(previous);
+  if (ok) {
+    env->SetStaticObjectField(thread, field, scoped);
+    if (!env->ExceptionCheck()) env->SetObjectField(manager, member, scoped);
+    ok = !env->ExceptionCheck() && owns(scoped);
+    if (!ok) {
+      if (env->ExceptionCheck()) env->ExceptionClear();
+      if (env->IsSameObject(env->GetStaticObjectField(thread, field), scoped))
+        env->SetStaticObjectField(thread, field, previous);
+      if (env->IsSameObject(env->GetObjectField(manager, member), scoped))
+        env->SetObjectField(manager, member, previous);
+    }
+  }
+  env->MonitorExit(thread);
+  return ok && !env->ExceptionCheck();
+}
 
 jobject ready_worker_package(JNIEnv* env) {
   return phase.load(std::memory_order_acquire) == InitPhase::ready && worker_package

@@ -10,6 +10,7 @@
 #include <atomic>
 #include <pthread.h>
 #include "process_slots.h"
+#include "host/receiver.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -383,6 +384,21 @@ bool pending_activity(const Record& row, int64_t now) {
 
 }  // namespace
 
+desk::service::ReceiverRows desk::service::startup_receivers(
+    JNIEnv* env, jobject app, const std::string& package, int slot) {
+  auto routes = env->FindClass("com/xrdroid/venture/XrStubRoutes");
+  auto lookup = routes ? env->GetStaticMethodID(routes, "startupReceivers",
+      "(Landroid/content/Context;Ljava/lang/String;I)[[Ljava/lang/String;") : nullptr;
+  auto name = lookup ? env->NewStringUTF(package.c_str()) : nullptr;
+  auto filters = name ? static_cast<jobjectArray>(
+      env->CallStaticObjectMethod(routes, lookup, app, name, slot)) : nullptr;
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    return {};
+  }
+  return receiver_rows(env, filters);
+}
+
 int desk::service::reserve_activity(const std::string& dir, const std::string& pkg,
                                     const std::string& profile, bool immersive) {
   if (dir.empty() || pkg.empty() || pkg.size() >= sizeof(Record::process) ||
@@ -448,7 +464,7 @@ std::string desk::service::claim_activity(const std::string& dir, int slot,
   if (owned || !now || (!pending_activity(row, now) && (startup || row.worker <= 0))) return {};
   row.worker = getpid();
   row.timestamp = now;
-  if (!publish_at(gate.fd, pos, row)) return {};
+  if (ftruncate(lease.fd, 0) || !publish_at(gate.fd, pos, row)) return {};
   owned = slot;
   lease.fd = -1;  // keep the kernel lease until process death
   return row.package;
@@ -737,10 +753,42 @@ Java_com_xrdroid_venture_XrRuntime_reserveImmersiveSlot(JNIEnv* env, jclass, jst
 
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrRuntime_confirmActivitySlot(JNIEnv* env, jclass, jstring root,
-                                                      jint slot, jstring package, jstring profile) {
+                                                      jint slot, jstring package, jstring profile,
+                                                      jstring session) {
+  auto dir = utf(env, root);
   auto pkg = utf(env, package);
-  if (pkg.empty()) return false;
-  return desk::service::claim_activity(utf(env, root), slot, pkg, utf(env, profile)) == pkg;
+  auto id = utf(env, session);
+  if (pkg.empty() || id.empty() || id.size() >= sizeof(Session::id) ||
+      desk::service::claim_activity(dir, slot, pkg, utf(env, profile)) != pkg) return false;
+  if (!desk::host::has_panel_receivers()) return true;
+  File gate(dir + "/pool.ipc");
+  if (gate.fd < 0 || flock(gate.fd, LOCK_EX)) return false;
+  File lease(activity_lease(dir, slot));
+  Session owner{};
+  strcpy(owner.id, id.c_str());
+  return lease.fd >= 0 && pwrite(lease.fd, &owner, sizeof(owner), 0) == sizeof(owner);
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_xrdroid_venture_XrRuntime_activityReceiverPid(JNIEnv* env, jclass, jstring root,
+    jstring session, jstring package, jstring profile) {
+  auto dir = utf(env, root);
+  auto pkg = utf(env, package);
+  auto id = utf(env, session);
+  auto profile_id = utf(env, profile);
+  if (dir.empty() || pkg.empty() || id.empty()) return 0;
+  File gate(dir + "/pool.ipc");
+  if (gate.fd < 0 || flock(gate.fd, LOCK_SH)) return 0;
+  for (int slot = 1; slot <= kSlots; ++slot) {
+    Record row{};
+    if (pread(gate.fd, &row, sizeof(row), activity_offset(slot)) != sizeof(row)) return 0;
+    if (row.worker <= 0 || !activity_identity(row, pkg, profile_id)) continue;
+    File lease(activity_lease(dir, slot));
+    if (lease.fd >= 0 && same_session(lease.fd, id) &&
+        flock(lease.fd, LOCK_EX | LOCK_NB) && errno == EWOULDBLOCK)
+      return row.worker;
+  }
+  return 0;
 }
 
 extern "C" JNIEXPORT jint JNICALL

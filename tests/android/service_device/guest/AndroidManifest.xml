@@ -1,6 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.xrdroid.fixture">
   <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="36"/>
   <application android:name=".Bootstrap" android:hasCode="true">
+    <activity android:name=".Entry$Inbox" android:exported="false"/>
+    <receiver android:name=".Entry$Inbox$Mail" android:exported="false">
+      <intent-filter><action android:name="com.xrdroid.fixture.PRIMARY_MAIL"/></intent-filter>
+    </receiver>
     <activity android:name=".Entry$Instant" android:exported="false"/>
     <activity android:name=".Entry$Detail" android:exported="false"/>
     <activity android:name=".Entry" android:exported="false"/>

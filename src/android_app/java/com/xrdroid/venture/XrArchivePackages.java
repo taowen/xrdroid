@@ -54,6 +54,48 @@ final class XrArchivePackages implements InvocationHandler {
         }
     }
 
+    // NC1 owns the proxy for the lifetime of the process. A cold slot can
+    // precede selection. Until verified metadata exists every call delegates.
+    private static volatile PackageInfo selected;
+
+    static void select(PackageInfo info) {
+        if (selected == info) return;
+        selected = info;
+        clearLocalMetadata();
+    }
+
+    private static Object processView(Object previous) throws ReflectiveOperationException {
+        Method current = android.os.UserHandle.class.getDeclaredMethod("myUserId");
+        current.setAccessible(true);
+        Integer user = (Integer) current.invoke(null);
+        Class<?> api = Class.forName("android.content.pm.IPackageManager");
+        return Proxy.newProxyInstance(api.getClassLoader(), new Class<?>[]{api},
+                (proxy, method, args) -> {
+                    PackageInfo info = selected;
+                    if (info != null && args != null && args.length == 3 && user.equals(args[2])
+                            && info.packageName.equals(args[0])) {
+                        if ("getPackageInfo".equals(method.getName())) return info;
+                        if ("getApplicationInfo".equals(method.getName()))
+                            return new ApplicationInfo(info.applicationInfo);
+                    }
+                    try { return method.invoke(previous, args); }
+                    catch (InvocationTargetException failure) { throw failure.getCause(); }
+                });
+    }
+
+    private static void clearLocalMetadata() {
+        for (String name : new String[]{"sPackageInfoCache", "sApplicationInfoCache"}) {
+            try {
+                Field field = PackageManager.class.getDeclaredField(name);
+                field.setAccessible(true);
+                Object cache = field.get(null);
+                if (cache != null) cache.getClass().getMethod("clear").invoke(cache);
+            } catch (ReflectiveOperationException | RuntimeException unavailable) {
+                Log.w("XrGame", "No local package cache reset for " + name, unavailable);
+            }
+        }
+    }
+
     private ComponentInfo find(ComponentInfo[] entries, ComponentName name) {
         if (entries == null) return null;
         for (ComponentInfo entry : entries) {

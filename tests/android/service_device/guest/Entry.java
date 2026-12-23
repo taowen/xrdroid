@@ -6,6 +6,53 @@ import android.content.Intent;
 public final class Entry extends android.app.Activity {
     private static final String KEY = "com.xrdroid.fixture.resumed";
     private static final String CROSS = "com.xrdroid.fixture.cross";
+    public static final class Inbox extends android.app.Activity {
+        private static android.app.Application owner;
+        @Override protected void onResume() {
+            super.onResume();
+            owner = getApplication();
+            int id = getResources().getIdentifier("fixture_identity", "string", getPackageName());
+            if (id == 0 || !"guest".equals(getString(id)))
+                throw new IllegalStateException("missing guest sentinel");
+            getSharedPreferences("inbox", 0).edit().putInt("pid", android.os.Process.myPid()).apply();
+            sendBroadcast(new Intent("com.xrdroid.fixture.PRIMARY_READY")
+                    .setPackage("com.xrdroid.fixturehost")
+                    .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND)
+                    .putExtra("pid", android.os.Process.myPid()));
+        }
+
+        public static final class Mail extends android.content.BroadcastReceiver {
+            @Override public void onReceive(android.content.Context context, Intent intent) {
+                boolean local = false;
+                try {
+                    android.content.pm.PackageInfo pkg = context.getPackageManager()
+                            .getPackageInfo("com.xrdroid.fixture", android.content.pm.PackageManager.GET_RECEIVERS);
+                    local = pkg.receivers != null && pkg.receivers.length >= 3;
+                } catch (android.content.pm.PackageManager.NameNotFoundException missing) {}
+                android.util.Log.i("XrServiceProbe", "panel receiver archive=" + local
+                        + " prefs=" + owner.getSharedPreferences("inbox", 0).getInt("pid", -1)
+                        + " sameApp=" + (owner == context.getApplicationContext())
+                        + " manager=" + (owner.getPackageManager() == context.getPackageManager()));
+                boolean valid = local && owner != null && owner == context.getApplicationContext()
+                        && owner.getSharedPreferences("inbox", 0).getInt("pid", -1) == android.os.Process.myPid()
+                        && Bootstrap.owns(owner) && owner.getBaseContext() == Bootstrap.base
+                        && "com.xrdroid.fixture".equals(owner.getPackageName())
+                        && "com.xrdroid.fixturehost".equals(owner.getOpPackageName())
+                        && "android.app.ContextImpl".equals(Bootstrap.base.getClass().getName())
+                        && "android.app.ReceiverRestrictedContext".equals(context.getClass().getName())
+                        && context.getClassLoader() == Inbox.class.getClassLoader()
+                        && intent.getIntExtra("pid", -1) == android.os.Process.myPid()
+                        && new android.content.ComponentName(context, Mail.class).equals(intent.getComponent())
+                        && !intent.hasExtra("TARGET_SESSION") && isOrderedBroadcast() && getResultCode() == 42;
+                PendingResult pending = goAsync();
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                    pending.setResultCode(valid && owner.getBaseContext() == Bootstrap.base ? 54 : 99);
+                    pending.finish();
+                });
+            }
+        }
+    }
+
     private boolean launched;
     private final LifecycleFragment fragment = new LifecycleFragment();
     private int starts, restarts, resumes, postResumes, pauses, stops;

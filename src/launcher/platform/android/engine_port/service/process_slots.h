@@ -17,6 +17,7 @@ struct ReceiverRow {
   char name[256], permission[256], actions[16][128];
 };
 using ReceiverRows = std::vector<ReceiverRow>;
+ReceiverRows startup_receivers(JNIEnv* env, jobject app, const std::string& package, int slot);
 std::string claim_startup(const std::string& dir, int slot, Worker role, ReceiverRows& rows);
 void start_stop_monitor(JNIEnv* env);
 std::string take_pool_stop(uint32_t sequence);

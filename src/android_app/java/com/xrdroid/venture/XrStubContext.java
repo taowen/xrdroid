@@ -50,9 +50,36 @@ public final class XrStubContext extends ContextWrapper {
                 android.appwidget.AppWidgetManager manager =
                         (android.appwidget.AppWidgetManager) super.getSystemService(name);
                 if (manager == null) return null;
-                guestWidgets = XrGuestWidgets.create(this, manager);
+                guestWidgets = XrGuestWidgets.create(this, mPkg, manager);
             }
             return guestWidgets;
+        }
+    }
+
+    // Called only for the fresh guest ContextImpl, before Application.attach.
+    // Keep both framework registries and the host's service objects intact.
+    private void prepareApplicationContext(Context base) throws ReflectiveOperationException {
+        if (base == getBaseContext() || mAppInfo == null || !mPkg.equals(base.getPackageName()))
+            throw new IllegalStateException("Unexpected guest context owner");
+        Class<?> impl = Class.forName("android.app.ContextImpl");
+        java.lang.reflect.Field packages = impl.getDeclaredField("mPackageManager");
+        packages.setAccessible(true);
+        PackageManager manager = XrArchivePackages.create(base, mAppInfo);
+        packages.set(base, manager);
+        android.appwidget.AppWidgetManager widgets =
+                base.getSystemService(android.appwidget.AppWidgetManager.class);
+        if (widgets == null) return;
+        java.lang.reflect.Field services = impl.getDeclaredField("mServiceCache");
+        services.setAccessible(true);
+        Object[] cache = (Object[]) services.get(base);
+        android.appwidget.AppWidgetManager scoped = XrGuestWidgets.create(base, mPkg, widgets);
+        synchronized (cache) {
+            for (int i = 0; i < cache.length; ++i) {
+                if (cache[i] == widgets) {
+                    cache[i] = scoped;
+                    return;
+                }
+            }
         }
     }
 
@@ -84,6 +111,7 @@ public final class XrStubContext extends ContextWrapper {
     }
 
     public void finishApplicationLoader(boolean success) {
+        if (!success) XrArchivePackages.select(null);
         if (bootstrapLoader == null) return;
         Thread thread = Thread.currentThread();
         // Respect a loader deliberately installed by the application.
@@ -255,13 +283,23 @@ public final class XrStubContext extends ContextWrapper {
         return ensure(l.obbRoot);
     }
     @Override public File[] getObbDirs() { return new File[]{getObbDir()}; }
+    private Context preferenceOwner() {
+        Context base = mApp == null ? null : mApp.getBaseContext();
+        if (base == null || base instanceof XrStubContext || mPkg == null
+                || !mPkg.equals(base.getPackageName())) return null;
+        return isDeviceProtectedStorage() && !base.isDeviceProtectedStorage()
+                ? base.createDeviceProtectedStorageContext() : base;
+    }
+
     @Override public SharedPreferences getSharedPreferences(String name, int mode) {
-        String pkg = getPackageName();
-        return super.getSharedPreferences(pkg + "." + name, mode);
+        Context owner = preferenceOwner();
+        return owner != null ? owner.getSharedPreferences(name, mode)
+                : super.getSharedPreferences(getPackageName() + "." + name, mode);
     }
     @Override public boolean deleteSharedPreferences(String name) {
-        String pkg = getPackageName();
-        return super.deleteSharedPreferences(pkg + "." + name);
+        Context owner = preferenceOwner();
+        return owner != null ? owner.deleteSharedPreferences(name)
+                : super.deleteSharedPreferences(getPackageName() + "." + name);
     }
 
     // Original Sanbuff routes target service/broadcast operations to the

@@ -8,6 +8,7 @@
 #include "host/attach.h"
 #include <android/log.h>
 #include "host/receiver.h"
+#include "host/context.h"
 
 namespace desk {
 
@@ -121,8 +122,11 @@ static jstring startup_package(JNIEnv* env, jobject app, const char* role) {
   auto package = activity ? service::claim_activity(dir, slot)
       : service::claim_startup(dir, slot, receiver ? service::Worker::receiver
                                                   : service::Worker::service, rows);
-  if (!package.empty() && !activity)
-    host::register_process_receivers(env, app, slot, !receiver, rows);
+  if (!package.empty()) {
+    auto primary = service::startup_receivers(env, app, package, activity ? slot : 0);
+    if (activity) rows = std::move(primary);
+    host::register_process_receivers(env, app, slot, role, rows);
+  }
   __android_log_print(ANDROID_LOG_INFO, "XrGame", "nativeExc(1) %s slot=%d claimed=%d",
                       activity ? "activity" : receiver ? "receiver" : "service",
                       slot, int(!package.empty()));
@@ -162,6 +166,12 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
   // libvhost 0xb7a10 always returns null, including after successful setup.
   const char* role = stub_role_from_cmdline();
   if (strcmp(role, "host") == 0) return nullptr;
+  if (strcmp(role, "wvr") != 0) {
+    static const bool published = host::publish_package_manager(env, app);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    __android_log_print(published ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, "XrGame",
+                        "nativeExc(1) package manager verified=%d", int(published));
+  }
   if (strcmp(role, "svc") == 0) {
     observe_service_worker(env, app);
     if (env->ExceptionCheck()) return nullptr;

@@ -30,6 +30,7 @@ public final class XrStubRuntime {
     private static boolean sWatchdogStarted;
     private static boolean sRestricted;
     private static String sPreparedKey;
+    private static volatile int panelSlot;
 
     private XrStubRuntime() {}
 
@@ -129,6 +130,8 @@ public final class XrStubRuntime {
             throw new IllegalStateException("Cannot configure native engine target");
         XrStubRoutes.setConfig(pkg, apk, application, nonNull(libDir),
                 profileId, host.getPackageName(), processName, sessionId);
+        if (!(host instanceof XrImmersiveActivity) && !XrStubRoutes.selectArchive(host, pkg, apk))
+            throw new IllegalStateException("Missing selected package metadata");
         XrComponentFactory.applyGuestConfig(folder);
         try { XrRuntime.setProcessCmdline(processName); }
         catch (RuntimeException | LinkageError error) {
@@ -238,7 +241,7 @@ public final class XrStubRuntime {
             String profileId = profile == null || profile.isEmpty()
                     ? (session == null ? "default" : session.profile) : profile;
             String component = stub.getClass().getName();
-            String prefix = "com.sanbuff.stub.StubActivityAct";
+            String prefix = XrStubRoutes.ACTIVITY;
             if (session == null || !pkg.equals(session.pkg) || !profileId.equals(session.profile)
                     || !component.equals(session.root))
                 throw new IllegalStateException("Activity does not match selection");
@@ -246,12 +249,14 @@ public final class XrStubRuntime {
                 int slot = stub instanceof XrImmersiveActivity ? 1
                         : Integer.parseInt(component.substring(prefix.length()));
                 if (!XrRuntime.confirmActivitySlot(stub.getNoBackupFilesDir().getPath(),
-                        slot, pkg, profileId)) {
+                        slot, pkg, profileId, sessionId)) {
                     throw new IllegalStateException("Activity reservation does not match selection");
                 }
             }
             configureTarget(stub, pkg, apk, libDir, appClass, profileId, pkg,
                     "actstub", true, sessionId);
+            if (component.startsWith(prefix))
+                panelSlot = Integer.parseInt(component.substring(prefix.length()));
             Log.i(TAG, "Stub bootstrap pkg=" + pkg + " profile=" + profileId
                     + " apk=" + apk + " slot=" + stub.getClass().getSimpleName());
             startWatchdog();
@@ -273,6 +278,8 @@ public final class XrStubRuntime {
 
     private static synchronized boolean prepareReceiver(Context host, Intent envelope) {
         String name = envelope.getComponent() == null ? "" : envelope.getComponent().getClassName();
+        if (panelSlot > 0 && name.equals(XrStubRoutes.ACTIVITY + panelSlot))
+            return XrStubRoutes.sessionId().equals(extra(envelope, "TARGET_SESSION"));
         if (name.startsWith(XrStubRoutes.STUB_RECEIVER)) {
             int slot;
             try {
@@ -404,8 +411,9 @@ public final class XrStubRuntime {
 
     public static synchronized Intent processBroadcast(Context host, Intent intent, String name,
                                                         int slot, boolean service) {
-        if (sPreparedKey == null) return null;
-        return XrStubRoutes.processBroadcast(host, intent, name, slot, service);
+        boolean panel = panelSlot > 0 && panelSlot == slot;
+        if (!panel && sPreparedKey == null) return null;
+        return XrStubRoutes.processBroadcast(host, intent, name, slot, service, panel);
     }
 
     /** Prepares StubReceiverRcvN/SvcN and dispatches the target receiver. */

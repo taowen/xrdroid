@@ -11,7 +11,6 @@ import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.content.res.Resources;
 import android.content.res.XmlResourceParser;
-import android.os.ParcelFileDescriptor;
 import android.os.PatternMatcher;
 import android.util.Log;
 import java.io.File;
@@ -102,21 +101,26 @@ final class XrStubRoutes {
         return name;
     }
 
-    private static synchronized void ensureArchive(Context host) {
-        if (archive != null && config.apk.equals(archivePath)) return;
-        archivePath = config.apk;
+    private static void ensureArchive(Context host) {
+        ensureArchive(host, config.apk);
+    }
+
+    private static synchronized void ensureArchive(Context host, String apk) {
+        if (archive != null && apk.equals(archivePath)) return;
+        archivePath = apk;
         archive = null;
         services = new LinkedHashMap<>();
         processFilters.clear();
         receivers = new LinkedHashMap<>();
         serviceFilters = new LinkedHashMap<>();
         receiverFilters = new LinkedHashMap<>();
-        if (!config.valid() || host == null) return;
+        if (apk.isEmpty() || host == null) return;
         try {
-            archive = host.getPackageManager().getPackageArchiveInfo(config.apk,
+            archive = host.getPackageManager().getPackageArchiveInfo(apk,
                     PackageManager.GET_SERVICES | PackageManager.GET_RECEIVERS
                             | PackageManager.GET_ACTIVITIES | PackageManager.GET_PROVIDERS
-                            | PackageManager.GET_META_DATA | PackageManager.MATCH_DISABLED_COMPONENTS);
+                            | PackageManager.GET_META_DATA | PackageManager.GET_PERMISSIONS
+                            | PackageManager.MATCH_DISABLED_COMPONENTS);
         } catch (RuntimeException error) {
             Log.w(TAG, "Cannot parse target archive", error);
         }
@@ -130,19 +134,15 @@ final class XrStubRoutes {
             String process = info.processName;
             if (process == null || process.isEmpty()) process = archive.applicationInfo.processName;
             receivers.put(info.name, new Component(info.name,
-                    process == null || process.isEmpty() ? config.pkg : process));
+                    process == null || process.isEmpty() ? archive.packageName : process));
         }
-        parseFilters(host);
+        parseFilters(host, apk);
     }
 
-    static Resources loadResources(Context host, String apk, PackageInfo pkg) {
-        ParcelFileDescriptor fd = null;
+    // Both packages can use 0x7f resource IDs. NC1 runs before the stub's
+    // theme is applied, so never add guest loaders to the host Resources.
+    private static Resources loadResources(Context host, String apk, PackageInfo pkg) {
         try {
-            fd = ParcelFileDescriptor.open(new File(apk), ParcelFileDescriptor.MODE_READ_ONLY);
-            android.content.res.loader.ResourcesLoader loader =
-                    new android.content.res.loader.ResourcesLoader();
-            loader.addProvider(android.content.res.loader.ResourcesProvider.loadFromApk(fd));
-            host.getResources().addLoaders(loader);
             android.content.pm.ApplicationInfo info =
                     new android.content.pm.ApplicationInfo(pkg.applicationInfo);
             info.sourceDir = info.publicSourceDir = apk;
@@ -153,15 +153,13 @@ final class XrStubRoutes {
         } catch (Throwable error) {
             Log.w(TAG, "Target resources unavailable: " + error);
             return null;
-        } finally {
-            if (fd != null) try { fd.close(); } catch (Throwable ignored) {}
         }
     }
 
     // Reads the target manifest intent-filters through the archive resources,
     // mirroring com.sanbuff.stub resolution for implicit service/broadcast intents.
-    private static void parseFilters(Context host) {
-        Resources resources = loadResources(host, config.apk, archive);
+    private static void parseFilters(Context host, String apk) {
+        Resources resources = loadResources(host, apk, archive);
         if (resources == null) return;
         try (XmlResourceParser xml = resources.getAssets().openXmlResourceParser("AndroidManifest.xml")) {
             parseManifest(resources, xml);
@@ -281,6 +279,38 @@ final class XrStubRoutes {
     // Intent, so it cannot consult the worker's guest Application yet.
     private static synchronized String[][] processReceivers(Context host, String process) {
         ensureArchive(host);
+        return receiverRows(process);
+    }
+
+    static final String ACTIVITY = "com.sanbuff.stub.StubActivityAct";
+
+    // Metadata can be refreshed when the verified envelope arrives. No
+    // package-manager endpoint is installed or replaced at this point.
+    static synchronized boolean selectArchive(Context host, String pkg, String apk) {
+        ensureArchive(host, apk);
+        if (archive == null || !pkg.equals(archive.packageName)) return false;
+        XrArchivePackages.select(archive);
+        return true;
+    }
+
+    // NC1 precedes the Activity Intent. Only inspect the selected private
+    // archive for the numbered panel slot. Do not configure a guest here.
+    private static synchronized String[][] startupReceivers(Context host, String pkg, int panel)
+            throws java.io.IOException, PackageManager.NameNotFoundException {
+        XrRuntime.Session session = XrRuntime.selected(host);
+        if (session == null || !pkg.equals(session.pkg)
+                || (panel > 0 && !(ACTIVITY + panel).equals(session.root))) return null;
+        File root = new File(host.getFilesDir(), "xrdroid/" + pkg);
+        File apk = new File(root, ".runtime/game.apk");
+        if (!apk.isFile()) return null;
+        if (!selectArchive(host, pkg, apk.getPath())) return null;
+        PackageInfo resolved = host.getPackageManager().getPackageInfo(pkg, PackageManager.GET_RECEIVERS);
+        if (!pkg.equals(resolved.packageName)) throw new IllegalStateException("NC1 package mismatch");
+        Log.i(TAG, "nativeExc(1) archive lookup package=" + pkg);
+        return panel > 0 ? receiverRows(pkg) : null;
+    }
+
+    private static String[][] receiverRows(String process) {
         if (archive == null || archive.receivers == null) return null;
         String[][] cached = processFilters.get(process);
         if (cached != null) return cached;
@@ -541,7 +571,8 @@ final class XrStubRoutes {
     // The host registration can outlive the original component. Recheck the
     // selected session. Use the lease rather than a changing importance
     // score so two registered processes agree on who delivers the event.
-    static Intent processBroadcast(Context host, Intent source, String name, int slot, boolean service) {
+    static Intent processBroadcast(Context host, Intent source, String name, int slot, boolean service,
+                                   boolean activity) {
         ensureArchive(host);
         Component receiver = receivers.get(name);
         List<IntentFilter> filters = receiverFilters.get(name);
@@ -559,12 +590,17 @@ final class XrStubRoutes {
         } catch (java.io.IOException unavailable) {
             return null;
         }
-        long worker = XrRuntime.receiverWorker(host.getNoBackupFilesDir().getPath(),
+        String root = host.getNoBackupFilesDir().getPath();
+        int panel = receiver.process.equals(config.pkg)
+                ? XrRuntime.activityReceiverPid(root, config.session, config.pkg, config.profile) : 0;
+        if (activity != (panel != 0) || (activity && panel != android.os.Process.myPid())) return null;
+        long worker = activity ? 0 : XrRuntime.receiverWorker(root,
                 config.session, config.pkg, config.profile, receiver.process);
         if (service != (worker != 0) || (service && (int) worker != slot)) return null;
         Intent original = new Intent(source);
         if (config.hostPkg.equals(original.getPackage())) original.setPackage(config.pkg);
-        Intent routed = buildStubIntent((service ? SERVICE_RECEIVER : STUB_RECEIVER) + slot,
+        String prefix = activity ? ACTIVITY : service ? SERVICE_RECEIVER : STUB_RECEIVER;
+        Intent routed = buildStubIntent(prefix + slot,
                 original, "TARGET_RECEIVER_CLASS", name, receiver.process);
         if (service) routed.putExtra("XR_RECEIVER_WORKER", worker);
         return routed;

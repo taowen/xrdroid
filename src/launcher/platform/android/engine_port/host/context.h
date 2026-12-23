@@ -4,6 +4,7 @@
 
 namespace desk::host {
 
+bool publish_package_manager(JNIEnv* env, jobject app);
 jobject create_target_context(JNIEnv* env, jobject host, jobject resources,
                               jobject target_loader, jobject app_info,
                               const char* pkg);
