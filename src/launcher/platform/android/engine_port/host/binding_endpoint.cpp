@@ -106,88 +106,140 @@ IamOutcome rewrite_binding(JNIEnv* env, jobject in, jobject target,
   return {IamAction::ForwardJava, regular.code, edited};
 }
 
-jobject resolve_service(JNIEnv* env, jobject worker, jobject intent, bool& guest) {
+jobject resolve_service(JNIEnv* env, jobject worker, jobject intent, bool& guest,
+                        std::string& callback_package, std::string& callback_class) {
+  guest = false;
+  callback_package.clear();
+  callback_class.clear();
+  if (env->ExceptionCheck() || env->PushLocalFrame(32) < 0) return nullptr;
+  auto fail = [&]() -> jobject {
+    env->ExceptionClear();
+    env->PopLocalFrame(nullptr);
+    return nullptr;
+  };
+  auto read_string = [&](jstring value, std::string& out) -> bool {
+    if (!value || env->ExceptionCheck()) return false;
+    const char* chars = env->GetStringUTFChars(value, nullptr);
+    if (!chars) return false;
+    out.assign(chars);
+    env->ReleaseStringUTFChars(value, chars);
+    return !env->ExceptionCheck();
+  };
+
+  auto selector = env->CallObjectMethod(intent, api.selector);
+  if (env->ExceptionCheck()) return fail();
   auto component = env->CallObjectMethod(intent, api.component);
-  if (env->ExceptionCheck()) return nullptr;
-  auto pkg = component ? env->CallObjectMethod(component, api.component_package)
-                       : env->CallObjectMethod(intent, api.package);
-  if (!pkg || env->ExceptionCheck()) return nullptr;
-  env->CallStaticVoidMethod(api.routes, api.ensure_archive, worker);
-  if (env->ExceptionCheck()) return nullptr;
-  auto archive = env->GetStaticObjectField(api.routes, api.archive);
-  if (!archive || env->ExceptionCheck()) return nullptr;
-  auto owner = env->GetObjectField(archive, api.owner);
-  if (!owner || env->ExceptionCheck()) return nullptr;
-  guest = env->CallBooleanMethod(owner, api.equals, pkg);
-  if (!guest || env->ExceptionCheck()) return nullptr;
-  auto services = static_cast<jobjectArray>(env->GetObjectField(archive, api.services));
-  if (!services || env->ExceptionCheck()) return nullptr;
-  jobject wanted = nullptr, filters = nullptr, resolver = nullptr;
-  if (component) {
-    auto raw = static_cast<jstring>(env->CallObjectMethod(component, api.class_name));
-    if (!raw || env->ExceptionCheck()) return nullptr;
-    const char* text = env->GetStringUTFChars(raw, nullptr);
-    if (!text) return nullptr;
-    std::string name(text);
-    env->ReleaseStringUTFChars(raw, text);
-    if (name.empty()) return nullptr;
-    if (name.front() == '.' || name.find('.') == std::string::npos) {
-      auto package_name = static_cast<jstring>(owner);
-      const char* prefix = env->GetStringUTFChars(package_name, nullptr);
-      if (!prefix) return nullptr;
-      name = std::string(prefix) + (name.front() == '.' ? "" : ".") + name;
-      env->ReleaseStringUTFChars(package_name, prefix);
-    }
-    wanted = env->NewStringUTF(name.c_str());
-    if (!wanted) return nullptr;
-  } else {
-    filters = env->GetStaticObjectField(api.routes, api.filters);
-    if (!filters || env->ExceptionCheck()) return nullptr;
-    resolver = env->CallObjectMethod(worker, api.resolver);
-    if (!resolver || env->ExceptionCheck()) return nullptr;
-    // Intent selector is resolved before filter matching.
-    auto selector = env->CallObjectMethod(intent, api.selector);
-    if (env->ExceptionCheck()) return nullptr;
-    if (selector) intent = selector;
+  if (env->ExceptionCheck()) return fail();
+  jobject source = intent;
+  if (!component && selector) {
+    component = env->CallObjectMethod(selector, api.component);
+    if (env->ExceptionCheck()) return fail();
+    source = selector;
   }
-  auto tag = env->NewStringUTF("XrGame");
-  if (!tag) return nullptr;
-  jobject best = nullptr;
-  int64_t score = INT64_MIN;
-  const auto count = env->GetArrayLength(services);
+  jobject package_obj = component
+      ? env->CallObjectMethod(component, api.component_package)
+      : env->CallObjectMethod(source, api.package);
+  if (!package_obj || env->ExceptionCheck()) return fail();
+  if (component) {
+    auto cls_obj = static_cast<jstring>(env->CallObjectMethod(component, api.class_name));
+    if (!read_string(cls_obj, callback_class)) return fail();
+  }
+  if (!read_string(static_cast<jstring>(package_obj), callback_package) ||
+      callback_package.empty()) return fail();
+
+  env->CallStaticVoidMethod(api.routes, api.ensure_archive, worker);
+  if (env->ExceptionCheck()) return fail();
+  auto archive = env->GetStaticObjectField(api.routes, api.archive);
+  if (!archive) return fail();
+  jobject owner = env->GetObjectField(archive, api.owner);
+  if (!owner || env->ExceptionCheck()) return fail();
+  guest = env->CallBooleanMethod(owner, api.equals, package_obj) == JNI_TRUE;
+  if (env->ExceptionCheck()) return fail();
+  if (!guest) {
+    env->PopLocalFrame(nullptr);
+    return nullptr;
+  }
+  auto services = static_cast<jobjectArray>(env->GetObjectField(archive, api.services));
+  if (!services || env->ExceptionCheck()) return fail();
+
+  // An explicit component wins by normalized service class name. Otherwise
+  // select the highest priority + match score across all services.
+  std::string wanted_class;
+  if (component) {
+    if (callback_class.empty()) return fail();
+    wanted_class = callback_class;
+    if (wanted_class.front() == '.' || wanted_class.find('.') == std::string::npos)
+      wanted_class = callback_package + (wanted_class.front() == '.' ? "" : ".") + wanted_class;
+  }
+  jobject wanted = wanted_class.empty()
+      ? nullptr : env->NewStringUTF(wanted_class.c_str());
+  if (!wanted_class.empty() && !wanted) return fail();
+  jobject filters = nullptr, resolver = nullptr, tag = nullptr;
+  if (!wanted) {
+    filters = env->GetStaticObjectField(api.routes, api.filters);
+    resolver = env->CallObjectMethod(worker, api.resolver);
+    tag = env->NewStringUTF("XrGame");
+    if (!filters || !resolver || !tag || env->ExceptionCheck()) return fail();
+  }
+
+  const jsize count = env->GetArrayLength(services);
+  jsize best_index = -1;
+  int best_score = INT_MIN;
   for (jsize i = 0; i < count; ++i) {
-    if (env->PushLocalFrame(8) < 0) return nullptr;
+    if (env->PushLocalFrame(16) < 0) return fail();
     auto info = env->GetObjectArrayElement(services, i);
-    jobject selected = nullptr;
-    if (info && env->GetBooleanField(info, api.enabled)) {
+    bool explicit_match = false;
+    if (info && env->GetBooleanField(info, api.enabled) && !env->ExceptionCheck()) {
       auto name = env->GetObjectField(info, api.service_name);
-      if (name && wanted) {
-        if (env->CallBooleanMethod(name, api.equals, wanted)) selected = info;
-      } else if (name) {
-        auto list = env->CallObjectMethod(filters, api.map_get, name);
-        auto n = list ? env->CallIntMethod(list, api.size) : 0;
-        int64_t best_priority = INT64_MIN;
-        for (jint j = 0; j < n && !env->ExceptionCheck(); ++j) {
-          auto filter = env->CallObjectMethod(list, api.get, j);
-          if (!filter) continue;
-          jint match = env->CallIntMethod(filter, api.match, resolver, intent, JNI_TRUE, tag);
-          if (match >= 0 && !env->ExceptionCheck()) {
-            int64_t priority = env->CallIntMethod(filter, api.priority);
-            if (priority > best_priority) { best_priority = priority; selected = info; }
+      if (name) {
+        if (wanted) {
+          explicit_match = env->CallBooleanMethod(name, api.equals, wanted) == JNI_TRUE;
+          if (env->ExceptionCheck()) explicit_match = false;
+        } else {
+          auto list = env->CallObjectMethod(filters, api.map_get, name);
+          auto size = list ? env->CallIntMethod(list, api.size) : 0;
+          if (env->ExceptionCheck()) size = 0;
+          for (jint j = 0; j < size && !env->ExceptionCheck(); ++j) {
+            auto filter = env->CallObjectMethod(list, api.get, j);
+            if (!filter) continue;
+            jint match = env->CallIntMethod(filter, api.match, resolver, source, JNI_TRUE, tag);
+            if (match >= 0 && !env->ExceptionCheck()) {
+              jint priority = env->CallIntMethod(filter, api.priority);
+              const int score = static_cast<int>(priority) + static_cast<int>(match);
+              if (!env->ExceptionCheck() && score > best_score) {
+                best_score = score;
+                best_index = i;
+              }
+            }
+            env->DeleteLocalRef(filter);
           }
-          env->DeleteLocalRef(filter);
         }
       }
     }
-    auto next = env->PopLocalFrame(selected);
-    if (env->ExceptionCheck()) return nullptr;
-    if (next) {
-      if (wanted) return next;
-      if (best) env->DeleteLocalRef(best);
-      best = next;
+    env->PopLocalFrame(nullptr);
+    if (env->ExceptionCheck()) return fail();
+    if (wanted && explicit_match) {
+      best_index = i;
+      break;
     }
   }
-  return best;
+  if (best_index < 0) {
+    env->PopLocalFrame(nullptr);
+    return nullptr;
+  }
+  auto info = env->GetObjectArrayElement(services, best_index);
+  if (!info || env->ExceptionCheck()) return fail();
+  if (callback_class.empty() || callback_package.empty()) {
+    if (callback_class.empty()) {
+      auto name = static_cast<jstring>(env->GetObjectField(info, api.service_name));
+      if (!read_string(name, callback_class)) return fail();
+    }
+    if (callback_package.empty()) {
+      auto package = static_cast<jstring>(env->GetObjectField(info, api.service_package));
+      if (!read_string(package, callback_package)) return fail();
+    }
+  }
+  return env->PopLocalFrame(info);
 }
 
 IamOutcome dispatch(JNIEnv* env, jint code, jobject in, jobject out,
@@ -238,7 +290,8 @@ IamOutcome dispatch(JNIEnv* env, jint code, jobject in, jobject out,
       || env->CallIntMethod(in, api.available) != 0 || env->ExceptionCheck()) return {};
 
   bool guest = false;
-  auto info = resolve_service(env, worker, intent, guest);
+  std::string callback_package, callback_class;
+  auto info = resolve_service(env, worker, intent, guest, callback_package, callback_class);
   if (env->ExceptionCheck()) return {};
   if (!guest) return {};  // non-guest bindings pass through untouched
   if (!info) return answer(env, out, false);
@@ -267,7 +320,13 @@ IamOutcome dispatch(JNIEnv* env, jint code, jobject in, jobject out,
   if (!target || env->ExceptionCheck()) return answer(env, out, false);
   auto pkg = static_cast<jstring>(env->GetObjectField(info, api.service_package));
   if (!pkg || env->ExceptionCheck()) return answer(env, out, false);
-  auto mapped = map_connection(env, connection, pkg, name, key);
+  auto cb_pkg = env->NewStringUTF(callback_package.c_str());
+  auto cb_cls = env->NewStringUTF(callback_class.c_str());
+  auto mapped = (cb_pkg && cb_cls)
+                    ? map_connection(env, connection, pkg, name, key, cb_pkg, cb_cls)
+                    : nullptr;
+  if (cb_pkg) env->DeleteLocalRef(cb_pkg);
+  if (cb_cls) env->DeleteLocalRef(cb_cls);
   if (!mapped || env->ExceptionCheck()) return answer(env, out, false);
   auto rewritten = rewrite_binding(env, in, target, prefix, tail, end, mapped, flags, user);
   return rewritten;
@@ -373,3 +432,15 @@ IamOutcome handle_binding(JNIEnv* env, jint code, jobject in, jobject out,
 }
 
 }  // namespace desk::host
+
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_xrdroid_venture_XrActivityManager_nativeInstallHooks(
+    JNIEnv* env, jclass, jobject app, jstring guest) {
+  if (!env || !app || !guest) return JNI_FALSE;
+  const char* text = env->GetStringUTFChars(guest, nullptr);
+  if (!text) return JNI_FALSE;
+  const bool ok = desk::host::install_hook_groups(env, app, desk::engine_native_role(), text);
+  env->ReleaseStringUTFChars(guest, text);
+  return ok ? JNI_TRUE : JNI_FALSE;
+}

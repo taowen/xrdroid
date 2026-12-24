@@ -168,7 +168,7 @@ public final class XrComponentFactory extends AppComponentFactory {
                             XrStubRoutes.registeredServiceForWorker(PROCESS, worker.getValue()) != null)
                         pending.add(worker.getKey());
                 }
-                String poolRoot = host.getNoBackupFilesDir().getPath();
+                String poolRoot = host.getFilesDir().getPath();
                 long releaseDeadline = android.os.SystemClock.uptimeMillis() + 1500;
                 while (!pending.isEmpty()) {
                     XrRuntime.Session active = selection(host);
@@ -402,7 +402,7 @@ public final class XrComponentFactory extends AppComponentFactory {
         String profile = deviceProfileId(packageFolder);
         // XrImmersiveActivity always runs in :actstub1.
         int actIdx = panel ? allocateRootSlot(pkg, profile)
-                : XrRuntime.reserveImmersiveSlot(host.getNoBackupFilesDir().getPath(), pkg, profile);
+                : XrRuntime.reserveImmersiveSlot(host.getFilesDir().getPath(), pkg, profile);
         if (!panel && actIdx != 1) throw new IOException("沉浸式应用进程正在使用中，请稍后重试");
         // Original MainActivity.doLaunch: a positive slot index selects
         // StubActivityActN; zero falls back to the base StubActivity.

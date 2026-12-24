@@ -71,7 +71,7 @@ public final class Run extends Instrumentation {
     // Read the wire offsets directly, independently of the native Record.
     private int serviceSlot;
     private void expectReceipt(int worker, int startId) throws Exception {
-        File pool = new File(host.getNoBackupFilesDir(), "pool.ipc");
+        File pool = new File(host.getFilesDir(), "pool.ipc");
         try (RandomAccessFile f = new RandomAccessFile(pool, "r")) {
             for (int i = 0; i < 10; i++) {
                 long row = 0x50L + (10 + i) * 0xdc0L;
@@ -285,7 +285,7 @@ public final class Run extends Instrumentation {
         String session = (String) call(routes, "sessionId", new Class[]{});
         int slot = (Integer) call(runtime, "serviceSlot",
                 new Class[]{s,s,s,s,s,s,int.class,boolean.class,String[][].class},
-                host.getNoBackupFilesDir().getPath(), session, PKG, "default", process, PKG+".Probe",
+                host.getFilesDir().getPath(), session, PKG, "default", process, PKG+".Probe",
                 10, true, rows);
         require(slot > 0, "cannot reserve partial service worker");
         return action;
@@ -305,7 +305,7 @@ public final class Run extends Instrumentation {
     }
     private boolean lateOrdered, retryService;
     private File retryMarker() {
-        return new File(host.getNoBackupFilesDir(), "retry-registration");
+        return new File(host.getFilesDir(), "retry-registration");
     }
     private int receiverPid() {
         String name = host.getPackageName() + ":rcvstub1";
@@ -1200,7 +1200,7 @@ public final class Run extends Instrumentation {
     }
     private int serviceVersion() throws IOException {
         try (RandomAccessFile pool = new RandomAccessFile(
-                new File(host.getNoBackupFilesDir(), "pool.ipc"), "r")) {
+                new File(host.getFilesDir(), "pool.ipc"), "r")) {
             pool.seek(0x50L + (9 + serviceSlot) * 0xdc0L + 4);
             return Integer.reverseBytes(pool.readInt());
         }
@@ -1228,7 +1228,7 @@ public final class Run extends Instrumentation {
         require(gate != null, "missing sibling gate");
         boolean consumed = false;
         try (RandomAccessFile pool = new RandomAccessFile(
-                new File(host.getNoBackupFilesDir(), "pool.ipc"), "r")) {
+                new File(host.getFilesDir(), "pool.ipc"), "r")) {
             long row = 0x50L + (9 + slot) * 0xdc0L;
             pool.seek(row + 0xcb8);
             int previous = pool.readInt();
@@ -2045,7 +2045,7 @@ public final class Run extends Instrumentation {
         Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
         Class<?> s = String.class, list = String[].class;
         int slot = (Integer) call(runtime, "reserveImmersiveSlot", new Class[]{s,s,s},
-                host.getNoBackupFilesDir().getPath(), PKG, "default");
+                host.getFilesDir().getPath(), PKG, "default");
         require(slot == 1, "immersive slot " + slot);
         String stub = "com.xrdroid.venture.XrImmersiveActivity", entry = PKG + ".Immersive";
         String category = "org.khronos.openxr.intent.category.IMMERSIVE_HMD";
@@ -2095,13 +2095,13 @@ public final class Run extends Instrumentation {
         Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
         return (Integer) call(runtime, "panelOwnerPid",
                 new Class[]{String.class, String.class, String.class, String.class, int.class, String.class, String.class},
-                host.getNoBackupFilesDir().getPath(), session, PKG, profile, slot, receiver, action);
+                host.getFilesDir().getPath(), session, PKG, profile, slot, receiver, action);
     }
     private int panelSlot(String session, String profile) throws Exception {
         Class<?> runtime = host.getClassLoader().loadClass("com.xrdroid.venture.XrRuntime");
         Class<?> s = String.class;
         return (Integer) call(runtime, "panelOwnerSlot", new Class[]{s,s,s,s},
-                host.getNoBackupFilesDir().getPath(), session, PKG, profile);
+                host.getFilesDir().getPath(), session, PKG, profile);
     }
     private void checkReleasedPanel() throws Exception {
         require("com.xrdroid.fixturehost".equals(host.getPackageName()), "unexpected panel host");
@@ -2112,7 +2112,7 @@ public final class Run extends Instrumentation {
         id.setAccessible(true);
         String session = host.getSharedPreferences("panel-probe", 0).getString("owner", null);
         require(session != null && !session.equals(id.get(selected)), "selection did not change");
-        File lease = new File(host.getNoBackupFilesDir(), "xr-activity-1");
+        File lease = new File(host.getFilesDir(), "xr-activity-1");
         byte[] bytes = java.nio.file.Files.readAllBytes(lease.toPath());
         require(session != null && !session.isEmpty() && new String(bytes,
                 java.nio.charset.StandardCharsets.UTF_8).startsWith(session + "\0"), "missing stale panel lease");
@@ -3879,6 +3879,9 @@ public final class Run extends Instrumentation {
                 new Class[]{String.class, String.class, Context.class, Object.class},
                 PKG, host.getPackageName(), host, system);
         require(Boolean.TRUE.equals(call(manager, "published", new Class[]{})), "IAM unavailable");
+        require(Boolean.TRUE.equals(call(manager, "nativeInstallHooks",
+                new Class[]{Context.class, String.class}, host.getApplicationContext(), PKG)),
+                "native hook groups unavailable");
         Context caller = (Context) loader.loadClass("com.xrdroid.venture.XrStubContext")
                 .getConstructor(Context.class).newInstance(host);
         Intent source = new Intent("fixture.BIND_INSTANCE").setClassName(PKG, PKG + ".Probe$Instance");

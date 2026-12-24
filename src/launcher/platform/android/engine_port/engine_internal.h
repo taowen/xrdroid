@@ -233,6 +233,9 @@ bool engine_dispatch_activity(JNIEnv* env, jobject stub);
 bool engine_select_stub(JNIEnv* env, jobject activity);
 int engine_unregister_stub(JNIEnv* env, jobject activity, bool preserve_requests = false);
 jobject engine_app_init(JNIEnv* env, jobject app);
+jobject engine_vhost_app_init(JNIEnv* env, jobject app);
+void ensure_native_service();
+void remember_pool_path(const char* path);
 void engine_stub_activity_result(JNIEnv* env, int request_code,
                                  int result_code, jobject data);
 void engine_stub_permission_result(JNIEnv* env, int request_code,

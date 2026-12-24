@@ -113,6 +113,9 @@ final class XrActivityManager {
     private static final int UNBIND_FINISHED = -2;
 
     private static native StubService publicationOwner(IBinder token);
+    // Test-only entry: installs the 0x2e0a5c native endpoint groups when the
+    // fixture does not run a guest application init pass.
+    private static native boolean nativeInstallHooks(Context host, String guest);
     private static native boolean routeForeground(IBinder token, Object[] request);
     private static native boolean bindingReturned(IBinder token,
             Intent request, int kind, IBinder result);

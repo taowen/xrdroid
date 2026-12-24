@@ -70,7 +70,7 @@ public final class Bootstrap extends Application {
         while (data != null && !"com.xrdroid.fixturehost".equals(data.getName()))
             data = data.getParentFile();
         if (data == null) return;
-        java.io.File dir = new java.io.File(data, "no_backup");
+        java.io.File dir = new java.io.File(data, "files");
         if (!new java.io.File(dir, "retry-registration").isFile()) return;
         java.io.File pool = new java.io.File(dir, "pool.ipc");
         if (!pool.isFile() || !pool.setReadOnly()) throw new AssertionError("cannot block fixture pool");

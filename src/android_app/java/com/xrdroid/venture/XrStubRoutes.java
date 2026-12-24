@@ -131,7 +131,7 @@ final class XrStubRoutes {
         if (!config.valid() || !config.pkg.equals(pkg) || !config.apk.equals(apk)
                 || !config.libDir.equals(libDir) || !config.appClass.equals(application)
                 || !config.profile.equals(profile) || !config.session.equals(session)) return false;
-        return XrRuntime.panelOwnerPid(host.getNoBackupFilesDir().getPath(), session, pkg,
+        return XrRuntime.panelOwnerPid(host.getFilesDir().getPath(), session, pkg,
                 profile, slot, null, null) == android.os.Process.myPid();
     }
     static String processName() { return config.process; }
@@ -480,7 +480,7 @@ final class XrStubRoutes {
     }
 
     private static String reserveReceiver(Context host, Component receiver) {
-        int slot = XrRuntime.receiverSlot(host.getNoBackupFilesDir().getPath(),
+        int slot = XrRuntime.receiverSlot(host.getFilesDir().getPath(),
                 config.session, config.pkg, config.profile, receiver.process, receiver.name, 0,
                 processReceivers(host, receiver.process));
         if (slot <= 0 || slot > SLOTS) {
@@ -514,7 +514,7 @@ final class XrStubRoutes {
     // One live main Application must own all its declared components.
     private static int livePanelSlot(Context host, String process) {
         if (!config.pkg.equals(process)) return 0;
-        return XrRuntime.panelOwnerSlot(host.getNoBackupFilesDir().getPath(),
+        return XrRuntime.panelOwnerSlot(host.getFilesDir().getPath(),
                 config.session, config.pkg, config.profile);
     }
 
@@ -562,7 +562,7 @@ final class XrStubRoutes {
                                       boolean isolated) {
         int panel = isolation == null && !isolated ? livePanelSlot(host, process) : 0;
         if (panel > 0) return PANEL_SERVICE + panel;
-        int index = XrRuntime.reserveServiceSlot(host.getNoBackupFilesDir().getPath(),
+        int index = XrRuntime.reserveServiceSlot(host.getFilesDir().getPath(),
                 config.session, config.pkg, config.profile, process, service, SLOTS, true,
                 isolation == null ? processReceivers(host, process) : null, isolation);
         if (index <= 0) {
@@ -641,7 +641,7 @@ final class XrStubRoutes {
         if (stub == null) {
             // 0x1981c8 no longer carries a stop envelope; the running worker
             // consumes the pool stop notification on its monitor thread.
-            int slot = XrRuntime.requestServiceStop(host.getNoBackupFilesDir().getPath(),
+            int slot = XrRuntime.requestServiceStop(host.getFilesDir().getPath(),
                     config.session, config.pkg, config.profile, guestProcess(service), service, SLOTS);
             if (slot == -1) return true;
             if (slot == 0) {
@@ -700,7 +700,7 @@ final class XrStubRoutes {
     // A live service lease is insufficient on systems that defer a cached
     // process's entire broadcast queue. Choose one destination before send.
     private static long activeReceiverWorker(Context host, String process) {
-        long worker = XrRuntime.receiverWorker(host.getNoBackupFilesDir().getPath(),
+        long worker = XrRuntime.receiverWorker(host.getFilesDir().getPath(),
                 config.session, config.pkg, config.profile, process, null, null);
         if (worker == 0) return 0;
         try {
@@ -769,7 +769,7 @@ final class XrStubRoutes {
         } catch (java.io.IOException unavailable) {
             return null;
         }
-        String root = host.getNoBackupFilesDir().getPath();
+        String root = host.getFilesDir().getPath();
         int panel = panelSlot > 0 && receiver.process.equals(config.pkg)
                 ? XrRuntime.panelOwnerPid(root, config.session, config.pkg, config.profile,
                         panelSlot, name, source.getAction()) : 0;

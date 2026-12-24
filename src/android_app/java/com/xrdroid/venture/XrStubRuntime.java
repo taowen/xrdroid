@@ -185,7 +185,7 @@ public final class XrStubRuntime {
             if ("svcstub".equals(role)) {
                 String name = host.getClass().getSimpleName();
                 int slot = Integer.parseInt(name.substring("StubServiceSvc".length()));
-                if (!XrRuntime.claimServiceReservation(host.getNoBackupFilesDir().getPath(),
+                if (!XrRuntime.claimServiceReservation(host.getFilesDir().getPath(),
                         sessionId, pkg, profileId, guestProcess, extra(intent, "TARGET_SERVICE_CLASS"), slot, isolation)) {
                     Log.e(TAG, "Expired service reservation for " + guestProcess);
                     return false;
@@ -274,7 +274,7 @@ public final class XrStubRuntime {
             if (component.startsWith(prefix) || stub instanceof XrImmersiveActivity) {
                 int slot = stub instanceof XrImmersiveActivity ? 1
                         : Integer.parseInt(component.substring(prefix.length()));
-                if (!XrRuntime.confirmActivitySlot(stub.getNoBackupFilesDir().getPath(),
+                if (!XrRuntime.confirmActivitySlot(stub.getFilesDir().getPath(),
                         slot, pkg, profileId, sessionId, component.startsWith(prefix))) {
                     throw new IllegalStateException("Activity reservation does not match selection");
                 }
@@ -334,7 +334,7 @@ public final class XrStubRuntime {
                 }
             }
             // Recheck the lease even when the Application is already prepared.
-            int actual = XrRuntime.receiverSlot(host.getNoBackupFilesDir().getPath(),
+            int actual = XrRuntime.receiverSlot(host.getFilesDir().getPath(),
                     session, pkg, profile, extra(envelope, "TARGET_GUEST_PROCESS"),
                     extra(envelope, "TARGET_RECEIVER_CLASS"), slot, null);
             if (actual != slot) {
@@ -352,7 +352,7 @@ public final class XrStubRuntime {
                 || (expected >>> 32) != android.os.Process.myPid()
                 || !name.equals(XrStubRoutes.SERVICE_RECEIVER + (int) expected)
                 || !prepareStubProcess(host, envelope, "svcstub")) return false;
-        long live = XrRuntime.receiverWorker(host.getNoBackupFilesDir().getPath(),
+        long live = XrRuntime.receiverWorker(host.getFilesDir().getPath(),
                 extra(envelope, "TARGET_SESSION"), extra(envelope, "TARGET_PACKAGE"),
                 extra(envelope, "TARGET_PROFILE"), extra(envelope, "TARGET_GUEST_PROCESS"), null, null);
         if (live != expected) return false;

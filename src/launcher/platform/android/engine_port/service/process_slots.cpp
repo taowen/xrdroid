@@ -17,6 +17,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <cstdlib>
 
 namespace {
 
@@ -59,10 +60,14 @@ struct Record {
 
 };
 struct Pool {
-  uint32_t magic, version;
-  char header[0x50 - 8];
+  uint32_t magic, version;  // 0x00 / 0x04
+  uint32_t state;           // 0x08: original ExclusiveMonitor lock word
+  char owner[0x40];         // 0x0c: /proc/sys/kernel/boot_id snapshot
+  char reserved[4];         // 0x4c
   Record activities[kSlots], services[kSlots], receivers[kSlots];
 };
+static_assert(offsetof(Pool, state) == 8 && offsetof(Pool, owner) == 0x0c &&
+              offsetof(Pool, activities) == 0x50);
 static_assert(offsetof(Record, sequence) == 4 && offsetof(Record, last_start_id) == 0xcb4);
 static_assert(offsetof(Record, stop_sequence) == 0xcb8 && offsetof(Record, stopped) == 0xcbc);
 static_assert(offsetof(Record, exit_state) == 0xdbc && offsetof(Record, monitor_ready) == 0xdbe);
@@ -82,17 +87,47 @@ static_assert(offsetof(Record, class_count) == 0xcb0 && offsetof(Record, stopped
 std::atomic<int> claimed_slot{0};
 std::string claimed_path;
 
+// 0x2a5adc: first line of /proc/sys/kernel/boot_id (newline stripped).
+std::string read_boot_id() {
+  int fd = open("/proc/sys/kernel/random/boot_id", O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return {};
+  char buf[0x40] = {};
+  ssize_t n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n < 1) return {};
+  char* newline = static_cast<char*>(memchr(buf, '\n', static_cast<size_t>(n)));
+  if (newline) *newline = '\0';
+  else buf[n] = '\0';
+  return std::string(buf);
+}
+
+// 0x2a56a0: the first 0x50 bytes identify the pool by magic, format version
+// 9 and the boot_id recorded when the table was created. A mismatch rebuilds
+// the record tables. Callers hold the pool lock.
 bool prepare_pool(int fd) {
   struct stat st{};
   if (fstat(fd, &st) || !S_ISREG(st.st_mode)) return false;
-  constexpr uint32_t header[] = {0x504f4f4c, 9};
-  uint32_t actual[2]{};
-  if (!st.st_size) {
-    if (pwrite(fd, header, sizeof(header), 0) != sizeof(header)) return false;
-  } else if (pread(fd, actual, sizeof(actual), 0) != sizeof(actual) ||
-             memcmp(header, actual, sizeof(header))) return false;
-  return st.st_size == sizeof(Pool) ||
-         (st.st_size <= static_cast<off_t>(sizeof(header)) && !ftruncate(fd, sizeof(Pool)));
+  const std::string boot = read_boot_id();
+  Pool header{};
+  const bool readable = st.st_size >= static_cast<off_t>(offsetof(Pool, activities)) &&
+      pread(fd, &header, offsetof(Pool, activities), 0) ==
+          static_cast<ssize_t>(offsetof(Pool, activities));
+  // An unreadable boot_id skips the owner comparison, as in 0x2a56a0.
+  const bool valid = readable && header.magic == 0x504f4f4c && header.version == 9 &&
+      (boot.empty() ||
+       (boot.size() < sizeof(header.owner) &&
+        !strncmp(header.owner, boot.c_str(), sizeof(header.owner))));
+  if (!valid) {
+    Pool fresh{};
+    fresh.magic = 0x504f4f4c;
+    fresh.version = 9;
+    if (!boot.empty() && boot.size() < sizeof(fresh.owner))
+      memcpy(fresh.owner, boot.c_str(), boot.size());
+    if (ftruncate(fd, 0) || pwrite(fd, &fresh, sizeof(fresh), 0) !=
+                                static_cast<ssize_t>(sizeof(fresh))) return false;
+    return true;
+  }
+  return st.st_size == static_cast<off_t>(sizeof(Pool)) || !ftruncate(fd, sizeof(Pool));
 }
 
 using desk::service::Worker;
@@ -834,13 +869,41 @@ std::string desk::service::take_pool_stop(uint32_t sequence) {
   return write_members(gate.fd, slot, row) ? name : std::string{};
 }
 
+namespace {
+// 0x2a5208: field 20 after the comm field of /proc/<pid>/stat.
+int64_t process_start_time(int pid) {
+  if (pid <= 0) return 0;
+  char path[64];
+  snprintf(path, sizeof(path), "/proc/%d/stat", pid);
+  int fd = open(path, O_RDONLY | O_CLOEXEC);
+  if (fd < 0) return 0;
+  char buf[1024] = {};
+  ssize_t n = read(fd, buf, sizeof(buf) - 1);
+  close(fd);
+  if (n < 1) return 0;
+  buf[n] = '\0';
+  char* cursor = strrchr(buf, ')');
+  if (!cursor) return 0;
+  ++cursor;
+  int field = 0;
+  while (*cursor) {
+    while (*cursor == ' ') ++cursor;
+    if (!*cursor) return 0;
+    ++field;
+    if (field == 20) return strtoll(cursor, nullptr, 10);
+    while (*cursor && *cursor != ' ') ++cursor;
+  }
+  return 0;
+}
+}  // namespace
+
 bool desk::service::query_slot_record(const std::string& pool_dir, int slot,
                                       const char* role, SlotRecord& out) {
   out = SlotRecord{};
   if (pool_dir.empty() || slot < 1 || slot > kSlots || !role) return false;
   File gate(pool_dir + "/pool.ipc");
   if (gate.fd < 0) return false;
-  if (flock(gate.fd, LOCK_SH) != 0) return false;
+  if (flock(gate.fd, LOCK_EX) != 0) return false;
   Record row{};
   const off_t offset = strcmp(role, "act") == 0 ? activity_offset(slot)
                       : strcmp(role, "rcv") == 0 ? worker_offset(Worker::receiver, slot)
@@ -852,6 +915,15 @@ bool desk::service::query_slot_record(const std::string& pool_dir, int slot,
     snprintf(out.process, sizeof(out.process), "%.*s", int(sizeof(out.process) - 1), row.process);
     snprintf(out.package, sizeof(out.package), "%.*s", int(sizeof(out.package) - 1), row.package);
     snprintf(out.profile, sizeof(out.profile), "%.*s", int(sizeof(out.profile) - 1), row.profile);
+    // 0x2a4d20: reading a service-role record with isolation records the
+    // querying pid and its /proc start time once per client pid.
+    if (strcmp(role, "svc") == 0 && row.has_isolation && row.client != getpid()) {
+      row.client = getpid();
+      row.client_start = static_cast<uint64_t>(process_start_time(row.client));
+      pwrite(gate.fd, &row.client, sizeof(row.client), offset + offsetof(Record, client));
+      pwrite(gate.fd, &row.client_start, sizeof(row.client_start),
+             offset + offsetof(Record, client_start));
+    }
   }
   flock(gate.fd, LOCK_UN);
   return ok;

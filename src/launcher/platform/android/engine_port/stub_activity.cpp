@@ -27,17 +27,24 @@ int engine_read_cmdline(char* out, size_t size) {
   return read_cmdline_raw(out, size);
 }
 
-static std::string pool_directory(JNIEnv* env, jobject app) {
-  jobject dir = jni_call_object(env, app, "getNoBackupFilesDir", "()Ljava/io/File;");
-  if (!dir) return {};
-  jstring path = jni_call_string(env, dir, "getPath", "()Ljava/lang/String;");
+// 0x2a2d04: Context.getFilesDir().getAbsolutePath() is the directory that
+// contains pool.ipc.
+static bool application_files_dir(JNIEnv* env, jobject app, char* out, size_t size) {
+  if (!out || size < 2) return false;
+  out[0] = '\0';
+  jobject dir = jni_call_object(env, app, "getFilesDir", "()Ljava/io/File;");
+  if (!dir) return false;
+  jstring path = jni_call_string(env, dir, "getAbsolutePath", "()Ljava/lang/String;");
   env->DeleteLocalRef(dir);
-  if (!path) return {};
-  const char* root = env->GetStringUTFChars(path, nullptr);
-  std::string result = root ? root : "";
-  if (root) env->ReleaseStringUTFChars(path, root);
+  if (!path) return false;
+  const bool copied = jni_copy_string(env, path, out, size);
   env->DeleteLocalRef(path);
-  return result;
+  return copied && out[0] != '\0';
+}
+
+static std::string pool_directory(JNIEnv* env, jobject app) {
+  char dir[600] = {};
+  return application_files_dir(env, app, dir, sizeof(dir)) ? std::string(dir) : std::string();
 }
 
 // 0x1a4830 -> 0x1a4334 -> 0x1a3050. The two strings are package and profile.
@@ -115,16 +122,7 @@ static void observe_worker(JNIEnv* env, jobject app) {
 }
 
 static bool worker_pool_dir(JNIEnv* env, jobject app, char* out, size_t size) {
-  if (!out || size < 2) return false;
-  out[0] = '\0';
-  jobject dir = jni_call_object(env, app, "getNoBackupFilesDir", "()Ljava/io/File;");
-  if (!dir) return false;
-  jstring path = jni_call_string(env, dir, "getAbsolutePath", "()Ljava/lang/String;");
-  env->DeleteLocalRef(dir);
-  if (!path) return false;
-  const bool copied = jni_copy_string(env, path, out, size);
-  env->DeleteLocalRef(path);
-  return copied && out[0] != '\0';
+  return application_files_dir(env, app, out, size);
 }
 
 // 0x2e0a5c: install the native hook groups in the original order.
@@ -142,6 +140,7 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
   if (!env || !app)
     return nullptr;
   // 0x2a70bc / 0x2a724c: cache Context.getDataDir -> <dataDir>/virtual.
+  (void)is_wvr_process();               // 0x2a6198
   cache_application_global(env, app);  // 0x2a1764
   initialize_application_paths(env, app);
   const char* role = engine_native_role();  // 0x2a66f8 / 0x2a6588
@@ -149,6 +148,12 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
   if (is_host_process()) {
     // 0x2a5ffc host branch: 0x2ab9b8 / 0x2a5620 only register the native
     // service Binder and remember <dataDir>/files/pool.ipc.
+    ensure_native_service();             // 0x2ab9b8
+    if (g_data_dir[0]) {
+      char pool[sizeof(g_data_dir) + 32] = {};
+      snprintf(pool, sizeof(pool), "%s/files/pool.ipc", g_data_dir);
+      remember_pool_path(pool);          // 0x2a5620
+    }
     return nullptr;
   }
 
@@ -199,15 +204,15 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
   install_engine_hooks(env, app, role, slot);
 
   if (slot > 0) {
-    // 0x2af380 / 0x283e68: per-slot receiver registration for this worker.
-    if (strcmp(role, "act") == 0 || strcmp(role, "svc") == 0 ||
-        strcmp(role, "rcv") == 0) {
+    // 0x2af380 / 0x283e68 run only for a slot whose process-name field is
+    // non-empty (0x2a3b50 getProcName copied into the local name buffer).
+    if (g_slot_process[0]) {
       auto assigned = startup_package(env, app, role);
       if (assigned) env->DeleteLocalRef(assigned);
       if (env->ExceptionCheck()) env->ExceptionClear();
+      if (strcmp(role, "svc") == 0 || strcmp(role, "rcv") == 0)
+        observe_worker(env, app);
     }
-    if (strcmp(role, "svc") == 0 || strcmp(role, "rcv") == 0)
-      observe_worker(env, app);
     // 0x2a40d0(role, ":<role>stub<slot>"): 5s liveness thread.
     char suffix[32] = {};
     snprintf(suffix, sizeof(suffix), ":%sstub%d", role, slot);
@@ -219,6 +224,26 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
   }
   if (!g_target_package[0]) return env->NewStringUTF("");
   return env->NewStringUTF(g_target_package);
+}
+
+// libvhost 0x1b7a10: unlike libnative this entry never reads a slot record
+// or publishes a target package. It prepares the data directory, then in the
+// host main process registers com.vdesk.INativeService and remembers
+// <dataDir>/files/pool.ipc. It always returns null.
+jobject engine_vhost_app_init(JNIEnv* env, jobject app) {
+  if (!env || !app)
+    return nullptr;
+  cache_application_global(env, app);     // 0x1b4a3c
+  initialize_application_paths(env, app); // 0x1b7b30 / 0x1b7cc0
+  if (is_host_process()) {                // 0x1b7448
+    ensure_native_service();              // 0x1ba7b8
+    if (g_data_dir[0]) {
+      char pool[sizeof(g_data_dir) + 32] = {};
+      snprintf(pool, sizeof(pool), "%s/files/pool.ipc", g_data_dir);
+      remember_pool_path(pool);           // 0x1b6e60
+    }
+  }
+  return nullptr;
 }
 
 namespace {

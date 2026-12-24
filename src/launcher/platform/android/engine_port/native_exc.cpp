@@ -77,8 +77,7 @@ jobject dispatch_app_init(JNIEnv* env, jobject a, jobject, jobject) {
 #ifdef XRDROID_VHOST
   // libvhost 0x1b7a10 never publishes a target package: it only prepares the
   // host data directory and the pool socket, then returns null.
-  engine_app_init(env, a);
-  return nullptr;
+  return engine_vhost_app_init(env, a);
 #else
   return engine_app_init(env, a);
 #endif

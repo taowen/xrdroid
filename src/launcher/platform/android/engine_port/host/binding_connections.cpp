@@ -18,6 +18,10 @@ struct {
 struct Connection {
   BinderRef original;
   std::string package, service, isolation;
+  // ComponentName reported back to the client is the one carried by the
+  // original bind Intent (0x25c090 stores the source package/class pair),
+  // not the normalized ServiceInfo name used for slot selection.
+  std::string callback_package, callback_class;
 };
 
 // The system owns each live callback. A weak index avoids retaining forgotten
@@ -70,8 +74,12 @@ binder_status_t receive(AIBinder* binder, transaction_code_t code, const AParcel
   auto env = thread.env;
   if (!env || env->PushLocalFrame(12) < 0) return STATUS_NO_MEMORY;
   auto client = connection(env, record.original.get());
-  auto pkg = client ? env->NewStringUTF(record.package.c_str()) : nullptr;
-  auto cls = pkg ? env->NewStringUTF(record.service.c_str()) : nullptr;
+  const auto& component_package =
+      record.callback_package.empty() ? record.package : record.callback_package;
+  const auto& component_class =
+      record.callback_class.empty() ? record.service : record.callback_class;
+  auto pkg = client ? env->NewStringUTF(component_package.c_str()) : nullptr;
+  auto cls = pkg ? env->NewStringUTF(component_class.c_str()) : nullptr;
   auto name = cls ? env->NewObject(api.component, api.component_ctor, pkg, cls) : nullptr;
   auto value = name && service ? AIBinder_toJavaBinder(env, service.get()) : nullptr;
   bool ok = name && (!service || value);
@@ -126,11 +134,16 @@ bool init_connections(JNIEnv* env, jclass manager) {
   return api.type != nullptr;
 }
 
-jobject map_connection(JNIEnv* env, jobject original, jstring package, jstring service, jstring isolation) {
+jobject map_connection(JNIEnv* env, jobject original, jstring package, jstring service,
+                       jstring isolation, jstring callback_package, jstring callback_class) {
   auto next = std::make_unique<Connection>();
   next->original = pin_binder(env, original);
   if (!next->original || !copy(env, package, next->package) || !copy(env, service, next->service) ||
       (isolation && !copy(env, isolation, next->isolation))) return nullptr;
+  if (!copy(env, callback_package, next->callback_package) ||
+      !copy(env, callback_class, next->callback_class)) return nullptr;
+  if (next->callback_package.empty()) next->callback_package = next->package;
+  if (next->callback_class.empty()) next->callback_class = next->service;
   BinderRef mapped;
   {
     std::lock_guard<std::mutex> guard(lock);
@@ -140,7 +153,9 @@ jobject map_connection(JNIEnv* env, jobject original, jstring package, jstring s
       auto& row = *static_cast<Connection*>(AIBinder_getUserData(candidate.get()));
       if (!AIBinder_isAlive(row.original.get())) { it = records.erase(it); continue; }
       if (row.original == next->original && row.package == next->package &&
-          row.service == next->service && row.isolation == next->isolation) {
+          row.service == next->service && row.isolation == next->isolation &&
+          row.callback_package == next->callback_package &&
+          row.callback_class == next->callback_class) {
         mapped = std::move(candidate);
         break;
       }
@@ -176,11 +191,15 @@ int unbind_connections(JNIEnv* env, jobject system, jobject original) {
   bool accepted = false;
   for (auto& item : found) {
     auto remote = connection(env, item.get());
-    if (!remote) return 0;
-    accepted |= env->CallBooleanMethod(system, api.unbind, remote);
+    if (!remote) continue;
+    jboolean result = env->CallBooleanMethod(system, api.unbind, remote);
     env->DeleteLocalRef(remote);
-    if (env->ExceptionCheck()) return 0;
+    if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+      continue;
+    }
+    accepted = accepted || result == JNI_TRUE;
   }
-  return accepted;
+  return accepted ? 1 : 0;
 }
 }  // namespace desk::host
