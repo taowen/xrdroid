@@ -1,9 +1,26 @@
 // debug.vdesk device profiles, WebJS/WebSummary.
 //
 // Part of the engine runtime; module layout documented in engine_internal.h.
+//
+// Mirrors Sanbuff 1.6 libnative:
+//   0x191784  profile scratch (allocator/context)
+//   0x1918b4  lookup: p9 -> static table, otherwise devcfg/profiles.json pack
+//             first (0x195bc4), then static p1..p9 (0x3480c8)
+//   0x19150c  apply profile into the inline property state
+//   0x19449c  window metrics (wnd_w, wnd_h, dpi)
+//   0x1946b8  profile summary text
+//   0x194e18  WebView fingerprint injection script
+//   0x1949a4  WebView profile summary text
 
 #include "engine_internal.h"
+#include "common/json.h"
 #include "common/log.h"
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
 
 namespace desk {
 
@@ -111,8 +128,145 @@ const StaticProfile* find_static_profile(const char* name) {
   return nullptr;
 }
 
-bool is_native_profile(const char* name) {
-  return name && (strcmp(name, "p0") == 0 || strcmp(name, "native") == 0);
+void fill_from_static(const StaticProfile& s, TargetProfile* out) {
+  auto copy = [](std::string& dst, const char* src) {
+    dst = src ? src : "";
+  };
+  out->id = s.name;
+  copy(out->model, s.model);
+  copy(out->brand, s.brand);
+  copy(out->manufacturer, s.manufacturer);
+  copy(out->device, s.device);
+  copy(out->product, s.product);
+  copy(out->board, s.board);
+  copy(out->fingerprint, s.fingerprint);
+  copy(out->build_id, s.build_tag);
+  copy(out->display_id, s.display);
+  copy(out->version_release, s.release_version);
+  copy(out->version_incremental, s.incremental);
+  copy(out->security_patch, s.patch);
+  out->scr_w = s.width;
+  out->scr_h = s.height;
+  out->dpi = s.density;
+  out->wnd_w = s.window_width;
+  out->wnd_h = s.window_height;
+  copy(out->gpu_vendor, s.gpu_vendor);
+  copy(out->gpu_renderer, s.gpu_renderer);
+  out->cores = s.cores;
+  out->mem_mb = s.memory_mb;
+  out->audio_rate = s.audio_hz;
+  out->audio_frames = s.audio_frames;
+  copy(out->timezone, s.timezone);
+  copy(out->locale, s.locale);
+  out->storage_total_mb = s.storage_total_mb;
+  out->storage_free_mb = s.storage_free_mb;
+  copy(out->web_ua, s.user_agent);
+  copy(out->web_platform, s.platform);
+}
+
+// 0x195bc4: profile pack lookup.  The pack ships as devcfg/profiles.json in
+// the host files directory (Sanbuff hardcodes /data/user/0/com.vdesk).
+bool read_profile_pack(const char* name, TargetProfile* out) {
+  if (!name || !*name || !out)
+    return false;
+  char path[760] = {};
+  if (!build_private_path("devcfg/profiles.json", path, sizeof(path)))
+    return false;
+  FILE* fp = fopen(path, "rb");
+  if (!fp)
+    return false;
+  fseek(fp, 0, SEEK_END);
+  long size = ftell(fp);
+  fseek(fp, 0, SEEK_SET);
+  if (size < 1 || size > 0x400000) {
+    fclose(fp);
+    return false;
+  }
+  std::string text(static_cast<size_t>(size), '\0');
+  size_t got = fread(&text[0], 1, static_cast<size_t>(size), fp);
+  fclose(fp);
+  if (got != static_cast<size_t>(size))
+    return false;
+  try {
+    auto json = venture::parse_json(text);
+    const auto& profiles = venture::field(json, "profiles");
+    if (!profiles.is_array())
+      return false;
+    auto string_field = [](const venture::Json& o, const char* key) -> std::string {
+      const auto& v = venture::field(o, key);
+      return v.is_string() ? v.get<std::string>() : std::string();
+    };
+    auto int_field = [](const venture::Json& o, const char* key) -> int {
+      const auto& v = venture::field(o, key);
+      if (v.is_number_integer())
+        return static_cast<int>(v.get<long long>());
+      if (v.is_number_unsigned())
+        return static_cast<int>(v.get<unsigned long long>());
+      if (v.is_number_float())
+        return static_cast<int>(v.get<double>());
+      if (v.is_string()) {
+        const auto s = v.get<std::string>();
+        return static_cast<int>(strtol(s.c_str(), nullptr, 10));
+      }
+      return 0;
+    };
+    auto long_field = [](const venture::Json& o, const char* key) -> long {
+      const auto& v = venture::field(o, key);
+      if (v.is_number_integer())
+        return static_cast<long>(v.get<long long>());
+      if (v.is_number_unsigned())
+        return static_cast<long>(v.get<unsigned long long>());
+      if (v.is_number_float())
+        return static_cast<long>(v.get<double>());
+      if (v.is_string()) {
+        const auto s = v.get<std::string>();
+        return strtol(s.c_str(), nullptr, 10);
+      }
+      return 0;
+    };
+    for (const auto& entry : profiles) {
+      if (!entry.is_object())
+        continue;
+      if (string_field(entry, "id") != name)
+        continue;
+      TargetProfile p;
+      p.id = name;
+      p.model = string_field(entry, "model");
+      p.brand = string_field(entry, "brand");
+      p.manufacturer = string_field(entry, "manufacturer");
+      p.device = string_field(entry, "device");
+      p.product = string_field(entry, "product");
+      p.board = string_field(entry, "board");
+      p.fingerprint = string_field(entry, "fingerprint");
+      p.build_id = string_field(entry, "build_id");
+      p.display_id = string_field(entry, "display_id");
+      p.version_release = string_field(entry, "version_release");
+      p.version_incremental = string_field(entry, "version_incremental");
+      p.security_patch = string_field(entry, "security_patch");
+      p.gpu_vendor = string_field(entry, "gpu_vendor");
+      p.gpu_renderer = string_field(entry, "gpu_renderer");
+      p.timezone = string_field(entry, "timezone");
+      p.locale = string_field(entry, "locale");
+      p.web_ua = string_field(entry, "web_ua");
+      p.web_platform = string_field(entry, "web_platform");
+      p.scr_w = int_field(entry, "scr_w");
+      p.scr_h = int_field(entry, "scr_h");
+      p.dpi = int_field(entry, "dpi");
+      p.wnd_w = int_field(entry, "wnd_w");
+      p.wnd_h = int_field(entry, "wnd_h");
+      p.cores = int_field(entry, "cores");
+      p.mem_mb = int_field(entry, "mem_mb");
+      p.audio_rate = int_field(entry, "audio_rate");
+      p.audio_frames = int_field(entry, "audio_frames");
+      p.storage_total_mb = long_field(entry, "storage_total_mb");
+      p.storage_free_mb = long_field(entry, "storage_free_mb");
+      *out = std::move(p);
+      return true;
+    }
+  } catch (const std::exception&) {
+    return false;
+  }
+  return false;
 }
 
 void append_text(char* out, size_t size, size_t* length, const char* fmt, ...) {
@@ -130,21 +284,45 @@ void append_text(char* out, size_t size, size_t* length, const char* fmt, ...) {
 }
 }  // namespace
 
-// 0x19449c: profile screen metrics (width, height, density).  The built-in
-// native profiles ("p0"/"native") and unknown ids report failure and leave
-// the output values untouched.
+bool profile_is_native(const char* name) {
+  return name && (strcmp(name, "p0") == 0 || strcmp(name, "native") == 0);
+}
+
+// 0x1918b4.  p9 skips the pack and always resolves from the static table;
+// every other id consults devcfg/profiles.json first and falls back to the
+// static p1..p9 table.
+bool resolve_target_profile(const char* name, TargetProfile* out) {
+  if (!out)
+    return false;
+  if (!name || !*name)
+    return false;
+  if (strcmp(name, "p9") != 0) {
+    if (read_profile_pack(name, out))
+      return true;
+  }
+  const StaticProfile* p = find_static_profile(name);
+  if (!p)
+    return false;
+  fill_from_static(*p, out);
+  return true;
+}
+
+// 0x19449c: remote display metrics.  The output triple is (wnd_w, wnd_h,
+// dpi); the packed profile stores scr_w at +0x68, scr_h at +0x6c, dpi at
+// +0x70, wnd_w at +0x74 and wnd_h at +0x78.  Native/unknown profiles fail
+// and leave the output values untouched.
 int engine_profile_metrics(const char* name, int* width, int* height,
                            int* density) {
   if (!name || !*name || !width || !height || !density)
     return -1;
-  if (is_native_profile(name))
+  if (profile_is_native(name))
     return -1;
-  const StaticProfile* p = find_static_profile(name);
-  if (!p)
+  TargetProfile p;
+  if (!resolve_target_profile(name, &p))
     return -1;
-  *width = p->width;
-  *height = p->height;
-  *density = p->density;
+  *width = p.wnd_w;
+  *height = p.wnd_h;
+  *density = p.dpi;
   if (*width <= 0 || *height <= 0 || *density <= 0)
     return -1;
   return 0;
@@ -156,13 +334,13 @@ int engine_profile_summary(const char* name, char* out, size_t size) {
   out[0] = '\0';
   if (!name || !*name)
     return -1;
-  if (is_native_profile(name)) {
+  if (profile_is_native(name)) {
     snprintf(out, size,
              "系统原生（不伪造）\n机型 / 构建 / 屏幕 / 硬件均使用本机真实值");
     return 0;
   }
-  const StaticProfile* p = find_static_profile(name);
-  if (!p)
+  TargetProfile p;
+  if (!resolve_target_profile(name, &p))
     return -1;
   snprintf(
       out, size,
@@ -170,39 +348,36 @@ int engine_profile_summary(const char* name, char* out, size_t size) {
       "指纹：%s\n屏幕：%dx%d @%ddpi（窗口 %dx%d）\nGPU：%s %s\n"
       "CPU / 内存：%d 核 / %d MB\n音频：%d Hz / %d frames\n"
       "时区 / 语言：%s / %s\n存储：总 %ld MB / 剩 %ld MB",
-      p->model, p->brand, p->manufacturer, p->incremental, p->release_version,
-      p->patch, p->fingerprint, p->width, p->height, p->density,
-      p->window_width, p->window_height, p->gpu_vendor, p->gpu_renderer,
-      p->cores, p->memory_mb, p->audio_hz, p->audio_frames, p->timezone,
-      p->locale, p->storage_total_mb, p->storage_free_mb);
+      p.model.c_str(), p.brand.c_str(), p.manufacturer.c_str(),
+      p.version_incremental.c_str(), p.version_release.c_str(),
+      p.security_patch.c_str(), p.fingerprint.c_str(), p.scr_w, p.scr_h,
+      p.dpi, p.wnd_w, p.wnd_h, p.gpu_vendor.c_str(), p.gpu_renderer.c_str(),
+      p.cores, p.mem_mb, p.audio_rate, p.audio_frames, p.timezone.c_str(),
+      p.locale.c_str(), p.storage_total_mb, p.storage_free_mb);
   return 0;
 }
 
-// 0x195888 / 0x1958bc - WebView profile user agent and injection script.
-// Static profiles do not carry a stored UA string, so the UA is assembled from
-// the profile's model/build fields using the same WebView token layout as the
-// stored Windows profile (Chrome/80.0.3987.99).
+// 0x195888 / 0x1958bc - WebView profile user agent.
 int engine_profile_user_agent(const char* name, char* out, size_t size) {
   if (!out || size < 0x40 || !name || !*name)
     return -1;
   out[0] = '\0';
-  if (is_native_profile(name))
+  if (profile_is_native(name))
     return 0;
-  const StaticProfile* p = find_static_profile(name);
-  if (!p)
+  TargetProfile p;
+  if (!resolve_target_profile(name, &p))
     return -1;
-  if (p->user_agent && *p->user_agent) {
-    snprintf(out, size, "%s", p->user_agent);
+  if (!p.web_ua.empty()) {
+    snprintf(out, size, "%s", p.web_ua.c_str());
     return static_cast<int>(strlen(out));
   }
-  const char* version = (p->release_version && *p->release_version)
-                            ? p->release_version
-                            : "10";
+  const char* version =
+      p.version_release.empty() ? "10" : p.version_release.c_str();
   snprintf(out, size,
            "Mozilla/5.0 (Linux; Android %s; %s Build/%s; wv) "
            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 "
            "Chrome/80.0.3987.99 Mobile Safari/537.36",
-           version, p->model ? p->model : "", p->build_tag ? p->build_tag : "");
+           version, p.model.c_str(), p.build_id.c_str());
   return static_cast<int>(strlen(out));
 }
 
@@ -211,22 +386,22 @@ int engine_profile_webjs(const char* name, char* out, size_t size) {
   if (!out || size < 0x40 || !name || !*name)
     return -1;
   out[0] = '\0';
-  if (is_native_profile(name))
+  if (profile_is_native(name))
     return -1;
-  const StaticProfile* p = find_static_profile(name);
-  if (!p)
+  TargetProfile p;
+  if (!resolve_target_profile(name, &p))
     return -1;
 
-  int density = p->density < 1 ? 160 : p->density;
-  int css_width = static_cast<int>((static_cast<double>(p->width) * 160.0) /
+  int density = p.dpi < 1 ? 160 : p.dpi;
+  int css_width = static_cast<int>((static_cast<double>(p.scr_w) * 160.0) /
                                        density +
                                    0.5);
-  int css_height = static_cast<int>((static_cast<double>(p->height) * 160.0) /
+  int css_height = static_cast<int>((static_cast<double>(p.scr_h) * 160.0) /
                                         density +
                                     0.5);
-  int max_touch = (p->platform && strcmp(p->platform, "Win32") == 0) ? 0 : 5;
+  int max_touch = (p.web_platform == "Win32") ? 0 : 5;
 
-  double mem_gb = static_cast<double>(p->memory_mb) / 1024.0;
+  double mem_gb = static_cast<double>(p.mem_mb) / 1024.0;
   static const double kMemLevels[6] = {0.25, 0.5, 1.0, 2.0, 4.0, 8.0};
   double device_memory = 8.0;
   for (double level : kMemLevels) {
@@ -238,7 +413,7 @@ int engine_profile_webjs(const char* name, char* out, size_t size) {
   char memory_text[16];
   snprintf(memory_text, sizeof(memory_text), "%g", device_memory);
 
-  long heap_bytes = (static_cast<long>(p->memory_mb) / 2) << 20;
+  long heap_bytes = (static_cast<long>(p.mem_mb) / 2) << 20;
   uint32_t seed = 0x811c9dc5u;
   for (const unsigned char* c =
            reinterpret_cast<const unsigned char*>(name);
@@ -247,8 +422,8 @@ int engine_profile_webjs(const char* name, char* out, size_t size) {
   }
 
   const char* js_platform =
-      (p->platform && *p->platform) ? p->platform : "Linux armv8l";
-  const char* locale = (p->locale && *p->locale) ? p->locale : "zh-CN";
+      p.web_platform.empty() ? "Linux armv8l" : p.web_platform.c_str();
+  const char* locale = p.locale.empty() ? "zh-CN" : p.locale.c_str();
   char primary_lang[16] = {};
   const char* dash = strchr(locale, '-');
   int lang_len = dash ? static_cast<int>(dash - locale)
@@ -263,7 +438,7 @@ int engine_profile_webjs(const char* name, char* out, size_t size) {
   append_text(
       out, size, &len,
       R"JS((function(){try{if(window.__vd_wfp)return;window.__vd_wfp=1;var def=function(o,k,v){try{Object.defineProperty(o,k,{get:function(){return v;},configurable:true});}catch(e){}};var defw=function(o,k,v){try{Object.defineProperty(o,k,{value:v,configurable:true,writable:true});}catch(e){}};def(navigator,'platform',"%s");def(navigator,'vendor','Google Inc.');def(navigator,'product','Gecko');def(navigator,'productSub','20030107');def(navigator,'appName','Netscape');def(navigator,'hardwareConcurrency',%d);def(navigator,'deviceMemory',%s);def(navigator,'language',"%s");def(navigator,'languages',["%s","%s","en"]);def(navigator,'maxTouchPoints',%d);def(navigator,'webdriver',false);def(screen,'width',%d);def(screen,'height',%d);def(screen,'availWidth',%d);def(screen,'availHeight',%d);def(screen,'colorDepth',24);def(screen,'pixelDepth',24);defw(window,'devicePixelRatio',%.2f);)JS",
-      js_platform, p->cores, memory_text, locale, locale, languages, max_touch,
+      js_platform, p.cores, memory_text, locale, locale, languages, max_touch,
       css_width, css_height, css_width, css_height,
       static_cast<double>(density) / 160.0);
   if (max_touch < 1)
@@ -272,27 +447,27 @@ int engine_profile_webjs(const char* name, char* out, size_t size) {
   else
     append_text(out, size, &len,
                 "defw(window,'ontouchstart',null);");
-  if (p->user_agent && *p->user_agent)
+  if (!p.web_ua.empty())
     append_text(
         out, size, &len,
         "def(navigator,'userAgent',\"%s\");def(navigator,'appVersion',\"%s\");",
-        p->user_agent, p->user_agent);
+        p.web_ua.c_str(), p.web_ua.c_str());
   const char* timezone =
-      (p->timezone && *p->timezone) ? p->timezone : "Asia/Shanghai";
+      p.timezone.empty() ? "Asia/Shanghai" : p.timezone.c_str();
   append_text(
       out, size, &len,
       "try{var ro=Intl.DateTimeFormat.prototype.resolvedOptions;Intl.DateTimeFormat.prototype.resolvedOptions=function(){var r=ro.call(this);try{r.timeZone=\"%s\";}catch(e){}return r;};}catch(e){}try{if(performance.memory){def(performance.memory,'jsHeapSizeLimit',%ld);def(performance.memory,'totalJSHeapSize',%ld);}}catch(e){}",
       timezone, heap_bytes, heap_bytes);
-  if (p->gpu_vendor && *p->gpu_vendor && p->gpu_renderer &&
-      *p->gpu_renderer) {
+  if (!p.gpu_vendor.empty() && !p.gpu_renderer.empty()) {
     append_text(
         out, size, &len,
         "try{var gp=WebGLRenderingContext.prototype.getParameter;WebGLRenderingContext.prototype.getParameter=function(q){if(q===37445)return \"%s\";if(q===37446)return \"%s\";if(q===7936)return \"%s\";if(q===7937)return \"%s\";return gp.apply(this,arguments);};}catch(e){}",
-        p->gpu_vendor, p->gpu_renderer, p->gpu_vendor, p->gpu_renderer);
+        p.gpu_vendor.c_str(), p.gpu_renderer.c_str(), p.gpu_vendor.c_str(),
+        p.gpu_renderer.c_str());
     append_text(
         out, size, &len,
         "try{if(window.WebGL2RenderingContext){var gp2=WebGL2RenderingContext.prototype.getParameter;WebGL2RenderingContext.prototype.getParameter=function(q){if(q===37445)return \"%s\";if(q===37446)return \"%s\";return gp2.apply(this,arguments);};}}catch(e){}",
-        p->gpu_vendor, p->gpu_renderer);
+        p.gpu_vendor.c_str(), p.gpu_renderer.c_str());
   }
   append_text(
       out, size, &len,
@@ -311,27 +486,24 @@ int engine_profile_websummary(const char* name, char* out, size_t size) {
   if (!out || size < 0x40 || !name || !*name)
     return -1;
   out[0] = '\0';
-  if (is_native_profile(name)) {
+  if (profile_is_native(name)) {
     snprintf(out, size, "WebView：不注入（系统原生档案）");
     return 0;
   }
-  const StaticProfile* p = find_static_profile(name);
-  if (!p)
+  TargetProfile p;
+  if (!resolve_target_profile(name, &p))
     return -1;
-  int density = p->density < 1 ? 160 : p->density;
-  int css_width = static_cast<int>((static_cast<double>(p->width) * 160.0) /
-                                       density +
-                                   0.5);
-  int css_height = static_cast<int>((static_cast<double>(p->height) * 160.0) /
-                                        density +
-                                    0.5);
-  bool has_gpu = p->gpu_vendor && *p->gpu_vendor && p->gpu_renderer &&
-                 *p->gpu_renderer;
-  const char* gpu_first = has_gpu ? p->gpu_vendor : "跟随本机";
+  int density = p.dpi < 1 ? 160 : p.dpi;
+  int css_width =
+      static_cast<int>((static_cast<double>(p.scr_w) * 160.0) / density + 0.5);
+  int css_height =
+      static_cast<int>((static_cast<double>(p.scr_h) * 160.0) / density + 0.5);
+  bool has_gpu = !p.gpu_vendor.empty() && !p.gpu_renderer.empty();
+  const char* gpu_first = has_gpu ? p.gpu_vendor.c_str() : "跟随本机";
   const char* gpu_sep = has_gpu ? " / " : "";
-  const char* gpu_second = has_gpu ? p->gpu_renderer : "";
+  const char* gpu_second = has_gpu ? p.gpu_renderer.c_str() : "";
   const char* timezone =
-      (p->timezone && *p->timezone) ? p->timezone : "Asia/Shanghai";
+      p.timezone.empty() ? "Asia/Shanghai" : p.timezone.c_str();
   snprintf(
       out, size,
       "navigator.*：覆盖主要 navigator 指纹\n"
@@ -339,9 +511,9 @@ int engine_profile_websummary(const char* name, char* out, size_t size) {
       "Intl 时区：%s\nWebGL：%s%s%s\n"
       "AudioContext：%d Hz / %d frames（跟随设备音频层）\n"
       "canvas·音频噪声：按档案 id 派生（同设备稳定）",
-      css_width, css_height, static_cast<double>(density) / 160.0, p->width,
-      p->height, timezone, gpu_first, gpu_sep, gpu_second, p->audio_hz,
-      p->audio_frames);
+      css_width, css_height, static_cast<double>(density) / 160.0, p.scr_w,
+      p.scr_h, timezone, gpu_first, gpu_sep, gpu_second, p.audio_rate,
+      p.audio_frames);
   return 0;
 }
 

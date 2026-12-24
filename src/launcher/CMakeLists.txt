@@ -113,7 +113,7 @@ elseif(ANDROID)
   target_include_directories(venture_engine_port PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/platform/android/engine_port
     ${PROJECT_SOURCE_DIR}/src)
-  target_link_libraries(venture_engine_port PUBLIC binder_ndk android z dl log)
+  target_link_libraries(venture_engine_port PUBLIC binder_ndk android z dl log nlohmann_json::nlohmann_json)
   foreach(role IN ITEMS native vhost)
     set(engine "xrdroid_${role}")
     add_library(${engine} SHARED ${engine_role_sources})

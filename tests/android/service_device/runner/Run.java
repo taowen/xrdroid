@@ -2528,8 +2528,8 @@ public final class Run extends Instrumentation {
         File other = new File(host.getCacheDir(), "second-image");
         String previous = android.system.Os.getenv("LD_LIBRARY_PATH");
         Class<?> layoutType = host.getClassLoader().loadClass("com.xrdroid.venture.XrGuestLayout");
-        Object layout = call(layoutType, "resolve", new Class<?>[]{Context.class, s, File.class},
-                host, PKG, new File(host.getFilesDir(), "xrdroid/" + PKG));
+        Object layout = call(layoutType, "resolve", new Class<?>[]{Context.class, s, File.class, s},
+                host, PKG, new File(host.getFilesDir(), "xrdroid/" + PKG), "default");
         Object[] original = {PKG, apk.getPath(), new File(host.getCacheDir(), "fixture-libs").getPath(),
                 PKG + ".Bootstrap", null, host.getPackageName(), host.getApplicationInfo().dataDir,
                 "default", null, null, null, null};

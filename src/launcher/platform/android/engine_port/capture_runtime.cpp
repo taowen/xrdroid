@@ -123,7 +123,7 @@ void engine_release_capture_mappings() {
 
 // 0x2a6728 - application init.  Resolves the application data directory via
 // JNI (getDataDir / getFilesDir), creates the sandbox root
-// `<dataDir>/virtual`, derives the target APK/lib paths
+// `<dataDir>/virtual[/<profile>]`, derives the target APK/lib paths
 // (`<dataDir>/files/target_apk/<package>/base.apk` and `.../lib`) and returns
 // the target package name (DAT_017cae44) as a Java string.
 

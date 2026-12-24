@@ -136,6 +136,7 @@ final class XrStubRoutes {
     }
     static String processName() { return config.process; }
     static String hostPackage() { return config.hostPkg; }
+    static String profile() { return config.profile; }
     private static Map<String, ServiceInfo> services = new LinkedHashMap<>();
     private static Map<String, ComponentName> activityActions = new LinkedHashMap<>();
     private static Map<String, List<IntentFilter>> serviceFilters = new LinkedHashMap<>();

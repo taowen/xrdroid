@@ -271,7 +271,7 @@ public final class XrStubContext extends ContextWrapper {
             if (pkg == null) pkg = getBaseContext().getPackageName();
             File files = getBaseContext().getFilesDir();
             layout = XrGuestLayout.resolve(getBaseContext(), pkg,
-                    new File(new File(files, "xrdroid"), pkg));
+                    new File(new File(files, "xrdroid"), pkg), XrStubRoutes.profile());
         }
         return layout;
     }

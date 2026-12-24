@@ -38,7 +38,11 @@ Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
     desk::framework_cache_init(env);
     if (env->ExceptionCheck()) return JNI_FALSE;
     venture::log::info("xrdroid", "Framework cache {}", desk::framework_cache_status());
-    return desk::configure_guest_target(std::move(target)) ? JNI_TRUE : JNI_FALSE;
+    if (!desk::configure_guest_target(std::move(target))) return JNI_FALSE;
+    // 0x297b0c: once the target paths are published, apply the device
+    // profile (properties, Build, DisplayMetrics, hooks) before launch.
+    desk::target_profile_apply(env, nullptr);
+    return JNI_TRUE;
   } catch (const std::exception& e) {
     if (env->ExceptionCheck()) env->ExceptionClear();
     if (auto type = env->FindClass("java/lang/IllegalStateException"))

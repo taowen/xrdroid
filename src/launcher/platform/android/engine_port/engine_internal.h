@@ -47,6 +47,7 @@
 #include <sys/syscall.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <string>
 #include <sys/system_properties.h>
 #include <sys/time.h>
 #include <sys/types.h>
@@ -114,6 +115,7 @@ bool host_files_root(char* out, size_t size);
 bool build_private_path(const char* name, char* out, size_t size);
 bool build_host_data_path(const char* name, char* out, size_t size);
 bool write_cmdline_marker(const char* value);
+bool write_text_file(const char* path, const char* value);
 bool engine_set_process_cmdline(const char* value);
 bool raw_path_exists(const char* path);
 void engine_publish_cmdline_marker(const char* fallback);
@@ -233,12 +235,46 @@ bool target_host_on_permission_result(JNIEnv* env, int token_slot,
                                       jobject grants);
 
 // --- device_profile.cpp -----------------------------------------------------
+// Resolved device profile (static p1..p9 table or devcfg/profiles.json entry).
+// Field set matches Sanbuff 1.6's packed profile struct (0x194e18 / 0x19150c).
+struct TargetProfile {
+  std::string id, model, brand, manufacturer, device, product, board,
+      fingerprint, build_id, display_id, version_release, version_incremental,
+      security_patch, gpu_vendor, gpu_renderer, timezone, locale, web_ua,
+      web_platform;
+  int scr_w = 0, scr_h = 0, dpi = 0, wnd_w = 0, wnd_h = 0;
+  int cores = 0, mem_mb = 0, audio_rate = 0, audio_frames = 0;
+  long storage_total_mb = 0, storage_free_mb = 0;
+};
+
+bool profile_is_native(const char* name);
+bool resolve_target_profile(const char* name, TargetProfile* out);
 int engine_profile_metrics(const char* name, int* width, int* height,
                            int* density);
 int engine_profile_summary(const char* name, char* out, size_t size);
 int engine_profile_user_agent(const char* name, char* out, size_t size);
 int engine_profile_webjs(const char* name, char* out, size_t size);
 int engine_profile_websummary(const char* name, char* out, size_t size);
+
+// --- profile_apply.cpp (0x190ab4..0x19446c, 0x199018..0x1998c8) --------------
+// Applies the active target profile to the running process: inline property
+// area write, android.os.Build / Build$VERSION reflection, DisplayMetrics,
+// AudioSystem native output rate/frames, cpu sysfs redirect files and the
+// debug.vdesk.fp_inline-gated GL/sysconf/statfs hooks.
+void target_profile_apply(JNIEnv* env, jobject app);
+void target_profile_apply_display(JNIEnv* env, jobject app);
+const char* target_profile_name();
+bool target_profile_fp_inline();
+void target_profile_write_cpu_files();
+void target_profile_install_hooks(bool allow_gl);
+
+// --- profile_hooks.cpp --------------------------------------------------------
+void profile_install_gl_hooks(const char* vendor, const char* renderer);
+void profile_install_sysconf_hook(int cores, int memory_mb);
+void profile_install_statfs_hook(long total_mb, long free_mb);
+
+// --- process_env.cpp: exact-path redirects (0x2ec31c, sysfs cpu nodes) --------
+void register_redirect_path(const char* from, const char* to);
 
 // --- symbol_locator.cpp -----------------------------------------------------
 int engine_locate_symbols(const char* library, uint64_t out[6], char* error,

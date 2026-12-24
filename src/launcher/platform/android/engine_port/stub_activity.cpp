@@ -149,6 +149,10 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
   // worker. Leave it unarmed for configureTarget / nativeStubReentry.
   if (g_target_package[0])
     engine_prepare_stub_reentry(env);
+  // 0x2a6728 tail -> 0x17f4ac / 0x19446c: apply the target profile to this
+  // worker process before any guest code runs.
+  if (strcmp(role, "host") != 0)
+    target_profile_apply(env, app);
   if (!g_target_package[0])
     return env->NewStringUTF("");
   return env->NewStringUTF(g_target_package);

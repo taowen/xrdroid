@@ -587,7 +587,7 @@ public class Probe extends Service {
         if (Bootstrap.networkHost != null) retained = Entry.checkServiceNetwork(this, null);
         creates++;
         android.content.pm.ApplicationInfo info = getApplicationInfo();
-        String suffix = "/app_xrdroid/com.xrdroid.fixture";
+        String suffix = "/virtual/default/com.xrdroid.fixture";
         if (info != getApplication().getApplicationInfo()
                 || info.dataDir == null || !info.dataDir.endsWith(suffix)
                 || info.deviceProtectedDataDir == null || !info.deviceProtectedDataDir.endsWith(suffix)

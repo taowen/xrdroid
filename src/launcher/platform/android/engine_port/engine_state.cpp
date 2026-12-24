@@ -28,7 +28,7 @@ jmethodID g_svc_args_method = nullptr;
 char g_data_dir[512] = {};
 char g_host_package[256] = {};
 char g_host_data_dir[512] = {};
-char g_engine_root[600] = {};  // <dataDir>/virtual
+char g_engine_root[600] = {};  // <dataDir>/virtual[/<profile>]
 char g_target_package[256] = {};
 char g_target_profile[128] = {};
 char g_target_apk[700] = {};
@@ -144,11 +144,14 @@ bool intent_get_string_extra(JNIEnv* env, jobject intent, const char* key,
 static void refresh_target_paths() {
   if (!g_data_dir[0])
     return;
-  // XRDroid isolates each guest package under its own layout root
-  // (<host data>/app_xrdroid/<pkg>); the profile id is session metadata for
-  // profile lookups and slot keys rather than a second path segment, so the
-  // existing guest data directory stays stable across profile-capable builds.
-  snprintf(g_engine_root, sizeof(g_engine_root), "%s/virtual", g_data_dir);
+  // 0x17eab4 / 0x2bccf4: the engine root is <dataDir>/virtual[/<profile>]
+  // where <dataDir> is the host application data directory.  The guest
+  // package itself lives one level below in <engine root>/<package>.
+  if (g_target_profile[0])
+    snprintf(g_engine_root, sizeof(g_engine_root), "%s/virtual/%s", g_data_dir,
+             g_target_profile);
+  else
+    snprintf(g_engine_root, sizeof(g_engine_root), "%s/virtual", g_data_dir);
   if (g_target_package[0] && !g_target_apk_explicit) {
     snprintf(g_target_apk, sizeof(g_target_apk), "%s/files/target_apk/%s/base.apk",
              g_data_dir, g_target_package);
@@ -163,6 +166,19 @@ void ensure_dir(const char* path) {
   if (mkdir(path, 0770) != 0 && errno != EEXIST) {
     // Parent directories are normally created by the app.
   }
+}
+
+// Create <dataDir>, <dataDir>/virtual and the selected profile root.
+static void ensure_engine_dirs() {
+  if (!g_data_dir[0])
+    return;
+  ensure_dir(g_data_dir);
+  char virtual_root[700];
+  int n = snprintf(virtual_root, sizeof(virtual_root), "%s/virtual", g_data_dir);
+  if (n > 0 && static_cast<size_t>(n) < sizeof(virtual_root))
+    ensure_dir(virtual_root);
+  if (g_engine_root[0])
+    ensure_dir(g_engine_root);
 }
 
 // ---------------------------------------------------------------------------
@@ -184,7 +200,7 @@ void initialize_application_paths(JNIEnv* env, jobject app) {
   if (target_bound || selected_target || g_data_dir[0]) return;
   snprintf(g_data_dir, sizeof(g_data_dir), "%s", data);
   refresh_target_paths();
-  ensure_dir(g_engine_root);
+  ensure_engine_dirs();
 }
 
 bool renderer_data_dir(JNIEnv* env, jobject ctx, char* out, size_t size) {
@@ -245,9 +261,10 @@ static bool select_image(const char* package, const char* apk, const char* direc
 }
 
 // XRDroid Session -> engine target state.  The Java launcher knows the
-// private package image (<pkg>/.runtime/game.apk and .runtime/lib) and the
-// guest data root; publish them with explicit flags so refresh_target_paths()
-// never falls back to the original Sanbuff target_apk/base.apk layout.
+// private package image (<pkg>/.runtime/game.apk and .runtime/lib), the host
+// application data directory and the guest package root
+// (<hostData>/virtual/<profile>/<package>); publish them with explicit flags
+// so refresh_target_paths() never falls back to the target_apk/base.apk layout.
 bool engine_configure_target(const GuestTarget& target) {
   const auto& layout = target.layout;
   if (layout.data_root.size() >= sizeof(g_data_dir) ||
@@ -259,7 +276,6 @@ bool engine_configure_target(const GuestTarget& target) {
     return false;
   const auto* app_class = target.application.c_str();
   const auto* profile = target.profile.c_str();
-  const auto* guest_data_dir = layout.data_root.c_str();
   const auto* host_package = target.host_package.c_str();
   const auto* host_data_dir = target.host_data.c_str();
   cache_self_cmdline();
@@ -274,17 +290,19 @@ bool engine_configure_target(const GuestTarget& target) {
     snprintf(g_target_profile, sizeof(g_target_profile), "%s", profile);
   else
     g_target_profile[0] = '\0';
-  if (guest_data_dir && *guest_data_dir)
-    snprintf(g_data_dir, sizeof(g_data_dir), "%s", guest_data_dir);
   if (host_package && *host_package)
     snprintf(g_host_package, sizeof(g_host_package), "%s", host_package);
   if (host_data_dir && *host_data_dir)
     snprintf(g_host_data_dir, sizeof(g_host_data_dir), "%s", host_data_dir);
+  // g_data_dir is the host application data directory (<dataDir>); the guest
+  // package root (layout.data_root) is <dataDir>/virtual/<profile>/<package>.
+  if (host_data_dir && *host_data_dir)
+    snprintf(g_data_dir, sizeof(g_data_dir), "%s", host_data_dir);
+  else
+    ensure_default_data_dir();
   refresh_target_paths();
-  if (g_data_dir[0])
-    ensure_dir(g_data_dir);
+  ensure_engine_dirs();
   if (g_engine_root[0]) {
-    ensure_dir(g_engine_root);
     // Guest /proc/<pid>/cmdline reads are redirected to the sandbox
     // .cmdline marker; publish the identity before publishing the guest path table.
     engine_publish_cmdline_marker(g_target_package);
@@ -377,8 +395,7 @@ bool engine_configure_from_intent(JNIEnv* env, jobject intent) {
     g_target_profile[0] = '\0';
 
   refresh_target_paths();
-  ensure_dir(g_data_dir);
-  ensure_dir(g_engine_root);
+  ensure_engine_dirs();
   if (g_engine_root[0])
     engine_publish_cmdline_marker(g_target_package);
 

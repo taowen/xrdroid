@@ -7,8 +7,9 @@
 // package, creates the internal tree recursively with mode 0700 and the
 // external tree with 0755, removes stale per-process marker files and writes
 // the current package name into the process marker.  XRDroid keeps its guest
-// data under app_xrdroid/<package> and its external data under
-// xrdroid/<package>, so the same directory roles are created at those roots.
+// data under <hostData>/virtual/<profile>/<package> and its external data
+// under <externalRoot>/virtual/<profile>/<package>, matching the original
+// 0x17e238 path layout.
 #include "xr_guest_dirs.h"
 
 #include "common/log.h"

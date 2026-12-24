@@ -259,10 +259,54 @@ static const char* library_entry(std::string_view path, char* out, size_t capaci
   return out;
 }
 
+// 0x2ec31c: exact-path redirects (gpu cpu sysfs nodes -> devcfg/fp_cpu_*).
+// Written once during profile application; read from the seccomp trap
+// handler, so publication uses an atomic count instead of a mutex.
+namespace {
+struct RedirectPath {
+  char from[0x80];
+  char to[0x100];
+};
+RedirectPath g_redirect_paths[8] = {};
+std::atomic<int> g_redirect_count{0};
+}  // namespace
+
+void register_redirect_path(const char* from, const char* to) {
+  if (!from || !to || from[0] != '/')
+    return;
+  if (strlen(from) >= sizeof(RedirectPath::from) ||
+      strlen(to) >= sizeof(RedirectPath::to))
+    return;
+  const int count = g_redirect_count.load(std::memory_order_acquire);
+  for (int i = 0; i < count; ++i) {
+    if (strcmp(g_redirect_paths[i].from, from) == 0) {
+      snprintf(g_redirect_paths[i].to, sizeof(g_redirect_paths[i].to), "%s", to);
+      return;
+    }
+  }
+  if (count < 8) {
+    auto& entry = g_redirect_paths[count];
+    snprintf(entry.from, sizeof(entry.from), "%s", from);
+    snprintf(entry.to, sizeof(entry.to), "%s", to);
+    g_redirect_count.store(count + 1, std::memory_order_release);
+  }
+}
+
 const char* rewrite_data_path(const char* path, char* out, size_t out_size, bool read_library) {
   if (!path || !out || out_size < 2)
     return nullptr;
   int n = -1;
+
+  // Exact redirects registered by the profile chain (sysfs cpu nodes).
+  {
+    const int count = g_redirect_count.load(std::memory_order_acquire);
+    for (int i = 0; i < count; ++i) {
+      if (strcmp(g_redirect_paths[i].from, path) == 0) {
+        n = snprintf(out, out_size, "%s", g_redirect_paths[i].to);
+        return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
+      }
+    }
+  }
 
   // XRDroid guest package mappings take priority over the original generic
   // sandbox-root mapping below.

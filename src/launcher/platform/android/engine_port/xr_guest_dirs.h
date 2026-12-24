@@ -11,11 +11,12 @@
 // process directory holding a ".cmdline" package marker, and the external
 // data root gets its cache/files directories.  XRDroid maps the same roles
 // onto its own private roots:
-//   data_root            <hostData>/app_xrdroid/<package>        (0x356ff8)
-//   device_root          <hostDeviceData>/app_xrdroid/<package>
-//   external_files_root  <hostExternalFiles>/xrdroid/<package>   (0x357440)
-//   external_cache_root  <hostExternalCache>/xrdroid/<package>
+//   data_root            <hostData>/virtual/<profile>/<package>  (0x356ff8)
+//   device_root          <hostDeviceData>/virtual/<profile>/<package>
+//   external_files_root  <hostExternalRoot>/virtual/<profile>/<package>/files
+//   external_cache_root  <hostExternalRoot>/virtual/<profile>/<package>/cache
 //   obb_root             <files>/xrdroid/<package>/obb
+// The <profile> segment is omitted when no profile is selected.
 namespace venture::xr_guest_dirs {
 
 struct Layout {

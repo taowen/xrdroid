@@ -4,6 +4,7 @@
 
 #include "engine_internal.h"
 #include "library_path.h"
+#include "xr_guest_dirs.h"
 #include <algorithm>
 #include <android/log.h>
 #include <cstdio>
@@ -49,17 +50,6 @@ jobject renderer_provider(JNIEnv* env) {
   return app ? env->GetObjectField(provider, app) : nullptr;
 }
 
-bool available_directory(const char* path) {
-  struct stat info {};
-  if (lstat(path, &info) == 0) return S_ISDIR(info.st_mode);
-  return errno == ENOENT;
-}
-
-bool valid_component(const char* value, size_t capacity) {
-  return strlen(value) < capacity && !strpbrk(value, "/:") &&
-         strcmp(value, ".") != 0 && strcmp(value, "..") != 0;
-}
-
 bool renderer_directory(const char* path) {
   if (mkdir(path, 0770) == 0) return true;
   struct stat info {};
@@ -83,19 +73,18 @@ struct RendererImage {
   std::string base, root, apk, lib;
 
   bool prepare(JNIEnv* env, jobject view, const char* package, const char* profile) {
-    if (!env || !view || !package || !*package || !host_probe() ||
-        !valid_component(package, sizeof(g_target_package)) ||
-        !valid_component(profile, sizeof(g_target_profile)) ||
+    // 0x2bcf38: Context.getDataDir().getPath() on the passed context.
+    if (!env || !view || !package || !*package ||
         !renderer_data_dir(env, view, data, sizeof(data)) || !data[0]) return false;
     try {
+      // 0x2bccf4: <dataDir>/virtual[/<profile>] and the package-wide image.
       base = std::string(data) + "/virtual";
       root = *profile ? base + "/" + profile : base;
       const std::string image = std::string(data) + "/files/target_apk/" + package;
       apk = image + "/base.apk";
       lib = image + "/lib";
       return root.size() < sizeof(g_engine_root) && apk.size() < sizeof(g_target_apk) &&
-             lib.size() < sizeof(g_target_lib) && lib.find(':') == lib.npos &&
-             available_directory(base.c_str()) && (!*profile || available_directory(root.c_str()));
+             lib.size() < sizeof(g_target_lib) && lib.find(':') == lib.npos;
     } catch (const std::exception&) {
       return false;
     }
@@ -118,9 +107,25 @@ struct RendererImage {
       return false;
     }
 
-    // 0x1bd2ec writes the process marker in the private directory.
-    if (process_name && *process_name)
+    // 0x17eab4 -> 0x17e238: create the guest package tree under the profile
+    // root (cache/files/code_cache/no_backup + f_tmp_f marker).
+    {
+      venture::xr_guest_dirs::Layout layout;
+      layout.package = package;
+      layout.data_root = root + "/" + package;
+      try {
+        venture::xr_guest_dirs::prepare(layout);
+      } catch (const std::exception&) {
+        // The original ignores most mkdir failures and keeps binding.
+      }
+    }
+    // 0x1bd2ec writes <root>/<pkg>/f_tmp_f/.cmdline, then the XRDroid
+    // sandbox marker used by the /proc/<pid>/cmdline rewriter.
+    if (process_name && *process_name) {
+      const std::string marker = root + "/" + package + "/f_tmp_f/.cmdline";
+      write_text_file(marker.c_str(), process_name);
       write_cmdline_marker(process_name);
+    }
     write_selinux_context("u:r:isolated_app:s0:c512,c768");
     return true;
   }
@@ -132,8 +137,12 @@ int engine_renderer_init(JNIEnv* env, jobject view, const char* package,
                          const char* profile, const char* process_name) {
   if (!profile) profile = "";
   RendererImage image;
-  return image.prepare(env, view, package, profile) &&
-         image.publish(package, profile, process_name) ? 0 : -1;
+  if (!image.prepare(env, view, package, profile) ||
+      !image.publish(package, profile, process_name))
+    return -1;
+  // 0x2bccf4 tail -> 0x19446c applies DisplayMetrics to the passed context.
+  target_profile_apply_display(env, view);
+  return 0;
 }
 
 // 0x1bbff4 - bind the renderer: read TARGET_PACKAGE / TARGET_PROFILE /
@@ -150,23 +159,20 @@ jobject engine_renderer_bind(JNIEnv* env, jobject service, jobject intent) {
   if (!release) return nullptr;
   auto intent_type = env->FindClass("android/content/Intent");
   if (!intent_type || !env->IsInstanceOf(intent, intent_type)) return nullptr;
-  // Preserve an overflow byte so NC16 cannot silently select a truncated name.
-  char package[sizeof(g_target_package) + 1] = {};
-  char profile[kBindProfileSize + 1] = {};
-  char wv_service[256 + 1] = {};
+  // 0x2bbff4 reads into fixed 0x100/0x40/0x100 buffers (truncating extras).
+  char package[256] = {};
+  char profile[kBindProfileSize] = {};
+  char wv_service[256] = {};
   intent_get_string_extra(env, intent, "TARGET_PACKAGE", package,
                           sizeof(package));
   intent_get_string_extra(env, intent, "TARGET_PROFILE", profile,
                           sizeof(profile));
   intent_get_string_extra(env, intent, "TARGET_WV_SERVICE", wv_service,
                           sizeof(wv_service));
-  if (!package[0] || strlen(profile) >= kBindProfileSize)
-    return nullptr;
+  if (!package[0]) return nullptr;
   if (!wv_service[0])
     snprintf(wv_service, sizeof(wv_service),
              "org.chromium.content.app.SandboxedProcessService0");
-  // Validate the entire request before NC16 publishes the NC15 image.
-  if (renderer_slot(wv_service) < 0) return nullptr;
   auto name = env->NewStringUTF(wv_service);
   if (!name) return nullptr;
   char process_name[512];

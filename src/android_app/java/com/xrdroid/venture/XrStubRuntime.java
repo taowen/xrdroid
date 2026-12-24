@@ -128,7 +128,7 @@ public final class XrStubRuntime {
                 throw new IllegalStateException("Missing private image identity");
             XrComponentFactory.pinGame(folder.getPath(), imageId);
         }
-        XrGuestLayout layout = XrGuestLayout.resolve(host, pkg, folder);
+        XrGuestLayout layout = XrGuestLayout.resolve(host, pkg, folder, profileId);
         if (reportStatus) XrLaunchStatus.enter("配置原生目标");
         String application = appClass == null || appClass.isEmpty()
                 ? "android.app.Application" : appClass;
