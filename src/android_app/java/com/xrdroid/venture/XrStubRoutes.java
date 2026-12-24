@@ -137,6 +137,7 @@ final class XrStubRoutes {
     static String processName() { return config.process; }
     static String hostPackage() { return config.hostPkg; }
     private static Map<String, ServiceInfo> services = new LinkedHashMap<>();
+    private static Map<String, List<IntentFilter>> activityFilters = new LinkedHashMap<>();
     private static Map<String, List<IntentFilter>> serviceFilters = new LinkedHashMap<>();
     private static final Map<String, String[][]> processFilters = new LinkedHashMap<>();
     private static Map<String, Component> receivers = new LinkedHashMap<>();
@@ -189,6 +190,7 @@ final class XrStubRoutes {
         processFilters.clear();
         receivers = new LinkedHashMap<>();
         serviceFilters = new LinkedHashMap<>();
+        activityFilters = new LinkedHashMap<>();
         receiverFilters = new LinkedHashMap<>();
         if (apk.isEmpty() || host == null) return;
         try {
@@ -289,6 +291,7 @@ final class XrStubRoutes {
             if (outer == 0) continue;
             if (depth == outer + 1) {
                 if ("receiver".equals(tag)) index = receiverFilters;
+                else if ("activity".equals(tag) || "activity-alias".equals(tag)) index = activityFilters;
                 else if ("service".equals(tag)) index = serviceFilters;
                 else { component = null; index = null; continue; }
                 String name = attr(res, xml, "name");
@@ -383,14 +386,14 @@ final class XrStubRoutes {
         ensureArchive(host, apk);
         if (archive == null || !pkg.equals(archive.packageName)) return false;
         return XrArchivePackages.selectArchive(new XrArchivePackages.Snapshot(
-                archive, serviceFilters, receiverFilters), apk);
+                archive, activityFilters, serviceFilters, receiverFilters), apk);
     }
 
     static synchronized XrArchivePackages.Snapshot packageSnapshot(Context host, PackageInfo info, String apk) {
         ensureArchive(host, apk);
         if (archive == null || !archive.packageName.equals(info.packageName))
             throw new IllegalStateException("Missing manifest for " + info.packageName);
-        return new XrArchivePackages.Snapshot(info, serviceFilters, receiverFilters);
+        return new XrArchivePackages.Snapshot(info, activityFilters, serviceFilters, receiverFilters);
     }
 
     // NC1 precedes the component Intent. A worker owns its reservation

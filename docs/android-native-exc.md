@@ -3133,3 +3133,42 @@ verified=1. No ANR or fatal crash appeared in r287-bili.txt during
 the check. The snapshot probe was removed. Douyin was not retested
 after the previous login prompt. Evidence is in the local
 recover/nativeexc-direct-audit/r287-* logs.
+
+### Scoped intent resolution and warm launches (B3110 r288)
+
+The ARM64 audit checks the calls in 0x1ce554 and 0x17e8ec plus the
+NewLocalRef sequence in 0x17fbb0 that reads the shared package reference.
+On B3110 the resolveIntent proxy writes Intent, resolved type, 64-bit flags
+and user ID. The seventeenth native handler accepts the selected package
+and current user. An explicit class or the first matching activity action
+selects a name. The handler checks activities, providers and services in
+that order. Java retains manifest filters including aliases. Misses and
+unscoped requests go to Android. This is action matching only. General
+request rewriting and install session handling remain separate gaps.
+
+Previously each child Activity launch parsed the APK on the main thread
+even with a ready LoadedApk. New contexts also parsed the archive again.
+The bound snapshot now serves both paths when package, UID, source and
+data directory agree. Warm launches parcel just the selected ActivityInfo
+to isolate nested mutable fields. Cold launches and misses retain the
+archive lookup. This is a local optimization inspired by the shared
+reference, not evidence of identical launch internals.
+
+Before this change the Douyin main thread in PID 29356 waited 616 ms
+and 1044 ms for GC during search and return. Choreographer reported
+94 skipped frames after the latter wait. This establishes a stall.
+It does not attribute an ANR to package parsing. The old input ANR
+referred to another window. The library and guest logged the same
+default profile, displayed as p0 by the editor. The login verification
+prompt alone cannot identify its cause.
+
+Installed SHA256
+`465832267ae2f62fcee992e68402d04639db56da22db700c7fe24656409fe58a`.
+The device passed fallback, provider, rollback, activity, service, ordered
+and immersive. Three Douyin rounds switched videos, opened and closed
+comments, entered search and returned to the feed with two Back events.
+PID 9525 stayed alive throughout. No new am_anr or am_crash was recorded.
+Startup skipped 150 and 39 frames. During navigation the captured log
+showed no further skipped-frame or main-thread WaitForGcToComplete lines.
+This short run cannot exclude intermittent failures. No login was tested.
+Local evidence includes r288b-steps.txt and r288b-stalls.txt.

@@ -717,6 +717,11 @@ integer both ways. `package-oneway` checks notifyPackageUse flags and
 arguments. These last two use a private test delegate, never the
 device package service.
 
+`archive-resolve-intent` checks alias action resolution and explicit
+Activity, Provider and Service results on both package endpoints.
+`warm-archive` checks that changing a returned ActivityInfo's nested
+ApplicationInfo cannot affect a later lookup and rejects a foreign owner.
+
 `archive-query-lists` checks service and receiver results through the
 process and context Binder endpoints. Duplicate action filters yield one
 row per component. An explicit component narrows the set, a conflicting

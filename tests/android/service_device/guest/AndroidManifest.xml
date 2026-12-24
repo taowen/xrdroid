@@ -13,7 +13,9 @@
         android:theme="@android:style/Theme.Light" android:screenOrientation="portrait"
         android:configChanges="orientation|keyboardHidden"/>
     <activity-alias android:name=".Probe$FirstMail" android:targetActivity=".Probe$MetadataTarget"
-        android:exported="false"/>
+        android:exported="false">
+      <intent-filter><action android:name="com.xrdroid.fixture.SHOW_ALIAS"/></intent-filter>
+    </activity-alias>
     <provider android:name=".Bootstrap$Last" android:authorities="com.xrdroid.fixture.last;com.xrdroid.fixture.alias"
         android:process=":worker" android:exported="true" android:initOrder="1"/>
     <provider android:name=".Bootstrap$First" android:authorities="com.xrdroid.fixture.first"

@@ -151,7 +151,26 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
   }
   pm = call_obj(env, host, context_cls, "getPackageManager",
                 "()Landroid/content/pm/PackageManager;");
-  if (pm) {
+  if (env->ExceptionCheck()) goto done;
+  loaded_apk = ready_worker_package(env);
+  if (env->ExceptionCheck()) goto done;
+  if (loaded_apk) {
+    app_info = worker_application_info(env, loaded_apk, launch_pkg, apk, launch_pkg);
+    if (!app_info || env->ExceptionCheck()) goto done;
+    if (launch_cls[0]) {
+      auto packages = env->FindClass("com/xrdroid/venture/XrArchivePackages");
+      auto lookup = packages ? env->GetStaticMethodID(packages, "warmActivity",
+          "(Landroid/content/pm/ApplicationInfo;Ljava/lang/String;)Landroid/content/pm/ActivityInfo;") : nullptr;
+      auto name = lookup ? env->NewStringUTF(launch_cls) : nullptr;
+      if (name) matched_ai = env->CallStaticObjectMethod(packages, lookup, app_info, name);
+      if (name) env->DeleteLocalRef(name);
+      if (packages) env->DeleteLocalRef(packages);
+      if (env->ExceptionCheck()) goto done;
+    }
+  }
+  // A declared warm Activity has no provider install phase. Keep the
+  // archive path for cold startup and unresolved launch metadata only.
+  if (!matched_ai && pm) {
     jmethodID get_archive = env->GetMethodID(
         pm_cls, "getPackageArchiveInfo",
         "(Ljava/lang/String;I)Landroid/content/pm/PackageInfo;");
@@ -240,11 +259,8 @@ bool launch_target(JNIEnv* env, jobject host, jobject stub_intent,
     snprintf(app_class, sizeof(app_class), "%s",
              g_app_class[0] ? g_app_class : "android.app.Application");
 
-  loaded_apk = ready_worker_package(env);
-  if (env->ExceptionCheck()) goto done;
-  app_info = loaded_apk
-      ? worker_application_info(env, loaded_apk, launch_pkg, apk, launch_pkg)
-      : make_application_info(env, archive_app, launch_pkg, apk, native_dir, app_class);
+  if (!loaded_apk)
+    app_info = make_application_info(env, archive_app, launch_pkg, apk, native_dir, app_class);
   if (!app_info) {
     host_log("launch: missing or conflicting ApplicationInfo");
     goto done;

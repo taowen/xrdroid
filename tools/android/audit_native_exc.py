@@ -311,6 +311,15 @@ def inspect_package_queries(elf, data, sizes, imports):
     verify(0x1CF434, sizes[0x1CF434], [0x1CEAD8, 0x1CED5C, 0x1CEBEC, 0x14BF50,
            0x14BF50, 0x17FBB0, 0x17F1F4, 0x1CECA4, 0x1CEDA4, 0x17AA54,
            imports["strcmp"], imports["strcmp"], 0x1CEDEC, 0x156558, 0x1CC2F0])
+    # resolveIntent consults the action index and the shared package's three arrays.
+    verify(0x1CE554, sizes[0x1CE554], [0x1CEAD8, 0x1CEBEC, 0x14BF50,
+           0x1CECA4, 0x1CED5C, 0x14BF50, 0x1CEDA4, 0x17E8EC, 0x17FBB0]
+           + [0x17F1F4, 0x183D18] * 3 + [0x1CEDEC, 0x1CC2F0])
+    verify(0x17E8EC, sizes[0x17E8EC], [imports["strcmp"]])
+    # JNIEnv::NewLocalRef (slot 25) on the global at 0x15a1278.
+    local_ref = bytes.fromhex("086540f9 e00740f9 09a100d0 213d41f9 00013fd6")
+    if not data.startswith(local_ref, next(elf.address_offsets(0x17FBE0))):
+        raise ValueError("Unexpected shared package reference at 0x17fbe0")
     verify(0x1CEF00, sizes[0x1CEF00], [0x1CEAD8, 0x1CED5C, 0x1CEBEC,
            0x14BF50, 0x14BF50, 0x17FBB0, 0x17F1F4, 0x1CECA4, 0x183D18,
            0x1CEDA4, 0x17AA54, 0x1CEDEC, 0x1CC2F0])

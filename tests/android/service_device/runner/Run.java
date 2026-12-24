@@ -2600,10 +2600,51 @@ public final class Run extends Instrumentation {
         for (Object endpoint : new Object[]{process, local}) {
             checkComponentReplies(api, endpoint, live, user);
             checkPrivateLists(api, endpoint, user);
+            checkIntentResolution(api, endpoint, user);
         }
+        checkWarmArchive(live);
+        trace.append("archive-resolve-intent warm-archive ");
         trace.append("archive-query-lists archive-uid ");
         trace.append("component-replies ");
         checkPackageTransactions(api, process, user);
+    }
+
+    private void checkIntentResolution(Class<?> api, Object endpoint, int user) throws Exception {
+        Method resolve = api.getMethod("resolveIntent", Intent.class, String.class, long.class, int.class);
+        Intent alias = new Intent(PKG + ".SHOW_ALIAS").setPackage(PKG);
+        android.content.pm.ResolveInfo match = (android.content.pm.ResolveInfo)
+                resolve.invoke(endpoint, alias, null, 0L, user);
+        require(match != null && PKG.equals(match.resolvePackageName) && match.activityInfo != null
+                && (PKG + ".Probe$FirstMail").equals(match.activityInfo.name)
+                && (PKG + ".Probe$MetadataTarget").equals(match.activityInfo.targetActivity),
+                "missing archive alias");
+        for (String name : new String[]{".Entry$Detail", ".Bootstrap$Last", ".Probe"}) {
+            Intent request = new Intent().setClassName(PKG, PKG + name);
+            match = (android.content.pm.ResolveInfo) resolve.invoke(endpoint, request, null, 0L, user);
+            require(match != null && PKG.equals(match.resolvePackageName), "no result for " + name);
+            android.content.pm.ComponentInfo row = name.startsWith(".Entry") ? match.activityInfo
+                    : name.startsWith(".Bootstrap") ? match.providerInfo : match.serviceInfo;
+            require(row != null && (PKG + name).equals(row.name), "wrong resolveIntent type " + name);
+        }
+    }
+
+    private void checkWarmArchive(android.content.pm.ApplicationInfo live) throws Exception {
+        Class<?> packages = host.getClassLoader().loadClass("com.xrdroid.venture.XrArchivePackages");
+        Method lookup = packages.getDeclaredMethod("warmActivity", android.content.pm.ApplicationInfo.class, String.class);
+        lookup.setAccessible(true);
+        String alias = PKG + ".Probe$FirstMail";
+        android.content.pm.ActivityInfo first = (android.content.pm.ActivityInfo) lookup.invoke(null, live, alias);
+        require(first != null, "bound archive missing");
+        first.applicationInfo.dataDir = "modified";
+        android.content.pm.ActivityInfo second = (android.content.pm.ActivityInfo) lookup.invoke(null, live, alias);
+        require(second != null && live.dataDir.equals(second.applicationInfo.dataDir)
+                && (PKG + ".Probe$MetadataTarget").equals(second.targetActivity), "warm metadata leaked");
+        android.content.pm.ApplicationInfo foreign = new android.content.pm.ApplicationInfo(live);
+        foreign.sourceDir += ".other";
+        require(lookup.invoke(null, foreign, alias) == null, "accepted different APK");
+        foreign.sourceDir = live.sourceDir;
+        foreign.dataDir += ".other";
+        require(lookup.invoke(null, foreign, alias) == null, "accepted different data owner");
     }
 
     private void checkPrivateLists(Class<?> api, Object endpoint, int user) throws Exception {

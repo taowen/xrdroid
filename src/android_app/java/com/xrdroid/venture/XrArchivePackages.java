@@ -29,13 +29,23 @@ final class XrArchivePackages extends Binder {
     // the maps with their PackageInfo so a Binder request never mixes owners.
     static final class Snapshot {
         final PackageInfo info;
-        final Map<String, List<IntentFilter>> services, receivers;
+        final Map<String, List<IntentFilter>> activities, services, receivers;
 
-        Snapshot(PackageInfo info, Map<String, List<IntentFilter>> services,
+        Snapshot(PackageInfo info, Map<String, List<IntentFilter>> activities,
+                 Map<String, List<IntentFilter>> services,
                  Map<String, List<IntentFilter>> receivers) {
             this.info = info;
+            this.activities = activities;
             this.services = services;
             this.receivers = receivers;
+        }
+
+        private ComponentName activityForAction(String action) {
+            if (action == null || action.isEmpty()) return null;
+            for (Map.Entry<String, List<IntentFilter>> row : activities.entrySet())
+                for (IntentFilter filter : row.getValue())
+                    if (filter.hasAction(action)) return new ComponentName(info.packageName, row.getKey());
+            return null;
         }
 
         private boolean accepts(ComponentInfo entry, ComponentName key, String action) {
@@ -106,21 +116,53 @@ final class XrArchivePackages extends Binder {
         }
     }
 
+    private static synchronized Snapshot boundSnapshot(ApplicationInfo app) {
+        if (!bound || selected == null || app == null) return null;
+        ApplicationInfo owner = selected.info.applicationInfo;
+        return app.uid == owner.uid && app.packageName.equals(owner.packageName)
+                && app.sourceDir != null && app.sourceDir.equals(owner.sourceDir)
+                && app.dataDir != null && app.dataDir.equals(owner.dataDir) ? selected : null;
+    }
+
+    // A warm launch only needs one component. ActivityInfo's copy constructor
+    // shares nested metadata, so detach that row before exposing it to the guest.
+    private static ActivityInfo warmActivity(ApplicationInfo app, String name) {
+        Snapshot snapshot = boundSnapshot(app);
+        if (snapshot == null) return null;
+        ActivityInfo row = (ActivityInfo) find(snapshot.info.activities,
+                new ComponentName(app.packageName, name), false);
+        if (row == null) return null;
+        Parcel parcel = Parcel.obtain();
+        try {
+            row.writeToParcel(parcel, 0);
+            parcel.setDataPosition(0);
+            return ActivityInfo.CREATOR.createFromParcel(parcel);
+        } finally {
+            parcel.recycle();
+        }
+    }
+
+    private static Snapshot loadSnapshot(Context base, PackageManager pm, ApplicationInfo app) {
+        Snapshot existing = boundSnapshot(app);
+        if (existing != null) return existing;
+        PackageInfo info = pm.getPackageArchiveInfo(app.sourceDir, PackageManager.GET_ACTIVITIES
+                | PackageManager.GET_PROVIDERS | PackageManager.GET_SERVICES
+                | PackageManager.GET_RECEIVERS | PackageManager.GET_META_DATA
+                | PackageManager.GET_PERMISSIONS | PackageManager.MATCH_DISABLED_COMPONENTS);
+        if (info == null || info.applicationInfo == null || !app.packageName.equals(info.packageName))
+            throw new IllegalStateException("Guest archive unavailable");
+        bindOwner(info, app);
+        return XrStubRoutes.packageSnapshot(base, info, app.sourceDir);
+    }
+
     static PackageManager create(Context base, ApplicationInfo app, boolean publish) {
         PackageManager pm = base.getPackageManager();
         try {
-            PackageInfo info = pm.getPackageArchiveInfo(app.sourceDir, PackageManager.GET_ACTIVITIES
-                    | PackageManager.GET_PROVIDERS | PackageManager.GET_SERVICES
-                    | PackageManager.GET_RECEIVERS | PackageManager.GET_META_DATA
-                    | PackageManager.GET_PERMISSIONS | PackageManager.MATCH_DISABLED_COMPONENTS);
-            if (info == null || info.applicationInfo == null || !app.packageName.equals(info.packageName))
-                throw new IllegalStateException("Guest archive unavailable");
-            bindOwner(info, app);
+            Snapshot snapshot = loadSnapshot(base, pm, app);
             Class<?> type = Class.forName("android.app.ApplicationPackageManager");
             Field field = type.getDeclaredField("mPM");
             field.setAccessible(true);
             Class<?> api = field.getType();
-            Snapshot snapshot = XrStubRoutes.packageSnapshot(base, info, app.sourceDir);
             Object adapter = new XrArchivePackages((IInterface) field.get(pm), snapshot).client();
             Context context = base;
             while (context instanceof ContextWrapper)
@@ -195,6 +237,7 @@ final class XrArchivePackages extends Binder {
         if (!entry.enabled && !includeDisabled) return null;
         ResolveInfo result = new ResolveInfo();
         if (entry instanceof ServiceInfo) result.serviceInfo = (ServiceInfo) entry;
+        else if (entry instanceof ProviderInfo) result.providerInfo = (ProviderInfo) entry;
         else result.activityInfo = (ActivityInfo) entry;
         result.resolvePackageName = entry.packageName;
         return result;

@@ -17,6 +17,8 @@ struct Methods {
   jmethodID read_component, read_intent, find, resolve, resolve_reply;
   jfieldID info, owner, enabled;
   jmethodID write_string, accepts, list_constructor, add, slice_constructor;
+  jmethodID activity_for_action;
+  jfieldID activities, providers, services;
   jclass list, slice;
   AParcel* (*from_java)(JNIEnv*, jobject);
 } ids{};
@@ -155,7 +157,7 @@ bool uid_owner(Request& r, jfieldID) {
   return true;
 }
 
-// Both resolveService and the two list queries use the same AIDL input.
+// All four intent operations use the same AIDL input.
 // Leave unscoped Android intents with the real package manager.
 bool read_intent(Request& r, jobject& intent, jobject& key) {
   auto env = r.env;
@@ -171,6 +173,30 @@ bool read_intent(Request& r, jobject& intent, jobject& key) {
   }
   env->CallObjectMethod(r.in.object, ids.read_string);  // resolvedType
   return !env->ExceptionCheck() && r.flags_and_user();
+}
+
+// 0x1ce554 consults the action index only if no component was supplied.
+// Preserve the reference's lookup order and delegate a complete miss.
+bool resolve_intent(Request& r, jfieldID) {
+  auto env = r.env;
+  jobject intent, key;
+  if (!read_intent(r, intent, key)) return false;
+  if (!key) {
+    auto action = env->CallObjectMethod(intent, ids.action);
+    if (!action || env->ExceptionCheck()) return false;
+    key = env->CallObjectMethod(r.snapshot, ids.activity_for_action, action);
+    if (!key || env->ExceptionCheck()) return false;
+  }
+  for (auto field : {ids.activities, ids.providers, ids.services}) {
+    auto entries = env->GetObjectField(r.archive, field);
+    if (env->ExceptionCheck()) return false;
+    if (!entries) continue;
+    auto match = env->CallStaticObjectMethod(r.type, ids.find, entries, key, JNI_TRUE);
+    if (env->ExceptionCheck()) return false;
+    if (match)
+      return r.typed(env->CallStaticObjectMethod(r.type, ids.resolve_reply, match, r.disabled));
+  }
+  return false;
 }
 
 // 0x1cf434 visits each declared component once, even with duplicate filters.
@@ -234,6 +260,7 @@ Query queries[] = {
     {"getPackageUid", package_uid},
     {"getPackagesForUid", uid_owner<true>},
     {"getNameForUid", uid_owner<false>},
+    {"resolveIntent", resolve_intent},
     {"queryIntentServices", query_intent, "services", "[Landroid/content/pm/ServiceInfo;"},
     {"queryIntentReceivers", query_intent, "receivers", "[Landroid/content/pm/ActivityInfo;"},
     {"getPackageInfo", metadata},
@@ -267,6 +294,12 @@ Java_com_xrdroid_venture_XrArchivePackages_registerQueries(JNIEnv* env, jclass t
   if (!ids.slice) return;
   ids.info = env->GetFieldID(snapshot, "info", "Landroid/content/pm/PackageInfo;");
   if (!ids.info) return;
+  ids.activities = env->GetFieldID(info, "activities", "[Landroid/content/pm/ActivityInfo;");
+  if (!ids.activities) return;
+  ids.providers = env->GetFieldID(info, "providers", "[Landroid/content/pm/ProviderInfo;");
+  if (!ids.providers) return;
+  ids.services = env->GetFieldID(info, "services", "[Landroid/content/pm/ServiceInfo;");
+  if (!ids.services) return;
   ids.from_java = reinterpret_cast<decltype(ids.from_java)>(dlsym(RTLD_DEFAULT, "AParcel_fromJavaParcel"));
   ids.owner = env->GetFieldID(info, "packageName", "Ljava/lang/String;");
   if (!ids.owner) return;
@@ -276,6 +309,7 @@ Java_com_xrdroid_venture_XrArchivePackages_registerQueries(JNIEnv* env, jclass t
     if (env->ExceptionCheck()) return jmethodID{};
     return cls == type ? env->GetStaticMethodID(cls, name, sig) : env->GetMethodID(cls, name, sig);
   };
+  ids.activity_for_action = method(snapshot, "activityForAction", "(Ljava/lang/String;)Landroid/content/ComponentName;");
   ids.accepts = method(snapshot, "accepts",
       "(Landroid/content/pm/ComponentInfo;Landroid/content/ComponentName;Ljava/lang/String;)Z");
   ids.list_constructor = method(list, "<init>", "()V");
