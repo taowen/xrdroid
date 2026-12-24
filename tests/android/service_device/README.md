@@ -788,6 +788,13 @@ whose initial text deliberately differs on recreation. The guest records
 saved/create/restore/post. Restore must run after the first start and
 before resume, with the same Bundle used by create and post-create.
 
+The splash-consumed check waits for the detail window's hide callback
+before exercising touch, key and Back. It requires the splash reference
+to be released and both focus and touch to remain enabled. The
+resume-without-republish check resolves the root from the native owner
+table after returning. Neither launch field may point back to that root.
+After the child is destroyed, both fields must be empty.
+
 The nc14-rejected-stub check publishes a second StubActivity with an
 empty Intent on the main looper, arms reentry and requires the launch
 to fail. After restoring the Java fields it sends NC14 pause and resume

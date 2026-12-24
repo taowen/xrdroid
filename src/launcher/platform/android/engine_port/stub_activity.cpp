@@ -3,6 +3,7 @@
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
 #include "engine_internal.h"
+#include "vapp_native.h"
 #include "binder_identity.h"
 #include "service/process_slots.h"
 #include "host/activity_owners.h"
@@ -24,14 +25,6 @@ int engine_read_cmdline(char* out, size_t size) {
   if (!out || size < 2)
     return -1;
   return read_cmdline_raw(out, size);
-}
-
-// 0x27dadc - stub re-entry status flag (DAT_01460258) cleared on re-entry.
-// Also gives the engine entry hook a stable observable state.
-int g_stub_reentry_pending = 0;
-
-void engine_stub_reentry() {
-  g_stub_reentry_pending = 0;  // 0x27dadc: DAT_01460258 = 0
 }
 
 static std::string pool_directory(JNIEnv* env, jobject app) {
@@ -272,7 +265,7 @@ StubActivitySlot* bound_slot_locked(int index) {
 
 // ELF 0x155940 uses the first free token position, one-based. ActN names
 // select manifest components and do not participate in this lookup.
-bool engine_register_stub(JNIEnv* env, jobject activity) {
+static bool register_stub(JNIEnv* env, jobject activity) {
   auto token = read_activity_token(env, activity);
   if (!token) return false;
   auto saved = pin_binder(env, token);
@@ -304,6 +297,37 @@ bool engine_register_stub(JNIEnv* env, jobject activity) {
   pthread_mutex_unlock(&g_stub_activity_mutex);
   if (global) env->DeleteGlobalRef(global);
   return ok;
+}
+
+// Main looper only. A matching publication is consumed before entering
+// guest code, so a nested launch cannot inherit the outer completion.
+bool engine_dispatch_activity(JNIEnv* env, jobject stub) {
+  if (!stub || !g_vapp.reentry_active || g_vapp.reentry_flag) return false;
+  auto type = env->FindClass("com/sanbuff/stub/StubActivity");
+  auto owner = type ? env->GetStaticFieldID(type, "sInstance", "Lcom/sanbuff/stub/StubActivity;") : nullptr;
+  if (!owner) return false;
+  auto published = [&] {
+    auto current = env->GetStaticObjectField(type, owner);
+    return current && !env->ExceptionCheck() && env->IsSameObject(current, stub);
+  };
+  if (!published()) return false;
+  jobject intent = nullptr;
+  if (!current_launch_intent(env, &intent)) return false;
+  g_vapp.reentry_flag = 1;
+  g_vapp.reentry_active = 0;
+  if (!register_stub(env, stub)) return false;
+  if (!target_host_launch(env, stub, intent)) {
+    engine_unregister_stub(env, stub);
+    return false;
+  }
+  if (!engine_select_stub(env, stub)) return false;
+  // 0x198a44 -> 0x17dab8 -> 0x17d94c. A newer window owns its own timer.
+  if (published()) {
+    auto hide = env->GetStaticMethodID(type, "engineHideLater", "(J)V");
+    if (hide) env->CallStaticVoidMethod(type, hide, jlong{300});
+  }
+  if (env->ExceptionCheck()) jni_clear(env);
+  return true;
 }
 
 bool engine_bind_activity(JNIEnv* env, jobject activity, jobject token, int index) {

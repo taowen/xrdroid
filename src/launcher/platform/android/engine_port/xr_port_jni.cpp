@@ -3,8 +3,7 @@
 // JNI adapters for the Android runtime. engine_hooks.cpp owns library
 // loading and process initialization.
 #include "engine_internal.h"
-#include "vapp_native.h"
-#include "pending_stub.h"
+#include "receiver_worker.h"
 
 #include "xr_guest_dirs.h"
 
@@ -51,13 +50,7 @@ Java_com_xrdroid_venture_XrRuntime_configureEngineTarget(
 extern "C" JNIEXPORT jboolean JNICALL
 Java_com_xrdroid_venture_XrRuntime_dispatchActivity(
     JNIEnv* env, jclass, jobject stub) {
-  auto type = env->FindClass("com/sanbuff/stub/StubActivity");
-  jobject intent = desk::claim_stub(env, type, stub, false, desk::g_vapp);
-  if (!intent || !desk::engine_register_stub(env, stub)) return JNI_FALSE;
-  if (desk::target_host_launch(env, stub, intent))
-    return desk::engine_select_stub(env, stub);
-  desk::engine_unregister_stub(env, stub);
-  return JNI_FALSE;
+  return desk::engine_dispatch_activity(env, stub);
 }
 
 extern "C" JNIEXPORT jobject JNICALL

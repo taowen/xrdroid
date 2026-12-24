@@ -403,6 +403,24 @@ def inspect_framework_calls(root, elf, data, delta, cases):
         verify_calls(elf, data, start, length, expected)
 
     print("libnative Framework dispatch (direct calls in the reference only)")
+    verify(0x198D24, sizes[0x198D24], [0x17DADC])
+    verify(0x198934, sizes[0x198934], [0x1989C8, 0x13CDC4])
+    verify(0x198A44, sizes[0x198A44], [0x198BC4, 0x197B0C, 0x198838,
+           0x198BC4, 0x17DA54, 0x17DAB8])
+    verify(0x17DAB8, sizes[0x17DAB8], [0x17D94C])
+    verify_string_load(elf, data, 0x17D9DC, 2, b"engineHideLater")
+    verify(0x17DA2C, 4, [0x17AA90])
+    # Reference globals 0x16ca994 (claim) and 0x16ca998 (completion).
+    # Verify their stores and the zero guard, not just the reachable calls.
+    for pc, code in (
+            (0x198D48, "88a900d0 1f9509b9 89a900d0 28008052 289909b9"),  # arm
+            (0x19899C, "28008052 89a900d0 289509b9"),  # claimed
+            (0x198B8C, "88a900d0 089949b9 08010071 e8179f1a e8000037"),  # skip if zero
+            (0x198BA4, "88a900d0 1f9909b9"),  # consumed
+            (0x17DA28, "832580d2")):  # delay in x3
+        if not data.startswith(bytes.fromhex(code), next(elf.address_offsets(pc))):
+            raise ValueError(f"unexpected stub reentry sequence at {pc:#x}")
+    print("  Activity launch claim and completion stores verified, hide delay 300 ms")
     # Ghidra 0x28d300 registers ActivityResultItem.obtain and then the
     # constructor. Resolve the actual signature strings in the APK, not
     # the abbreviated PTR_s_ labels emitted by DecompileAll.java.
@@ -1412,6 +1430,7 @@ def show_calls(path, reference=False, strict=False):
     checked_start = checked_bind = False
     package_endpoint = False
     activity = {}
+    launch_writes = []
     prefix = None
     callers = Counter()
     commands = {}
@@ -1459,6 +1478,10 @@ def show_calls(path, reference=False, strict=False):
                     previous = deque(maxlen=12)
                     for ins in method.get_instructions():
                         text = ins.get_name() + " " + ins.get_output()
+                        if text.startswith("sput-object ") and ACTIVITY + ";->" in text:
+                            for field in ("sLaunchIntent", "sInstance"):
+                                if ACTIVITY + ";->" + field + " " in text:
+                                    launch_writes.append((edge, field))
                         if text.startswith("invoke") and "VApp;->nativeExc(" in text:
                             callers[edge] += 1
                             if edge in DIRECT_EDGES:
@@ -1466,6 +1489,13 @@ def show_calls(path, reference=False, strict=False):
                             print(path.name, name, cls.get_name(), method.get_name())
                             print(*previous, text, sep="\n    ")
                         previous.append(text)
+    expected = [((ACTIVITY + ";", "onCreate"), field) for field in ("sLaunchIntent", "sInstance")]
+    if not reference:
+        # XRDroid releases the last pair when its owning window is destroyed.
+        expected += [((ACTIVITY + ";", "onDestroy"), field) for field in ("sInstance", "sLaunchIntent")]
+    if launch_writes != expected:
+        raise ValueError(f"{path} unexpected Activity launch publications {launch_writes}")
+    print(path.name, "StubActivity launch field writes", launch_writes)
     if not reference and not package_endpoint:
         raise ValueError("missing native archive package endpoint call")
     if not publication:

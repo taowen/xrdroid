@@ -1501,11 +1501,15 @@ public final class Run extends Instrumentation {
     private void checkResultClaims(Class<?> app, Method dispatch) throws Exception {
         ClassLoader loader = host.getClassLoader();
         Class<?> adapter = loader.loadClass("com.xrdroid.venture.XrActivityLaunch");
-        Object current = loader.loadClass("com.sanbuff.stub.StubActivity").getField("sInstance").get(null);
-        // A fresh fixture process allocates instance 1 to Entry. Verify its
-        // identity before exercising the production registration method.
-        require(current != null && call(adapter, "resolveHost", new Class[]{int.class}, 1) == current,
-                "root registration missing");
+        Class<?> stub = loader.loadClass("com.sanbuff.stub.StubActivity");
+        android.app.Activity current = (android.app.Activity) call(adapter, "resolveHost", new Class[]{int.class}, 1);
+        require(current != null && !current.isDestroyed() && !current.isFinishing()
+                && PKG.concat(".Entry").equals(current.getIntent().getStringExtra("TARGET_CLASS")),
+                "live root registration missing");
+        require(stub.getField("sInstance").get(null) != current
+                && stub.getField("sLaunchIntent").get(null) != current.getIntent(),
+                "resume republished the root launch");
+        trace.append("resume-without-republish ");
         String key = "com.xrdroid.fixture.claims";
         System.clearProperty(key);
         // A result for the retired Detail must never reach its successor.
@@ -1807,7 +1811,7 @@ public final class Run extends Instrumentation {
             java.lang.reflect.Field intent = stub.getField("sLaunchIntent");
             Object active = instance.get(null);
             Object launch = intent.get(null);
-            require(active != null, "missing active stub");
+            require(active == null && launch == null, "destroyed detail retained a launch");
             Object candidate = stub.getConstructor().newInstance();
             java.lang.reflect.Field token = android.app.Activity.class.getDeclaredField("mToken");
             token.setAccessible(true);
@@ -1917,6 +1921,24 @@ public final class Run extends Instrumentation {
         Class<?> stub = loader.loadClass("com.sanbuff.stub.StubActivity");
         Method dispatch = app.getDeclaredMethod("nativeExc", int.class, Object.class, Object.class, Object.class);
         dispatch.setAccessible(true);
+        java.lang.reflect.Field hidden = stub.getField("sHideState");
+        long hideDeadline = SystemClock.uptimeMillis() + 3000;
+        while (hidden.getInt(null) == 0 && SystemClock.uptimeMillis() < hideDeadline) SystemClock.sleep(20);
+        require(hidden.getInt(null) == 1, "detail splash completion missing");
+        FutureTask<Void> visible = new FutureTask<>(() -> {
+            android.app.Activity detail = (android.app.Activity) call(adapter, "resolveHost", new Class[]{int.class}, 2);
+            require(detail != null && detail == stub.getField("sInstance").get(null), "detail lost ownership");
+            java.lang.reflect.Field splash = stub.getDeclaredField("mSplash");
+            splash.setAccessible(true);
+            require(splash.get(detail) == null, "splash retained after hide");
+            int disabled = android.view.WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | android.view.WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
+            require((detail.getWindow().getAttributes().flags & disabled) == 0, "hide disabled input");
+            return null;
+        });
+        runOnMainSync(visible);
+        visible.get();
+        trace.append("splash-consumed ");
         checkResultRecovery(dispatch, true);
         require(callbackField.get(handler) == initialCallback, "failed result scope retained");
         String received = "detail";

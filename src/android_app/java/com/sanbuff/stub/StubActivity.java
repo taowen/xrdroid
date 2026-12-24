@@ -81,9 +81,11 @@ public class StubActivity extends Activity {
         return target.isFinishing() || target.isDestroyed() || target.dispatchTouchEvent(event)
                 || super.dispatchTouchEvent(event);
     }
-    private static final HideTask HIDE_TASK = new HideTask();
-    private static final FinishTask FINISH_TASK = new FinishTask();
-    private static final BgClear BG_CLEAR = new BgClear();
+    private final Runnable hideTask = this::engineHide;
+    private final Runnable clearBackground = () -> {
+        if (!isDestroyed() && !isFinishing() && inputTarget == null)
+            getWindow().setBackgroundDrawableResource(R.color.transparent);
+    };
 
     public static void nativeStubActivityResult(int requestCode, int resultCode, Intent data) {
         VApp.nativeExc(VApp.NC_STUB_ACTIVITY_RESULT, Integer.valueOf(requestCode),
@@ -225,56 +227,39 @@ public class StubActivity extends Activity {
     }
 
     public static void engineHideLater(long delayMs) {
-        Activity stub = sInstance;
-        if (stub == null || stub.isFinishing()) return;
-        stub.getWindow().getDecorView().postDelayed(HIDE_TASK, delayMs);
+        StubActivity stub = sInstance;
+        if (stub == null || stub.isFinishing() || stub.isDestroyed()) return;
+        stub.getWindow().getDecorView().postDelayed(stub.hideTask, delayMs);
     }
 
     public static void finishHost() {
         Activity stub = sInstance;
         if (stub == null || stub.isFinishing()) return;
-        stub.getWindow().getDecorView().post(FINISH_TASK);
+        stub.getWindow().getDecorView().post(() -> {
+            if (stub != sInstance || stub.isDestroyed() || stub.isFinishing()) return;
+            try { stub.finish(); }
+            catch (Throwable error) { Log.w(TAG, "finishHost failed: " + error); }
+        });
     }
 
     public void engineHide() {
+        if (isDestroyed() || isFinishing()) return;
         try {
-            sHideState = 1;
-            getWindow().addFlags(24);
+            if (sInstance == this) sHideState = 1;
             SplashView splash = mSplash;
+            mSplash = null;
+            // The guest decor replaces the splash in this same window. The
+            // reference's standalone splash flags would disable guest input.
+            if (inputTarget != null) return;
+            getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                    | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
             if (splash == null) {
                 getWindow().setBackgroundDrawableResource(R.color.transparent);
             } else {
                 splash.playExit();
-                getWindow().getDecorView().postDelayed(BG_CLEAR, 180L);
+                getWindow().getDecorView().postDelayed(clearBackground, 180L);
             }
         } catch (Throwable ignored) {}
-    }
-
-    private static final class HideTask implements Runnable {
-        @Override public void run() {
-            Activity stub = sInstance;
-            if (stub == null || stub.isFinishing()) return;
-            if (stub instanceof StubActivity) ((StubActivity) stub).engineHide();
-        }
-    }
-
-    private static final class FinishTask implements Runnable {
-        @Override public void run() {
-            Activity stub = sInstance;
-            if (stub == null || stub.isFinishing()) return;
-            try { stub.finish(); }
-            catch (Throwable error) { Log.w(TAG, "finishHost failed: " + error); }
-        }
-    }
-
-    private static final class BgClear implements Runnable {
-        @Override public void run() {
-            Activity stub = sInstance;
-            if (stub == null || stub.isFinishing()) return;
-            try {
-                stub.getWindow().setBackgroundDrawableResource(R.color.transparent);
-            } catch (Throwable ignored) {}
-        }
     }
 
     private native void dispatchActivityTransaction(int slot, int event, long generation,
@@ -439,8 +424,7 @@ public class StubActivity extends Activity {
 
     @Override protected void onResume() {
         super.onResume();
-        sInstance = this;
-        sLaunchIntent = getIntent();
+        // NC14 selects a live owner. Only onCreate publishes a launch for reentry.
         try {
             if (selectRegisteredHost()) nativeStubLifecycle(STUB_EV_RESUME);
         } catch (Throwable error) {
@@ -449,6 +433,9 @@ public class StubActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
+        getWindow().getDecorView().removeCallbacks(hideTask);
+        getWindow().getDecorView().removeCallbacks(clearBackground);
+        mSplash = null;
         inputTarget = null;
         if (releaseBack != null) {
             releaseBack.run();

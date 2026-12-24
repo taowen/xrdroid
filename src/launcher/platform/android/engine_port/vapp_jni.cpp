@@ -162,7 +162,6 @@ Java_com_sanbuff_virtual_VApp_nativeStubReentry(JNIEnv* env, jclass) {
     return;
   desk::g_vapp.reentry_flag = 0;    // 0x16ca994
   desk::g_vapp.reentry_active = 1;  // 0x16ca998
-  desk::engine_stub_reentry();      // 0x17dadc
 }
 
 }  // extern "C"

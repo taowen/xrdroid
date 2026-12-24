@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-#include "pending_stub.h"
 #include "receiver_worker.h"
 #include "host/receiver.h"
 #include <cstring>
@@ -26,8 +25,20 @@ struct Request {
 };
 
 jobject snapshot(JNIEnv* env, jclass type, jobject owner) {
-  auto intent = claim_stub(env, type, owner, true, g_vapp);
+  // The caller holds StubReceiverBase.class. Unlike Activity reentry,
+  // a receiver claim clears the pair only when an Intent is present.
+  auto stub = env->GetStaticFieldID(type, "sLastStub", "Lcom/sanbuff/stub/StubReceiverBase;");
+  if (!stub) return nullptr;
+  auto current = env->GetStaticObjectField(type, stub);
+  if (!current || env->ExceptionCheck() || !env->IsSameObject(current, owner)) return nullptr;
+  auto field = env->GetStaticFieldID(type, "sLastIntent", "Landroid/content/Intent;");
+  if (!field) return nullptr;
+  auto intent = env->GetStaticObjectField(type, field);
   if (!intent || env->ExceptionCheck()) return nullptr;
+  env->SetStaticObjectField(type, stub, nullptr);
+  if (env->ExceptionCheck()) return nullptr;
+  env->SetStaticObjectField(type, field, nullptr);
+  if (env->ExceptionCheck()) return nullptr;
   auto cls = env->FindClass("android/content/Intent");
   auto copy = cls ? env->GetMethodID(cls, "<init>", "(Landroid/content/Intent;)V") : nullptr;
   return copy ? env->NewObject(cls, copy, intent) : nullptr;

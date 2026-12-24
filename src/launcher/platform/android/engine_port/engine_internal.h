@@ -197,8 +197,7 @@ void configure_quota(int statfs_data_mb, int statfs_system_mb, int memory_mb);
 
 // --- stub_activity.cpp ------------------------------------------------------
 int engine_read_cmdline(char* out, size_t size);
-void engine_stub_reentry();
-bool engine_register_stub(JNIEnv* env, jobject activity);
+bool engine_dispatch_activity(JNIEnv* env, jobject stub);
 bool engine_select_stub(JNIEnv* env, jobject activity);
 int engine_unregister_stub(JNIEnv* env, jobject activity, bool preserve_requests = false);
 jobject engine_app_init(JNIEnv* env, jobject app);
