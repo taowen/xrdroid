@@ -544,13 +544,41 @@ bool uid_caller_is_guest(uintptr_t lr) {
 // Virtual /proc metadata (libnative 0x2e7398 / 0x238a90): the synthetic
 // .status/.maps/.attr files written under f_tmp_f must report a procfs
 // superblock so stat/fstat results match a real /proc entry.
-bool is_virtual_proc_file(const char* path) {
-  if (!path || !*path) return false;
+// /data/user/0/<pkg> and /data/data/<pkg> are the same directory; fd
+// readlinks may report either alias while the configured temp root uses the
+// other one (libnative 0x238b68 checks both prefixes, 0x23a5ec).
+const char* temp_root_alias(const char* root, char* alt, size_t size) {
+  const char* user = "/data/user/0/";
+  const char* data = "/data/data/";
+  const size_t ul = strlen(user), dl = strlen(data);
+  if (strncmp(root, user, ul) == 0) {
+    snprintf(alt, size, "%s%s", data, root + ul);
+    return alt;
+  }
+  if (strncmp(root, data, dl) == 0) {
+    snprintf(alt, size, "%s%s", user, root + dl);
+    return alt;
+  }
+  return nullptr;
+}
+
+const char* under_temp_root(const char* path) {
+  if (!path || !*path) return nullptr;
   char temp[720];
   guest_temp_root(temp, sizeof(temp));
   const size_t tl = strlen(temp);
-  if (tl == 0 || strncmp(path, temp, tl) != 0 || path[tl] != '/') return false;
-  const char* base = path + tl + 1;
+  if (tl == 0) return nullptr;
+  if (strncmp(path, temp, tl) == 0 && path[tl] == '/') return path + tl + 1;
+  char alt[720];
+  const char* alias = temp_root_alias(temp, alt, sizeof(alt));
+  if (alias && strncmp(path, alias, strlen(alias)) == 0 && path[strlen(alias)] == '/')
+    return path + strlen(alias) + 1;
+  return nullptr;
+}
+
+bool is_virtual_proc_file(const char* path) {
+  const char* base = under_temp_root(path);
+  if (!base) return false;
   return strncmp(base, ".status.", 8) == 0 || strncmp(base, ".maps.", 6) == 0 ||
          strncmp(base, ".attr.", 6) == 0;
 }
@@ -568,7 +596,10 @@ bool fd_is_virtual_proc(long fd) {
   target[n] = '\0';
   char* deleted = strstr(target, " (deleted)");
   if (deleted && deleted[10] == '\0') *deleted = '\0';
-  return is_virtual_proc_file(target);
+  const char* base = under_temp_root(target);
+  if (!base) return false;
+  return strncmp(base, ".status.", 8) == 0 || strncmp(base, ".maps.", 6) == 0 ||
+         strncmp(base, ".attr.", 6) == 0;
 }
 
 uint64_t procfs_device() {
