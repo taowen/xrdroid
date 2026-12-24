@@ -317,7 +317,7 @@ void ensure_default_data_dir() {
     snprintf(g_data_dir, sizeof(g_data_dir), "%s", g_host_data_dir);
     return;
   }
-  int user = static_cast<int>(getuid() / 100000);
+  int user = static_cast<int>(real_uid() / 100000);
   if (g_host_package[0])
     snprintf(g_data_dir, sizeof(g_data_dir), "/data/user/%d/%s", user,
              g_host_package);

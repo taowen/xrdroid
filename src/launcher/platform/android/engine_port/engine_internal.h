@@ -130,8 +130,10 @@ void register_path_filter(bool (*filter)(const char*, char*, size_t));
 bool data_path_filter(const char* path, char* out, size_t out_size);
 
 // --- seccomp_guard.cpp ------------------------------------------------------
-extern thread_local int tls_virtual_uid;
-extern thread_local int tls_virtual_gid;
+long raw_syscall(long nr, long a0, long a1, long a2, long a3, long a4, long a5);
+int current_virtual_uid();
+int current_virtual_gid();
+int real_uid();
 bool init_seccomp_arm_with_diag(char* out, size_t size);
 
 // --- engine_hooks.cpp -------------------------------------------------------
@@ -192,8 +194,16 @@ jobject zygote_application_info(JNIEnv* env);
 jobject zygote_class_loader(JNIEnv* env);
 void set_virtual_uid(int uid);
 void set_virtual_gid(int gid);
+void register_selinux_context_path(const char* path);
 void restore_zygote_state();
 int write_selinux_context(const char* context);
+
+// Per-process virtual identity and /proc path virtualization.
+bool init_process_identity();
+bool virtual_identity_active();
+const char* virtualize_host_path(const char* path, char* out, size_t out_size);
+bool refresh_virtual_maps();
+bool refresh_virtual_mountinfo();
 
 void configure_quota(int statfs_data_mb, int statfs_system_mb, int memory_mb);
 

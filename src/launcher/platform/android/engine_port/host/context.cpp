@@ -99,8 +99,10 @@ jobject make_application_info(JNIEnv* env, jobject archive_app,
   }
   if (info) {
     set_string_field(env, info, ai_cls, "packageName", pkg);
-    set_string_field(env, info, ai_cls, "sourceDir", apk);
-    set_string_field(env, info, ai_cls, "publicSourceDir", apk);
+    char virtual_apk[300] = {};
+    snprintf(virtual_apk, sizeof(virtual_apk), "/data/app/%s-1/base.apk", pkg);
+    set_string_field(env, info, ai_cls, "sourceDir", virtual_apk);
+    set_string_field(env, info, ai_cls, "publicSourceDir", virtual_apk);
     // 0x2ec4e8: guest-visible ApplicationInfo paths are virtual device paths;
     // the seccomp-bpf rewriter maps them to host private storage.
     char data_dir[256], device_dir[256], credential_dir[256];
@@ -111,12 +113,17 @@ jobject make_application_info(JNIEnv* env, jobject archive_app,
     set_string_field(env, info, ai_cls, "deviceProtectedDataDir", device_dir);
     set_string_field(env, info, ai_cls, "credentialProtectedDataDir", credential_dir);
     (void)layout;
-    if (native_dir && native_dir[0])
-      set_string_field(env, info, ai_cls, "nativeLibraryDir", native_dir);
+    {
+      char virtual_lib[300] = {};
+      snprintf(virtual_lib, sizeof(virtual_lib), "/data/app/%s-1/lib", pkg);
+      set_string_field(env, info, ai_cls, "nativeLibraryDir", virtual_lib);
+    }
     if (app_class && app_class[0])
       set_string_field(env, info, ai_cls, "className", app_class);
     set_string_field(env, info, ai_cls, "processName", pkg);
-    set_int_field(env, info, ai_cls, "uid", static_cast<jint>(getuid()));
+    // Framework attribution (ContentResolver/AttributionSource) must stay on
+    // the real install uid; the guest-visible clone exposes the virtual uid.
+    set_int_field(env, info, ai_cls, "uid", static_cast<jint>(real_uid()));
     set_boolean_field(env, info, ai_cls, "enabled", JNI_TRUE);
   }
   env->DeleteLocalRef(ai_cls);

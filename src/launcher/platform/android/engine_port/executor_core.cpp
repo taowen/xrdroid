@@ -300,7 +300,7 @@ void executor_stats_command(char* out, size_t size) {
            "pid=%d uid=%d dumpable=%d pool=%d kind=%s sc2=%d/%d "
            "cap_records=%d bf_regs=%d fake_slots=%d cores=%ld onln=%ld "
            "mem_mb=%ld data_total_mb=%ld data_free_mb=%ld",
-           static_cast<int>(getpid()), static_cast<int>(getuid()), dumpable,
+           static_cast<int>(getpid()), static_cast<int>(real_uid()), dumpable,
            pool_id, kind, sc2_a, sc2_b, cap_records, bf_regs, 0, cores,
            online, mem_mb, static_cast<long>(data_total),
            static_cast<long>(data_free));

@@ -232,7 +232,7 @@ void host_attach_crash_log() {
   char path[600] = {};
   if (!build_host_data_path(name, path, sizeof(path)))
     snprintf(path, sizeof(path), "/data/user/%d/%s",
-             static_cast<int>(getuid() / 100000), name);
+             static_cast<int>(real_uid() / 100000), name);
   int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);  // 0x241 / 0x180
   if (fd < 0)
     return;

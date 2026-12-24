@@ -13,7 +13,6 @@ namespace {
 struct Registration {
   jweak adapter;
   bool accepted;
-  jobject local;  // No Android ServiceDispatcher owns an in-process registration.
 };
 std::mutex connections_mutex;
 std::vector<Registration> connections;
@@ -52,16 +51,16 @@ Java_com_xrdroid_venture_XrServiceConnection_register(
   if (!weak) return nullptr;
   std::lock_guard<std::mutex> lock(connections_mutex);
   prune(env);
-  connections.push_back({weak, false, nullptr});
+  connections.push_back({weak, false});
   return name;
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_xrdroid_venture_XrServiceConnection_finish(JNIEnv* env, jobject self, jboolean accepted, jboolean local) {
+Java_com_xrdroid_venture_XrServiceConnection_finish(JNIEnv* env, jobject self, jboolean accepted) {
   std::lock_guard<std::mutex> lock(connections_mutex);
   auto it = find_registration(env, self);
   if (it == connections.end()) return JNI_FALSE; // detached during bind
-  if (accepted && (!local || (it->local = env->NewGlobalRef(self)))) {
+  if (accepted) {
     it->accepted = true;
     return JNI_TRUE;
   }
@@ -75,7 +74,7 @@ Java_com_xrdroid_venture_XrServiceConnection_detach(
     JNIEnv* env, jclass type, jobject host, jobject client) {
   auto context = env->GetFieldID(type, "host", "Landroid/content/Context;");
   if (!context) return nullptr;
-  auto receiver = env->GetFieldID(type, "clientKey", "Ljava/lang/Object;");
+  auto receiver = env->GetFieldID(type, "client", "Landroid/content/ServiceConnection;");
   if (!receiver) return nullptr;
 
   std::lock_guard<std::mutex> lock(connections_mutex);
@@ -110,7 +109,6 @@ Java_com_xrdroid_venture_XrServiceConnection_detach(
     if (env->ExceptionCheck()) return nullptr;
   }
   for (auto i = selected.rbegin(); i != selected.rend(); ++i) {
-    if (connections[*i].local) env->DeleteGlobalRef(connections[*i].local);
     env->DeleteWeakGlobalRef(connections[*i].adapter);
     connections.erase(connections.begin() + *i);
   }

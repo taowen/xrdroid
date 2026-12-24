@@ -1,5 +1,14 @@
 # Android component lifecycle on a headset
 
+Run `./tests/android/service_device/run.ps1 -Device <serial> -Suite binding -HostApk <apk>`
+on a device with Venture stopped. The fixture runs in :stub1 to load libnative.
+Two alpha connections must share a PID. Beta and the unnamed binding each
+need a separate worker. A local Binder checks the rewritten transaction code,
+tokens, connection mapping, flags, caller package and user, plus unchanged forwarding
+for another package. An implicit bind from the unnamed worker must reach a
+second service in that same PID and return its guest component name. The
+fixture checks virtual process selection only. All workers share the host UID.
+
 The activity fixture publishes a private image stamp. A stale ID must
 fail without leaving a lock. An independent toybox flock process checks
 exclusive access before launch and shared-only access after launch

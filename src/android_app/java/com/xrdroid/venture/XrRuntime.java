@@ -33,16 +33,26 @@ final class XrRuntime {
     static native int panelOwnerSlot(String root, String session, String pkg, String profile);
     static native int panelOwnerPid(String root, String session, String pkg, String profile,
             int slot, String receiver, String action);
-    static native int serviceSlot(String root, String session, String pkg,
+    static int serviceSlot(String root, String session, String pkg,
             String profile, String process, String service, int count,
-                                  boolean reserve, String[][] filters);
+                                  boolean reserve, String[][] filters) {
+        return reserveServiceSlot(root, session, pkg, profile, process, service, count, reserve, filters, null);
+    }
+    static native int reserveServiceSlot(String root, String session, String pkg, String profile,
+            String process, String service, int count, boolean reserve, String[][] filters, String isolation);
     // -1 means the service worker accepted a shared stop notification.
     static native int requestServiceStop(String root, String session, String pkg,
             String profile, String process, String service, int count);
-    static native boolean claimServiceSlot(String root, String session, String pkg,
-            String profile, String process, String service, int slot);
+    static boolean claimServiceSlot(String root, String session, String pkg,
+            String profile, String process, String service, int slot) {
+        return claimServiceReservation(root, session, pkg, profile, process, service, slot, null);
+    }
+    static native boolean claimServiceReservation(String root, String session, String pkg,
+            String profile, String process, String service, int slot, String isolation);
 
     static native boolean setProcessCmdline(String processName);
+    // Virtual per-process UID exposed to guest code (pid%1000+99000).
+    static native int virtualUid();
 
     // Virtual storage/memory quotas (Sanbuff 0x3380ac); MiB, 0 disables.
     static native void configureQuota(int statfsDataMb, int statfsSystemMb, int memoryMb);

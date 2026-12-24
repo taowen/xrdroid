@@ -7,6 +7,42 @@ import android.os.*;
 import android.util.Log;
 
 public class Probe extends Service {
+    public static final class Nested extends Service {
+        @Override public IBinder onBind(Intent intent) {
+            Binder result = new Binder();
+            result.attachInterface(null, "nested." + android.os.Process.myPid());
+            return result;
+        }
+    }
+
+    public static final class Instance extends Service {
+        private final android.os.Binder identity = new android.os.Binder();
+        @Override public IBinder onBind(Intent intent) {
+            ResultReceiver result = intent.getParcelableExtra("nested");
+            if (result != null) {
+                Context app = getApplication();
+                ServiceConnection connection = new ServiceConnection() {
+                    public void onServiceConnected(ComponentName name, IBinder service) {
+                        Bundle report = new Bundle();
+                        try {
+                            report.putString("component", name.flattenToString());
+                            report.putString("descriptor", service.getInterfaceDescriptor());
+                        } catch (RemoteException ignored) {
+                        } finally {
+                            app.unbindService(this);
+                            result.send(android.os.Process.myPid(), report);
+                        }
+                    }
+                    public void onServiceDisconnected(ComponentName name) {}
+                };
+                if (!app.bindService(new Intent("fixture.NESTED").setPackage("com.xrdroid.fixture"),
+                        connection, BIND_AUTO_CREATE)) result.send(-1, null);
+            }
+            identity.attachInterface(null, "fixture." + android.os.Process.myPid());
+            return identity;
+        }
+    }
+
     private android.net.ConnectivityManager retained;
     public static final class Payload implements Parcelable {
         final int value;

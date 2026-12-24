@@ -361,6 +361,25 @@ public final class XrComponentFactory extends AppComponentFactory {
         }
     }
 
+    private static void mirrorNativeLibraries(File source, File target) {
+        if (source == null || !source.isDirectory()) return;
+        File[] files = source.listFiles();
+        if (files == null) return;
+        if (!target.isDirectory() && !target.mkdirs() && !target.isDirectory()) return;
+        for (File file : files) {
+            File out = new File(target, file.getName());
+            if (file.isDirectory()) { mirrorNativeLibraries(file, out); continue; }
+            long size = file.length();
+            if (out.isFile() && out.length() == size) continue;
+            try (java.io.InputStream in = new java.io.FileInputStream(file);
+                 java.io.OutputStream os = new java.io.FileOutputStream(out)) {
+                byte[] buffer = new byte[65536];
+                for (int n; (n = in.read(buffer)) > 0; ) os.write(buffer, 0, n);
+            } catch (java.io.IOException ignored) {
+            }
+        }
+    }
+
     static void launch(Activity host, PackageInfo game, XrInspection.Entry launch, String imageId)
             throws IOException {
         String entry = launch.name;
@@ -379,6 +398,7 @@ public final class XrComponentFactory extends AppComponentFactory {
             }
         }
         File packageFolder = new File(new File(host.getFilesDir(), "xrdroid"), pkg);
+        mirrorNativeLibraries(new File(packageFolder, ".runtime/lib"), new File(packageFolder, "lib"));
         String profile = deviceProfileId(packageFolder);
         // XrImmersiveActivity always runs in :actstub1.
         int actIdx = panel ? allocateRootSlot(pkg, profile)
@@ -403,7 +423,7 @@ public final class XrComponentFactory extends AppComponentFactory {
                 .putExtra(TARGET_APK, new File(new File(packageFolder, ".runtime"), "game.apk").getPath())
                 .putExtra(TARGET_PACKAGE, pkg)
                 .putExtra(TARGET_APP_CLASS, next.application == null ? "" : next.application)
-                .putExtra(TARGET_NATIVE_DIR, new File(new File(packageFolder, ".runtime"), "lib").getPath())
+                .putExtra(TARGET_NATIVE_DIR, new File(packageFolder, "lib").getPath())
                 .putExtra(TARGET_PROFILE, next.profile);
         if (!panel) intent.setAction(Intent.ACTION_MAIN)
                 .addCategory("com.picovr.intent.category.VR")

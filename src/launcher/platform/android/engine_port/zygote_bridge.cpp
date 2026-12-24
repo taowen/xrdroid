@@ -122,15 +122,6 @@ jobject zygote_class_loader(JNIEnv* env) {
   return loader;
 }
 
-// 0x23bc20 / 0x2a8f2c - per-thread virtual uid/gid (emulated TLS).
-void set_virtual_uid(int uid) {
-  tls_virtual_uid = uid;
-}
-
-void set_virtual_gid(int gid) {
-  tls_virtual_gid = gid;
-}
-
 // 0x2ee2b4 - restore the preload helper state after switching labels: load
 // the SELinux policy snippets into one NUL-terminated snapshot buffer
 // (initial capacity 4 MiB, doubling as needed, newline between files).
@@ -189,17 +180,7 @@ void restore_zygote_state() {
   g_zygote_policy_snapshot_len = used;
 }
 
-// 0x23a9f8 - switch the bookkeeping label to `context`; when an attr path
-// has been registered by the zygote helper, atomically rewrite it
-// (`<path>.tmp` then rename).
-int write_selinux_context(const char* context) {
-  const char* kIsolated = "u:r:isolated_app:s0:c512,c768";
-  if (!context || !*context || strlen(context) > 0x3f)
-    return -1;
-  if (strcmp(context, kIsolated) == 0)
-    return 0;
-  size_t n = strlen(context);
-  memcpy(g_selinux_context, context, n + 1);
+static int write_selinux_context_file() {
   if (g_selinux_context_path[0] == '\0')
     return 0;
   char tmp[640];
@@ -214,6 +195,28 @@ int write_selinux_context(const char* context) {
     return 0;
   unlink(tmp);
   return -1;
+}
+
+// 0x23abb4: register <f_tmp_f>/.attr.<pid>.current for /proc/<pid>/attr/current.
+void register_selinux_context_path(const char* path) {
+  if (!path || !*path || strlen(path) >= sizeof(g_selinux_context_path))
+    return;
+  snprintf(g_selinux_context_path, sizeof(g_selinux_context_path), "%s", path);
+  (void)write_selinux_context_file();
+}
+
+// 0x23a9f8 - switch the bookkeeping label to `context`; when an attr path
+// has been registered by the zygote helper, atomically rewrite it
+// (`<path>.tmp` then rename).
+int write_selinux_context(const char* context) {
+  const char* kIsolated = "u:r:isolated_app:s0:c512,c768";
+  if (!context || !*context || strlen(context) > 0x3f)
+    return -1;
+  if (strcmp(context, kIsolated) == 0)
+    return 0;
+  size_t n = strlen(context);
+  memcpy(g_selinux_context, context, n + 1);
+  return write_selinux_context_file();
 }
 
 }  // namespace desk

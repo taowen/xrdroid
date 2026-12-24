@@ -44,6 +44,7 @@ public final class XrDebugActivity extends Activity {
             case "env": env(); finish(); break;
             case "hash": hash(extra("pkg")); finish(); break;
             case "wipe": wipe(extra("pkg")); finish(); break;
+            case "profile": profile(extra("pkg"), extra("id")); finish(); break;
             default:
                 Log.e(TAG, "unknown cmd: " + cmd);
                 finish();
@@ -157,6 +158,20 @@ public final class XrDebugActivity extends Activity {
             Log.e(TAG, "stop failed", exception);
         }
         finish();
+    }
+
+    private void profile(String pkg, String id) {
+        if (pkg.isEmpty() || id.isEmpty()) {
+            Log.e(TAG, "profile needs --es pkg <package> --es id pN");
+            return;
+        }
+        try {
+            File apk = new File(new File(new File(getFilesDir(), "xrdroid"), pkg), "base.apk");
+            XrComponentFactory.saveDeviceProfile(this, apk.getAbsolutePath(), id, false);
+            Log.i(TAG, "profile saved pkg=" + pkg + " id=" + id);
+        } catch (Exception exception) {
+            Log.e(TAG, "profile failed", exception);
+        }
     }
 
     private void wipe(String pkg) {

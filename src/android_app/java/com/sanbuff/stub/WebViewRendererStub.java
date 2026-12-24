@@ -65,6 +65,8 @@ public class WebViewRendererStub extends Service {
         }
         Intent target = new Intent(original).setComponent(new ComponentName(provider.packageName, name))
                 .setPackage(provider.packageName);
+        String instance = target.getStringExtra("XR_RENDERER_INSTANCE");
+        target.removeExtra("XR_RENDERER_INSTANCE");
         for (String key : new String[]{"TARGET_PACKAGE", "TARGET_PROFILE", "TARGET_WV_SERVICE"})
             target.removeExtra(key);
         // Chromium reads its optional bind parameters from a non-null
@@ -74,7 +76,7 @@ public class WebViewRendererStub extends Service {
         boolean bound = false;
         try {
             bound = bindIsolatedService(target, BIND_AUTO_CREATE | BIND_EXTERNAL_SERVICE,
-                    "xr" + android.os.Process.myPid(), Runnable::run, pending);
+                    instance != null ? instance : "xr" + android.os.Process.myPid(), Runnable::run, pending);
             if (!bound || !pending.ready.await(2, TimeUnit.SECONDS)) return null;
             IBinder binder = pending.binder;
             if (binder == null || !binder.isBinderAlive()) return null;

@@ -270,7 +270,7 @@ std::string shell_command(const char* args) {
   char host_files[600] = {};
   if (!host_files_root(host_files, sizeof(host_files)))
     snprintf(host_files, sizeof(host_files), "/data/user/%d/files",
-             static_cast<int>(getuid() / 100000));
+             static_cast<int>(real_uid() / 100000));
   char alias_files[400] = {};
   if (g_host_package[0])
     snprintf(alias_files, sizeof(alias_files), "/data/data/%s/files",

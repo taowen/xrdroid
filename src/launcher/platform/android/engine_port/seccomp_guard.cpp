@@ -7,13 +7,14 @@
 
 #include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <atomic>
 
 namespace desk {
 static int init_seccomp_arm();
 
-thread_local int tls_virtual_uid = -1;
-thread_local int tls_virtual_gid = -1;
+std::atomic<int> g_virtual_uid_value{-1};
+std::atomic<int> g_virtual_gid_value{-1};
 
 // Virtual storage/memory quota reported after successful statfs/fstatfs/sysinfo
 // traps (libnative 0x3380ac).  Values are MiB; zero disables the override.
@@ -479,6 +480,66 @@ bool emulate_pm_exec(const long* a) {
   return true;
 }
 
+// 0x2380b0: virtual uid/gid is only visible when the syscall's caller (LR)
+// resides in a mapping belonging to the guest target. Framework/bionic
+// callers keep seeing the real host uid (e.g. StrictMode's NetworkManagement
+// check compares Process.myUid() with Binder.getCallingUid()).
+bool uid_caller_is_guest(uintptr_t lr) {
+  if (lr < 0x1000 || !g_target_package[0]) return false;
+  static char maps[128 * 1024];
+  static int busy = 0;
+  if (__sync_lock_test_and_set(&busy, 1)) return false;
+  bool guest = false;
+  long fd = raw_syscall6(0x38, AT_FDCWD,
+                         reinterpret_cast<long>("/proc/self/maps"),
+                         O_RDONLY | O_CLOEXEC, 0, 0, 0);
+  if (fd >= 0) {
+    size_t used = 0;
+    while (used + 1 < sizeof(maps)) {
+      long n = raw_syscall6(0x3f, fd, reinterpret_cast<long>(maps + used),
+                            static_cast<long>(sizeof(maps) - 1 - used), 0, 0, 0);
+      if (n <= 0) break;
+      used += static_cast<size_t>(n);
+    }
+    raw_syscall6(0x39, fd, 0, 0, 0, 0, 0);
+    maps[used] = '\0';
+    const char* line = maps;
+    while (line && *line) {
+      const char* nl = strchr(line, '\n');
+      const size_t len = nl ? static_cast<size_t>(nl - line) : strlen(line);
+      // Parse "start-end ... path".
+      char* end = nullptr;
+      const unsigned long long start = strtoull(line, &end, 16);
+      if (end && *end == '-') {
+        const unsigned long long finish = strtoull(end + 1, nullptr, 16);
+        if (static_cast<unsigned long long>(lr) >= start &&
+            static_cast<unsigned long long>(lr) < finish) {
+          const char* p = line;
+          const char* line_end = line + len;
+          int field = 0;
+          while (p < line_end && field < 5) {
+            while (p < line_end && (*p == ' ' || *p == '\t')) ++p;
+            while (p < line_end && *p != ' ' && *p != '\t') ++p;
+            ++field;
+          }
+          while (p < line_end && (*p == ' ' || *p == '\t')) ++p;
+          if (p < line_end) {
+            const size_t glen = strlen(g_target_package);
+            for (const char* q = p; q + glen <= line_end; ++q) {
+              if (memcmp(q, g_target_package, glen) == 0) { guest = true; break; }
+            }
+          }
+          break;
+        }
+      }
+      if (!nl) break;
+      line = nl + 1;
+    }
+  }
+  __sync_lock_release(&busy);
+  return guest;
+}
+
 // 0x2a8f64 / 0x335a30 - unified SIGSYS handler for SECCOMP_RET_TRAP.
 // Virtualisation happens here: trapped path syscalls are rewritten through
 // the sandbox path mapper (0x2ec4e8) and re-issued from libnative's allowed
@@ -528,18 +589,21 @@ void sc_sigsys_handler(int, siginfo_t*, void* uctx) {
       return;
     }
   } else if (nr == 0xae || nr == 0xaf) {
-    if (tls_virtual_uid >= 0) {
-      regs[0] = static_cast<uint64_t>(static_cast<uint32_t>(tls_virtual_uid));
+    const int uid = g_virtual_uid_value.load(std::memory_order_relaxed);
+    if (uid >= 0 && uid_caller_is_guest(static_cast<uintptr_t>(regs[30]))) {
+      regs[0] = static_cast<uint64_t>(static_cast<uint32_t>(uid));
       return;
     }
   } else if (nr == 0xb0 || nr == 0xb1) {
-    if (tls_virtual_gid >= 0) {
-      regs[0] = static_cast<uint64_t>(static_cast<uint32_t>(tls_virtual_gid));
+    const int gid = g_virtual_gid_value.load(std::memory_order_relaxed);
+    if (gid >= 0 && uid_caller_is_guest(static_cast<uintptr_t>(regs[30]))) {
+      regs[0] = static_cast<uint64_t>(static_cast<uint32_t>(gid));
       return;
     }
   } else if (nr == 0x94 || nr == 0x96) {
-    int value = (nr == 0x94) ? tls_virtual_uid : tls_virtual_gid;
-    if (value >= 0) {
+    const int value = (nr == 0x94) ? g_virtual_uid_value.load(std::memory_order_relaxed)
+                                   : g_virtual_gid_value.load(std::memory_order_relaxed);
+    if (value >= 0 && uid_caller_is_guest(static_cast<uintptr_t>(regs[30]))) {
       uint32_t v = static_cast<uint32_t>(value);
       for (int i = 0; i < 3; i++) {
         if (a[i] > 0x1000)
@@ -583,6 +647,28 @@ void sc_sigsys_handler(int, siginfo_t*, void* uctx) {
     memcpy(buf, r, rl + 1);
     a[idx] = static_cast<long>(reinterpret_cast<uintptr_t>(buf));
   };
+
+  // Remember /proc/.../fd/<n> readlink targets so the result can be mapped
+  // back to the guest-visible path (libnative 0x237414 / 0x2ed7f8).
+  bool fd_readlink = false;
+  if (nr == 0x4e) {
+    uintptr_t uptr = static_cast<uintptr_t>(a[1]) & 0x00ffffffffffffffULL;
+    if (uptr >= 0x1000 && uptr < 0x0000800000000000ULL) {
+      const char* p = reinterpret_cast<const char*>(uptr);
+      if (strncmp(p, "/proc/", 6) == 0) {
+        const char* q = p + 6;
+        if (strncmp(q, "self/fd/", 8) == 0 || strncmp(q, "thread-self/fd/", 15) == 0) {
+          fd_readlink = true;
+        } else {
+          while (*q >= '0' && *q <= '9') ++q;
+          if (strncmp(q, "/fd/", 4) == 0) {
+            int pid = atoi(p + 6);
+            if (pid == static_cast<int>(getpid())) fd_readlink = true;
+          }
+        }
+      }
+    }
+  }
 
   // 0x36f64 / 0x37090 path argument selection for the virtualized calls.
   switch (nr) {
@@ -628,6 +714,24 @@ void sc_sigsys_handler(int, siginfo_t*, void* uctx) {
   }
 
   long ret = raw_syscall6(nr, a[0], a[1], a[2], a[3], a[4], a[5]);
+  if (ret > 0 && fd_readlink && a[2] > 0x1000 && a[3] > 1) {
+    uintptr_t dst = static_cast<uintptr_t>(a[2]) & 0x00ffffffffffffffULL;
+    if (dst >= 0x1000 && dst < 0x0000800000000000ULL) {
+      char target[1024], virt[1024];
+      size_t n = static_cast<size_t>(ret);
+      if (n >= sizeof(target)) n = sizeof(target) - 1;
+      memcpy(target, reinterpret_cast<const void*>(dst), n);
+      target[n] = '\0';
+      const char* mapped = virtualize_host_path(target, virt, sizeof(virt));
+      if (mapped) {
+        size_t m = strlen(mapped);
+        if (m < static_cast<size_t>(a[3])) {
+          memcpy(reinterpret_cast<void*>(dst), mapped, m);
+          ret = static_cast<long>(m);
+        }
+      }
+    }
+  }
   apply_quota_fixup(nr, a, ret);
   regs[0] = static_cast<uint64_t>(ret);
 }
@@ -723,6 +827,31 @@ int sc_install_program(const sock_filter* prog, int count) {
 }
 
 }  // namespace
+
+long raw_syscall(long nr, long a0, long a1, long a2, long a3, long a4, long a5) {
+  return raw_syscall6(nr, a0, a1, a2, a3, a4, a5);
+}
+
+int current_virtual_uid() {
+  return g_virtual_uid_value.load(std::memory_order_relaxed);
+}
+
+int current_virtual_gid() {
+  return g_virtual_gid_value.load(std::memory_order_relaxed);
+}
+
+void set_virtual_uid(int uid) {
+  g_virtual_uid_value.store(uid, std::memory_order_release);
+}
+
+void set_virtual_gid(int gid) {
+  g_virtual_gid_value.store(gid, std::memory_order_release);
+}
+
+int real_uid() {
+  const long rc = raw_syscall6(0xae, 0, 0, 0, 0, 0, 0);
+  return rc < 0 ? -1 : static_cast<int>(rc);
+}
 
 // Probe a host path from inside the SIGSYS handler without issuing a trapped
 // libc call.  Used for the per-process /proc/<pid>/cmdline markers.
@@ -839,11 +968,17 @@ static int init_seccomp_arm() {
 
   int added = 0;
   if (!g_sc_base_done) {
-    ScRule base[4];
+    ScRule base[12];
     int nb = 0;
     base[nb++] = ScRule{0x86, 0, 0x1f, kScRetTrap};
     base[nb++] = ScRule{0xa7, 0, 3, kScRetErrno | 0u};
     base[nb++] = ScRule{0xa7, 0, 4, kScRetTrap};
+    // Credential queries always trap so the virtual per-process identity
+    // (getpid()%1000+99000) is visible to bionic, ART and native libraries.
+    // The handler only substitutes the virtual values when the caller (LR)
+    // belongs to the guest mapping (0x335a30 / 0x2380b0).
+    for (uint32_t nr : {0xaeu, 0xafu, 0xb0u, 0xb1u, 0x94u, 0x96u})
+      base[nb++] = ScRule{nr, -1, 0, kScRetTrap};
     char prop[PROP_VALUE_MAX] = {};
     if (__system_property_get("debug.vdesk.sc2.procmask", prop) > 0 &&
         prop[0] == '1')

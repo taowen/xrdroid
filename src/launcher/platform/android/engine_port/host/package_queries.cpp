@@ -91,7 +91,7 @@ struct Request {
 
 struct Query {
   const char* name;
-  PackageDecision (*callback)(Request&, jfieldID);
+  BinderDecision (*callback)(Request&, jfieldID);
   const char* field = nullptr;
   const char* signature = nullptr;
   jint code = 0;
@@ -99,15 +99,15 @@ struct Query {
 };
 
 template<bool (*handler)(Request&, jfieldID)>
-PackageDecision local_reply(Request& r, jfieldID member) {
+BinderDecision local_reply(Request& r, jfieldID member) {
   if (!r.out.object || !handler(r, member)) return {};
-  return {PackageAction::Reply};
+  return {BinderAction::Reply};
 }
 
 // 0x1cd9e0 reports the package that actually owns the loading process.
 // Preserve the complete AIDL header and version-dependent payload, including
 // every dex path, loader context and ISA. Never marshall Binder objects.
-PackageDecision notify_dex_load(Request& r, jfieldID) {
+BinderDecision notify_dex_load(Request& r, jfieldID) {
   auto env = r.env;
   auto data = r.in.object;
   jint begin = env->CallIntMethod(data, ids.position);
@@ -125,7 +125,7 @@ PackageDecision notify_dex_load(Request& r, jfieldID) {
   env->CallVoidMethod(edited, ids.append, data, 0, begin);
   if (!env->ExceptionCheck()) env->CallVoidMethod(edited, ids.write_string, host);
   if (!env->ExceptionCheck()) env->CallVoidMethod(edited, ids.append, data, end, tail);
-  return {PackageAction::Rewrite, edited};
+  return {BinderAction::Rewrite, edited};
 }
 
 bool metadata(Request& r, jfieldID member) {
@@ -178,13 +178,13 @@ bool provider(Request& r, jfieldID member) {
 bool package_uid(Request& r, jfieldID) {
   auto key = r.env->CallObjectMethod(r.in.object, ids.read_string);
   return !r.env->ExceptionCheck() && r.own(key) && r.flags_and_user()
-      && r.out.write(0) && r.out.write(static_cast<jint>(getuid()));
+      && r.out.write(0) && r.out.write(static_cast<jint>(current_virtual_uid() >= 0 ? current_virtual_uid() : real_uid()));
 }
 
 template<bool array>
 bool uid_owner(Request& r, jfieldID) {
   jint uid;
-  if (!r.in.read(uid) || uid != static_cast<jint>(getuid())) return false;
+  if (!r.in.read(uid) || uid != static_cast<jint>(current_virtual_uid() >= 0 ? current_virtual_uid() : real_uid())) return false;
   if (!r.out.write(0) || (array && !r.out.write(1))) return false;
   r.env->CallVoidMethod(r.out.object, ids.write_string, r.owner);
   return true;
@@ -407,7 +407,7 @@ Java_com_xrdroid_venture_XrArchivePackages_registerQueries(JNIEnv* env, jclass t
   host_log("NC1 IPackageManager registered %d transactions, AParcel=%d", count, ids.from_java != nullptr);
 }
 
-PackageDecision dispatch_package_query(JNIEnv* env, jclass type, jint code,
+BinderDecision dispatch_package_query(JNIEnv* env, jclass type, jint code,
     jobject snapshot, jobject data, jobject reply, jint user) {
   if (code <= 0) return {};
   for (const auto& query : queries) {

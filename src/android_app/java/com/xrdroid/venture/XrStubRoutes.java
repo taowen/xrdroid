@@ -541,13 +541,30 @@ final class XrStubRoutes {
         return target != null && slot == livePanelSlot(host, target.process);
     }
 
+    private static Intent bindingTarget(Context host, Intent source, String service, String process,
+                                        String isolation, boolean isolated) {
+        if (process == null || process.isEmpty()) process = config.pkg;
+        String stub = serviceStub(host, service, process, isolation, isolated);
+        if (stub == null) return null;
+        Intent target = buildStubIntent(stub, source, "TARGET_SERVICE_CLASS", service, process);
+        if (isolation != null) target.putExtra("XR_SERVICE_ISOLATION", isolation);
+        target.setIdentifier(service + ":" + java.util.UUID.randomUUID());
+        return target;
+    }
+
     private static String serviceStub(Context host, String service) {
-        String panel = panelService(host, service);
-        if (panel != null) return panel;
-        String process = guestProcess(service);
-        int index = XrRuntime.serviceSlot(host.getNoBackupFilesDir().getPath(),
+        ServiceInfo info = services.get(service);
+        return info == null ? null : serviceStub(host, service, guestProcess(service), null,
+                (info.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0);
+    }
+
+    private static String serviceStub(Context host, String service, String process, String isolation,
+                                      boolean isolated) {
+        int panel = isolation == null && !isolated ? livePanelSlot(host, process) : 0;
+        if (panel > 0) return PANEL_SERVICE + panel;
+        int index = XrRuntime.reserveServiceSlot(host.getNoBackupFilesDir().getPath(),
                 config.session, config.pkg, config.profile, process, service, SLOTS, true,
-                processReceivers(host, process));
+                isolation == null ? processReceivers(host, process) : null, isolation);
         if (index <= 0) {
             Log.e(TAG, "No available service process for " + service);
             return null;
@@ -641,21 +658,6 @@ final class XrStubRoutes {
         }
     }
 
-    static boolean bindService(Context host, Intent source, android.content.ServiceConnection
-            connection, int flags, java.util.concurrent.Executor executor) {
-        return doBind(host, source, connection, flags, executor, null);
-    }
-
-    static boolean bindService(Context host, Intent source, android.content.ServiceConnection
-            connection, Context.BindServiceFlags flags) {
-        return doBind(host, source, connection, 0, null, flags);
-    }
-
-    static boolean bindService(Context host, Intent source, android.content.ServiceConnection
-            connection, Context.BindServiceFlags flags, java.util.concurrent.Executor executor) {
-        return doBind(host, source, connection, 0, executor, flags);
-    }
-
     // Deferred binds and ordered broadcasts outlive the sending call.
     // Parcel once before dispatch so later hops cannot see caller mutations.
     // Keep guest Parcelables opaque until the recipient supplies its loader.
@@ -670,48 +672,21 @@ final class XrStubRoutes {
         }
     }
 
-    private static boolean doBind(Context host, Intent source, android.content.ServiceConnection
-            connection, int flags, java.util.concurrent.Executor executor,
-            Context.BindServiceFlags bindFlags) {
+    // Host-side lifecycle fixture only. Guest binds enter the IAM transaction endpoint.
+    static boolean bindService(Context host, Intent source, android.content.ServiceConnection connection,
+                               int flags, java.util.concurrent.Executor executor) {
         String service = resolveServiceClass(host, source);
-        if (service == null) return false;
-        Intent snapshot = snapshotIntent(source);
-        String process = guestProcess(service);
+        ServiceInfo info = services.get(service);
+        if (info == null) return false;
+        Intent routed = bindingTarget(host, snapshotIntent(source), service, info.processName, null,
+                (info.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0);
+        if (routed == null) return false;
         XrServiceConnection registration = new XrServiceConnection(host, connection, config.pkg, service);
         boolean accepted = false;
         try {
-            // Keep opaque BindServiceFlags and OS scheduling flags intact.
-            if (process.equals(config.process) && bindFlags == null &&
-                    (flags & ~Context.BIND_AUTO_CREATE) == 0) {
-                Intent local = new Intent().putExtra("TARGET_SERVICE_CLASS", service)
-                        .putExtra("TARGET_PACKAGE", config.pkg).putExtra("TARGET_APK", config.apk)
-                        .putExtra("VDSK_ORIG_INTENT", snapshot);
-                boolean create = (flags & Context.BIND_AUTO_CREATE) != 0;
-                if (registration.bindLocal(local, executor, create)) {
-                    accepted = true;
-                    return true;
-                }
-                // A running stub is not proof that this guest class exists.
-                if (!create && android.app.Application.getProcessName().startsWith(
-                        config.hostPkg + ":svcstub")) return false;
-            }
-            String stub = serviceStub(host, service);
-            if (stub == null) return false;
-            Intent routed = buildStubIntent(stub, snapshot, "TARGET_SERVICE_CLASS", service, process);
-            // Android caches the published result by filter, ignoring extras.
-            routed.setIdentifier(service + ":" + java.util.UUID.randomUUID());
-            if (bindFlags != null && executor != null)
-                accepted = host.bindService(routed, bindFlags, executor, registration);
-            else if (bindFlags != null)
-                accepted = host.bindService(routed, registration, bindFlags);
-            else if (executor != null)
-                accepted = host.bindService(routed, flags, executor, registration);
-            else
-                accepted = host.bindService(routed, registration, flags);
+            accepted = executor == null ? host.bindService(routed, registration, flags)
+                    : host.bindService(routed, flags, executor, registration);
             return accepted;
-        } catch (RuntimeException error) {
-            Log.w(TAG, "Stub bindService failed for " + service, error);
-            return false;
         } finally {
             registration.complete(accepted);
         }

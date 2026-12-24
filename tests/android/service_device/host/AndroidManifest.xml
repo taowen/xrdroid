@@ -33,6 +33,8 @@
     <service android:name="com.sanbuff.stub.WebViewRendererStub3" android:exported="false" android:process=":wvr3"/>
     <service android:name="com.sanbuff.stub.StubService$Panel1" android:exported="false" android:process=":actstub1"/>
     <service android:name="com.sanbuff.stub.StubServiceSvc1" android:exported="false" android:process=":svcstub1"/>
+    <service android:name="com.sanbuff.stub.StubServiceSvc2" android:exported="false" android:process=":svcstub2"/>
+    <service android:name="com.sanbuff.stub.StubServiceSvc3" android:exported="false" android:process=":svcstub3"/>
     <receiver android:name="com.sanbuff.stub.StubReceiverSvc1" android:exported="false" android:process=":svcstub1"/>
     <receiver android:name="com.sanbuff.stub.StubReceiverBase$Panel1" android:exported="false" android:process=":actstub1"/>
     <receiver android:name="com.sanbuff.stub.StubReceiverRcv1" android:exported="false" android:process=":rcvstub1"/>

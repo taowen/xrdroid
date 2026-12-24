@@ -21,12 +21,13 @@ public final class Run extends Instrumentation {
         }
     };
     private final StringBuilder trace = new StringBuilder();
-    private boolean leaseSeed, lease, panelReleased, retryRegistration, connectivity;
+    private boolean bindingProbe, leaseSeed, lease, panelReleased, retryRegistration, connectivity;
     private boolean diagnostics, dexHelper, renderer, paths, selection;
     private boolean panelProbe, webProbe, routeProbe, questProbe, immersiveProbe, activityProbe, orderedProbe, fallbackProbe, rollbackProbe, displaced, providerProbe;
     private boolean lateProvider, emptyWorker, panelRollback, constructorRollback;
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        bindingProbe = args != null && "binding".equals(args.getString("suite"));
         leaseSeed = args != null && "leaseSeed".equals(args.getString("suite"));
         panelReleased = args != null && "panelReleased".equals(args.getString("suite"));
         lease = args != null && "lease".equals(args.getString("suite"));
@@ -158,7 +159,8 @@ public final class Run extends Instrumentation {
         require(call(routes,"startService",new Class[]{Context.class,Intent.class,boolean.class},
                 host,i,false) != null, "start rejected");
     }
-    private ResultReceiver endpoint() {
+    private ResultReceiver endpoint() { return endpoint(receiver); }
+    private static ResultReceiver endpoint(ResultReceiver receiver) {
         Parcel p = Parcel.obtain();
         try {
             receiver.writeToParcel(p, 0);
@@ -779,7 +781,12 @@ public final class Run extends Instrumentation {
     private final class Client implements ServiceConnection {
         final CountDownLatch ready = new CountDownLatch(1);
         IBinder binder;
-        public void onServiceConnected(ComponentName n, IBinder b) { binder = b; ready.countDown(); }
+        ComponentName connectedName;
+        public void onServiceConnected(ComponentName n, IBinder b) {
+            connectedName = n;
+            binder = b;
+            ready.countDown();
+        }
         public void onNullBinding(ComponentName n) { ready.countDown(); }
         public void onServiceDisconnected(ComponentName n) {}
         void bind(Intent i) throws Exception {
@@ -3854,6 +3861,135 @@ public final class Run extends Instrumentation {
         require(text.contains(marker) && text.contains("--- all threads ---"), "missing " + marker);
     }
 
+    private static int transaction(Class<?> stub, String name) throws Exception {
+        java.lang.reflect.Field field = stub.getDeclaredField("TRANSACTION_" + name);
+        field.setAccessible(true);
+        return field.getInt(null);
+    }
+
+    private void checkBindingParcel(Intent source) throws Exception {
+        String descriptor = "android.app.IActivityManager";
+        Class<?> stub = Class.forName(descriptor + "$Stub");
+        String alias;
+        try {
+            transaction(stub, "bindServiceInstance");
+            alias = "bindServiceInstance";
+        } catch (NoSuchFieldException older) {
+            alias = "bindIsolatedService";
+        }
+        int named = transaction(stub, alias), ordinary = transaction(stub, "bindService");
+        boolean wide = false;
+        for (Method method : Class.forName(descriptor).getMethods())
+            if (alias.equals(method.getName())) wide = method.getParameterTypes()[5] == long.class;
+        final boolean longFlags = wide;
+        final long options = wide ? (1L << 35) | 1 : 1;
+        IBinder caller = new Binder(), token = new Binder(), connection = new Binder();
+        int user = android.os.Process.myUid() / 100000;
+        for (boolean guest : new boolean[]{true, false}) {
+            Intent request = guest ? source : new Intent().setClassName("android", "android.Test");
+            Binder sink = new Binder() {
+                @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
+                    require(code == (guest ? ordinary : named), "wrong bind transaction " + code);
+                    data.enforceInterface(descriptor);
+                    require(data.readStrongBinder() == caller && data.readStrongBinder() == token, "caller/token");
+                    require(data.readInt() == 1, "missing intent");
+                    Intent routed = Intent.CREATOR.createFromParcel(data);
+                    if (guest) {
+                        require(routed.getComponent().getClassName().startsWith("com.sanbuff.stub.StubServiceSvc")
+                                && "iso#alpha".equals(routed.getStringExtra("XR_SERVICE_ISOLATION")), "slot key");
+                    } else require(request.filterEquals(routed), "external intent changed");
+                    require("fixture/type".equals(data.readString()), "resolved type");
+                    IBinder callback = data.readStrongBinder();
+                    require(callback != null && (guest ? callback != connection : callback == connection),
+                            "connection mapping");
+                    require((longFlags ? data.readLong() : data.readInt()) == options, "lost bind flags");
+                    if (!guest) require("alpha".equals(data.readString()), "external instance");
+                    require((guest ? host.getPackageName() : PKG).equals(data.readString())
+                            && data.readInt() == user && data.dataAvail() == 0, "invalid bind tail");
+                    reply.writeNoException();
+                    reply.writeInt(37);
+                    return true;
+                }
+            };
+            Object delegate = stub.getMethod("asInterface", IBinder.class).invoke(null, sink);
+            Class<?> manager = host.getClassLoader().loadClass("com.xrdroid.venture.XrActivityManager");
+            IBinder endpoint = (IBinder) call(manager, "createEndpoint",
+                    new Class[]{Context.class, String.class, String.class, Object.class},
+                    host, PKG, "svcstub", delegate);
+            IInterface client = (IInterface) stub.getMethod("asInterface", IBinder.class)
+                    .invoke(null, endpoint);
+            Parcel in = Parcel.obtain(), out = Parcel.obtain();
+            try {
+                in.writeInterfaceToken(descriptor);
+                in.writeStrongBinder(caller);
+                in.writeStrongBinder(token);
+                in.writeInt(1);
+                request.writeToParcel(in, 0);
+                in.writeString("fixture/type");
+                in.writeStrongBinder(connection);
+                if (wide) in.writeLong(options); else in.writeInt((int) options);
+                in.writeString("alpha");
+                in.writeString(PKG);
+                in.writeInt(user);
+                require(client.asBinder().transact(named, in, out, 0), "bind transport");
+                out.readException();
+                require(out.readInt() == 37, "bind reply");
+            } finally {
+                out.recycle();
+                in.recycle();
+            }
+        }
+        trace.append(alias).append(wide ? "/64 " : "/32 ").append("bind-rewrite+forward ");
+    }
+
+    private void checkInstanceBindings() throws Exception {
+        ClassLoader loader = host.getClassLoader();
+        Class<?> manager = loader.loadClass("com.xrdroid.venture.XrActivityManager");
+        require(Boolean.TRUE.equals(call(manager, "install",
+                new Class[]{String.class, Context.class, String.class}, PKG, host, "svcstub")), "IAM unavailable");
+        Context caller = (Context) loader.loadClass("com.xrdroid.venture.XrStubContext")
+                .getConstructor(Context.class).newInstance(host);
+        Intent source = new Intent("fixture.BIND_INSTANCE").setClassName(PKG, PKG + ".Probe$Instance");
+        BlockingQueue<String> nested = new LinkedBlockingQueue<>();
+        ResultReceiver result = new ResultReceiver(null) {
+            @Override protected void onReceiveResult(int pid, Bundle data) {
+                nested.offer(pid + "/" + (data == null ? "failed" :
+                        data.getString("descriptor") + "/" + data.getString("component")));
+            }
+        };
+        java.util.List<Client> live = new java.util.ArrayList<>();
+        java.util.List<String> ids = new java.util.ArrayList<>();
+        try {
+            for (String instance : new String[]{"alpha", "alpha", "beta", null}) {
+                Client client = new Client();
+                boolean bound = instance == null
+                        ? caller.bindService(new Intent(source).putExtra("nested", endpoint(result)), client, Context.BIND_AUTO_CREATE)
+                        : caller.bindIsolatedService(source, Context.BIND_AUTO_CREATE, instance, Runnable::run, client);
+                require(bound, "bind refused " + instance);
+                live.add(client);
+                require(client.ready.await(10, TimeUnit.SECONDS) && client.binder != null,
+                        "missing framework reply " + instance);
+                require(source.getComponent().equals(client.connectedName), "component " + client.connectedName);
+                String id = client.binder.getInterfaceDescriptor();
+                require(id != null && id.startsWith("fixture."), "unexpected service " + id);
+                ids.add(id);
+                require(PKG.equals(source.getComponent().getPackageName()), "mutated caller intent");
+            }
+            require(ids.get(0).equals(ids.get(1)) && new java.util.HashSet<>(ids).size() == 3,
+                    "instance allocation " + ids);
+            trace.append("binding-workers/").append(ids).append(' ');
+            checkBindingParcel(source);
+            String pid = ids.get(3).substring("fixture.".length());
+            String reply = nested.poll(10, TimeUnit.SECONDS);
+            trace.append("nested/").append(reply).append(' ');
+            require((pid + "/nested." + pid + "/" + PKG + "/" + PKG + ".Probe$Nested").equals(reply),
+                    "nested bind escaped process " + reply);
+        } finally {
+            for (Client client : live) caller.unbindService(client);
+        }
+        trace.append("binding-unbound ");
+    }
+
     private void checkHostDispatch() throws Exception {
         Class<?> app = host.getClassLoader().loadClass("com.sanbuff.virtual.VApp");
         Class<?>[] signature = {int.class, Object.class, Object.class, Object.class};
@@ -3894,7 +4030,7 @@ public final class Run extends Instrumentation {
             if (panelRollback) require(android.app.Application.getProcessName().endsWith(":actstub1"),
                     "wrong panel rollback process");
             else if (fallbackProbe) checkFallbackDispatch();
-            else checkHostDispatch();
+            else if (!bindingProbe) checkHostDispatch();
             routes = host.getClassLoader().loadClass("com.xrdroid.venture.XrStubRoutes");
             File folder = new File(host.getFilesDir(), "xrdroid/" + PKG);
             require(folder.isDirectory() || folder.mkdirs(), "fixture folder");
@@ -3926,7 +4062,7 @@ public final class Run extends Instrumentation {
                 result = -1;
                 return;
             }
-            if (!fallbackProbe && !orderedProbe) checkProfiles(apk);
+            if (!fallbackProbe && !orderedProbe && !bindingProbe) checkProfiles(apk);
             if (fallbackProbe) {
                 if (rollbackProbe) launchWithReceiverControl(apk);
                 else launchFallback(apk);
@@ -3937,8 +4073,10 @@ public final class Run extends Instrumentation {
             Class<?> s = String.class;
             call(routes,"setConfig",new Class[]{s,s,s,s,s,s,s,s,s},PKG,apk.getPath(),
                     PKG+".Bootstrap","","default",host.getPackageName(),PKG,
-                    orderedProbe ? publishFixture() : java.util.UUID.randomUUID().toString(), null);
-            if (orderedProbe) {
+                    (orderedProbe || bindingProbe) ? publishFixture() : java.util.UUID.randomUUID().toString(), null);
+            if (bindingProbe) {
+                checkInstanceBindings();
+            } else if (orderedProbe) {
                 orderedWorker();
             } else {
                 String first = coldPublication();

@@ -7,11 +7,9 @@ import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.IntentFilter;
-import android.content.ServiceConnection;
 import android.content.SharedPreferences;
 import android.os.Bundle;
 import android.os.Handler;
-import java.util.concurrent.Executor;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.ProviderInfo;
 import android.content.pm.PackageInfo;
@@ -312,8 +310,20 @@ public final class XrStubContext extends ContextWrapper {
     @Override public Context getApplicationContext() {
         return mApp != null ? mApp : super.getApplicationContext();
     }
+    private ApplicationInfo mGuestInfo;
     @Override public ApplicationInfo getApplicationInfo() {
-        return mAppInfo != null ? mAppInfo : super.getApplicationInfo();
+        ApplicationInfo base = mAppInfo != null ? mAppInfo : super.getApplicationInfo();
+        if (base == null || mPkg == null) return base;
+        if (mGuestInfo == null) {
+            ApplicationInfo info = new ApplicationInfo(base);
+            info.sourceDir = "/data/app/" + mPkg + "-1/base.apk";
+            info.publicSourceDir = info.sourceDir;
+            info.nativeLibraryDir = "/data/app/" + mPkg + "-1/lib";
+            info.dataDir = "/data/data/" + mPkg;
+            info.deviceProtectedDataDir = "/data/user_de/0/" + mPkg;
+            mGuestInfo = info;
+        }
+        return mGuestInfo;
     }
     @Override public String getPackageName() {
         if (mPkg == null) return super.getPackageName();
@@ -341,9 +351,8 @@ public final class XrStubContext extends ContextWrapper {
     // 0x17e238 / 0x2ec4e8: the guest observes virtual device-shaped paths;
     // the seccomp-bpf path rewriter maps them to host private storage.
     // Package code path is the virtual install path; reads of
-    // /data/app/<pkg>-1/base.apk resolve to the untouched archive so apps
-    // that verify their own APK signature (Momo) see the original signing
-    // block instead of a rewritten runtime image.
+    // /data/app/<pkg>-1/base.apk resolve to the untouched archive so
+    // self-signature checks see the original signing block.
     @Override public String getPackageCodePath() {
         if (mPkg == null) return super.getPackageCodePath();
         return "/data/app/" + mPkg + "-1/base.apk";
@@ -452,43 +461,6 @@ public final class XrStubContext extends ContextWrapper {
         if (XrStubRoutes.isGuestTarget(intent)) return false;
         return super.stopService(intent);
     }
-    @Override public boolean bindService(Intent intent, ServiceConnection connection, int flags) {
-        boolean routed = XrStubRoutes.bindService(getBaseContext(), intent, connection, flags, null);
-        if (routed) return true;
-        if (XrStubRoutes.isGuestTarget(intent)) return false;
-        return XrServiceConnection.bindDirect(getBaseContext(), connection,
-                registration -> super.bindService(intent, registration, flags));
-    }
-    @Override public boolean bindService(Intent intent, int flags, Executor executor,
-            ServiceConnection connection) {
-        boolean routed = XrStubRoutes.bindService(getBaseContext(), intent, connection, flags,
-                executor);
-        if (routed) return true;
-        if (XrStubRoutes.isGuestTarget(intent)) return false;
-        return XrServiceConnection.bindDirect(getBaseContext(), connection,
-                registration -> super.bindService(intent, flags, executor, registration));
-    }
-    @Override public boolean bindService(Intent intent, ServiceConnection connection,
-            BindServiceFlags flags) {
-        boolean routed = XrStubRoutes.bindService(getBaseContext(), intent, connection, flags);
-        if (routed) return true;
-        if (XrStubRoutes.isGuestTarget(intent)) return false;
-        return XrServiceConnection.bindDirect(getBaseContext(), connection,
-                registration -> super.bindService(intent, registration, flags));
-    }
-    @Override public boolean bindService(Intent intent, BindServiceFlags flags, Executor executor,
-            ServiceConnection connection) {
-        boolean routed = XrStubRoutes.bindService(getBaseContext(), intent, connection, flags, executor);
-        if (routed) return true;
-        if (XrStubRoutes.isGuestTarget(intent)) return false;
-        return XrServiceConnection.bindDirect(getBaseContext(), connection,
-                registration -> super.bindService(intent, flags, executor, registration));
-    }
-    @Override public void unbindService(ServiceConnection connection) {
-        if (!XrServiceConnection.release(getBaseContext(), connection))
-            super.unbindService(connection);
-    }
-
     // ContextWrapper registers on the installed Activity's ContextImpl. Carry
     // the guest owner only to our local manager, without changing the host
     // dispatcher key, the caller's filter or the unregister path.
@@ -506,7 +478,9 @@ public final class XrStubContext extends ContextWrapper {
     }
 
     @Override public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {
-        return super.registerReceiver(receiver, panelFilter(receiver, filter));
+        // Legacy targetSdk guests omit the exported flag; Android 14+ host
+        // ContextImpl would reject that against the host targetSdk.
+        return super.registerReceiver(receiver, panelFilter(receiver, filter), Context.RECEIVER_EXPORTED);
     }
 
     @Override public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter, int flags) {
@@ -515,7 +489,8 @@ public final class XrStubContext extends ContextWrapper {
 
     @Override public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter,
             String permission, Handler handler) {
-        return super.registerReceiver(receiver, panelFilter(receiver, filter), permission, handler);
+        return super.registerReceiver(receiver, panelFilter(receiver, filter), permission, handler,
+                Context.RECEIVER_EXPORTED);
     }
 
     @Override public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter,

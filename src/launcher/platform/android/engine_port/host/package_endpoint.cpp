@@ -13,8 +13,9 @@ namespace {
 struct Endpoint {
   JavaVM* vm;
   jclass type, parcel;
-  jfieldID local, selected, system, user;
-  jmethodID as_binder, transact, obtain, recycle, position, seek;
+  jfieldID local, selected, user;
+  jmethodID obtain;
+  BinderChannel channel;
   AIBinder_Class* binder;
   AParcel* (*from_java)(JNIEnv*, jobject);
   int32_t (*size)(const AParcel*);
@@ -22,46 +23,17 @@ struct Endpoint {
   jint oneway[4];
 } api{};
 
-bool forward(JNIEnv* env, jobject self, jint code, jobject data, jobject reply, jint flags) {
-  auto original = env->GetObjectField(self, api.system);
-  if (!original || env->ExceptionCheck()) return false;
-  auto remote = env->CallObjectMethod(original, api.as_binder);
-  if (!remote || env->ExceptionCheck()) return false;
-  return env->CallBooleanMethod(remote, api.transact, code, data, reply, flags);
-}
-
-void recycle(JNIEnv* env, jobject parcel) {
-  auto pending = env->ExceptionOccurred();
-  if (pending) env->ExceptionClear();
-  env->CallVoidMethod(parcel, api.recycle);
-  if (pending) {
-    if (env->ExceptionCheck()) env->ExceptionClear();
-    env->Throw(pending);
-    env->DeleteLocalRef(pending);
-  }
-}
-
 bool transact(JNIEnv* env, jobject self, jint code, jobject data, jobject reply, jint flags) {
   auto archive = env->GetObjectField(self, api.local);
   if (!archive && !env->ExceptionCheck()) archive = env->GetStaticObjectField(api.type, api.selected);
   if (env->ExceptionCheck()) return false;
-  if (!archive) return forward(env, self, code, data, reply, flags);
+  if (!archive) return api.channel.forward(env, self, code, data, reply, flags);
   auto user = env->GetIntField(self, api.user);
-  auto start = env->CallIntMethod(data, api.position);
+  auto start = env->CallIntMethod(data, api.channel.position);
   if (env->ExceptionCheck()) return false;
   auto decision = dispatch_package_query(env, api.type, code, archive, data,
       flags & FLAG_ONEWAY ? nullptr : reply, user);
-  if (!env->ExceptionCheck()) env->CallVoidMethod(data, api.seek, start);
-  if (decision.action == PackageAction::Rewrite) {
-    auto edited = decision.replacement;
-    if (!edited) return false;
-    if (!env->ExceptionCheck()) env->CallVoidMethod(edited, api.seek, 0);
-    bool ok = !env->ExceptionCheck() && forward(env, self, code, edited, reply, flags);
-    recycle(env, edited);
-    return ok;
-  }
-  if (env->ExceptionCheck()) return false;
-  return decision.action == PackageAction::Reply || forward(env, self, code, data, reply, flags);
+  return api.channel.complete(env, self, code, data, reply, flags, start, decision);
 }
 
 // Binder can release its last strong reference on a non-Java thread.
@@ -90,7 +62,7 @@ struct Buffer {
       native(parcel ? api.from_java(e, parcel) : nullptr) {}
   ~Buffer() {
     if (native) AParcel_delete(native);
-    if (parcel) recycle(env, parcel);
+    if (parcel) api.channel.recycle(env, parcel);
   }
 };
 
@@ -136,30 +108,16 @@ bool init_package_endpoint(JNIEnv* env, jclass type, jclass stub, jclass parcel)
   if (env->GetJavaVM(&api.vm) != JNI_OK) return false;
   api.type = static_cast<jclass>(env->NewGlobalRef(type));
   api.parcel = static_cast<jclass>(env->NewGlobalRef(parcel));
-  auto iface = env->FindClass("android/os/IInterface");
-  auto binder = iface ? env->FindClass("android/os/IBinder") : nullptr;
-  if (!binder) return false;
+  if (!api.channel.init(env, type, parcel)) return false;
   constexpr auto sig = "Lcom/xrdroid/venture/XrArchivePackages$Snapshot;";
   api.local = env->GetFieldID(type, "local", sig);
   if (!api.local) return false;
   api.selected = env->GetStaticFieldID(type, "selected", sig);
   if (!api.selected) return false;
-  api.system = env->GetFieldID(type, "system", "Landroid/os/IInterface;");
-  if (!api.system) return false;
   api.user = env->GetFieldID(type, "user", "I");
   if (!api.user) return false;
-  api.as_binder = env->GetMethodID(iface, "asBinder", "()Landroid/os/IBinder;");
-  if (!api.as_binder) return false;
-  api.transact = env->GetMethodID(binder, "transact", "(ILandroid/os/Parcel;Landroid/os/Parcel;I)Z");
-  if (!api.transact) return false;
-  api.position = env->GetMethodID(parcel, "dataPosition", "()I");
-  if (!api.position) return false;
-  api.seek = env->GetMethodID(parcel, "setDataPosition", "(I)V");
-  if (!api.seek) return false;
   api.obtain = env->GetStaticMethodID(parcel, "obtain", "()Landroid/os/Parcel;");
   if (!api.obtain) return false;
-  api.recycle = env->GetMethodID(parcel, "recycle", "()V");
-  if (!api.recycle) return false;
   api.from_java = reinterpret_cast<decltype(api.from_java)>(dlsym(RTLD_DEFAULT, "AParcel_fromJavaParcel"));
   api.size = reinterpret_cast<decltype(api.size)>(dlsym(RTLD_DEFAULT, "AParcel_getDataSize"));
   api.append = reinterpret_cast<decltype(api.append)>(dlsym(RTLD_DEFAULT, "AParcel_appendFrom"));

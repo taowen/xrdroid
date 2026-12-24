@@ -70,6 +70,13 @@ def inspect_interface_tables(elf, data, sizes):
     reloc = {row["r_offset"]: row["r_addend"]
              for row in elf.get_section_by_name(".rela.dyn").iter_relocations()
              if row["r_info_type"] == 1027}  # R_AARCH64_RELATIVE
+    aliases = tuple(string(reloc[reloc[0x24C730] + i * 8]) for i in range(3))
+    if (string(reloc[0x24C728]) != "svc.bind"
+            or aliases != ("bindService", "bindIsolatedService", "bindServiceInstance")
+            or string(reloc[0x24C738]) != "(Landroid/app/IApplicationThread;"
+            or reloc[0x24C748] != 0x1C1A78):
+        raise ValueError("review svc.bind callback and aliases")
+    print("svc.bind -> 0x1c1a78", *aliases)
     if string(reloc[0x2550C0]) != "android.content.IContentService":
         raise ValueError("unexpected content service descriptor")
     # NC1 AppOps registration copies 0x50 bytes and visits five name / handler
@@ -550,6 +557,8 @@ def inspect_framework_calls(root, elf, data, delta, cases):
     # only when the per-package WebView option is set. NC16 itself is
     # downstream of that choice. Verify the config reset, parser and read.
     verify(0x1C1A78, sizes[0x1C1A78], [0x1BB5E0])
+    verify(0x1C1A78, sizes[0x1C1A78],
+           [0x17DAE8, 0x196CEC, 0x196B0C, 0x17E0A0, 0x14C30C, 0x1AD7D4])
     verify(0x1BB5E0, sizes[0x1BB5E0], [0x1BBED0, 0x1BBEE8])
     verify(0x1BBED0, sizes[0x1BBED0], [0x1884FC])
     # Prefix length, clear BIND_EXTERNAL_SERVICE (bit 31), skip prefix,
@@ -1428,6 +1437,7 @@ def show_calls(path, reference=False, strict=False):
     # alone do not establish the argument value across control-flow joins.
     publication = None
     checked_start = checked_bind = False
+    binding_endpoint = False
     package_endpoint = False
     activity = {}
     launch_writes = []
@@ -1439,6 +1449,26 @@ def show_calls(path, reference=False, strict=False):
             if not (name.startswith("classes") and name.endswith(".dex")):
                 continue
             for cls in DEX(archive.read(name)).get_classes():
+                if not reference and cls.get_name() == "Lcom/xrdroid/venture/XrStubContext;":
+                    if any(m.get_name() in {"bindService", "bindIsolatedService", "bindServiceInstance",
+                                             "unbindService"} for m in cls.get_methods()):
+                        raise ValueError("guest Context overrides binding")
+                if not reference and cls.get_name() == "Lcom/xrdroid/venture/XrBindingEndpoint;":
+                    raise ValueError("legacy Java binding endpoint remains")
+                if not reference and cls.get_name() == "Lcom/xrdroid/venture/XrActivityManager;":
+                    native = {m.get_name() for m in cls.get_methods() if m.get_access_flags() & 0x100}
+                    names = {m.get_name() for m in cls.get_methods()}
+                    binding_endpoint = ({"createEndpoint", "clearEndpoint"} <= native
+                                        and "dispatchParcel" in names
+                                        and "Ljava/lang/reflect/Proxy;" not in
+                                        {i.get_output() for m in cls.get_methods()
+                                         for i in m.get_instructions()})
+                if not reference and cls.get_name() in {"Lcom/xrdroid/venture/XrStubRoutes;",
+                                                        "Lcom/xrdroid/venture/XrServiceConnection;"}:
+                    removed = {"bindFramework", "bindLocal", "reserveLocal", "dispatchLocal", "bindingInfo",
+                               "doBind", "isLocalService"}
+                    if any(m.get_name() in removed for m in cls.get_methods()):
+                        raise ValueError("legacy guest binding path remains")
                 if not reference and cls.get_name() == "Lcom/xrdroid/venture/XrArchivePackages;":
                     if ("Ljava/lang/reflect/InvocationHandler;" in cls.get_interfaces()
                             or cls.get_superclassname() != "Landroid/os/Binder;"):
@@ -1496,6 +1526,8 @@ def show_calls(path, reference=False, strict=False):
     if launch_writes != expected:
         raise ValueError(f"{path} unexpected Activity launch publications {launch_writes}")
     print(path.name, "StubActivity launch field writes", launch_writes)
+    if not reference and not binding_endpoint:
+        raise ValueError("missing native IAM endpoint / binding transport")
     if not reference and not package_endpoint:
         raise ValueError("missing native archive package endpoint call")
     if not publication:

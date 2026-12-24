@@ -282,7 +282,7 @@ jlong receiver_worker(const std::string& dir, const std::string& id, const std::
   for (int i = 1; i <= kSlots; ++i) {
     Record row{};
     if (pread(gate.fd, &row, sizeof(row), service_offset(i)) != sizeof(row)) return 0;
-    if (row.state != 2 || row.worker <= 0 || (row.sequence & 1) || row.exit_state ||
+    if (row.state != 2 || row.has_isolation || row.worker <= 0 || (row.sequence & 1) || row.exit_state ||
         strncmp(row.package, pkg.c_str(), sizeof(row.package)) ||
         strncmp(row.profile, profile.c_str(), sizeof(row.profile)) ||
         strncmp(row.process, process.c_str(), sizeof(row.process))) continue;
@@ -364,7 +364,10 @@ int allocate(const std::string& dir, const std::string& id,
              const std::string& pkg, const std::string& profile,
              const std::string& name, int count, bool reserve, bool claim,
              const std::string& cls, bool stop = false, Worker role = Worker::service,
-             const ReceiverRows& rows = {}, WorkerStartup* startup = nullptr) {
+             const ReceiverRows& rows = {}, WorkerStartup* startup = nullptr,
+             const std::string& isolation = {}) {
+  if (isolation.size() >= sizeof(Record::isolation) ||
+      (!isolation.empty() && (role != Worker::service || isolation.compare(0, 4, "iso#") != 0))) return 0;
   if (claim && !startup) return 0;
   if (role == Worker::receiver && (stop || reserve == claim)) return 0;
   if (dir.empty() || id.empty() || pkg.empty() || name.empty() ||
@@ -391,7 +394,9 @@ int allocate(const std::string& dir, const std::string& id,
     bool valid = row.state == 2 && (!(row.sequence & 1) || (role == Worker::service && !unlocked));
     bool pending = valid && !row.worker && row.timestamp <= now &&
                    row.timestamp >= now - kReservationMs;
-    bool same = valid && !strncmp(row.package, pkg.c_str(), sizeof(row.package)) &&
+    bool same = valid && row.has_isolation == !isolation.empty() &&
+                !strncmp(row.isolation, isolation.c_str(), sizeof(row.isolation)) &&
+                !strncmp(row.package, pkg.c_str(), sizeof(row.package)) &&
                 !strncmp(row.process, name.c_str(), sizeof(row.process)) &&
                 !strncmp(row.profile, profile.c_str(), sizeof(row.profile)) &&
                 same_session(lease.fd, id);
@@ -427,6 +432,8 @@ int allocate(const std::string& dir, const std::string& id,
   strcpy(row.primary, cls.c_str());
   strcpy(row.package, pkg.c_str());
   strcpy(row.process, name.c_str());
+  row.has_isolation = !isolation.empty();
+  strcpy(row.isolation, isolation.c_str());
   strcpy(row.profile, profile.c_str());
   File lease(worker_lease(dir, role, available));
   if (lease.fd < 0 || flock(lease.fd, LOCK_EX | LOCK_NB)) return 0;
@@ -842,21 +849,21 @@ Java_com_xrdroid_venture_XrRuntime_requestServiceStop(JNIEnv* env, jclass, jstri
 }
 
 extern "C" JNIEXPORT jint JNICALL
-Java_com_xrdroid_venture_XrRuntime_serviceSlot(JNIEnv* env, jclass, jstring root,
+Java_com_xrdroid_venture_XrRuntime_reserveServiceSlot(JNIEnv* env, jclass, jstring root,
     jstring session, jstring package, jstring profile, jstring process, jstring cls, jint count, jboolean reserve,
-    jobjectArray filters) {
+    jobjectArray filters, jstring isolation) {
   return allocate(utf(env, root), utf(env, session), utf(env, package),
                   utf(env, profile), utf(env, process), count, reserve, false, utf(env, cls),
-                  false, Worker::service, receiver_rows(env, filters));
+                  false, Worker::service, receiver_rows(env, filters), nullptr, utf(env, isolation));
 }
 
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_xrdroid_venture_XrRuntime_claimServiceSlot(JNIEnv* env, jclass, jstring root,
-    jstring session, jstring package, jstring profile, jstring process, jstring cls, jint slot) {
+Java_com_xrdroid_venture_XrRuntime_claimServiceReservation(JNIEnv* env, jclass, jstring root,
+    jstring session, jstring package, jstring profile, jstring process, jstring cls, jint slot, jstring isolation) {
   WorkerStartup startup;
   int result = allocate(utf(env, root), utf(env, session), utf(env, package),
                         utf(env, profile), utf(env, process), slot, false, true, utf(env, cls),
-                        false, Worker::service, {}, &startup);
+                        false, Worker::service, {}, &startup, utf(env, isolation));
   if (!startup.package.empty())
     register_worker(env, nullptr, slot, Worker::service, std::move(startup));
   return result != 0;

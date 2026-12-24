@@ -174,7 +174,9 @@ public final class XrStubRuntime {
         String sessionId = extra(intent, "TARGET_SESSION");
         if (sessionId == null || sessionId.isEmpty()) return false;
         String imageId = extra(intent, "TARGET_IMAGE_ID");
-        String key = sessionId + "|" + imageId + "|" + role + "|" + pkg + "|" + profileId + "|" + apk + "|" + guestProcess;
+        String isolation = "svcstub".equals(role) ? extra(intent, "XR_SERVICE_ISOLATION") : null;
+        String key = sessionId + "|" + imageId + "|" + role + "|" + pkg + "|" + profileId + "|" + apk + "|" + guestProcess
+                + "|" + (isolation == null ? "" : isolation);
         if (sPreparedKey != null && !key.equals(sPreparedKey)) {
             Log.e(TAG, "Refusing to reuse a stub with a different guest process");
             return false;
@@ -184,8 +186,8 @@ public final class XrStubRuntime {
             if ("svcstub".equals(role)) {
                 String name = host.getClass().getSimpleName();
                 int slot = Integer.parseInt(name.substring("StubServiceSvc".length()));
-                if (!XrRuntime.claimServiceSlot(host.getNoBackupFilesDir().getPath(),
-                        sessionId, pkg, profileId, guestProcess, extra(intent, "TARGET_SERVICE_CLASS"), slot)) {
+                if (!XrRuntime.claimServiceReservation(host.getNoBackupFilesDir().getPath(),
+                        sessionId, pkg, profileId, guestProcess, extra(intent, "TARGET_SERVICE_CLASS"), slot, isolation)) {
                     Log.e(TAG, "Expired service reservation for " + guestProcess);
                     return false;
                 }

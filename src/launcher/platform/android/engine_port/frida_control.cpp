@@ -17,7 +17,7 @@ std::string host_files_dir() {
   char path[600] = {};
   if (host_files_root(path, sizeof(path)))
     return path;
-  return "/data/user/" + std::to_string(getuid() / 100000) + "/files";
+  return "/data/user/" + std::to_string(real_uid() / 100000) + "/files";
 }
 std::string frida_dir_path() { return host_files_dir() + "/frida"; }
 std::string frida_file_path(const char* leaf) {

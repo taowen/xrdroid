@@ -1,4 +1,4 @@
-param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("service","ordered","lateordered","retryservice","fallback","constructor","rollback","panelrollback","displaced","provider","lateprovider","lateempty","activity","connectivity","retryregistration","panel","webview","webroute","diagnostics","dex","renderer","paths","selection","lease","immersive","quest")][string]$Suite="service",
+param([Parameter(Mandatory=$true)][string]$Device, [ValidateSet("binding","service","ordered","lateordered","retryservice","fallback","constructor","rollback","panelrollback","displaced","provider","lateprovider","lateempty","activity","connectivity","retryregistration","panel","webview","webroute","diagnostics","dex","renderer","paths","selection","lease","immersive","quest")][string]$Suite="service",
     [string]$HostApk)
 $ErrorActionPreference = 'Stop'
 $tools = Join-Path $env:ANDROID_HOME 'build-tools/36.0.0'
@@ -23,6 +23,15 @@ function Build-ProbeApk([string]$Name) {
     if ($Suite -eq 'connectivity' -and $Name -in 'host','guest') {
         $xml = (Get-Content -Raw $manifest).Replace('<application ',
             '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/><uses-permission android:name="android.permission.INTERNET"/><application ')
+        $manifest = "$stage/AndroidManifest.xml"
+        [IO.File]::WriteAllText($manifest, $xml)
+    }
+    if ($Name -eq 'guest' -and $Suite -eq 'binding') {
+        $xml = (Get-Content -Raw $manifest).Replace('</application>',
+            '<service android:name=".Probe$Instance" android:process=":worker" android:isolatedProcess="true" android:exported="false"/>
+             <service android:name=".Probe$Nested" android:process=":worker" android:exported="false">
+               <intent-filter><action android:name="fixture.NESTED"/></intent-filter>
+             </service></application>')
         $manifest = "$stage/AndroidManifest.xml"
         [IO.File]::WriteAllText($manifest, $xml)
     }
@@ -72,6 +81,7 @@ function Build-ProbeApk([string]$Name) {
     $process = switch ($Suite) {
         'dex' { ':dex' }
         'renderer' { ':wvr0' }
+        'binding' { ':stub1' }
         'panelrollback' { ':actstub1' }
         { $_ -in 'fallback','constructor','rollback','displaced','provider','paths','selection' } { ':stub1' }
         default { ':venture' }
@@ -129,10 +139,13 @@ function Build-ProbeApk([string]$Name) {
         if ($Name -eq 'guest' -and $Suite -in 'immersive','quest') {
             $sources = "$src/immersive/Immersive.java"
         }
-        & "$env:JAVA_HOME/bin/javac.exe" --release 11 -cp $jar -d $stage $sources
+        $classes = "$stage/classes"
+        & "$env:JAVA_HOME/bin/javac.exe" --release 11 -cp $jar -d $classes $sources
         Assert-ProbeCommand 'javac'
-        $classes = (Get-ChildItem $stage -Recurse -Filter '*.class').FullName
-        & "$tools/d8.bat" --lib $jar --min-api 29 --output $stage $classes
+        # A single input avoids the Windows batch command length limit.
+        & "$env:JAVA_HOME/bin/jar.exe" --create --file "$stage/input.jar" -C $classes .
+        Assert-ProbeCommand 'package classes'
+        & "$tools/d8.bat" --lib $jar --min-api 29 --output $stage "$stage/input.jar"
         Assert-ProbeCommand 'd8'
         Push-Location $stage
         try { & "$tools/aapt.exe" add base.apk classes.dex; Assert-ProbeCommand 'DEX' }

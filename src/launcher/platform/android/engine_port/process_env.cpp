@@ -8,10 +8,30 @@
 #include "xr_guest_dirs.h"
 
 #include <atomic>
+#include <cerrno>
+#include <fcntl.h>
 #include <string>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 #include <string_view>
 
 namespace desk {
+
+// ---------------------------------------------------------------------------
+// Per-process virtual identity and /proc virtualization (libnative 0x23abb4)
+// ---------------------------------------------------------------------------
+namespace {
+struct VirtualRoots {
+  char data[700] = {};
+  char device[700] = {};
+  char external[700] = {};
+  char code[700] = {};
+};
+VirtualRoots g_roots{};
+std::atomic<bool> g_identity_ready{false};
+std::atomic<bool> g_identity_initializing{false};
+}
 
 // Private-app return stub (seccomp_guard.cpp).  Used from the SIGSYS handler
 // to probe per-process marker files without re-entering a trapped syscall.
@@ -69,7 +89,7 @@ bool host_data_root(char* out, size_t size) {
     snprintf(out, size, "%s", g_host_data_dir);
   } else if (g_host_package[0]) {
     snprintf(out, size, "/data/user/%d/%s",
-             static_cast<int>(getuid() / 100000), g_host_package);
+             static_cast<int>(real_uid() / 100000), g_host_package);
   } else {
     return false;
   }
@@ -128,11 +148,11 @@ const char* sandbox_root() {
     } else if (g_host_package[0]) {
       snprintf(g_sandbox_root, sizeof(g_sandbox_root),
                "/data/user/%d/%s/files/virtual",
-               static_cast<int>(getuid() / 100000), g_host_package);
+               static_cast<int>(real_uid() / 100000), g_host_package);
     } else {
       snprintf(g_sandbox_root, sizeof(g_sandbox_root),
                "/data/user/%d/files/virtual",
-               static_cast<int>(getuid() / 100000));
+               static_cast<int>(real_uid() / 100000));
     }
   }
   return g_sandbox_root;
@@ -225,6 +245,331 @@ void add_xr_guest_mapping(XrGuestTable& table, const std::string& from,
 }
 }  // namespace
 
+
+namespace {
+long raw_open(const char* path, int flags, int mode = 0) {
+  return raw_syscall(SYS_openat, AT_FDCWD, reinterpret_cast<long>(path),
+                     flags, mode, 0, 0);
+}
+
+bool raw_write_all(long fd, const char* data, size_t size) {
+  size_t done = 0;
+  while (done < size) {
+    long n = raw_syscall(SYS_write, fd, reinterpret_cast<long>(data + done),
+                         static_cast<long>(size - done), 0, 0, 0);
+    if (n <= 0) return false;
+    done += static_cast<size_t>(n);
+  }
+  return true;
+}
+
+bool raw_close(long fd) {
+  return raw_syscall(SYS_close, fd, 0, 0, 0, 0, 0) == 0;
+}
+
+bool raw_write_atomic(const char* path, const char* data, size_t size) {
+  char tmp[760];
+  int n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+  if (n <= 0 || static_cast<size_t>(n) >= sizeof(tmp)) return false;
+  long fd = raw_open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+  if (fd < 0) return false;
+  bool ok = raw_write_all(fd, data, size);
+  ok = raw_close(fd) && ok;
+  if (!ok) { raw_syscall(SYS_unlinkat, AT_FDCWD, reinterpret_cast<long>(tmp), 0, 0, 0, 0); return false; }
+  long rc = raw_syscall(SYS_renameat, AT_FDCWD, reinterpret_cast<long>(tmp),
+                        AT_FDCWD, reinterpret_cast<long>(path), 0, 0);
+  if (rc != 0) {
+    raw_syscall(SYS_unlinkat, AT_FDCWD, reinterpret_cast<long>(tmp), 0, 0, 0, 0);
+    return false;
+  }
+  return true;
+}
+
+void guest_data_root(char* out, size_t size) {
+  if (g_engine_root[0] && g_target_package[0])
+    snprintf(out, size, "%s/%s", g_engine_root, g_target_package);
+  else if (g_roots.data[0])
+    snprintf(out, size, "%s", g_roots.data);
+  else
+    out[0] = '\0';
+}
+
+void guest_temp_root(char* out, size_t size) {
+  char root[700];
+  guest_data_root(root, sizeof(root));
+  if (!root[0]) { out[0] = '\0'; return; }
+  snprintf(out, size, "%s/f_tmp_f", root);
+}
+
+bool replace_prefix(const char* path, const char* prefix, const char* replacement,
+                    char* out, size_t out_size) {
+  if (!path || !prefix || !*prefix) return false;
+  const size_t plen = strlen(prefix);
+  if (strncmp(path, prefix, plen) != 0) return false;
+  if (path[plen] != '\0' && path[plen] != '/' && path[plen] != ' ' && path[plen] != ':')
+    return false;
+  snprintf(out, out_size, "%s%s", replacement, path + plen);
+  return true;
+}
+
+}  // namespace
+
+const char* virtualize_host_path(const char* path, char* out, size_t out_size) {
+  if (!path || !out || out_size < 2) return nullptr;
+  out[0] = '\0';
+  char pkg_base[320], pkg_lib[320], pkg_data[640];
+  snprintf(pkg_base, sizeof(pkg_base), "/data/app/%s-1/base.apk", g_target_package);
+  snprintf(pkg_lib, sizeof(pkg_lib), "/data/app/%s-1/lib", g_target_package);
+  snprintf(pkg_data, sizeof(pkg_data), "/data/data/%s", g_target_package);
+  char host_data[720];
+  snprintf(host_data, sizeof(host_data), "%s", g_host_data_dir[0] ? g_host_data_dir : g_data_dir);
+  // Most specific (guest image and code directory) first.
+  if (g_target_apk[0] && replace_prefix(path, g_target_apk, pkg_base, out, out_size)) return out;
+  if (g_target_lib[0] && replace_prefix(path, g_target_lib, pkg_lib, out, out_size)) return out;
+  if (g_roots.code[0]) {
+    const size_t clen = strlen(g_roots.code);
+    if (strncmp(path, g_roots.code, clen) == 0 &&
+        (path[clen] == '\0' || path[clen] == '/')) {
+      char app_dir[320];
+      snprintf(app_dir, sizeof(app_dir), "/data/app/%s-1", g_target_package);
+      snprintf(out, out_size, "%s%s", app_dir, path + clen);
+      return out;
+    }
+  }
+  if (g_roots.data[0] && replace_prefix(path, g_roots.data, pkg_data, out, out_size)) return out;
+  if (g_roots.device[0]) {
+    char device_dir[640];
+    snprintf(device_dir, sizeof(device_dir), "/data/user_de/0/%s", g_target_package);
+    if (replace_prefix(path, g_roots.device, device_dir, out, out_size)) return out;
+  }
+  if (g_roots.external[0]) {
+    char external_dir[640];
+    snprintf(external_dir, sizeof(external_dir), "/storage/emulated/0/Android/data/%s",
+             g_target_package);
+    if (replace_prefix(path, g_roots.external, external_dir, out, out_size)) return out;
+  }
+  if (host_data[0] && replace_prefix(path, host_data, pkg_data, out, out_size)) return out;
+  if (g_host_package[0]) {
+    char host_link[640];
+    snprintf(host_link, sizeof(host_link), "/data/data/%s", g_host_package);
+    if (replace_prefix(path, host_link, pkg_data, out, out_size)) return out;
+    snprintf(host_link, sizeof(host_link), "/data/user/0/%s", g_host_package);
+    if (replace_prefix(path, host_link, pkg_data, out, out_size)) return out;
+    // Hide the host package's installed APK and library directory.
+    if (strncmp(path, "/data/app/", 10) == 0 && strstr(path, g_host_package)) {
+      if (strstr(path, "/lib/")) {
+        const char* leaf = strrchr(path, '/');
+        snprintf(out, out_size, "/data/app/%s-1/lib/arm64-v8a%s",
+                 g_target_package, leaf ? leaf : "/lib.so");
+      } else {
+        snprintf(out, out_size, "%s", pkg_base);
+      }
+      return out;
+    }
+  }
+  return nullptr;
+}
+
+bool virtual_identity_active() {
+  return g_identity_ready.load(std::memory_order_acquire);
+}
+
+bool init_process_identity() {
+  if (g_identity_ready.load(std::memory_order_acquire)) return true;
+  if (!g_target_package[0] || !g_engine_root[0]) return false;
+  bool expected = false;
+  if (!g_identity_initializing.compare_exchange_strong(expected, true)) return true;
+  const int pid = static_cast<int>(getpid());
+  const int uid = pid % 1000 + 99000;
+  set_virtual_uid(uid);
+  set_virtual_gid(uid);
+  char temp[720];
+  guest_temp_root(temp, sizeof(temp));
+  if (!temp[0]) { g_identity_initializing.store(false); return false; }
+  mkdir(temp, 0770);
+
+  // 0x23b148: copy /proc/self/status and rewrite Name/Uid/Gid.
+  long fd = raw_open("/proc/self/status", O_RDONLY | O_CLOEXEC);
+  if (fd >= 0) {
+    char in[16384];
+    size_t used_in = 0;
+    while (used_in + 1 < sizeof(in)) {
+      long n = raw_syscall(SYS_read, fd, reinterpret_cast<long>(in + used_in),
+                           static_cast<long>(sizeof(in) - 1 - used_in), 0, 0, 0);
+      if (n <= 0) break;
+      used_in += static_cast<size_t>(n);
+    }
+    raw_close(fd);
+    in[used_in] = '\0';
+    char out[20480];
+    size_t used_out = 0;
+    const char* line = in;
+    while (line && *line) {
+      const char* nl = strchr(line, '\n');
+      const size_t len = nl ? static_cast<size_t>(nl - line + 1) : strlen(line);
+      char buf[512];
+      if (len >= 4 && strncmp(line, "Uid:", 4) == 0) {
+        int n = snprintf(buf, sizeof(buf), "Uid:/t%d/t%d/t%d/t%d/n", uid, uid, uid, uid);
+        if (n > 0 && used_out + static_cast<size_t>(n) < sizeof(out)) {
+          memcpy(out + used_out, buf, static_cast<size_t>(n));
+          used_out += static_cast<size_t>(n);
+        }
+      } else if (len >= 4 && strncmp(line, "Gid:", 4) == 0) {
+        int n = snprintf(buf, sizeof(buf), "Gid:/t%d/t%d/t%d/t%d/n", uid, uid, uid, uid);
+        if (n > 0 && used_out + static_cast<size_t>(n) < sizeof(out)) {
+          memcpy(out + used_out, buf, static_cast<size_t>(n));
+          used_out += static_cast<size_t>(n);
+        }
+      } else if (len >= 5 && strncmp(line, "Name:", 5) == 0) {
+        int n = snprintf(buf, sizeof(buf), "Name:/t%s/n", g_target_package);
+        if (n > 0 && used_out + static_cast<size_t>(n) < sizeof(out)) {
+          memcpy(out + used_out, buf, static_cast<size_t>(n));
+          used_out += static_cast<size_t>(n);
+        }
+      } else if (used_out + len < sizeof(out)) {
+        memcpy(out + used_out, line, len);
+        used_out += len;
+      }
+      if (!nl) break;
+      line = nl + 1;
+    }
+    char status_path[760];
+    snprintf(status_path, sizeof(status_path), "%s/.status.%d", temp, pid);
+    raw_write_atomic(status_path, out, used_out);
+  }
+
+  // 0x23aae0: write the per-process attr/current marker.
+  char attr_path[760];
+  snprintf(attr_path, sizeof(attr_path), "%s/.attr.%d.current", temp, pid);
+  register_selinux_context_path(attr_path);
+
+  g_identity_ready.store(true, std::memory_order_release);
+  g_identity_initializing.store(false);
+  return true;
+}
+
+bool refresh_virtual_maps() {
+  static char in[192 * 1024];
+  static char out[384 * 1024];
+  static int busy = 0;
+  if (__sync_lock_test_and_set(&busy, 1)) return false;
+  bool ok = false;
+  long fd = raw_open("/proc/self/maps", O_RDONLY | O_CLOEXEC);
+  if (fd >= 0) {
+    size_t used_in = 0;
+    while (used_in + 1 < sizeof(in)) {
+      long n = raw_syscall(SYS_read, fd, reinterpret_cast<long>(in + used_in),
+                           static_cast<long>(sizeof(in) - 1 - used_in), 0, 0, 0);
+      if (n <= 0) break;
+      used_in += static_cast<size_t>(n);
+    }
+    raw_close(fd);
+    in[used_in] = '\0';
+    size_t used_out = 0;
+    const char* line = in;
+    while (line && *line) {
+      const char* nl = strchr(line, '\n');
+      const size_t len = nl ? static_cast<size_t>(nl - line) : strlen(line);
+      // Locate the path field: five whitespace-separated columns precede it.
+      const char* p = line;
+      const char* end = line + len;
+      int field = 0;
+      while (p < end && field < 5) {
+        while (p < end && (*p == ' ' || *p == '\t')) ++p;
+        while (p < end && *p != ' ' && *p != '\t') ++p;
+        ++field;
+      }
+      while (p < end && (*p == ' ' || *p == '\t')) ++p;
+      size_t prefix_len = static_cast<size_t>(p - line);
+      if (used_out + prefix_len + 2 < sizeof(out)) {
+        memcpy(out + used_out, line, prefix_len);
+        used_out += prefix_len;
+      }
+      if (p < end && *p == '/') {
+        char path_buf[1024], virt[1024];
+        size_t p_len = static_cast<size_t>(end - p);
+        if (p_len >= sizeof(path_buf)) p_len = sizeof(path_buf) - 1;
+        memcpy(path_buf, p, p_len);
+        path_buf[p_len] = '\0';
+        const char* r = virtualize_host_path(path_buf, virt, sizeof(virt));
+        const char* chosen = r ? r : path_buf;
+        const size_t chosen_len = strlen(chosen);
+        if (used_out + chosen_len + 2 < sizeof(out)) {
+          memcpy(out + used_out, chosen, chosen_len);
+          used_out += chosen_len;
+        }
+      } else if (used_out + len - prefix_len + 2 < sizeof(out)) {
+        memcpy(out + used_out, line + prefix_len, len - prefix_len);
+        used_out += len - prefix_len;
+      }
+      if (used_out + 1 < sizeof(out)) out[used_out++] = '\n';
+      if (!nl) break;
+      line = nl + 1;
+    }
+    char temp[720], path[760];
+    guest_temp_root(temp, sizeof(temp));
+    if (temp[0]) {
+      snprintf(path, sizeof(path), "%s/.maps.%d", temp, static_cast<int>(getpid()));
+      ok = raw_write_atomic(path, out, used_out);
+    }
+  }
+  __sync_lock_release(&busy);
+  return ok;
+}
+
+bool refresh_virtual_mountinfo() {
+  static char in[128 * 1024];
+  static char out[256 * 1024];
+  static int busy = 0;
+  if (__sync_lock_test_and_set(&busy, 1)) return false;
+  bool ok = false;
+  long fd = raw_open("/proc/self/mountinfo", O_RDONLY | O_CLOEXEC);
+  if (fd >= 0) {
+    size_t used_in = 0;
+    while (used_in + 1 < sizeof(in)) {
+      long n = raw_syscall(SYS_read, fd, reinterpret_cast<long>(in + used_in),
+                           static_cast<long>(sizeof(in) - 1 - used_in), 0, 0, 0);
+      if (n <= 0) break;
+      used_in += static_cast<size_t>(n);
+    }
+    raw_close(fd);
+    in[used_in] = '\0';
+    size_t used_out = 0;
+    char host_pkg[300] = {};
+    if (g_host_package[0]) snprintf(host_pkg, sizeof(host_pkg), "%s", g_host_package);
+    const char* line = in;
+    while (line && *line) {
+      const char* nl = strchr(line, '\n');
+      const size_t len = nl ? static_cast<size_t>(nl - line + 1) : strlen(line);
+      char copy[8192];
+      size_t clen = len < sizeof(copy) - 1 ? len : sizeof(copy) - 1;
+      memcpy(copy, line, clen);
+      copy[clen] = '\0';
+      if (host_pkg[0] && strstr(copy, host_pkg) &&
+          (strstr(copy, " /data/") || strstr(copy, "/data/user/0/") ||
+           strstr(copy, "/data/app/"))) {
+        // Entries tied to the host private storage are not guest-visible.
+        if (nl) line = nl + 1; else break;
+        continue;
+      }
+      if (used_out + clen + 1 < sizeof(out)) {
+        memcpy(out + used_out, copy, clen);
+        used_out += clen;
+      }
+      if (!nl) break;
+      line = nl + 1;
+    }
+    char temp[720], path[760];
+    guest_temp_root(temp, sizeof(temp));
+    if (temp[0]) {
+      snprintf(path, sizeof(path), "%s/.mountinfo.%d", temp, static_cast<int>(getpid()));
+      ok = raw_write_atomic(path, out, used_out);
+    }
+  }
+  __sync_lock_release(&busy);
+  return ok;
+}
+
 bool publish_guest_paths(const GuestTarget& target) {
   const auto& layout = target.layout;
   XrGuestTable& table = guest_paths;
@@ -250,6 +595,21 @@ bool publish_guest_paths(const GuestTarget& target) {
   if (table.count == 0)
     throw std::runtime_error("Guest path mapping is empty");
   if (!engine_configure_target(target)) return false;
+  snprintf(g_roots.data, sizeof(g_roots.data), "%s", layout.data_root.c_str());
+  snprintf(g_roots.device, sizeof(g_roots.device), "%s", layout.device_root.c_str());
+  snprintf(g_roots.external, sizeof(g_roots.external), "%s", layout.external_files_root.c_str());
+  snprintf(g_roots.code, sizeof(g_roots.code), "%s", code_dir.c_str());
+  if (!code_dir.empty()) {
+    char code_apk[900];
+    snprintf(code_apk, sizeof(code_apk), "%s/base.apk", code_dir.c_str());
+    // Guest code path must behave like an installed, non-writable APK.
+    chmod(code_apk, 0444);
+  }
+  if (!init_process_identity()) {
+    // Identity setup failures must not publish guest paths without a matching
+    // /proc view; the process falls back to host-visible paths.
+    return false;
+  }
   guest_paths_ready.store(true, std::memory_order_release);
   return true;
 }
@@ -390,47 +750,81 @@ const char* rewrite_data_path(const char* path, char* out, size_t out_size, bool
     return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
   }
 
-  if (strncmp(path, "/proc/", 6) == 0 && strstr(path, "/cmdline")) {
+  if (strncmp(path, "/proc/", 6) == 0) {
     const char* rest = path + 6;
     int pid = 0;
-    bool numeric = false;
-    if (strcmp(rest, "self/cmdline") == 0 ||
-        strcmp(rest, "thread-self/cmdline") == 0) {
+    bool self = false;
+    const char* tail = nullptr;
+    if (strncmp(rest, "self/", 5) == 0) {
       pid = static_cast<int>(getpid());
-      numeric = true;
+      self = true;
+      tail = rest + 5;
+    } else if (strncmp(rest, "thread-self/", 12) == 0) {
+      pid = static_cast<int>(getpid());
+      self = true;
+      tail = rest + 12;
     } else {
       const char* p = rest;
+      int value = 0;
       while (*p >= '0' && *p <= '9') {
-        pid = pid * 10 + (*p - '0');
-        if (pid > 100000000) {
-          pid = 0;
-          break;
-        }
+        value = value * 10 + (*p - '0');
+        if (value > 100000000) { value = 0; break; }
         ++p;
       }
-      if (pid > 0 && strcmp(p, "/cmdline") == 0)
-        numeric = true;
+      if (value > 0 && *p == '/') {
+        pid = value;
+        self = pid == static_cast<int>(getpid());
+        tail = p + 1;
+        // /proc/<pid>/task/<tid>/maps has a thread-scoped tail.
+        if (self && strncmp(tail, "task/", 5) == 0) {
+          const char* t = tail + 5;
+          while (*t >= '0' && *t <= '9') ++t;
+          if (*t == '/') tail = t + 1;
+        }
+      }
     }
-    const int self = static_cast<int>(getpid());
-    if (numeric && pid == self) {
-      n = snprintf(out, out_size, "%s/.cmdline.%d", sandbox_root(), pid);
-      return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
-    }
-    if (numeric) {
-      char candidate[800];
-      int c = snprintf(candidate, sizeof(candidate), "%s/.cmdline.%d",
-                       sandbox_root(), pid);
-      if (c > 0 && static_cast<size_t>(c) < sizeof(candidate)) {
-        bool exists = false;
-        exists = raw_path_exists(candidate);
-        if (exists) {
-          n = snprintf(out, out_size, "%s", candidate);
+    if (tail && self) {
+      char temp[720];
+      guest_temp_root(temp, sizeof(temp));
+      if (temp[0]) {
+        if (strcmp(tail, "status") == 0) {
+          n = snprintf(out, out_size, "%s/.status.%d", temp, pid);
+          return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
+        }
+        if (strcmp(tail, "maps") == 0) {
+          (void)refresh_virtual_maps();
+          n = snprintf(out, out_size, "%s/.maps.%d", temp, pid);
+          return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
+        }
+        if (strcmp(tail, "attr/current") == 0) {
+          n = snprintf(out, out_size, "%s/.attr.%d.current", temp, pid);
+          return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
+        }
+        if (strcmp(tail, "mountinfo") == 0) {
+          (void)refresh_virtual_mountinfo();
+          n = snprintf(out, out_size, "%s/.mountinfo.%d", temp, pid);
           return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
         }
       }
     }
-    n = snprintf(out, out_size, "%s/.cmdline", sandbox_root());
-    return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
+    if (strstr(path, "/cmdline")) {
+      if (self && pid > 0) {
+        n = snprintf(out, out_size, "%s/.cmdline.%d", sandbox_root(), pid);
+        return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
+      }
+      if (pid > 0) {
+        char candidate[800];
+        int c = snprintf(candidate, sizeof(candidate), "%s/.cmdline.%d",
+                         sandbox_root(), pid);
+        if (c > 0 && static_cast<size_t>(c) < sizeof(candidate) &&
+            raw_path_exists(candidate)) {
+          n = snprintf(out, out_size, "%s", candidate);
+          return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
+        }
+      }
+      n = snprintf(out, out_size, "%s/.cmdline", sandbox_root());
+      return (n > 0 && static_cast<size_t>(n) < out_size) ? out : nullptr;
+    }
   }
 
   static const char* const kDataPrefixes[] = {"/data/user/0/", "/data/data/"};

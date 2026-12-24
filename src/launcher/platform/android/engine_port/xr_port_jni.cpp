@@ -91,6 +91,12 @@ Java_com_xrdroid_venture_XrRuntime_setProcessCmdline(JNIEnv* env, jclass,
   return desk::engine_set_process_cmdline(value.c_str()) ? JNI_TRUE : JNI_FALSE;
 }
 
+extern "C" JNIEXPORT jint JNICALL Java_com_xrdroid_venture_XrRuntime_virtualUid(
+    JNIEnv*, jclass) {
+  const int uid = desk::current_virtual_uid();
+  return static_cast<jint>(uid >= 0 ? uid : desk::real_uid());
+}
+
 extern "C" JNIEXPORT void JNICALL Java_com_xrdroid_venture_XrRuntime_configureQuota(
     JNIEnv*, jclass, jint statfs_data_mb, jint statfs_system_mb, jint memory_mb) {
   desk::configure_quota(static_cast<int>(statfs_data_mb),

@@ -1,6 +1,7 @@
 #include "engine_internal.h"
 #include "jni_support.h"
 #include <android/log.h>
+#include <cstring>
 
 namespace desk::host {
 
