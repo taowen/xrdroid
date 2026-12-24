@@ -14,15 +14,22 @@ struct Mapping {
 };
 
 // Build the XRDroid guest path table shared by the Java guest layout and the
-// native seccomp SIGSYS path rewriter.  External files/cache roots stay
-// separate so both Java Context directories and native syscalls observe the
-// same host directories without duplicating path components.
+// native seccomp SIGSYS path rewriter.  The guest only observes virtual
+// device-shaped paths (Sanbuff 0x17e238 / 0x2ec4e8):
+//   /data/data/<pkg>, /data/user/0/<pkg>, /data/user_de/0/<pkg>
+//   /data/app/<pkg>-1/...            (code path, e.g. .../base.apk)
+//   /storage/emulated/0/Android/data/<pkg>[/...]   (and /sdcard alias)
+//   /storage/emulated/0/Android/obb/<pkg>[/...]    (and /sdcard alias)
+// Every prefix maps to the host's real private storage directory.  The
+// seccomp-bpf trap rewrites matching syscall path arguments, so Java and
+// native file access both observe the virtual paths while bytes live in the
+// host app's private tree.
 inline std::vector<Mapping> build_mappings(const std::string& package,
                                            const std::string& data,
                                            const std::string& device_data,
-                                           const std::string& external_files,
-                                           const std::string& external_cache,
-                                           const std::string& obb) {
+                                           const std::string& external_root,
+                                           const std::string& obb,
+                                           const std::string& code_dir) {
   std::vector<Mapping> out;
   auto add = [&](std::string from, const std::string& to) {
     if (from.empty() || to.empty()) return;
@@ -33,23 +40,18 @@ inline std::vector<Mapping> build_mappings(const std::string& package,
   add("/data/user/0/" + package, data);
   if (!device_data.empty())
     add("/data/user_de/0/" + package, device_data);
-  if (!external_files.empty()) {
-    for (const char* base : {"/storage/emulated/0/Android/data/",
-                             "/sdcard/Android/data/"}) {
-      const std::string root = std::string(base) + package;
-      add(root + "/files", external_files);
-      if (!external_cache.empty())
-        add(root + "/cache", external_cache);
-      add(root, external_files);
-    }
-  } else if (!external_cache.empty()) {
+  if (!external_root.empty()) {
     for (const char* base : {"/storage/emulated/0/Android/data/",
                              "/sdcard/Android/data/"})
-      add(std::string(base) + package + "/cache", external_cache);
+      add(std::string(base) + package, external_root);
   }
   if (!obb.empty()) {
     add("/storage/emulated/0/Android/obb/" + package, obb);
     add("/sdcard/Android/obb/" + package, obb);
+  }
+  if (!code_dir.empty()) {
+    add("/data/app/" + package + "-1", code_dir);
+    add("/data/app/" + package, code_dir);
   }
   return out;
 }

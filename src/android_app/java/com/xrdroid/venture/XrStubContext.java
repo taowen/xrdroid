@@ -338,21 +338,27 @@ public final class XrStubContext extends ContextWrapper {
     @Override public android.content.res.AssetManager getAssets() {
         return mRes != null ? mRes.getAssets() : super.getAssets();
     }
+    // 0x17e238 / 0x2ec4e8: the guest observes virtual device-shaped paths;
+    // the seccomp-bpf path rewriter maps them to host private storage.
+    // Package code path is the virtual install path; reads of
+    // /data/app/<pkg>-1/base.apk resolve to the untouched archive so apps
+    // that verify their own APK signature (Momo) see the original signing
+    // block instead of a rewritten runtime image.
     @Override public String getPackageCodePath() {
-        ApplicationInfo info = getApplicationInfo();
-        return info.sourceDir != null ? info.sourceDir : super.getPackageCodePath();
+        if (mPkg == null) return super.getPackageCodePath();
+        return "/data/app/" + mPkg + "-1/base.apk";
     }
-    @Override public String getPackageResourcePath() {
-        ApplicationInfo info = getApplicationInfo();
-        return info.sourceDir != null ? info.sourceDir : super.getPackageResourcePath();
-    }
+    @Override public String getPackageResourcePath() { return getPackageCodePath(); }
 
-    private File root(boolean device) {
-        XrGuestLayout l = layout();
-        return device ? l.deviceRoot : l.dataRoot;
+    private String virtualDataDir(boolean device) {
+        return (device ? "/data/user_de/0/" : "/data/user/0/") + mPkg;
+    }
+    private String virtualExternalRoot() {
+        return "/storage/emulated/0/Android/data/" + mPkg;
     }
     @Override public File getDataDir() {
-        return ensure(root(isDeviceProtectedStorage()));
+        if (mPkg == null) return super.getDataDir();
+        return new File(virtualDataDir(isDeviceProtectedStorage()));
     }
     @Override public File getFilesDir() { return ensure(new File(getDataDir(), "files")); }
     @Override public File getCacheDir() { return ensure(new File(getDataDir(), "cache")); }
@@ -389,8 +395,8 @@ public final class XrStubContext extends ContextWrapper {
         return SQLiteDatabase.openDatabase(getDatabasePath(name).getPath(), factory, flags, handler);
     }
     @Override public File getExternalFilesDir(String type) {
-        File dir = layout().externalFilesRoot;
-        if (dir == null) return null;
+        if (mPkg == null) return super.getExternalFilesDir(type);
+        File dir = new File(virtualExternalRoot(), "files");
         if (type != null) dir = new File(dir, type);
         return ensure(dir);
     }
@@ -398,12 +404,13 @@ public final class XrStubContext extends ContextWrapper {
         return new File[]{getExternalFilesDir(type)};
     }
     @Override public File getExternalCacheDir() {
-        return ensure(layout().externalCacheRoot);
+        if (mPkg == null) return super.getExternalCacheDir();
+        return ensure(new File(virtualExternalRoot(), "cache"));
     }
     @Override public File[] getExternalCacheDirs() { return new File[]{getExternalCacheDir()}; }
     @Override public File getObbDir() {
-        XrGuestLayout l = layout();
-        return ensure(l.obbRoot);
+        if (mPkg == null) return super.getObbDir();
+        return ensure(new File("/storage/emulated/0/Android/obb/" + mPkg));
     }
     @Override public File[] getObbDirs() { return new File[]{getObbDir()}; }
     private Context preferenceOwner() {

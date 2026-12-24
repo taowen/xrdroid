@@ -97,6 +97,16 @@
             </intent-filter>
         </activity>
 
+        <!-- ADB-driven debug entry (no UI). Logs under the XrDebug tag. -->
+        <activity android:name=".XrDebugActivity" android:exported="true"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <receiver android:name=".XrDebugReceiver" android:exported="true">
+            <intent-filter>
+                <action android:name="com.xrdroid.venture.DEBUG" />
+            </intent-filter>
+        </receiver>
+
+
 
         <!-- Original Sanbuff component pool slots kept for component /
              process-role parity (:stub1, :actstubN, :rcvstubN, :svcstubN). -->

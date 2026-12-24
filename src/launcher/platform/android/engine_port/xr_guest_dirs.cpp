@@ -35,12 +35,18 @@ constexpr mode_t kPublicDir = 0755;   // 0x1ed in the original
 void ensure_dir(const std::string& path, mode_t mode) {
   if (path.empty()) return;
   if (mkdir(path.c_str(), mode) == 0) return;
-  if (errno == EEXIST) {
+  const int mkdir_error = errno;
+  if (mkdir_error == EEXIST) {
+    // The directory already exists.  Do not let a failing stat() (for
+    // example a process whose /storage/emulated ancestor is a bind mount
+    // hidden from stat) overwrite errno and turn EEXIST into a bogus error.
     struct stat info {};
-    if (stat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode)) return;
+    if (stat(path.c_str(), &info) == 0 && !S_ISDIR(info.st_mode))
+      throw std::runtime_error("Guest layout: not a directory: " + path);
+    return;
   }
-  const int error = errno;
-  throw std::runtime_error("Guest layout: cannot create " + path + ": " + std::strerror(error));
+  throw std::runtime_error("Guest layout: cannot create " + path + ": " +
+                           std::strerror(mkdir_error));
 }
 
 // Create every parent component as well (the original walks the buffer and

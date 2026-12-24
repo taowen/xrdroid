@@ -3,6 +3,7 @@
 // Part of the engine runtime; module layout documented in engine_internal.h.
 
 #include "engine_internal.h"
+
 #include "xr_guest_paths.h"
 #include "xr_guest_dirs.h"
 
@@ -228,9 +229,22 @@ bool publish_guest_paths(const GuestTarget& target) {
   const auto& layout = target.layout;
   XrGuestTable& table = guest_paths;
   table.count = 0;
+  // 0x2ec4e8: fake <pkg> external root maps to the real per-guest external
+  // root; the /files and /cache suffixes follow the mapped root.
+  std::string external_root = layout.external_files_root;
+  constexpr std::string_view kFilesSuffix = "/files";
+  if (external_root.size() > kFilesSuffix.size() &&
+      external_root.compare(external_root.size() - kFilesSuffix.size(),
+                            kFilesSuffix.size(), kFilesSuffix) == 0)
+    external_root.resize(external_root.size() - kFilesSuffix.size());
+  // Guest code path (/data/app/<pkg>-1/base.apk) maps to the private library
+  // folder holding the untouched base.apk (self-signature checks read it).
+  std::string code_dir;
+  if (!target.host_data.empty() && !layout.package.empty())
+    code_dir = target.host_data + "/files/xrdroid/" + layout.package;
   const auto mappings = venture::xr_guest_paths::build_mappings(
-      layout.package, layout.data_root, layout.device_root, layout.external_files_root,
-      layout.external_cache_root, layout.obb_root);
+      layout.package, layout.data_root, layout.device_root, external_root,
+      layout.obb_root, code_dir);
   for (const auto& mapping : mappings)
     add_xr_guest_mapping(table, mapping.from, mapping.to);
   if (table.count == 0)
@@ -246,16 +260,32 @@ bool publish_guest_paths(const GuestTarget& target) {
 static const char* library_entry(std::string_view path, char* out, size_t capacity) {
   const std::string_view image(g_target_apk), directory(g_target_lib);
   constexpr std::string_view prefix = "!/lib/arm64-v8a/";
-  if (image.empty() || directory.empty() || !path.starts_with(image)) return nullptr;
-  path.remove_prefix(image.size());
-  if (!path.starts_with(prefix)) return nullptr;
-  path.remove_prefix(prefix.size());
-  if (path.size() <= 3 || !path.ends_with(".so") || path.find('/') != path.npos ||
-      directory.size() + path.size() + 2 > capacity) return nullptr;
+  if (directory.empty()) return nullptr;
+  std::string_view tail;
+  if (!image.empty() && path.starts_with(image)) {
+    tail = path.substr(image.size());
+  } else if (g_target_package[0] && path.starts_with("/data/app/")) {
+    // 0x2ec4e8: /data/app/<pkg>-1/base.apk!/lib/arm64-v8a/<leaf> (virtual
+    // package path) resolves into the extracted runtime library directory.
+    tail = path.substr(10);
+    const std::string_view pkg(g_target_package);
+    if (!tail.starts_with(pkg)) return nullptr;
+    tail.remove_prefix(pkg.size());
+    if (tail.starts_with("-1")) tail.remove_prefix(2);
+    if (tail.starts_with("/base.apk")) tail.remove_prefix(9);
+    else if (tail.starts_with("/.runtime/game.apk")) tail.remove_prefix(19);
+    else return nullptr;
+  } else {
+    return nullptr;
+  }
+  if (!tail.starts_with(prefix)) return nullptr;
+  tail.remove_prefix(prefix.size());
+  if (tail.size() <= 3 || !tail.ends_with(".so") || tail.find('/') != tail.npos ||
+      directory.size() + tail.size() + 2 > capacity) return nullptr;
   memcpy(out, directory.data(), directory.size());
   out[directory.size()] = '/';
-  memcpy(out + directory.size() + 1, path.data(), path.size());
-  out[directory.size() + 1 + path.size()] = 0;
+  memcpy(out + directory.size() + 1, tail.data(), tail.size());
+  out[directory.size() + 1 + tail.size()] = 0;
   return out;
 }
 

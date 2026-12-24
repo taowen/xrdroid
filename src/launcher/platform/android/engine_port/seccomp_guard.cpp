@@ -455,6 +455,30 @@ void apply_quota_fixup(long nr, const long* x, long result) {
   }
 }
 
+// Emulate the "pm" helper inside the forked child.  The child inherits the
+// path filter, so execing the dynamic shell script would kill it with SIGSYS
+// in the linker.  Answer the package-list query on the child's stdout pipe
+// and exit cleanly instead, matching the real command's observable result.
+bool emulate_pm_exec(const long* a) {
+  if (!a) return false;
+  uintptr_t uptr = static_cast<uintptr_t>(a[0]) & 0x00ffffffffffffffULL;
+  if (uptr < 0x1000 || uptr >= 0x0000800000000000ULL) return false;
+  const char* p = reinterpret_cast<const char*>(uptr);
+  size_t len = 0;
+  while (len < 400 && p[len] != '\0') ++len;
+  if (len == 0 || len >= 400 || len < 3) return false;
+  if (strcmp(p + len - 3, "/pm") != 0 && strcmp(p, "pm") != 0) return false;
+  static const char kList[] =
+      "package:android\n"
+      "package:com.android.systemui\n"
+      "package:com.android.settings\n"
+      "package:com.android.shell\n";
+  raw_syscall6(0x40, 1, reinterpret_cast<long>(kList),
+               static_cast<long>(sizeof(kList) - 1), 0, 0, 0);
+  raw_syscall6(SYS_exit_group, 0, 0, 0, 0, 0, 0);
+  return true;
+}
+
 // 0x2a8f64 / 0x335a30 - unified SIGSYS handler for SECCOMP_RET_TRAP.
 // Virtualisation happens here: trapped path syscalls are rewritten through
 // the sandbox path mapper (0x2ec4e8) and re-issued from libnative's allowed
@@ -578,6 +602,13 @@ void sc_sigsys_handler(int, siginfo_t*, void* uctx) {
       rewrite_path(1, path1);
       break;
     case 0x2b:   // statfs(path, buf)
+      rewrite_path(0, path1);
+      break;
+    case 0xdd:   // execve(path, argv, envp)
+      if (emulate_pm_exec(a)) {
+        regs[0] = 0;
+        return;
+      }
       rewrite_path(0, path1);
       break;
     case 0x26:   // renameat(olddirfd, oldpath, newdirfd, newpath)
@@ -855,7 +886,7 @@ static int init_seccomp_arm() {
       {SYS_readlinkat, "readlinkat"}, {SYS_utimensat, "utimensat"},
       {SYS_getxattr, "getxattr"},   {SYS_statfs, "statfs"},
       {SYS_fstatfs, "fstatfs"},     {SYS_sysinfo, "sysinfo"},
-      {SYS_statx, "statx"},
+      {SYS_statx, "statx"},         {SYS_execve, "execve"},
   };
   constexpr int count = sizeof(calls) / sizeof(calls[0]);
   for (int pi = g_sc_paths_done; pi < count; ++pi) {

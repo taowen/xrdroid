@@ -101,12 +101,16 @@ jobject make_application_info(JNIEnv* env, jobject archive_app,
     set_string_field(env, info, ai_cls, "packageName", pkg);
     set_string_field(env, info, ai_cls, "sourceDir", apk);
     set_string_field(env, info, ai_cls, "publicSourceDir", apk);
-    // Context.getApplicationContext() can already point at the guest.
-    // Deriving another package root from that context nests the data path.
-    const auto& device = layout->device_root.empty() ? layout->data_root : layout->device_root;
-    set_string_field(env, info, ai_cls, "dataDir", layout->data_root.c_str());
-    set_string_field(env, info, ai_cls, "deviceProtectedDataDir", device.c_str());
-    set_string_field(env, info, ai_cls, "credentialProtectedDataDir", layout->data_root.c_str());
+    // 0x2ec4e8: guest-visible ApplicationInfo paths are virtual device paths;
+    // the seccomp-bpf rewriter maps them to host private storage.
+    char data_dir[256], device_dir[256], credential_dir[256];
+    snprintf(data_dir, sizeof(data_dir), "/data/data/%s", pkg);
+    snprintf(device_dir, sizeof(device_dir), "/data/user_de/0/%s", pkg);
+    snprintf(credential_dir, sizeof(credential_dir), "/data/user/0/%s", pkg);
+    set_string_field(env, info, ai_cls, "dataDir", data_dir);
+    set_string_field(env, info, ai_cls, "deviceProtectedDataDir", device_dir);
+    set_string_field(env, info, ai_cls, "credentialProtectedDataDir", credential_dir);
+    (void)layout;
     if (native_dir && native_dir[0])
       set_string_field(env, info, ai_cls, "nativeLibraryDir", native_dir);
     if (app_class && app_class[0])

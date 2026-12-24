@@ -65,7 +65,12 @@ final class XrGuestLayout {
                 }
             }
         }
-        return new XrGuestLayout(dataRoot, deviceRoot, externalFiles, externalCache,
+        XrGuestLayout layout = new XrGuestLayout(dataRoot, deviceRoot, externalFiles, externalCache,
                 new File(gameFolder, "obb"));
+        android.util.Log.i("XrGame", "Guest layout pkg=" + pkg + " profile=" + deviceProfile
+                + " data=" + dataRoot.getPath() + " device=" + deviceRoot.getPath()
+                + " extFiles=" + (externalFiles == null ? "" : externalFiles.getPath())
+                + " extCache=" + (externalCache == null ? "" : externalCache.getPath()));
+        return layout;
     }
 }
