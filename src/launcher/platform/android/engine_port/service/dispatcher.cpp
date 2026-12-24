@@ -251,7 +251,8 @@ static jobject registered_target(JNIEnv* env, jobject at, jclass type, jobject t
 
 static bool create_for_stub(JNIEnv* env, jobject at, jclass type, jobject host,
                            jobject envelope, jobject token, jobject info, jobject compat,
-                           jobject original, jobject archive) {
+                           jobject original, jobject archive,
+                           const ServiceMessageContext& messages) {
   auto worker = env->FindClass("com/xrdroid/venture/XrStubServiceHost");
   auto prepare = worker ? env->GetStaticMethodID(worker, "prepareFramework",
       "(Landroid/content/Context;Landroid/content/Intent;Landroid/content/Intent;"
@@ -259,7 +260,7 @@ static bool create_for_stub(JNIEnv* env, jobject at, jclass type, jobject host,
   if (!prepare) return false;
   bool ready = env->CallStaticBooleanMethod(worker, prepare, host, envelope, original, info, archive);
   if (env->ExceptionCheck() || !ready) return false;
-  return schedule_create_service(env, at, type, token, info, compat);
+  return schedule_create_service(env, at, type, token, info, compat, messages);
 }
 
 static bool verify_registered(JNIEnv* env, jobject at, jclass type, jobject host, jobject token) {
@@ -289,7 +290,8 @@ static bool observes_start_receipts(JNIEnv* env) {
 }
 
 void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
-                    jobject* binding_token, jobject registration_token) {
+                    jobject* binding_token, jobject registration_token,
+                    const ServiceMessageContext* messages) {
   // 0x1981c8: check engine initialization and process role ("svc") before
   // processing the request fields.  Original 0x1981c8 also rejects a null
   // Intent payload, so a missing-Intent restart dispatches nothing and
@@ -340,6 +342,10 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
       access(g_target_apk, R_OK) != 0) return;
 
   engine_exempt_hidden_api(env);
+  // 0x2981c8 -> 0x2969bc: resolve the four ActivityThread$H message codes and
+  // pass them through every CREATE/ARGS/STOP scheduling call below.
+  const ServiceMessageContext context =
+      messages ? *messages : resolve_service_message_context(env);
 
   // 0x16c00c: find an existing service record by class, otherwise create it.
   std::unique_lock<std::mutex> queue(framework_queue_mutex);
@@ -448,7 +454,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
         // ActivityThread registration can make the instance usable.
         queue.unlock();
         bool accepted = create_for_stub(env, at, at_cls, owner, args, binder, service_info,
-                                        compat, service_intent, archive);
+                                        compat, service_intent, archive, context);
         if (env->ExceptionCheck()) {
           env->ExceptionDescribe();
           env->ExceptionClear();
@@ -517,7 +523,8 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     pthread_mutex_unlock(&g_service_mutex);
     if (!ready) { delete request; return; }
   }
-  if (token_local && enqueue_service_args(env, at, at_cls, token_local, service_intent, code)) {
+  if (token_local && enqueue_service_args(env, at, at_cls, token_local, service_intent, code,
+                                          context)) {
     const jlong ticket = request->ticket;
     const bool observed = observes_start_receipts(env);
     pthread_mutex_lock(&g_service_mutex);

@@ -4,6 +4,18 @@
 
 namespace desk::service {
 
+// 0x2969bc / 0x2979c4: ActivityThread$H message codes (CREATE_SERVICE,
+// SERVICE_ARGS, STOP_SERVICE, RECEIVER) resolved once per process.
+struct ServiceMessageContext {
+  int create_service = 0x72;
+  int service_args = 0x73;
+  int stop_service = 0x74;
+  int receiver = 0x71;
+};
+ServiceMessageContext resolve_service_message_context(JNIEnv* env);
+bool send_activity_thread_message(JNIEnv* env, jobject at, jclass at_cls,
+                                  int what, jobject payload);
+
 enum class BindingOp { bind, rebind, unbind };
 bool schedule_binding(JNIEnv* env, jobject at, jclass type, jobject token,
                       jobject intent, BindingOp op);
@@ -19,11 +31,12 @@ jobject read_service_archive(JNIEnv* env, jobject host_app);
 jobject make_target_service_info(JNIEnv* env, jobject archive,
                                  const char* name, Admission& route);
 bool enqueue_service_args(JNIEnv* env, jobject at, jclass at_cls,
-                          jobject token, jobject intent, int start_id);
+                          jobject token, jobject intent, int start_id,
+                          const ServiceMessageContext& messages);
 bool enqueue_stop_service(JNIEnv* env, jobject at, jclass at_cls,
-                          jobject binder);
+                          jobject binder, const ServiceMessageContext& messages);
 bool schedule_create_service(JNIEnv* env, jobject at, jclass at_cls,
                              jobject token, jobject service_info,
-                             jobject compat);
+                             jobject compat, const ServiceMessageContext& messages);
 
 }  // namespace desk::service

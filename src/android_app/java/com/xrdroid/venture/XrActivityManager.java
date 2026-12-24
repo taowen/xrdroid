@@ -35,13 +35,6 @@ final class XrActivityManager {
     private static volatile XrExitHistory history;
     private static volatile android.app.Application receiverHost;
 
-    private static native IBinder createEndpoint(Context worker, String host, String guest, Object system);
-    private static native void clearEndpoint();
-
-    static IBinder nativeCreateEndpoint(Context worker, String host, String guest, Object system) {
-        return createEndpoint(worker, host, guest, system);
-    }
-
     // 0x2e0a5c: native app init installs the endpoint and publishes state here.
     static synchronized void activate(String guest, String host, Context worker, Object system) {
         if (guest == null || guest.isEmpty() || host == null || host.isEmpty()) return;
@@ -111,48 +104,6 @@ final class XrActivityManager {
         if (guest != null && guest.equals(activeGuest)) {
             activeGuest = null;
             activeWorker = null;
-            clearEndpoint();
-        }
-    }
-
-    static synchronized boolean install(String guest, Context context, String role) {
-        String host = context.getPackageName();
-        if (guest == null || guest.isEmpty() || guest.equals(host)) return false;
-        if (activeGuest != null)
-            return activeGuest.equals(guest) && host.equals(activeHost);
-        try {
-            Class<?> api = Class.forName("android.app.IActivityManager");
-            Field field = ActivityManager.class.getDeclaredField("IActivityManagerSingleton");
-            field.setAccessible(true);
-            Object singleton = field.get(null);
-            Class<?> type = Class.forName("android.util.Singleton");
-            Field instance = type.getDeclaredField("mInstance");
-            instance.setAccessible(true);
-            boolean route = "svcstub".equals(role) || "rcvstub".equals(role)
-                    || context instanceof com.sanbuff.stub.StubActivity && !(context instanceof XrImmersiveActivity);
-            Context worker = route ? context.getApplicationContext() : null;
-            synchronized (singleton) {
-                Object system = type.getMethod("get").invoke(singleton);
-                if (!api.isInstance(system)) throw new IllegalStateException("Missing activity manager");
-                IBinder endpoint = nativeCreateEndpoint(context.getApplicationContext(), host, guest, system);
-                if (endpoint == null) return false;
-                Class<?> stub = Class.forName("android.app.IActivityManager$Stub");
-                Method asInterface = stub.getDeclaredMethod("asInterface", IBinder.class);
-                asInterface.setAccessible(true);
-                Object proxy = asInterface.invoke(null, endpoint);
-                if (proxy == null) return false;
-                instance.set(singleton, proxy);
-                backend = system;
-                apiClass = api;
-                history = new XrExitHistory(api);
-                activeGuest = guest;
-                activeHost = host;
-                activeWorker = worker;
-                return true;
-            }
-        } catch (ReflectiveOperationException | RuntimeException | LinkageError e) {
-            Log.w("XrGame", "Activity manager endpoint unavailable", e);
-            return false;
         }
     }
 

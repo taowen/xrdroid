@@ -130,18 +130,11 @@ static bool worker_pool_dir(JNIEnv* env, jobject app, char* out, size_t size) {
 // 0x2e0a5c: install the native hook groups in the original order.
 bool install_engine_hooks(JNIEnv* env, jobject app, const char* role, int slot) {
   (void)slot;
-  // 0x2deb70 / 0x2e1658: IActivityManager endpoint into the Singleton.
-  bool endpoint = false;
+  bool ok = false;
   if (g_target_package[0])
-    endpoint = host::install_activity_manager_endpoint(env, app, role, g_target_package);
+    ok = host::install_hook_groups(env, app, role, g_target_package);
   if (env->ExceptionCheck()) env->ExceptionClear();
-  // 0x2cb740: PackageManager endpoint (the 0x2cb31c Huawei variant has no
-  // matching framework service on this device).
-  const bool packages = host::publish_package_manager(env, app);
-  if (env->ExceptionCheck()) env->ExceptionClear();
-  __android_log_print(packages ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, "XrGame",
-                      "nativeExc(1) hooks endpoint=%d packages=%d", int(endpoint), int(packages));
-  return endpoint || packages;
+  return ok;
 }
 
 jobject engine_app_init(JNIEnv* env, jobject app) {

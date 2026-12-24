@@ -101,8 +101,8 @@ bool engine_configure_from_intent(JNIEnv* env, jobject intent);
 bool engine_prepare_stub_reentry(JNIEnv* env);
 
 namespace host {
-bool install_activity_manager_endpoint(JNIEnv* env, jobject app, const char* role,
-                                       const char* guest);
+// 0x2e0a5c: build the endpoint table and run the install groups in order.
+bool install_hook_groups(JNIEnv* env, jobject app, const char* role, const char* guest);
 }
 
 // --- process_env.cpp --------------------------------------------------------

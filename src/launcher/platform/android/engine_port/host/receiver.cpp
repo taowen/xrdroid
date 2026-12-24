@@ -4,6 +4,7 @@
 #include "receiver_worker.h"
 #include <android/api-level.h>
 #include "framework/application_thread.h"
+#include "../service/framework.h"
 #include <android/log.h>
 #include <string>
 #include <utility>
@@ -148,7 +149,55 @@ bool enqueue_receiver(JNIEnv* env, jobject thread, jobject pending, jobject inte
   env->CallObjectMethod(intent, set, target);
   if (env->ExceptionCheck()) return false;
   auto status = framework::schedule(env, thread, at, "scheduleReceiver", args, compat, &result);
-  return status == framework::ScheduleResult::queued;
+  if (status == framework::ScheduleResult::queued) return true;
+  if (status == framework::ScheduleResult::threw) return false;
+  // 0x2969bc RECEIVER code: direct ReceiverData + ActivityThread$H message
+  // when scheduleReceiver is unavailable on this release.
+  if (env->PushLocalFrame(32) != JNI_OK) return false;
+  jclass rd_cls = env->FindClass("android/app/ActivityThread$ReceiverData");
+  jmethodID rd_ctor = rd_cls ? env->GetMethodID(rd_cls, "<init>", "()V") : nullptr;
+  jobject rd = rd_ctor ? env->NewObject(rd_cls, rd_ctor) : nullptr;
+  if (env->ExceptionCheck()) { env->ExceptionClear(); rd = nullptr; }
+  bool ready = rd != nullptr;
+  auto set_obj = [&](const char* name, const char* sig, jobject value) {
+    if (!ready || !value) return;
+    jfieldID field = env->GetFieldID(rd_cls, name, sig);
+    if (!field || env->ExceptionCheck()) { env->ExceptionClear(); return; }
+    env->SetObjectField(rd, field, value);
+    if (env->ExceptionCheck()) { env->ExceptionClear(); ready = false; }
+  };
+  auto set_int = [&](const char* name, jint value) {
+    if (!ready) return;
+    jfieldID field = env->GetFieldID(rd_cls, name, "I");
+    if (!field || env->ExceptionCheck()) { env->ExceptionClear(); return; }
+    env->SetIntField(rd, field, value);
+    if (env->ExceptionCheck()) { env->ExceptionClear(); ready = false; }
+  };
+  auto set_bool = [&](const char* name, jboolean value) {
+    if (!ready) return;
+    jfieldID field = env->GetFieldID(rd_cls, name, "Z");
+    if (!field || env->ExceptionCheck()) { env->ExceptionClear(); return; }
+    env->SetBooleanField(rd, field, value);
+    if (env->ExceptionCheck()) { env->ExceptionClear(); ready = false; }
+  };
+  if (ready) {
+    set_obj("intent", "Landroid/content/Intent;", intent);
+    set_obj("info", "Landroid/content/pm/ActivityInfo;", activity);
+    set_obj("compatInfo", "Landroid/content/res/CompatibilityInfo;", compat);
+    set_int("resultCode", args.ints[0]);
+    set_obj("resultData", "Ljava/lang/String;", result.data);
+    set_obj("resultExtras", "Landroid/os/Bundle;", args.bundle);
+    set_bool("ordered", args.flag ? JNI_TRUE : JNI_FALSE);
+    set_int("user", args.ints[1]);
+    set_int("sendingUid", args.ints[3]);
+    set_obj("sentFromPackage", "Ljava/lang/String;", result.sender);
+  }
+  const auto messages = service::resolve_service_message_context(env);
+  bool queued = ready &&
+      service::send_activity_thread_message(env, thread, at, messages.receiver, rd);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); queued = false; }
+  env->PopLocalFrame(nullptr);
+  return queued;
 }
 
 // Keep guest class loading and the initial Handler observer installation

@@ -151,11 +151,7 @@ public final class XrStubRuntime {
         }
 
         if (reportStatus) XrLaunchStatus.enter("配置组件路由");
-        // 0x2e0a5c already installed the endpoint during nativeExc(1); keep
-        // the Java path only as a fallback for host-process panels.
-        if (!XrActivityManager.published()
-                && !XrActivityManager.install(pkg, host, role) && XrActivityManager.published())
-            throw new IllegalStateException("Conflicting ActivityManager routing owner");
+        // 0x2e0a5c installs the framework endpoints from nativeExc(1).
         if (reportStatus) XrLaunchStatus.enter("启动目标组件");
     }
 

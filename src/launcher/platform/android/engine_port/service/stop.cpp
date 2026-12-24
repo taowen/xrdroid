@@ -49,7 +49,8 @@ bool stop_framework_service(JNIEnv* env, jobject at, jclass at_cls,
   pthread_mutex_unlock(&g_service_mutex);
 
   bool sent = binder_local
-                  ? enqueue_stop_service(env, at, at_cls, binder_local)
+                  ? enqueue_stop_service(env, at, at_cls, binder_local,
+                                         resolve_service_message_context(env))
                   : false;
   if (!sent) {
     if (binder_local)

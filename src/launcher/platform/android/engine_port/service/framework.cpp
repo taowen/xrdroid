@@ -4,6 +4,7 @@
 #include "../framework/application_thread.h"
 #include "registry.h"
 #include "common/log.h"
+#include <mutex>
 
 namespace desk::service {
 
@@ -321,30 +322,47 @@ int h_message_what(JNIEnv* env, jobject mh, const char* name, int fallback) {
   return value < 0 ? fallback : value;
 }
 
-// 0x1979c4 resolves these values once per process. 0x1969bc passes the
-// three service codes together; RECEIVER has its own slot.
-struct ServiceMessages {
-  int args, stop;
-};
-
-const ServiceMessages& service_messages(JNIEnv* env, jobject handler) {
-  static const ServiceMessages messages{
-      h_message_what(env, handler, "SERVICE_ARGS", 0x73),
-      h_message_what(env, handler, "STOP_SERVICE", 0x74)};
-  return messages;
+// 0x2979c4 + 0x2969bc: resolve CREATE_SERVICE / SERVICE_ARGS / STOP_SERVICE /
+// RECEIVER once per process and pass the whole context into the dispatch path.
+ServiceMessageContext resolve_service_message_context(JNIEnv* env) {
+  static std::mutex lock;
+  static bool ready = false;
+  static ServiceMessageContext cached;
+  std::lock_guard<std::mutex> guard(lock);
+  if (ready) return cached;
+  ServiceMessageContext messages;
+  if (env) {
+    jclass at_cls = env->FindClass("android/app/ActivityThread");
+    jmethodID current = at_cls ? env->GetStaticMethodID(
+        at_cls, "currentActivityThread", "()Landroid/app/ActivityThread;") : nullptr;
+    jobject at = (current && !env->ExceptionCheck())
+                     ? env->CallStaticObjectMethod(at_cls, current) : nullptr;
+    if (env->ExceptionCheck()) { env->ExceptionClear(); at = nullptr; }
+    jobject handler = at ? activity_thread_mh(env, at, at_cls) : nullptr;
+    if (handler) {
+      messages.create_service = h_message_what(env, handler, "CREATE_SERVICE", 0x72);
+      messages.service_args = h_message_what(env, handler, "SERVICE_ARGS", 0x73);
+      messages.stop_service = h_message_what(env, handler, "STOP_SERVICE", 0x74);
+      messages.receiver = h_message_what(env, handler, "RECEIVER", 0x71);
+    }
+    if (handler) env->DeleteLocalRef(handler);
+    if (at) env->DeleteLocalRef(at);
+    if (at_cls) env->DeleteLocalRef(at_cls);
+  }
+  cached = messages;
+  ready = true;
+  return cached;
 }
 
 // Keep the same Handler and message payload as 0x17ace4. Calling
 // Handler.sendMessage directly exposes a rejected post to the registry.
 bool send_activity_thread_message(JNIEnv* env, jobject at, jclass at_cls,
-                                  int ServiceMessages::*code,
-                                  jobject payload) {
+                                  int what, jobject payload) {
   if (!env || !at || !at_cls || !payload)
     return false;
   jobject mh = activity_thread_mh(env, at, at_cls);
   if (!mh)
     return false;
-  int what = service_messages(env, mh).*code;
   jclass h_cls = env->GetObjectClass(mh);
   jmethodID obtain = h_cls
                          ? env->GetMethodID(
@@ -438,34 +456,72 @@ jobject make_service_args_data(JNIEnv* env, jobject token, jobject intent,
 }
 
 bool enqueue_service_args(JNIEnv* env, jobject at, jclass at_cls,
-                          jobject token, jobject intent, int start_id) {
+                          jobject token, jobject intent, int start_id,
+                          const ServiceMessageContext& messages) {
   jobject data = make_service_args_data(env, token, intent, start_id);
   if (!data)
     return false;
-  bool sent = send_activity_thread_message(env, at, at_cls, &ServiceMessages::args, data);
+  bool sent = send_activity_thread_message(env, at, at_cls, messages.service_args, data);
   env->DeleteLocalRef(data);
   return sent;
 }
 
 bool enqueue_stop_service(JNIEnv* env, jobject at, jclass at_cls,
-                          jobject binder) {
+                          jobject binder, const ServiceMessageContext& messages) {
   if (!env || !at || !at_cls || !binder)
     return false;
   // STOP_SERVICE carries the created service token directly.
-  return send_activity_thread_message(env, at, at_cls, &ServiceMessages::stop, binder);
+  return send_activity_thread_message(env, at, at_cls, messages.stop_service, binder);
 }
 
-// 0x17bcb4 passes mode zero to 0x17afe4. The direct CreateServiceData
-// branch is for a different mode, not a retry after scheduleCreateService.
+// 0x17ace4 direct branch: CreateServiceData message with the resolved
+// CREATE_SERVICE code, used when scheduleCreateService is unavailable.
+static bool send_create_service_message(JNIEnv* env, jobject at, jclass at_cls,
+                                        jobject token, jobject service_info,
+                                        jobject compat, int what) {
+  jclass cls = env->FindClass("android/app/ActivityThread$CreateServiceData");
+  if (!cls) {
+    env->ExceptionClear();
+    return false;
+  }
+  jmethodID ctor = env->GetMethodID(cls, "<init>", "()V");
+  jobject data = ctor ? env->NewObject(cls, ctor) : nullptr;
+  if (env->ExceptionCheck()) { env->ExceptionClear(); data = nullptr; }
+  bool ready = data != nullptr;
+  if (ready) {
+    auto set = [&](const char* name, const char* sig, jobject value) {
+      if (!ready || !value) return;
+      jfieldID field = find_field(env, cls, name, sig);
+      if (!field) return;
+      env->SetObjectField(data, field, value);
+      if (env->ExceptionCheck()) { env->ExceptionClear(); ready = false; }
+    };
+    set("token", "Landroid/os/IBinder;", token);
+    set("info", "Landroid/content/pm/ServiceInfo;", service_info);
+    set("compatInfo", "Landroid/content/res/CompatibilityInfo;", compat);
+  }
+  bool sent = ready && send_activity_thread_message(env, at, at_cls, what, data);
+  if (data) env->DeleteLocalRef(data);
+  env->DeleteLocalRef(cls);
+  return sent;
+}
+
+// 0x17bcb4 passes mode zero to 0x17afe4: scheduleCreateService is primary;
+// the CreateServiceData + H message branch is the 0x17ace4 direct path.
 bool schedule_create_service(JNIEnv* env, jobject at, jclass at_cls,
                              jobject token, jobject service_info,
-                             jobject compat) {
+                             jobject compat, const ServiceMessageContext& messages) {
   if (!env || !at || !at_cls || !token || !service_info) return false;
   framework::ScheduleArgs args{};
   args.token = token;
   args.service_info = service_info;
-  return framework::schedule(env, at, at_cls, "scheduleCreateService", args, compat) ==
-         framework::ScheduleResult::queued;
+  const auto status = framework::schedule(env, at, at_cls, "scheduleCreateService",
+                                          args, compat);
+  if (env->ExceptionCheck()) return false;
+  if (status == framework::ScheduleResult::queued) return true;
+  if (status == framework::ScheduleResult::threw) return false;
+  return send_create_service_message(env, at, at_cls, token, service_info, compat,
+                                     messages.create_service);
 }
 
 bool schedule_binding(JNIEnv* env, jobject at, jclass type, jobject token,

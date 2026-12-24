@@ -1458,8 +1458,11 @@ def show_calls(path, reference=False, strict=False):
                 if not reference and cls.get_name() == "Lcom/xrdroid/venture/XrActivityManager;":
                     native = {m.get_name() for m in cls.get_methods() if m.get_access_flags() & 0x100}
                     names = {m.get_name() for m in cls.get_methods()}
-                    binding_endpoint = ({"createEndpoint", "clearEndpoint"} <= native
+                    binding_endpoint = ("activate" in names
                                         and "dispatchParcel" in names
+                                        and "install" not in names
+                                        and "createEndpoint" not in native
+                                        and "clearEndpoint" not in native
                                         and "Ljava/lang/reflect/Proxy;" not in
                                         {i.get_output() for m in cls.get_methods()
                                          for i in m.get_instructions()})

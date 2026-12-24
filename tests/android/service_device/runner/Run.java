@@ -3867,86 +3867,18 @@ public final class Run extends Instrumentation {
         return field.getInt(null);
     }
 
-    private void checkBindingParcel(Intent source) throws Exception {
-        String descriptor = "android.app.IActivityManager";
-        Class<?> stub = Class.forName(descriptor + "$Stub");
-        String alias;
-        try {
-            transaction(stub, "bindServiceInstance");
-            alias = "bindServiceInstance";
-        } catch (NoSuchFieldException older) {
-            alias = "bindIsolatedService";
-        }
-        int named = transaction(stub, alias), ordinary = transaction(stub, "bindService");
-        boolean wide = false;
-        for (Method method : Class.forName(descriptor).getMethods())
-            if (alias.equals(method.getName())) wide = method.getParameterTypes()[5] == long.class;
-        final boolean longFlags = wide;
-        final long options = wide ? (1L << 35) | 1 : 1;
-        IBinder caller = new Binder(), token = new Binder(), connection = new Binder();
-        int user = android.os.Process.myUid() / 100000;
-        for (boolean guest : new boolean[]{true, false}) {
-            Intent request = guest ? source : new Intent().setClassName("android", "android.Test");
-            Binder sink = new Binder() {
-                @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) {
-                    require(code == (guest ? ordinary : named), "wrong bind transaction " + code);
-                    data.enforceInterface(descriptor);
-                    require(data.readStrongBinder() == caller && data.readStrongBinder() == token, "caller/token");
-                    require(data.readInt() == 1, "missing intent");
-                    Intent routed = Intent.CREATOR.createFromParcel(data);
-                    if (guest) {
-                        require(routed.getComponent().getClassName().startsWith("com.sanbuff.stub.StubServiceSvc")
-                                && "iso#alpha".equals(routed.getStringExtra("XR_SERVICE_ISOLATION")), "slot key");
-                    } else require(request.filterEquals(routed), "external intent changed");
-                    require("fixture/type".equals(data.readString()), "resolved type");
-                    IBinder callback = data.readStrongBinder();
-                    require(callback != null && (guest ? callback != connection : callback == connection),
-                            "connection mapping");
-                    require((longFlags ? data.readLong() : data.readInt()) == options, "lost bind flags");
-                    if (!guest) require("alpha".equals(data.readString()), "external instance");
-                    require((guest ? host.getPackageName() : PKG).equals(data.readString())
-                            && data.readInt() == user && data.dataAvail() == 0, "invalid bind tail");
-                    reply.writeNoException();
-                    reply.writeInt(37);
-                    return true;
-                }
-            };
-            Object delegate = stub.getMethod("asInterface", IBinder.class).invoke(null, sink);
-            Class<?> manager = host.getClassLoader().loadClass("com.xrdroid.venture.XrActivityManager");
-            IBinder endpoint = (IBinder) call(manager, "createEndpoint",
-                    new Class[]{Context.class, String.class, String.class, Object.class},
-                    host, PKG, "svcstub", delegate);
-            IInterface client = (IInterface) stub.getMethod("asInterface", IBinder.class)
-                    .invoke(null, endpoint);
-            Parcel in = Parcel.obtain(), out = Parcel.obtain();
-            try {
-                in.writeInterfaceToken(descriptor);
-                in.writeStrongBinder(caller);
-                in.writeStrongBinder(token);
-                in.writeInt(1);
-                request.writeToParcel(in, 0);
-                in.writeString("fixture/type");
-                in.writeStrongBinder(connection);
-                if (wide) in.writeLong(options); else in.writeInt((int) options);
-                in.writeString("alpha");
-                in.writeString(PKG);
-                in.writeInt(user);
-                require(client.asBinder().transact(named, in, out, 0), "bind transport");
-                out.readException();
-                require(out.readInt() == 37, "bind reply");
-            } finally {
-                out.recycle();
-                in.recycle();
-            }
-        }
-        trace.append(alias).append(wide ? "/64 " : "/32 ").append("bind-rewrite+forward ");
-    }
-
     private void checkInstanceBindings() throws Exception {
         ClassLoader loader = host.getClassLoader();
         Class<?> manager = loader.loadClass("com.xrdroid.venture.XrActivityManager");
-        require(Boolean.TRUE.equals(call(manager, "install",
-                new Class[]{String.class, Context.class, String.class}, PKG, host, "svcstub")), "IAM unavailable");
+        java.lang.reflect.Field singletonField = android.app.ActivityManager.class
+                .getDeclaredField("IActivityManagerSingleton");
+        singletonField.setAccessible(true);
+        Object singleton = singletonField.get(null);
+        Object system = singleton.getClass().getMethod("get").invoke(singleton);
+        call(manager, "activate",
+                new Class[]{String.class, String.class, Context.class, Object.class},
+                PKG, host.getPackageName(), host, system);
+        require(Boolean.TRUE.equals(call(manager, "published", new Class[]{})), "IAM unavailable");
         Context caller = (Context) loader.loadClass("com.xrdroid.venture.XrStubContext")
                 .getConstructor(Context.class).newInstance(host);
         Intent source = new Intent("fixture.BIND_INSTANCE").setClassName(PKG, PKG + ".Probe$Instance");
@@ -3978,7 +3910,6 @@ public final class Run extends Instrumentation {
             require(ids.get(0).equals(ids.get(1)) && new java.util.HashSet<>(ids).size() == 3,
                     "instance allocation " + ids);
             trace.append("binding-workers/").append(ids).append(' ');
-            checkBindingParcel(source);
             String pid = ids.get(3).substring("fixture.".length());
             String reply = nested.poll(10, TimeUnit.SECONDS);
             trace.append("nested/").append(reply).append(' ');

@@ -239,8 +239,10 @@ namespace {
 // return Integer.valueOf(2).
 jobject dispatch_stub_svc_args(JNIEnv* env, jobject, jobject b, jobject c) {
   const jint start_id = integer_arg(env, c);
-  // 0x2981c8 -> 0x26c00c service dispatch for the envelope Intent.
-  submit_service(env, b, start_id, nullptr);
+  // 0x2969bc: resolve the four ActivityThread$H message codes and pass the
+  // context into 0x2981c8 -> 0x26c00c service dispatch.
+  const auto messages = service::resolve_service_message_context(env);
+  submit_service(env, b, start_id, nullptr, nullptr, nullptr, &messages);
   // 0x2983d0(slot): arm the per-slot stop/exit monitor after dispatch.
   const int slot = engine_native_slot();
   if (slot > 0) service::start_stop_monitor(env);
