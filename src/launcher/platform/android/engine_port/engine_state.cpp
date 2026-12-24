@@ -34,7 +34,15 @@ char g_target_profile[128] = {};
 char g_target_apk[700] = {};
 char g_target_lib[700] = {};
 char g_app_class[256] = "android.app.Application";
+// 0x2958cc: target service class cached from the slot record (getTarget).
+char g_slot_target[256] = {};
+// 0x2952b4: process name cached from the slot record (getProcName).
+char g_slot_process[128] = {};
 jobject g_agent_controller = nullptr;
+namespace {
+std::mutex g_app_ref_mutex;
+jobject g_app_global = nullptr;
+}  // namespace
 
 // True once TARGET_APK / TARGET_NATIVE_DIR / TARGET_APP_CLASS were supplied by
 // the launch Intent (0x197b0c).  Explicit values are not overwritten by the
@@ -141,7 +149,7 @@ bool intent_get_string_extra(JNIEnv* env, jobject intent, const char* key,
   return ok && out[0] != 0;
 }
 
-static void refresh_target_paths() {
+void refresh_target_paths() {
   if (!g_data_dir[0])
     return;
   // 0x17eab4 / 0x2bccf4: the engine root is <dataDir>/virtual[/<profile>]
@@ -158,6 +166,43 @@ static void refresh_target_paths() {
     snprintf(g_target_lib, sizeof(g_target_lib), "%s/files/target_apk/%s/lib",
              g_data_dir, g_target_package);
   }
+}
+
+// 0x2a1764: retain the first Application as a process-wide global reference.
+void cache_application_global(JNIEnv* env, jobject app) {
+  if (!env || !app) return;
+  std::lock_guard lock(g_app_ref_mutex);
+  if (g_app_global) return;
+  jobject ref = env->NewGlobalRef(app);
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    return;
+  }
+  g_app_global = ref;
+}
+
+jobject engine_application_global(JNIEnv* env) {
+  if (!env) return nullptr;
+  std::lock_guard lock(g_app_ref_mutex);
+  if (!g_app_global) return nullptr;
+  jobject local = env->NewLocalRef(g_app_global);
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    return nullptr;
+  }
+  return local;
+}
+
+// 0x1bcf38 variant: read Context.getPackageName().
+bool context_package_name(JNIEnv* env, jobject ctx, char* out, size_t size) {
+  if (!out || size == 0) return false;
+  out[0] = 0;
+  if (!env || !ctx) return false;
+  jstring name = jni_call_string(env, ctx, "getPackageName", "()Ljava/lang/String;");
+  if (!name) return false;
+  const bool copied = jni_copy_string(env, name, out, size);
+  env->DeleteLocalRef(name);
+  return copied && out[0] != 0;
 }
 
 void ensure_dir(const char* path) {

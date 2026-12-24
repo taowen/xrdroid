@@ -834,6 +834,54 @@ std::string desk::service::take_pool_stop(uint32_t sequence) {
   return write_members(gate.fd, slot, row) ? name : std::string{};
 }
 
+bool desk::service::query_slot_record(const std::string& pool_dir, int slot,
+                                      const char* role, SlotRecord& out) {
+  out = SlotRecord{};
+  if (pool_dir.empty() || slot < 1 || slot > kSlots || !role) return false;
+  File gate(pool_dir + "/pool.ipc");
+  if (gate.fd < 0) return false;
+  if (flock(gate.fd, LOCK_SH) != 0) return false;
+  Record row{};
+  const off_t offset = strcmp(role, "act") == 0 ? activity_offset(slot)
+                      : strcmp(role, "rcv") == 0 ? worker_offset(Worker::receiver, slot)
+                                                 : worker_offset(Worker::service, slot);
+  bool ok = pread(gate.fd, &row, sizeof(row), offset) == sizeof(row) &&
+            row.state == 2 && !(row.sequence & 1);
+  if (ok) {
+    snprintf(out.target, sizeof(out.target), "%.*s", int(sizeof(out.target) - 1), row.primary);
+    snprintf(out.process, sizeof(out.process), "%.*s", int(sizeof(out.process) - 1), row.process);
+    snprintf(out.package, sizeof(out.package), "%.*s", int(sizeof(out.package) - 1), row.package);
+    snprintf(out.profile, sizeof(out.profile), "%.*s", int(sizeof(out.profile) - 1), row.profile);
+  }
+  flock(gate.fd, LOCK_UN);
+  return ok;
+}
+
+void desk::service::worker_heartbeat(const std::string& pool_dir, int slot, const char* role) {
+  if (pool_dir.empty() || slot < 1 || slot > kSlots || !role) return;
+  static std::atomic<int> failures{0};
+  File gate(pool_dir + "/pool.ipc");
+  if (gate.fd < 0 || flock(gate.fd, LOCK_EX) != 0) return;
+  Record row{};
+  const off_t base = strcmp(role, "act") == 0 ? activity_offset(slot)
+                    : strcmp(role, "rcv") == 0 ? worker_offset(Worker::receiver, slot)
+                                               : worker_offset(Worker::service, slot);
+  if (pread(gate.fd, &row, sizeof(row), base) == sizeof(row) && row.state == 2 &&
+      !(row.sequence & 1) && (!row.worker || row.worker == getpid())) {
+    timespec ts{};
+    if (clock_gettime(CLOCK_REALTIME, &ts) == 0) {
+      int64_t now = ts.tv_sec * 1000LL + ts.tv_nsec / 1000000;
+      pwrite(gate.fd, &now, sizeof(now), base + offsetof(Record, timestamp));
+      if (!row.worker) {
+        int32_t pid = getpid();
+        pwrite(gate.fd, &pid, sizeof(pid), base + offsetof(Record, worker));
+      }
+      failures.store(0);
+    }
+  }
+  flock(gate.fd, LOCK_UN);
+}
+
 extern "C" JNIEXPORT jlong JNICALL
 Java_com_xrdroid_venture_XrRuntime_receiverWorker(JNIEnv* env, jclass, jstring root,
     jstring session, jstring package, jstring profile, jstring process, jstring receiver, jstring action) {

@@ -269,7 +269,8 @@ IamOutcome dispatch(JNIEnv* env, jint code, jobject in, jobject out,
   if (!pkg || env->ExceptionCheck()) return answer(env, out, false);
   auto mapped = map_connection(env, connection, pkg, name, key);
   if (!mapped || env->ExceptionCheck()) return answer(env, out, false);
-  return rewrite_binding(env, in, target, prefix, tail, end, mapped, flags, user);
+  auto rewritten = rewrite_binding(env, in, target, prefix, tail, end, mapped, flags, user);
+  return rewritten;
 }
 
 }  // namespace

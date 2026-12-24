@@ -18,6 +18,7 @@
 #include "engine_internal.h"
 #ifndef XRDROID_VHOST
 #include "service/dispatch_internal.h"
+#include "service/process_slots.h"
 #endif
 
 #include <cstdio>
@@ -238,7 +239,11 @@ namespace {
 // return Integer.valueOf(2).
 jobject dispatch_stub_svc_args(JNIEnv* env, jobject, jobject b, jobject c) {
   const jint start_id = integer_arg(env, c);
+  // 0x2981c8 -> 0x26c00c service dispatch for the envelope Intent.
   submit_service(env, b, start_id, nullptr);
+  // 0x2983d0(slot): arm the per-slot stop/exit monitor after dispatch.
+  const int slot = engine_native_slot();
+  if (slot > 0) service::start_stop_monitor(env);
   if (!g_svc_args_method) return nullptr;
   return env->CallStaticObjectMethod(g_svc_args_class, g_svc_args_method, jint(2));
 }

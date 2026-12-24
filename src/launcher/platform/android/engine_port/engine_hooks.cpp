@@ -130,6 +130,8 @@ void init_property_bridge(JNIEnv* env) {
   }
   if (env && env->ExceptionCheck())
     env->ExceptionClear();
+  // 0x2a5cdc: the JNI bootstrap handshake is complete; release 0x2a5e04.
+  notify_app_init_ready();
 }
 
 

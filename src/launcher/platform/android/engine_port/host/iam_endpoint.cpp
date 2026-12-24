@@ -272,13 +272,10 @@ bool init_hooks(JNIEnv* env) {
   return !g_hooks.empty();
 }
 
-}  // namespace
-
-extern "C" JNIEXPORT jobject JNICALL
-Java_com_xrdroid_venture_XrActivityManager_createEndpoint(JNIEnv* env, jclass,
-    jobject worker, jstring host, jstring guest, jobject system) {
-  std::lock_guard<std::mutex> guard(g_init_lock);
-  if (!system || !host || !guest) return nullptr;
+// 0x2da63c (AIBinder_Class_define + AIBinder_new) held under g_init_lock.
+jobject create_endpoint_locked(JNIEnv* env, jobject worker, const char* host,
+                               const char* guest, jobject system) {
+  if (!system || !host || !*host || !guest || !*guest) return nullptr;
   if (!g_endpoint) {
     auto* st = new Endpoint();
     if (env->GetJavaVM(&st->vm) != JNI_OK) { delete st; return nullptr; }
@@ -288,19 +285,8 @@ Java_com_xrdroid_venture_XrActivityManager_createEndpoint(JNIEnv* env, jclass,
     }
     st->system = env->NewGlobalRef(system);
     st->worker = worker ? env->NewGlobalRef(worker) : nullptr;
-    const char* h = env->GetStringUTFChars(host, nullptr);
-    const char* g = env->GetStringUTFChars(guest, nullptr);
-    if (!h || !g) {
-      env->ExceptionClear();
-      if (h) env->ReleaseStringUTFChars(host, h);
-      if (g) env->ReleaseStringUTFChars(guest, g);
-      delete st;
-      return nullptr;
-    }
-    st->host = h;
-    st->guest = g;
-    env->ReleaseStringUTFChars(host, h);
-    env->ReleaseStringUTFChars(guest, g);
+    st->host = host;
+    st->guest = guest;
     st->klass = AIBinder_Class_define("android.app.IActivityManager",
         [](void* args) -> void* { return args; }, destroy, on_transact);
     if (!st->klass) { delete st; return nullptr; }
@@ -315,11 +301,7 @@ Java_com_xrdroid_venture_XrActivityManager_createEndpoint(JNIEnv* env, jclass,
     if (!st->local) { delete st; return nullptr; }
     g_endpoint = st;
   } else {
-    const char* g = env->GetStringUTFChars(guest, nullptr);
-    if (g) {
-      g_endpoint->guest = g;
-      env->ReleaseStringUTFChars(guest, g);
-    }
+    g_endpoint->guest = guest;
     if (worker) {
       if (g_endpoint->worker) env->DeleteGlobalRef(g_endpoint->worker);
       g_endpoint->worker = env->NewGlobalRef(worker);
@@ -328,10 +310,118 @@ Java_com_xrdroid_venture_XrActivityManager_createEndpoint(JNIEnv* env, jclass,
   return AIBinder_toJavaBinder(env, g_endpoint->local);
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_xrdroid_venture_XrActivityManager_clearEndpoint(JNIEnv*, jclass) {
+}  // namespace
+
+bool install_activity_manager_endpoint(JNIEnv* env, jobject app, const char* role,
+                                       const char* guest) {
+  // 0x2deb70 / 0x2e1658: build the IActivityManager endpoint and replace the
+  // process Singleton instance with the new Stub$Proxy.
+  if (!env || !app || !role || !guest || !*guest) return false;
   std::lock_guard<std::mutex> guard(g_init_lock);
-  if (g_endpoint) g_endpoint->guest.clear();
+  if (g_endpoint && !g_endpoint->guest.empty()) return g_endpoint->guest == guest;
+
+  jclass app_cls = env->GetObjectClass(app);
+  jmethodID get_pkg = app_cls ? env->GetMethodID(app_cls, "getPackageName",
+                                                "()Ljava/lang/String;") : nullptr;
+  if (env->ExceptionCheck() || !get_pkg) { env->ExceptionClear(); return false; }
+  jstring host_str = static_cast<jstring>(env->CallObjectMethod(app, get_pkg));
+  if (!host_str || env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  char host[256] = {};
+  const char* host_utf = env->GetStringUTFChars(host_str, nullptr);
+  if (host_utf) {
+    snprintf(host, sizeof(host), "%s", host_utf);
+    env->ReleaseStringUTFChars(host_str, host_utf);
+  }
+  env->DeleteLocalRef(host_str);
+  if (!host[0]) return false;
+
+  jobject worker = nullptr;
+  if (strcmp(role, "svc") == 0 || strcmp(role, "rcv") == 0) {
+    jmethodID get_app = env->GetMethodID(app_cls, "getApplicationContext",
+                                         "()Landroid/content/Context;");
+    if (get_app) {
+      worker = env->CallObjectMethod(app, get_app);
+      if (env->ExceptionCheck()) { env->ExceptionClear(); worker = nullptr; }
+    } else {
+      env->ExceptionClear();
+    }
+  }
+  if (app_cls) env->DeleteLocalRef(app_cls);
+
+  jclass am = env->FindClass("android/app/ActivityManager");
+  jclass singleton_cls = env->FindClass("android/util/Singleton");
+  jfieldID singleton_field = am ? env->GetStaticFieldID(
+      am, "IActivityManagerSingleton", "Landroid/util/Singleton;") : nullptr;
+  if (env->ExceptionCheck() || !singleton_field) { env->ExceptionClear(); return false; }
+  jobject singleton = env->GetStaticObjectField(am, singleton_field);
+  if (env->ExceptionCheck() || !singleton) { env->ExceptionClear(); return false; }
+  jmethodID get = env->GetMethodID(singleton_cls, "get", "()Ljava/lang/Object;");
+  jobject system = (get && !env->ExceptionCheck()) ? env->CallObjectMethod(singleton, get) : nullptr;
+  if (env->ExceptionCheck() || !system) { env->ExceptionClear(); return false; }
+  jobject local = create_endpoint_locked(env, worker, host, guest, system);
+  if (!local) return false;
+  jclass stub = env->FindClass("android/app/IActivityManager$Stub");
+  jmethodID as_interface = stub ? env->GetStaticMethodID(
+      stub, "asInterface", "(Landroid/os/IBinder;)Landroid/app/IActivityManager;") : nullptr;
+  jobject proxy = (as_interface && !env->ExceptionCheck())
+                      ? env->CallStaticObjectMethod(stub, as_interface, local) : nullptr;
+  if (env->ExceptionCheck() || !proxy) { env->ExceptionClear(); return false; }
+  jfieldID instance_field = env->GetFieldID(singleton_cls, "mInstance", "Ljava/lang/Object;");
+  if (!instance_field || env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  env->MonitorEnter(singleton);
+  env->SetObjectField(singleton, instance_field, proxy);
+  env->MonitorExit(singleton);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+
+  // Publish the Java-side transaction policy state used by dispatchParcel.
+  jclass mgr = env->FindClass("com/xrdroid/venture/XrActivityManager");
+  jmethodID activate = mgr ? env->GetStaticMethodID(mgr, "activate",
+      "(Ljava/lang/String;Ljava/lang/String;Landroid/content/Context;Ljava/lang/Object;)V") : nullptr;
+  if (activate && !env->ExceptionCheck()) {
+    jstring jg = env->NewStringUTF(guest);
+    jstring jh = env->NewStringUTF(host);
+    env->CallStaticVoidMethod(mgr, activate, jg, jh, worker, system);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    if (jg) env->DeleteLocalRef(jg);
+    if (jh) env->DeleteLocalRef(jh);
+  } else {
+    env->ExceptionClear();
+  }
+  if (worker) env->DeleteLocalRef(worker);
+  env->DeleteLocalRef(local);
+  env->DeleteLocalRef(proxy);
+  env->DeleteLocalRef(system);
+  env->DeleteLocalRef(singleton);
+  env->DeleteLocalRef(singleton_cls);
+  env->DeleteLocalRef(am);
+  env->DeleteLocalRef(stub);
+  env->DeleteLocalRef(mgr);
+  return true;
 }
 
 }  // namespace desk::host
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_xrdroid_venture_XrActivityManager_createEndpoint(JNIEnv* env, jclass,
+    jobject worker, jstring host, jstring guest, jobject system) {
+  std::lock_guard<std::mutex> guard(desk::host::g_init_lock);
+  if (!system || !host || !guest) return nullptr;
+  const char* h = env->GetStringUTFChars(host, nullptr);
+  const char* g = env->GetStringUTFChars(guest, nullptr);
+  if (!h || !g) {
+    env->ExceptionClear();
+    if (h) env->ReleaseStringUTFChars(host, h);
+    if (g) env->ReleaseStringUTFChars(guest, g);
+    return nullptr;
+  }
+  jobject result = desk::host::create_endpoint_locked(env, worker, h, g, system);
+  env->ReleaseStringUTFChars(host, h);
+  env->ReleaseStringUTFChars(guest, g);
+  return result;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_xrdroid_venture_XrActivityManager_clearEndpoint(JNIEnv*, jclass) {
+  std::lock_guard<std::mutex> guard(desk::host::g_init_lock);
+  if (desk::host::g_endpoint) desk::host::g_endpoint->guest.clear();
+}

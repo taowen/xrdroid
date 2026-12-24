@@ -114,47 +114,117 @@ static void observe_worker(JNIEnv* env, jobject app) {
                       "nativeExc(1) worker publication observer=%d", int(ready));
 }
 
+static bool worker_pool_dir(JNIEnv* env, jobject app, char* out, size_t size) {
+  if (!out || size < 2) return false;
+  out[0] = '\0';
+  jobject dir = jni_call_object(env, app, "getNoBackupFilesDir", "()Ljava/io/File;");
+  if (!dir) return false;
+  jstring path = jni_call_string(env, dir, "getAbsolutePath", "()Ljava/lang/String;");
+  env->DeleteLocalRef(dir);
+  if (!path) return false;
+  const bool copied = jni_copy_string(env, path, out, size);
+  env->DeleteLocalRef(path);
+  return copied && out[0] != '\0';
+}
+
+// 0x2e0a5c: install the native hook groups in the original order.
+bool install_engine_hooks(JNIEnv* env, jobject app, const char* role, int slot) {
+  (void)slot;
+  // 0x2deb70 / 0x2e1658: IActivityManager endpoint into the Singleton.
+  bool endpoint = false;
+  if (g_target_package[0])
+    endpoint = host::install_activity_manager_endpoint(env, app, role, g_target_package);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  // 0x2cb740: PackageManager endpoint (the 0x2cb31c Huawei variant has no
+  // matching framework service on this device).
+  const bool packages = host::publish_package_manager(env, app);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  __android_log_print(packages ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, "XrGame",
+                      "nativeExc(1) hooks endpoint=%d packages=%d", int(endpoint), int(packages));
+  return endpoint || packages;
+}
+
 jobject engine_app_init(JNIEnv* env, jobject app) {
+  // 0x2a6728: NC1 mirrors the original non-host call chain.
   if (!env || !app)
     return nullptr;
-  const char* role = stub_role_from_cmdline();
-  if (strcmp(role, "wvr") == 0) return renderer_package(env);
+  // 0x2a70bc / 0x2a724c: cache Context.getDataDir -> <dataDir>/virtual.
+  cache_application_global(env, app);  // 0x2a1764
   initialize_application_paths(env, app);
-  // libvhost 0xb7a10 returns null even after successful setup.
-  if (strcmp(role, "host") == 0) return nullptr;
-  const bool published = host::publish_package_manager(env, app);
-  if (env->ExceptionCheck()) env->ExceptionClear();
-  __android_log_print(published ? ANDROID_LOG_INFO : ANDROID_LOG_WARN, "XrGame",
-                      "nativeExc(1) package manager verified=%d", int(published));
-  if (strcmp(role, "svc") == 0 || strcmp(role, "rcv") == 0) {
-    observe_worker(env, app);
-    if (env->ExceptionCheck()) return nullptr;
+  const char* role = engine_native_role();  // 0x2a66f8 / 0x2a6588
+  const int slot = engine_native_slot();    // 0x2a66b4 / 0x2a632c
+  if (is_host_process()) {
+    // 0x2a5ffc host branch: 0x2ab9b8 / 0x2a5620 only register the native
+    // service Binder and remember <dataDir>/files/pool.ipc.
+    return nullptr;
   }
-  if (!g_target_package[0] && (strcmp(role, "act") == 0 || strcmp(role, "svc") == 0 ||
-                               strcmp(role, "rcv") == 0)) {
-    // Only take the process lease here. APK paths and guest code still
-    // require the separately validated private launch envelope.
-    auto assigned = startup_package(env, app, role);
-    if (assigned || env->ExceptionCheck()) return assigned;
-  }
-  if (!g_target_package[0]) {
-    jobject intent = nullptr;
-    if (current_launch_intent(env, &intent)) {
-      engine_configure_from_intent(env, intent);
-      env->DeleteLocalRef(intent);
+
+  // 0x2a3b50 .. 0x2a3e70: read the claimed slot record (proc name, target
+  // service class, profile, guest package). The record is already written by
+  // the launcher before the stub process starts.
+  service::SlotRecord record{};
+  char pool_dir[600] = {};
+  if (slot > 0 && worker_pool_dir(env, app, pool_dir, sizeof(pool_dir)) &&
+      service::query_slot_record(pool_dir, slot, role, record)) {
+    if (record.process[0]) snprintf(g_slot_process, sizeof(g_slot_process), "%s", record.process);
+    if (record.target[0]) snprintf(g_slot_target, sizeof(g_slot_target), "%s", record.target);
+    if (record.profile[0])
+      snprintf(g_target_profile, sizeof(g_target_profile), "%s", record.profile);
+    if (record.package[0]) {
+      snprintf(g_target_package, sizeof(g_target_package), "%s", record.package);
+      refresh_target_paths();
+      ensure_dir(g_data_dir);
+      ensure_dir(g_engine_root);
+      // 0x29a7e8 / 0x29c138: parse AndroidManifest.xml for the Application
+      // class, falling back to android.app.Application.
+      char app_class[sizeof(g_app_class)] = {};
+      if (apex_manifest_application_attr(g_target_apk, "name", app_class, sizeof(app_class)) &&
+          app_class[0]) {
+        if (app_class[0] == '.')
+          snprintf(g_app_class, sizeof(g_app_class), "%s%s", g_target_package, app_class);
+        else
+          snprintf(g_app_class, sizeof(g_app_class), "%s", app_class);
+      } else {
+        snprintf(g_app_class, sizeof(g_app_class), "android.app.Application");
+      }
     }
   }
-  // The original getAppPkg query is scoped to the process. Until the
-  // launcher supplies a target, a directory entry cannot identify this
-  // worker. Leave it unarmed for configureTarget / nativeStubReentry.
-  if (g_target_package[0])
-    engine_prepare_stub_reentry(env);
-  // 0x2a6728 tail -> 0x17f4ac / 0x19446c: apply the target profile to this
-  // worker process before any guest code runs.
-  if (strcmp(role, "host") != 0)
-    target_profile_apply(env, app);
-  if (!g_target_package[0])
-    return env->NewStringUTF("");
+
+  // 0x23bfd8 / 0x23c1b4: rewrite loaded .so names to the installed layout.
+  alias_loaded_libraries();
+
+  // 0x2a5e04("app_init", 30000).
+  wait_app_init("app_init", 30000);
+
+  // 0x17f4ac: apply the target device profile, then 0x19446c: display pass.
+  target_profile_apply(env, app);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  target_profile_apply_display(env, app);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+
+  // 0x2e0a5c: install the hook groups after both profile passes.
+  install_engine_hooks(env, app, role, slot);
+
+  if (slot > 0) {
+    // 0x2af380 / 0x283e68: per-slot receiver registration for this worker.
+    if (strcmp(role, "act") == 0 || strcmp(role, "svc") == 0 ||
+        strcmp(role, "rcv") == 0) {
+      auto assigned = startup_package(env, app, role);
+      if (assigned) env->DeleteLocalRef(assigned);
+      if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    if (strcmp(role, "svc") == 0 || strcmp(role, "rcv") == 0)
+      observe_worker(env, app);
+    // 0x2a40d0(role, ":<role>stub<slot>"): 5s liveness thread.
+    char suffix[32] = {};
+    snprintf(suffix, sizeof(suffix), ":%sstub%d", role, slot);
+    start_worker_heartbeat(role, suffix, pool_dir, slot);
+  }
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    return nullptr;
+  }
+  if (!g_target_package[0]) return env->NewStringUTF("");
   return env->NewStringUTF(g_target_package);
 }
 

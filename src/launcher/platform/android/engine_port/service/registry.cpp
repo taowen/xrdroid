@@ -193,7 +193,13 @@ PendingServiceStart* take_receipt_locked(JNIEnv* env, jobject owner, jint start_
 bool service_class_key(JNIEnv* env, jobject envelope, char (&out)[sizeof(Registration::cls)]) {
   char name[sizeof(out) + 1] = {};
   if (!intent_get_string_extra(env, envelope, "TARGET_SERVICE_CLASS", name, sizeof(name)) ||
-      !name[0] || strlen(name) >= sizeof(out))
+      !name[0]) {
+    // 0x29831c: fall back to the getTarget cache from the claimed slot.
+    const char* cached = engine_slot_target();
+    if (!cached || !*cached) return false;
+    snprintf(name, sizeof(name), "%s", cached);
+  }
+  if (!name[0] || strlen(name) >= sizeof(out))
     return false;
   if (name[0] != '.') {
     memcpy(out, name, strlen(name) + 1);

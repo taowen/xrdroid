@@ -303,26 +303,18 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     return;
   // An already running panel can also own its main-process Service.
   // findRegistration checks the Android registration and session below.
-  const char* role = stub_role_from_cmdline();
-  if (strcmp(role, "svc") && strcmp(role, "act")) return;
+  // 0x1981c8 gates on the original cmdline role: only "svc" dispatches.
+  const char* role = engine_native_role();
+  if (strcmp(role, "svc") != 0) return;
 
   char cls[sizeof(Registration::cls)] = {};
   if (!service_class_key(env, args, cls)) return;
   std::string bind_id;
   if (binding_host && !binding_identifier(env, args, bind_id)) return;
 
-  // XR transports a stop as a start on the same non-exported stub. Read
-  // only the outer envelope. Never turn a failed stop into a guest start.
-  jclass route_type = env->GetObjectClass(args);
-  if (!route_type) return;
-  auto boolean_extra = env->GetMethodID(route_type, "getBooleanExtra", "(Ljava/lang/String;Z)Z");
-  if (!boolean_extra) return;
-  jstring stop_key = env->NewStringUTF("XRDROID_STOP_SERVICE");
-  if (!stop_key) return;
-  const bool stopping = env->CallBooleanMethod(args, boolean_extra, stop_key, JNI_FALSE);
-  if (env->ExceptionCheck()) return;
-  jobject service_intent = stopping ? nullptr : original_service_intent(env, args);
-  if (!stopping && !service_intent) return;
+  // 0x2981c8 -> 0x26c00c: the envelope carries the original target Intent.
+  jobject service_intent = original_service_intent(env, args);
+  if (!service_intent) return;
 
   // The stub authenticates private envelopes. It never instantiates a target.
   jobject at = nullptr;
@@ -335,17 +327,7 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
   if (env->ExceptionCheck()) return;
   jobject owner = owner_token ? registered_target(env, at, at_cls, owner_token) : nullptr;
   if (env->ExceptionCheck() || !owner) return;
-  if (binding_host && (stopping || !env->IsSameObject(binding_host, owner))) return;
-  if (stopping) {
-    std::lock_guard<std::mutex> queue(framework_queue_mutex);
-    pthread_mutex_lock(&g_service_mutex);
-    auto* start = start_locked(cls);
-    bool valid = start && env->IsSameObject(start->registration->owner, owner) &&
-                 desk::same_binder(env, start->registration->owner_token, owner_token);
-    pthread_mutex_unlock(&g_service_mutex);
-    if (valid) stop_framework_service(env, at, at_cls, cls, -1);
-    return;
-  }
+  if (binding_host && !env->IsSameObject(binding_host, owner)) return;
   // Only validated process preparation may set the target. A START without
   // a live registration must never fall back to the previous launch, and a
   // local BIND may use only the worker's already configured package and APK.
@@ -362,11 +344,10 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
   // 0x16c00c: find an existing service record by class, otherwise create it.
   std::unique_lock<std::mutex> queue(framework_queue_mutex);
   jobject token_local = nullptr;
-  bool inspect = false;
-  jlong generation = 0;
+  bool existing = false;
   pthread_mutex_lock(&g_service_mutex);
   auto* target = registration_locked(cls);
-  bool existing = target != nullptr;
+  existing = target != nullptr;
   if (target) {
     if (target->creating || target->retiring || !env->IsSameObject(target->owner, owner) ||
         !desk::same_binder(env, target->owner_token, owner_token)) {
@@ -374,45 +355,9 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
       return;
     }
     token_local = env->NewLocalRef(target->token);
-    auto* start = start_locked(cls);
-    inspect = target->publication != FrameworkPublication::unknown;
-    generation = start ? start->latest_ticket : 0;
   }
   pthread_mutex_unlock(&g_service_mutex);
   if (existing && !token_local) return;
-  if (inspect) {
-    queue.unlock();
-    auto observed = inspect_service_publication(env, at, at_cls, token_local, cls);
-    if (env->ExceptionCheck()) {
-      env->ExceptionClear();
-      observed = FrameworkPublication::unknown;
-    }
-    queue.lock();
-    bool allowed = false;
-    pthread_mutex_lock(&g_service_mutex);
-    auto* current = registration_locked(cls);
-    auto* start = start_locked(cls);
-    auto* bound = bindings_locked(cls);
-    if (current && !current->retiring && desk::same_binder(env, current->token, token_local) &&
-        (start ? start->latest_ticket : 0) == generation) {
-      if (observed == FrameworkPublication::absent && (!start || !start->starts.barriers) &&
-          (!bound || !bound->busy())) {
-        release_locked(env, current);
-        existing = false;
-        env->DeleteLocalRef(token_local);
-        token_local = nullptr;
-        allowed = true;
-      } else {
-        if (observed != FrameworkPublication::unknown) current->publication = observed;
-        allowed = observed == FrameworkPublication::published;
-      }
-    }
-    pthread_mutex_unlock(&g_service_mutex);
-    if (!allowed) {
-      venture::log::error("xrdroid", "Framework reuse not verified class={}", cls);
-      return;
-    }
-  }
 
   // Allocate tracking before posting CREATE so a failed allocation cannot
   // leave a service alive without a matching ARGS or STOP.

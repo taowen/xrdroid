@@ -42,6 +42,22 @@ final class XrActivityManager {
         return createEndpoint(worker, host, guest, system);
     }
 
+    // 0x2e0a5c: native app init installs the endpoint and publishes state here.
+    static synchronized void activate(String guest, String host, Context worker, Object system) {
+        if (guest == null || guest.isEmpty() || host == null || host.isEmpty()) return;
+        try {
+            Class<?> api = Class.forName("android.app.IActivityManager");
+            activeGuest = guest;
+            activeHost = host;
+            activeWorker = worker;
+            backend = system;
+            apiClass = api;
+            history = new XrExitHistory(api);
+        } catch (ReflectiveOperationException | RuntimeException | LinkageError error) {
+            Log.w("XrGame", "Activity manager state unavailable", error);
+        }
+    }
+
     private static boolean observeWorker(android.app.Application app) {
         if (app == null) return false;
         receiverHost = app;

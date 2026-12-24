@@ -6,8 +6,12 @@
 
 #include "xr_guest_paths.h"
 #include "xr_guest_dirs.h"
+#include "service/process_slots.h"
+
+#include <android/log.h>
 
 #include <atomic>
+#include <new>
 #include <cerrno>
 #include <fcntl.h>
 #include <string>
@@ -294,7 +298,7 @@ void guest_data_root(char* out, size_t size) {
     out[0] = '\0';
 }
 
-void guest_temp_root(char* out, size_t size) {
+void guest_temp_dir(char* out, size_t size) {
   char root[700];
   guest_data_root(root, sizeof(root));
   if (!root[0]) { out[0] = '\0'; return; }
@@ -313,6 +317,8 @@ bool replace_prefix(const char* path, const char* prefix, const char* replacemen
 }
 
 }  // namespace
+
+void guest_temp_root(char* out, size_t size) { guest_temp_dir(out, size); }
 
 const char* virtualize_host_path(const char* path, char* out, size_t out_size) {
   if (!path || !out || out_size < 2) return nullptr;
@@ -384,7 +390,7 @@ bool init_process_identity() {
   set_virtual_uid(uid);
   set_virtual_gid(uid);
   char temp[720];
-  guest_temp_root(temp, sizeof(temp));
+  guest_temp_dir(temp, sizeof(temp));
   if (!temp[0]) { g_identity_initializing.store(false); return false; }
   mkdir(temp, 0770);
 
@@ -507,7 +513,7 @@ bool refresh_virtual_maps() {
       line = nl + 1;
     }
     char temp[720], path[760];
-    guest_temp_root(temp, sizeof(temp));
+    guest_temp_dir(temp, sizeof(temp));
     if (temp[0]) {
       snprintf(path, sizeof(path), "%s/.maps.%d", temp, static_cast<int>(getpid()));
       ok = raw_write_atomic(path, out, used_out);
@@ -560,7 +566,7 @@ bool refresh_virtual_mountinfo() {
       line = nl + 1;
     }
     char temp[720], path[760];
-    guest_temp_root(temp, sizeof(temp));
+    guest_temp_dir(temp, sizeof(temp));
     if (temp[0]) {
       snprintf(path, sizeof(path), "%s/.mountinfo.%d", temp, static_cast<int>(getpid()));
       ok = raw_write_atomic(path, out, used_out);
@@ -785,7 +791,7 @@ const char* rewrite_data_path(const char* path, char* out, size_t out_size, bool
     }
     if (tail && self) {
       char temp[720];
-      guest_temp_root(temp, sizeof(temp));
+      guest_temp_dir(temp, sizeof(temp));
       if (temp[0]) {
         if (strcmp(tail, "status") == 0) {
           n = snprintf(out, out_size, "%s/.status.%d", temp, pid);
@@ -902,6 +908,121 @@ const char* stub_role_from_cmdline() {
   return stub_process().role;
 }
 
+// 0x2a632c - slot suffix from /proc/self/cmdline. The original searches
+// ":svcstub", ":rcvstub", ":actstub" anywhere and reads the following digits.
+int engine_native_slot() {
+  char cmd[256] = {};
+  if (read_cmdline_raw(cmd, sizeof(cmd)) != 0) return -1;
+  const char* p = strstr(cmd, ":svcstub");
+  if (!p) p = strstr(cmd, ":rcvstub");
+  if (!p) p = strstr(cmd, ":actstub");
+  if (!p) return -1;
+  p += 8;
+  int value = 0;
+  while (*p > '/' && *p < ':')
+    value = value * 10 + (*p++ - '0');
+  return value;
+}
+
+// 0x2a6588 - process role: ":actstub" -> "act", ":rcvstub" -> "rcv",
+// everything else (including host and :wvr) -> "svc".
+const char* engine_native_role() {
+  char cmd[256] = {};
+  if (read_cmdline_raw(cmd, sizeof(cmd)) != 0) return "svc";
+  if (strstr(cmd, ":actstub")) return "act";
+  if (strstr(cmd, ":rcvstub")) return "rcv";
+  return "svc";
+}
+
+// 0x2a6198 - WebView renderer process probe (":wvr" in cmdline).
+bool is_wvr_process() {
+  char cmd[256] = {};
+  if (read_cmdline_raw(cmd, sizeof(cmd)) != 0) return false;
+  return strstr(cmd, ":wvr") != nullptr;
+}
+
+// 0x2a66f8: cached getTarget service class of the claimed slot.
+const char* engine_slot_target() {
+  return g_slot_target;
+}
+
+// 0x2a5e04: wait for the property/host bridge thread (0x2a5cdc) to report
+// the process handshake complete. 30 second deadline as in the original.
+namespace {
+pthread_mutex_t g_app_init_mutex = PTHREAD_MUTEX_INITIALIZER;
+pthread_cond_t g_app_init_cond = PTHREAD_COND_INITIALIZER;
+int g_app_init_ready = 0;
+
+struct HeartbeatArgs {
+  char role[8];
+  char suffix[32];
+  char pool[600];
+  int slot;
+};
+
+void* heartbeat_loop(void* data) {
+  auto* args = static_cast<HeartbeatArgs*>(data);
+  HeartbeatArgs copy = *args;
+  delete args;
+  for (;;) {
+    desk::service::worker_heartbeat(copy.pool, copy.slot, copy.role);
+    sleep(5);
+  }
+  return nullptr;
+}
+}  // namespace
+
+void notify_app_init_ready() {
+  pthread_mutex_lock(&g_app_init_mutex);
+  g_app_init_ready = 1;
+  pthread_cond_broadcast(&g_app_init_cond);
+  pthread_mutex_unlock(&g_app_init_mutex);
+}
+
+bool wait_app_init(const char* name, int timeout_ms) {
+  struct timespec deadline {};
+  clock_gettime(CLOCK_REALTIME, &deadline);
+  const long ms = timeout_ms > 0 ? timeout_ms : 0;
+  deadline.tv_sec += ms / 1000;
+  deadline.tv_nsec += (ms % 1000) * 1000000L;
+  if (deadline.tv_nsec >= 1000000000L) {
+    deadline.tv_sec += 1;
+    deadline.tv_nsec -= 1000000000L;
+  }
+  pthread_mutex_lock(&g_app_init_mutex);
+  while (!g_app_init_ready) {
+    if (timeout_ms < 1) {
+      pthread_cond_wait(&g_app_init_cond, &g_app_init_mutex);
+      continue;
+    }
+    if (pthread_cond_timedwait(&g_app_init_cond, &g_app_init_mutex, &deadline) == ETIMEDOUT)
+      break;
+  }
+  const bool ready = g_app_init_ready != 0;
+  pthread_mutex_unlock(&g_app_init_mutex);
+  if (!ready)
+    __android_log_print(ANDROID_LOG_WARN, "XrGame", "nativeExc(1) %s timed out after %d ms",
+                        name ? name : "app_init", timeout_ms);
+  return ready;
+}
+
+// 0x2a40d0: spawn the 5 second slot liveness thread (role, ":<role>stub<slot>").
+void start_worker_heartbeat(const char* role, const char* suffix, const char* pool_dir, int slot) {
+  if (!role || !suffix || !pool_dir || !*pool_dir || slot <= 0) return;
+  auto* args = new (std::nothrow) HeartbeatArgs{};
+  if (!args) return;
+  snprintf(args->role, sizeof(args->role), "%s", role);
+  snprintf(args->suffix, sizeof(args->suffix), "%s", suffix);
+  snprintf(args->pool, sizeof(args->pool), "%s", pool_dir);
+  args->slot = slot;
+  pthread_t thread;
+  if (pthread_create(&thread, nullptr, heartbeat_loop, args) != 0) {
+    delete args;
+    return;
+  }
+  pthread_detach(thread);
+}
+
 // ===========================================================================
 // Process role / runtime bootstrap (libnative 0x1a5ffc..0x23bbd8)
 // ===========================================================================
@@ -922,7 +1043,7 @@ int is_host_process() {
 }
 
 int host_probe() {
-  return strcmp(stub_role_from_cmdline(), "wvr") == 0;
+  return is_wvr_process() ? 1 : 0;
 }
 
 namespace {

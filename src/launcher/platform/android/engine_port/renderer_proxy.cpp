@@ -57,16 +57,6 @@ bool renderer_directory(const char* path) {
 }
 }  // namespace
 
-// NC1 can query the renderer package but cannot adopt a worker launch Intent.
-jstring renderer_package(JNIEnv* env) {
-  char package[sizeof(g_target_package)];
-  {
-    std::lock_guard lock(renderer_mutex);
-    snprintf(package, sizeof(package), "%s", g_target_package);
-  }
-  return env->NewStringUTF(package);
-}
-
 namespace {
 struct RendererImage {
   char data[sizeof(g_data_dir)] = {};

@@ -540,6 +540,90 @@ bool uid_caller_is_guest(uintptr_t lr) {
   return guest;
 }
 
+
+// Virtual /proc metadata (libnative 0x2e7398 / 0x238a90): the synthetic
+// .status/.maps/.attr files written under f_tmp_f must report a procfs
+// superblock so stat/fstat results match a real /proc entry.
+bool is_virtual_proc_file(const char* path) {
+  if (!path || !*path) return false;
+  char temp[720];
+  guest_temp_root(temp, sizeof(temp));
+  const size_t tl = strlen(temp);
+  if (tl == 0 || strncmp(path, temp, tl) != 0 || path[tl] != '/') return false;
+  const char* base = path + tl + 1;
+  return strncmp(base, ".status.", 8) == 0 || strncmp(base, ".maps.", 6) == 0 ||
+         strncmp(base, ".attr.", 6) == 0;
+}
+
+bool fd_is_virtual_proc(long fd) {
+  if (fd < 0) return false;
+  char fd_path[48];
+  snprintf(fd_path, sizeof(fd_path), "/proc/self/fd/%ld", fd);
+  char target[600];
+  const long length = raw_syscall6(0x4e, AT_FDCWD, reinterpret_cast<long>(fd_path),
+      reinterpret_cast<long>(target), static_cast<long>(sizeof(target) - 1), 0, 0);
+  if (length <= 0) return false;
+  size_t n = static_cast<size_t>(length);
+  if (n >= sizeof(target)) n = sizeof(target) - 1;
+  target[n] = '\0';
+  char* deleted = strstr(target, " (deleted)");
+  if (deleted && deleted[10] == '\0') *deleted = '\0';
+  return is_virtual_proc_file(target);
+}
+
+uint64_t procfs_device() {
+  static std::atomic<uint64_t> cached{0};
+  uint64_t value = cached.load(std::memory_order_relaxed);
+  if (value) return value;
+  unsigned char st[128] = {};
+  const long rc = raw_syscall6(SYS_newfstatat, AT_FDCWD,
+      reinterpret_cast<long>("/proc"), reinterpret_cast<long>(st), 0, 0, 0);
+  if (rc == 0) memcpy(&value, st, sizeof(value));
+  if (!value) value = 5;  // 0x2e7398 fallback when /proc is unavailable
+  cached.store(value, std::memory_order_relaxed);
+  return value;
+}
+
+bool forge_virtual_proc_stat(long address) {
+  uintptr_t p = static_cast<uintptr_t>(address) & 0x00ffffffffffffffULL;
+  if (p < 0x1000 || p >= 0x0000800000000000ULL) return false;
+  unsigned char st[128] = {};
+  const uint64_t dev = procfs_device();
+  const uint32_t mode = 0x81a4, nlink = 1, blksize = 0x1000;
+  memcpy(st + 0x00, &dev, sizeof(dev));
+  memcpy(st + 0x10, &mode, sizeof(mode));
+  memcpy(st + 0x14, &nlink, sizeof(nlink));
+  memcpy(st + 0x38, &blksize, sizeof(blksize));
+  memcpy(reinterpret_cast<void*>(p), st, sizeof(st));
+  return true;
+}
+
+bool forge_virtual_proc_statx(long address) {
+  uintptr_t p = static_cast<uintptr_t>(address) & 0x00ffffffffffffffULL;
+  if (p < 0x1000 || p >= 0x0000800000000000ULL) return false;
+  unsigned char st[256] = {};
+  const uint64_t dev = procfs_device();
+  const uint32_t mask = 0x7ff;  // STATX_BASIC_STATS
+  const uint32_t blksize = 0x1000, nlink = 1, major = 0;
+  const uint32_t minor = static_cast<uint32_t>(dev & 0xff) |
+                         static_cast<uint32_t>((dev >> 12) & 0xfff00);
+  const uint16_t mode = 0x81a4;
+  memcpy(st + 0x00, &mask, 4);
+  memcpy(st + 0x04, &blksize, 4);
+  memcpy(st + 0x10, &nlink, 4);
+  memcpy(st + 0x1c, &mode, 2);
+  memcpy(st + 0x88, &major, 4);
+  memcpy(st + 0x8c, &minor, 4);
+  memcpy(reinterpret_cast<void*>(p), st, sizeof(st));
+  return true;
+}
+
+bool empty_path_argument(long address) {
+  uintptr_t u = static_cast<uintptr_t>(address) & 0x00ffffffffffffffULL;
+  if (u < 0x1000 || u >= 0x0000800000000000ULL) return false;
+  return *reinterpret_cast<const char*>(u) == '\0';
+}
+
 // 0x2a8f64 / 0x335a30 - unified SIGSYS handler for SECCOMP_RET_TRAP.
 // Virtualisation happens here: trapped path syscalls are rewritten through
 // the sandbox path mapper (0x2ec4e8) and re-issued from libnative's allowed
@@ -614,12 +698,23 @@ void sc_sigsys_handler(int, siginfo_t*, void* uctx) {
     }
   }
 
+  // fstat on a descriptor for one of the virtual /proc files reports the
+  // procfs superblock instead of the data partition (0x238a90 / 0x238b68).
+  if (nr == SYS_fstat) {
+    const bool virt = fd_is_virtual_proc(a[0]);
+    if (virt && forge_virtual_proc_stat(a[1])) {
+      regs[0] = 0;
+      return;
+    }
+  }
+
   // The extracted library alias is for reads and metadata only. Mutating
   // operations must never target a real file through a synthetic APK entry.
   const bool read_library = nr == SYS_newfstatat || nr == SYS_statx ||
       nr == SYS_getxattr || nr == SYS_statfs ||
       (nr == SYS_faccessat && !(a[2] & W_OK)) ||
       (nr == SYS_openat && !(a[2] & (O_ACCMODE | O_CREAT | O_TRUNC | O_APPEND)));
+  bool proc_virtual = false;
   auto rewrite_path = [&](int idx, char* buf) {
     if (idx < 0 || idx > 5)
       return;
@@ -639,6 +734,8 @@ void sc_sigsys_handler(int, siginfo_t*, void* uctx) {
     orig[len] = '\0';
     char rewritten[512];
     const char* r = rewrite_data_path(orig, rewritten, sizeof(rewritten), read_library);
+    if (idx == 1 && (is_virtual_proc_file(orig) || (r && is_virtual_proc_file(r))))
+      proc_virtual = true;
     if (!r)
       return;
     size_t rl = strlen(r);
@@ -682,11 +779,29 @@ void sc_sigsys_handler(int, siginfo_t*, void* uctx) {
     case 0x36:   // fchownat(dirfd, path, uid, gid, flags)
     case 0x38:   // openat(dirfd, path, flags, mode)
     case 0x4e:   // readlinkat(dirfd, path, buf, bufsiz)
-    case 0x4f:   // newfstatat(dirfd, path, statbuf, flags)
     case 0x58:   // utimensat(dirfd, path, times, flags)
-    case 0x123:  // statx(dirfd, path, flags, mask, statxbuf)
       rewrite_path(1, path1);
       break;
+    case 0x4f: {  // newfstatat(dirfd, path, statbuf, flags)
+      const bool empty = empty_path_argument(a[1]);
+      rewrite_path(1, path1);
+      if ((proc_virtual || (empty && (a[3] & 0x1000) && fd_is_virtual_proc(a[0]))) &&
+          forge_virtual_proc_stat(a[2])) {
+        regs[0] = 0;
+        return;
+      }
+      break;
+    }
+    case 0x123: {  // statx(dirfd, path, flags, mask, statxbuf)
+      const bool empty = empty_path_argument(a[1]);
+      rewrite_path(1, path1);
+      if ((proc_virtual || (empty && (a[2] & 0x1000) && fd_is_virtual_proc(a[0]))) &&
+          forge_virtual_proc_statx(a[4])) {
+        regs[0] = 0;
+        return;
+      }
+      break;
+    }
     case 0x2b:   // statfs(path, buf)
       rewrite_path(0, path1);
       break;

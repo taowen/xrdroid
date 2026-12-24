@@ -72,6 +72,8 @@ extern char g_target_profile[128];
 extern char g_target_apk[700];
 extern char g_target_lib[700];
 extern char g_app_class[256];
+extern char g_slot_target[256];
+extern char g_slot_process[128];
 extern jclass g_svc_args_class;
 extern jmethodID g_svc_args_method;
 extern bool g_target_apk_explicit;
@@ -85,8 +87,11 @@ jobject jni_call_object(JNIEnv* env, jobject obj, const char* name,
 jstring jni_call_string(JNIEnv* env, jobject obj, const char* name,
                         const char* sig);
 void initialize_application_paths(JNIEnv* env, jobject app);
+void refresh_target_paths();
+jobject engine_application_global(JNIEnv* env);
+void cache_application_global(JNIEnv* env, jobject app);
+bool context_package_name(JNIEnv* env, jobject ctx, char* out, size_t size);
 bool renderer_data_dir(JNIEnv* env, jobject ctx, char* out, size_t size);
-jstring renderer_package(JNIEnv* env);
 bool intent_get_string_extra(JNIEnv* env, jobject intent, const char* key,
                              char* out, size_t size);
 void ensure_dir(const char* path);
@@ -94,6 +99,11 @@ void ensure_default_data_dir();
 bool current_launch_intent(JNIEnv* env, jobject* out);
 bool engine_configure_from_intent(JNIEnv* env, jobject intent);
 bool engine_prepare_stub_reentry(JNIEnv* env);
+
+namespace host {
+bool install_activity_manager_endpoint(JNIEnv* env, jobject app, const char* role,
+                                       const char* guest);
+}
 
 // --- process_env.cpp --------------------------------------------------------
 extern int g_stub_registry_enabled;
@@ -120,9 +130,19 @@ bool engine_set_process_cmdline(const char* value);
 bool raw_path_exists(const char* path);
 void engine_publish_cmdline_marker(const char* fallback);
 const char* sandbox_root();
+void guest_temp_root(char* out, size_t size);
 const char* rewrite_data_path(const char* path, char* out, size_t out_size, bool read_library);
 int parse_stub_pid_from_cmdline();
 const char* stub_role_from_cmdline();
+const char* engine_native_role();
+int engine_native_slot();
+bool is_wvr_process();
+const char* engine_slot_target();
+void notify_app_init_ready();
+bool wait_app_init(const char* name, int timeout_ms);
+void alias_loaded_libraries();
+void start_worker_heartbeat(const char* role, const char* suffix, const char* pool_dir, int slot);
+bool install_engine_hooks(JNIEnv* env, jobject app, const char* role, int slot);
 int is_host_process();
 int host_probe();
 void init_runtime();

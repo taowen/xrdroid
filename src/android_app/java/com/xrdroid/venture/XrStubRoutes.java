@@ -639,16 +639,21 @@ final class XrStubRoutes {
         if (service == null) return false;
         String stub = panelService(host, service);
         if (stub == null) {
+            // 0x1981c8 no longer carries a stop envelope; the running worker
+            // consumes the pool stop notification on its monitor thread.
             int slot = XrRuntime.requestServiceStop(host.getNoBackupFilesDir().getPath(),
                     config.session, config.pkg, config.profile, guestProcess(service), service, SLOTS);
             if (slot == -1) return true;
-            if (slot <= 0 || slot > SLOTS) return false;
-            stub = STUB_SERVICE + slot;
+            if (slot == 0) {
+                Log.i(TAG, "Stub stopService " + service + " not running");
+                return false;
+            }
+            return false;
         }
         Intent routed = buildStubIntent(stub, source, "TARGET_SERVICE_CLASS", service, guestProcess(service));
         try {
-            // Stopping the Android stub would also stop every sibling.
-            routed.putExtra("XRDROID_STOP_SERVICE", true);
+            // Panel services live in the host process; stop via the same
+            // stub start path only for that in-process registration.
             boolean stopped = host.startService(routed) != null;
             Log.i(TAG, "Stub stopService " + service + " stopped=" + stopped);
             return stopped;
