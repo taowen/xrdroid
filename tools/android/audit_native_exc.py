@@ -280,6 +280,15 @@ def inspect_package_queries(elf, data, sizes, imports):
     verify_callback(elf, data, 0x1472C8, 2, 0x148570)
     verify_string_load(elf, data, 0x14747C, 1, b"TRANSACTION_createSession")
     verify_callback(elf, data, 0x1474C8, 2, 0x14A21C)
+    # This legacy session layout has no attribution tag between installer
+    # and user. The end-position check precedes construction of a replacement.
+    verify(0x14A454, 0x14A61C - 0x14A454, [
+        0x14D598, imports["AParcel_readString"], imports["strcmp"],
+        imports["AParcel_readInt32"], imports["AParcel_getDataPosition"],
+        imports["AParcel_getDataPosition"], imports["AParcel_writeInt32"],
+        imports["AParcel_writeInt32"], imports["AParcel_writeString"],
+        0x14C538, imports["AParcel_writeString"], imports["AParcel_writeInt32"],
+        imports["AParcel_setDataPosition"]])
     verify(0x147270, 0x60, [0x14C30C, 0x14C30C, 0x13CAF8])
     verify(0x147484, 0x4C, [0x14C30C, 0x13CAF8])
     registrations = sum(addr == 0x13CAF8 for addr in direct_calls(
@@ -293,6 +302,11 @@ def inspect_package_queries(elf, data, sizes, imports):
     verify(0x1DDB48, sizes[0x1DDB48], [0x1DA63C, 0x1DA570, 0x1BD80C])
     verify(0x1DDBC4, sizes[0x1DDBC4], [0x1DACB8])
     verify(0x1DACB8, sizes[0x1DACB8], [0x1B0970, imports["AIBinder_transact"]])
+    verify(0x1CD9E0, sizes[0x1CD9E0], [0x1CC18C, imports["AParcel_readString"],
+           0x14BF50, imports["AParcel_writeString"], 0x1CDC2C, 0x1CDC2C,
+           imports["AParcel_readString"], imports["AParcel_writeString"]])
+    if not data.startswith(bytes.fromhex("48008052"), next(elf.address_offsets(0x1CDC0C))):
+        raise ValueError("notifyDexLoad no longer selects rewritten forwarding")
     for pc, instruction in ((0x1DAF14, "00013fd6"), (0x1DAF20, "08050071"),
                             (0x1DAF44, "08090071")):
         if not data.startswith(bytes.fromhex(instruction), next(elf.address_offsets(pc))):
@@ -316,6 +330,15 @@ def inspect_package_queries(elf, data, sizes, imports):
            0x1CECA4, 0x1CED5C, 0x14BF50, 0x1CEDA4, 0x17E8EC, 0x17FBB0]
            + [0x17F1F4, 0x183D18] * 3 + [0x1CEDEC, 0x1CC2F0])
     verify(0x17E8EC, sizes[0x17E8EC], [imports["strcmp"]])
+    # MAIN skips the activity action append. Check the parser, its consumer
+    # and both limits on this index, separate from services and receivers.
+    verify_string_load(elf, data, 0x19ED90, 1, b"android.intent.action.MAIN")
+    verify(0x19ED90, 0x30, [imports["strcmp"], 0x1A04E0])
+    verify(0x181248, 4, [0x19C460])
+    for pc, code in ((0x19EDA0, "e8179f1a e8000037"),  # eq branches past append
+                     (0x181390, "08408052"), (0x181500, "08028052")):
+        if not data.startswith(bytes.fromhex(code), next(elf.address_offsets(pc))):
+            raise ValueError(f"Unexpected activity action index at {pc:#x}")
     # JNIEnv::NewLocalRef (slot 25) on the global at 0x15a1278.
     local_ref = bytes.fromhex("086540f9 e00740f9 09a100d0 213d41f9 00013fd6")
     if not data.startswith(local_ref, next(elf.address_offsets(0x17FBE0))):

@@ -137,7 +137,7 @@ final class XrStubRoutes {
     static String processName() { return config.process; }
     static String hostPackage() { return config.hostPkg; }
     private static Map<String, ServiceInfo> services = new LinkedHashMap<>();
-    private static Map<String, List<IntentFilter>> activityFilters = new LinkedHashMap<>();
+    private static Map<String, ComponentName> activityActions = new LinkedHashMap<>();
     private static Map<String, List<IntentFilter>> serviceFilters = new LinkedHashMap<>();
     private static final Map<String, String[][]> processFilters = new LinkedHashMap<>();
     private static Map<String, Component> receivers = new LinkedHashMap<>();
@@ -190,7 +190,7 @@ final class XrStubRoutes {
         processFilters.clear();
         receivers = new LinkedHashMap<>();
         serviceFilters = new LinkedHashMap<>();
-        activityFilters = new LinkedHashMap<>();
+        activityActions = new LinkedHashMap<>();
         receiverFilters = new LinkedHashMap<>();
         if (apk.isEmpty() || host == null) return;
         try {
@@ -260,6 +260,8 @@ final class XrStubRoutes {
     private static void parseManifest(Resources res, XmlResourceParser xml) throws Exception {
         String pkg = archive.packageName;
         Map<String, List<IntentFilter>> index = null;
+        ComponentName activity = null;
+        int activityRows = 0, actionCount = 0;
         String component = null;
         IntentFilter filter = null;
         int outer = 0;
@@ -270,11 +272,13 @@ final class XrStubRoutes {
             String tag = xml.getName();
             if (event == XmlResourceParser.END_TAG) {
                 if (depth == outer) break;
+                if (depth == outer + 2) activity = null;
                 if (filter != null && depth == outer + 2) {
                     if (filter.countActions() > 0 && component != null && index != null)
                         index.computeIfAbsent(component, k -> new ArrayList<>()).add(filter);
                     filter = null;
                 } else if (depth == outer + 1) {
+                    activity = null;
                     component = null;
                     index = null;
                 }
@@ -291,14 +295,27 @@ final class XrStubRoutes {
             if (outer == 0) continue;
             if (depth == outer + 1) {
                 if ("receiver".equals(tag)) index = receiverFilters;
-                else if ("activity".equals(tag) || "activity-alias".equals(tag)) index = activityFilters;
+                else if ("activity".equals(tag) || "activity-alias".equals(tag)) index = null;
                 else if ("service".equals(tag)) index = serviceFilters;
                 else { component = null; index = null; continue; }
                 String name = attr(res, xml, "name");
                 component = name == null ? null : qualify(pkg, name);
+                actionCount = 0;
             } else if (component != null && depth == outer + 2 && "intent-filter".equals(tag)) {
+                if (index == null) {
+                    activity = new ComponentName(pkg, component);
+                    continue;
+                }
                 filter = new IntentFilter();
                 filter.setPriority(xml.getAttributeIntValue(ANDROID_NS, "priority", 0));
+            } else if (activity != null && depth == outer + 3 && "action".equals(tag)) {
+                // 0x19d310 keeps MAIN for launcher discovery only. 0x18041c
+                // bounds the rows and actions before 0x17e8ec's first match.
+                String action = attr(res, xml, "name");
+                if (action == null || action.isEmpty() || Intent.ACTION_MAIN.equals(action)) continue;
+                if (actionCount++ == 0) activityRows++;
+                if (activityRows <= 512 && actionCount <= 16)
+                    activityActions.putIfAbsent(action, activity);
             } else if (filter != null && depth == outer + 3) {
                 if ("action".equals(tag)) {
                     String action = attr(res, xml, "name");
@@ -386,14 +403,15 @@ final class XrStubRoutes {
         ensureArchive(host, apk);
         if (archive == null || !pkg.equals(archive.packageName)) return false;
         return XrArchivePackages.selectArchive(new XrArchivePackages.Snapshot(
-                archive, activityFilters, serviceFilters, receiverFilters), apk);
+                archive, host.getOpPackageName(), activityActions, serviceFilters, receiverFilters), apk);
     }
 
     static synchronized XrArchivePackages.Snapshot packageSnapshot(Context host, PackageInfo info, String apk) {
         ensureArchive(host, apk);
         if (archive == null || !archive.packageName.equals(info.packageName))
             throw new IllegalStateException("Missing manifest for " + info.packageName);
-        return new XrArchivePackages.Snapshot(info, activityFilters, serviceFilters, receiverFilters);
+        return new XrArchivePackages.Snapshot(info, host.getOpPackageName(),
+                activityActions, serviceFilters, receiverFilters);
     }
 
     // NC1 precedes the component Intent. A worker owns its reservation

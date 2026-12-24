@@ -6,7 +6,30 @@
     <receiver android:name=".Entry$Inbox$Mail" android:exported="false">
       <intent-filter><action android:name="com.xrdroid.fixture.PRIMARY_MAIL"/></intent-filter>
     </receiver>
-    <activity android:name=".Entry$Instant" android:exported="false"/>
+    <activity android:name=".Entry$Instant" android:exported="false">
+      <intent-filter>
+        <action android:name="android.intent.action.MAIN"/>
+        <action android:name="com.xrdroid.fixture.SHARED"/>
+      </intent-filter>
+      <intent-filter>
+        <action android:name="com.xrdroid.fixture.PAGE2"/>
+        <action android:name="com.xrdroid.fixture.PAGE3"/>
+        <action android:name="com.xrdroid.fixture.PAGE4"/>
+        <action android:name="com.xrdroid.fixture.PAGE5"/>
+        <action android:name="com.xrdroid.fixture.PAGE6"/>
+        <action android:name="com.xrdroid.fixture.PAGE7"/>
+        <action android:name="com.xrdroid.fixture.PAGE8"/>
+        <action android:name="com.xrdroid.fixture.PAGE9"/>
+        <action android:name="com.xrdroid.fixture.PAGE10"/>
+        <action android:name="com.xrdroid.fixture.PAGE11"/>
+        <action android:name="com.xrdroid.fixture.PAGE12"/>
+        <action android:name="com.xrdroid.fixture.PAGE13"/>
+        <action android:name="com.xrdroid.fixture.PAGE14"/>
+        <action android:name="com.xrdroid.fixture.PAGE15"/>
+        <action android:name="com.xrdroid.fixture.PAGE16"/>
+        <action android:name="com.xrdroid.fixture.PAGE17"/>
+      </intent-filter>
+    </activity>
     <activity android:name=".Entry$Detail" android:exported="false"/>
     <activity android:name=".Entry" android:exported="false"/>
     <activity android:name=".Probe$MetadataTarget" android:exported="false"
@@ -15,6 +38,7 @@
     <activity-alias android:name=".Probe$FirstMail" android:targetActivity=".Probe$MetadataTarget"
         android:exported="false">
       <intent-filter><action android:name="com.xrdroid.fixture.SHOW_ALIAS"/></intent-filter>
+      <intent-filter><action android:name="com.xrdroid.fixture.SHARED"/></intent-filter>
     </activity-alias>
     <provider android:name=".Bootstrap$Last" android:authorities="com.xrdroid.fixture.last;com.xrdroid.fixture.alias"
         android:process=":worker" android:exported="true" android:initOrder="1"/>

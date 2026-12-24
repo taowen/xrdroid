@@ -717,6 +717,17 @@ integer both ways. `package-oneway` checks notifyPackageUse flags and
 arguments. These last two use a private test delegate, never the
 device package service.
 
+`package-rewrite` sends three notifyDexLoad calls to the controlled
+delegate using the Framework proxy. Only the two archive calls must
+report the actual fixture host. The middle foreign call stays intact.
+The delegate checks both dex paths, their class loader contexts, ISA,
+one-way flags, null reply and exact end position.
+
+`archive-action-order` uses a controlled Binder delegate to count misses.
+The first of two pages declaring SHARED wins. MAIN consumes no slot, so
+PAGE16 still resolves across two filters. MAIN, PAGE17 and an unknown
+action must each reach the delegate exactly once.
+
 `archive-resolve-intent` checks alias action resolution and explicit
 Activity, Provider and Service results on both package endpoints.
 `warm-archive` checks that changing a returned ActivityInfo's nested

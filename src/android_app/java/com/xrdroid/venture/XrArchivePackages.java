@@ -29,23 +29,18 @@ final class XrArchivePackages extends Binder {
     // the maps with their PackageInfo so a Binder request never mixes owners.
     static final class Snapshot {
         final PackageInfo info;
-        final Map<String, List<IntentFilter>> activities, services, receivers;
+        final String hostPackage;
+        final Map<String, ComponentName> activityActions;
+        final Map<String, List<IntentFilter>> services, receivers;
 
-        Snapshot(PackageInfo info, Map<String, List<IntentFilter>> activities,
+        Snapshot(PackageInfo info, String hostPackage, Map<String, ComponentName> activityActions,
                  Map<String, List<IntentFilter>> services,
                  Map<String, List<IntentFilter>> receivers) {
             this.info = info;
-            this.activities = activities;
+            this.hostPackage = hostPackage;
+            this.activityActions = activityActions;
             this.services = services;
             this.receivers = receivers;
-        }
-
-        private ComponentName activityForAction(String action) {
-            if (action == null || action.isEmpty()) return null;
-            for (Map.Entry<String, List<IntentFilter>> row : activities.entrySet())
-                for (IntentFilter filter : row.getValue())
-                    if (filter.hasAction(action)) return new ComponentName(info.packageName, row.getKey());
-            return null;
         }
 
         private boolean accepts(ComponentInfo entry, ComponentName key, String action) {

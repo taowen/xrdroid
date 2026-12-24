@@ -3172,3 +3172,57 @@ Startup skipped 150 and 39 frames. During navigation the captured log
 showed no further skipped-frame or main-thread WaitForGcToComplete lines.
 This short run cannot exclude intermittent failures. No login was tested.
 Local evidence includes r288b-steps.txt and r288b-stalls.txt.
+
+### Activity action index (B3110 r289)
+
+ARM64 0x19ed90 compares the action with android.intent.action.MAIN.
+Equality skips the append at 0x19edb8. The parser emits a component with
+nonempty actions into the vector at offset 0x78 (0x19f4ac). The reader
+at 0x181248 uses 0x19c460. Limits at 0x181390 and 0x181500 retain 512
+rows and 16 actions per row. Lookup at 0x17e8ec takes the first match.
+
+XRDroid now builds a first-match map during manifest parsing. The C++
+handler reads it from the request's snapshot. It no longer calls a Java
+filter scan for each resolveIntent. MAIN remains available for explicit
+launches. The limits apply only to implicit page lookup. Java strings
+remain intact instead of truncating component and action names to fixed
+buffers. The device fixture covers duplicate declarations, MAIN, actions
+16 and 17, and delegation. The 512-row boundary has static evidence only.
+
+### Package transaction results (B3110 r290)
+
+The r287 two-outcome description above is historical. The package
+endpoint now implements the three outcomes observed at 0x1dacb8.
+Forward (0) restores the request position and calls the original Binder.
+Reply (1) completes locally. Rewrite (2) sends a separate Parcel once
+with the same transaction code and flags. The endpoint owns recycling,
+including when the delegate throws. The callback table now accepts
+one-way reports. Reply-only handlers require an output Parcel.
+
+The first rewrite consumer is notifyDexLoad. The original callback
+0x1cd9e0 compares the loading package at 0x1cdac8 and returns 2 at
+0x1cdc0c. XRDroid reports the real process owner's operation package
+from the same snapshot as the selected archive. Parcel.appendFrom
+preserves the header and the full trailing payload. On API 36 that
+payload includes a map of dex paths to loader contexts and an ISA.
+The device test uses an isolated Binder delegate for all three calls.
+
+The new result contract covers the package endpoint only. It does not
+install a process-wide Binder interceptor. IPackageInstaller is a separate
+interface. Its legacy 0x14a21c callback checks for end of input after
+SessionParams, one installer string and a user ID. The PICO API 36 proxy
+writes two strings before the ID, so the extra field prevents an exact
+match. This is a static comparison. No real installation session was
+created. Android continues to supply the actual installation source
+instead of Sanbuff's constant com.android.vending.
+
+Device SHA256
+`9816cba4642259a9ea5da1ce05181ac04aa9b799c19bfb5a558df6251b8d2d52`.
+Fallback and provider recorded package-rewrite and archive-action-order.
+Activity, service, ordered, rollback and immersive passed. OpenXR submitted
+three frames. Bilibili HD opened a feed video and returned in PID 21374.
+The svcstub1 process (23203) created c2.qti.hevc.decoder.low_latency.
+Douyin (22815) completed two rounds of swipe, comments, search and Back
+to the feed. Startup skipped 148 and 31 frames. No new am_anr or am_crash
+was observed between 08:30:13 and 08:32:09. Login was not tested.
+Local evidence includes r290-*.txt and r290dy-*.txt in nativeexc-direct-audit.

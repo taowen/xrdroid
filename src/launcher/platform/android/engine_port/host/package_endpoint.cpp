@@ -22,26 +22,46 @@ struct Endpoint {
   jint oneway[4];
 } api{};
 
-bool transact(JNIEnv* env, jobject self, jint code, jobject data, jobject reply, jint flags) {
-  if (reply && !(flags & FLAG_ONEWAY)) {
-    auto archive = env->GetObjectField(self, api.local);
-    if (!archive) archive = env->GetStaticObjectField(api.type, api.selected);
-    if (env->ExceptionCheck()) return false;
-    if (archive) {
-      auto user = env->GetIntField(self, api.user);
-      auto start = env->CallIntMethod(data, api.position);
-      if (env->ExceptionCheck()) return false;
-      if (dispatch_package_query(env, api.type, code, archive, data, reply, user)) return true;
-      if (env->ExceptionCheck()) return false;
-      env->CallVoidMethod(data, api.seek, start);
-      if (env->ExceptionCheck()) return false;
-    }
-  }
+bool forward(JNIEnv* env, jobject self, jint code, jobject data, jobject reply, jint flags) {
   auto original = env->GetObjectField(self, api.system);
   if (!original || env->ExceptionCheck()) return false;
   auto remote = env->CallObjectMethod(original, api.as_binder);
   if (!remote || env->ExceptionCheck()) return false;
   return env->CallBooleanMethod(remote, api.transact, code, data, reply, flags);
+}
+
+void recycle(JNIEnv* env, jobject parcel) {
+  auto pending = env->ExceptionOccurred();
+  if (pending) env->ExceptionClear();
+  env->CallVoidMethod(parcel, api.recycle);
+  if (pending) {
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    env->Throw(pending);
+    env->DeleteLocalRef(pending);
+  }
+}
+
+bool transact(JNIEnv* env, jobject self, jint code, jobject data, jobject reply, jint flags) {
+  auto archive = env->GetObjectField(self, api.local);
+  if (!archive && !env->ExceptionCheck()) archive = env->GetStaticObjectField(api.type, api.selected);
+  if (env->ExceptionCheck()) return false;
+  if (!archive) return forward(env, self, code, data, reply, flags);
+  auto user = env->GetIntField(self, api.user);
+  auto start = env->CallIntMethod(data, api.position);
+  if (env->ExceptionCheck()) return false;
+  auto decision = dispatch_package_query(env, api.type, code, archive, data,
+      flags & FLAG_ONEWAY ? nullptr : reply, user);
+  if (!env->ExceptionCheck()) env->CallVoidMethod(data, api.seek, start);
+  if (decision.action == PackageAction::Rewrite) {
+    auto edited = decision.replacement;
+    if (!edited) return false;
+    if (!env->ExceptionCheck()) env->CallVoidMethod(edited, api.seek, 0);
+    bool ok = !env->ExceptionCheck() && forward(env, self, code, edited, reply, flags);
+    recycle(env, edited);
+    return ok;
+  }
+  if (env->ExceptionCheck()) return false;
+  return decision.action == PackageAction::Reply || forward(env, self, code, data, reply, flags);
 }
 
 // Binder can release its last strong reference on a non-Java thread.
@@ -70,7 +90,7 @@ struct Buffer {
       native(parcel ? api.from_java(e, parcel) : nullptr) {}
   ~Buffer() {
     if (native) AParcel_delete(native);
-    if (parcel && !env->ExceptionCheck()) env->CallVoidMethod(parcel, api.recycle);
+    if (parcel) recycle(env, parcel);
   }
 };
 

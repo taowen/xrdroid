@@ -2707,6 +2707,13 @@ public final class Run extends Instrumentation {
         java.lang.reflect.Field notifyField = stub.getDeclaredField("TRANSACTION_notifyPackageUse");
         notifyField.setAccessible(true);
         int notify = notifyField.getInt(null);
+        java.lang.reflect.Field dexField = stub.getDeclaredField("TRANSACTION_notifyDexLoad");
+        dexField.setAccessible(true);
+        int dex = dexField.getInt(null);
+        java.util.concurrent.BlockingQueue<String> loaders = new java.util.concurrent.LinkedBlockingQueue<>();
+        java.util.Map<String, String> contexts = new java.util.LinkedHashMap<>();
+        contexts.put("/fixture/a.dex", "PCL[]");
+        contexts.put("/fixture/b.dex", "PCL[/fixture/a.dex]");
         final int echo = android.os.IBinder.LAST_CALL_TRANSACTION - 7;
         android.os.Binder delegate = new android.os.Binder() {
             @Override protected boolean onTransact(int code, android.os.Parcel data,
@@ -2718,6 +2725,17 @@ public final class Run extends Instrumentation {
                     reply.writeNoException();
                     reply.writeStrongBinder(token);
                     reply.writeInt(74);
+                    return true;
+                }
+                if (code == dex) {
+                    String loader = data.readString();
+                    require(flags == android.os.IBinder.FLAG_ONEWAY && reply == null, "dex flags");
+                    require(data.readInt() == contexts.size(), "dex map size");
+                    for (java.util.Map.Entry<String, String> item : contexts.entrySet())
+                        require(item.getKey().equals(data.readString()) && item.getValue().equals(data.readString()),
+                                "dex path or context changed");
+                    require("arm64".equals(data.readString()) && data.dataAvail() == 0, "dex ISA or trailer");
+                    loaders.add(loader);
                     return true;
                 }
                 if (code == notify) {
@@ -2759,6 +2777,20 @@ public final class Run extends Instrumentation {
         api.getMethod("getPackagesForUid", int.class).invoke(endpoint, android.os.Process.SYSTEM_UID);
         api.getMethod("getNameForUid", int.class).invoke(endpoint, android.os.Process.SYSTEM_UID);
         require(forwards[0] == 14, "foreign list or UID query intercepted " + forwards[0]);
+        Method resolvePage = api.getMethod("resolveIntent", Intent.class, String.class, long.class, int.class);
+        for (String name : new String[]{PKG + ".SHARED", PKG + ".PAGE16"}) {
+            android.content.pm.ResolveInfo page = (android.content.pm.ResolveInfo)
+                    resolvePage.invoke(endpoint, new Intent(name).setPackage(PKG), null, 0L, user);
+            require(page != null && (PKG + ".Entry$Instant").equals(page.activityInfo.name),
+                    "wrong first indexed activity " + name);
+        }
+        require(forwards[0] == 14, "indexed activity escaped");
+        for (String name : new String[]{Intent.ACTION_MAIN, PKG + ".PAGE17", PKG + ".UNKNOWN"}) {
+            int before = forwards[0];
+            Object page = resolvePage.invoke(endpoint, new Intent(name).setPackage(PKG), null, 0L, user);
+            require(page == null && forwards[0] == before + 1, "missing activity delegation " + name);
+        }
+        trace.append("archive-action-order ");
         android.os.IBinder binder = ((android.os.IInterface) endpoint).asBinder();
         android.os.Parcel in = android.os.Parcel.obtain(), out = android.os.Parcel.obtain();
         try {
@@ -2774,6 +2806,14 @@ public final class Run extends Instrumentation {
         }
         api.getMethod("notifyPackageUse", String.class, int.class).invoke(endpoint, PKG, 3);
         require(notified.await(2, java.util.concurrent.TimeUnit.SECONDS), "oneway lost flags or payload");
+        Method report = api.getMethod("notifyDexLoad", String.class, java.util.Map.class, String.class);
+        for (String caller : new String[]{PKG, "android", PKG}) {
+            report.invoke(endpoint, caller, contexts, "arm64");
+            String actual = loaders.poll(2, java.util.concurrent.TimeUnit.SECONDS);
+            String expected = PKG.equals(caller) ? host.getPackageName() : caller;
+            require(expected.equals(actual), "dex loader " + actual + " expected " + expected);
+        }
+        trace.append("package-rewrite ");
         trace.append("package-binder-echo package-oneway ");
         trace.append("archive-resolve-service ");
         trace.append("package-transactions ");
