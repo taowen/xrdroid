@@ -289,34 +289,33 @@ static bool observes_start_receipts(JNIEnv* env) {
   return false;
 }
 
-void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
-                    jobject* binding_token, jobject registration_token,
-                    const ServiceMessageContext* messages) {
-  // 0x1981c8: check engine initialization and process role ("svc") before
-  // processing the request fields.  Original 0x1981c8 also rejects a null
-  // Intent payload, so a missing-Intent restart dispatches nothing and
-  // StubService reports START_NOT_STICKY (2); Android will not sticky-restart
-  // a service that returned 2.
+static void submit_service_impl(JNIEnv* env, jobject args, int code, jobject binding_host,
+                                jobject* binding_token, jobject registration_token,
+                                const ServiceMessageContext* messages,
+                                const char* cls_override, jobject preloaded_intent) {
   if (!env || !args)
     return;
   if (env->ExceptionCheck())
     env->ExceptionClear();
-  if (!g_property_bridge_connected)
-    return;
-  // An already running panel can also own its main-process Service.
-  // findRegistration checks the Android registration and session below.
-  // 0x1981c8 gates on the original cmdline role. A live panel service
-  // shares the Activity process (:actstubN), so both roles dispatch here.
+  // Binding requests may originate from a live panel (act role); the START
+  // path has already passed the 0x1981c8 "svc" gate in submit_service.
   const char* role = engine_native_role();
   if (strcmp(role, "svc") != 0 && strcmp(role, "act") != 0) return;
 
   char cls[sizeof(Registration::cls)] = {};
-  if (!service_class_key(env, args, cls)) return;
+  if (cls_override) {
+    if (strlen(cls_override) >= sizeof(cls)) return;
+    memcpy(cls, cls_override, strlen(cls_override) + 1);
+  } else if (!service_class_key(env, args, cls)) {
+    return;
+  }
   std::string bind_id;
   if (binding_host && !binding_identifier(env, args, bind_id)) return;
 
-  // 0x2981c8 -> 0x26c00c: the envelope carries the original target Intent.
-  jobject service_intent = original_service_intent(env, args);
+  // 0x16c32c: VDSK_ORIG_INTENT is required; the 0x1981c8 entry already read
+  // it for the START path and passes it in as preloaded_intent.
+  jobject service_intent = preloaded_intent ? env->NewLocalRef(preloaded_intent)
+                                            : original_service_intent(env, args);
   if (!service_intent) return;
 
   // The stub authenticates private envelopes. It never instantiates a target.
@@ -461,6 +460,9 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
           env->ExceptionClear();
           accepted = false;
         }
+        // 0x27b364: 0x27afe4 records the new token under the service class
+        // name in the eight-slot table regardless of the schedule result.
+        remember_service_binder(env, cls, binder);
         // A throwing handler may already have registered an instance. Never
         // issue a second CREATE until that token has been accounted for.
         bool quarantine = false;
@@ -486,6 +488,13 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
           } else {
             token_local = binder;
             binder = nullptr;
+            // 0x26c4fc: the created map entry stores this startId and marks
+            // the instance usable (flag at +0x114) before the next request.
+            if (auto* start = start_locked(cls)) {
+              start->start_id = code;
+              start->running = 1;
+              start->stop_claimed = false;
+            }
           }
         }
         pthread_mutex_unlock(&g_service_mutex);
@@ -516,48 +525,46 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     }
     return;
   }
+  // 0x16c00c: a class that was just created only schedules CREATE_SERVICE
+  // (0x27bcb4 -> 0x27afe4 mode 0). SERVICE_ARGS (0x27bdb8 -> 0x27b564) is
+  // posted only when the class already had a live entry.
   if (existing && token_local) {
     pthread_mutex_lock(&g_service_mutex);
     auto* current = registration_locked(cls);
     const bool ready = current && desk::same_binder(env, current->token, token_local) &&
                        admit_locked(current, Admission::start);
     pthread_mutex_unlock(&g_service_mutex);
-    if (!ready) { delete request; return; }
-  }
-  if (token_local && enqueue_service_args(env, at, at_cls, token_local, service_intent, code,
-                                          context)) {
-    const jlong ticket = request->ticket;
-    const bool observed = observes_start_receipts(env);
-    pthread_mutex_lock(&g_service_mutex);
-    auto* entry = start_locked(cls);
-    const bool tracked = entry && desk::same_binder(env, entry->token, token_local);
-    if (tracked) {
-      auto& slot = *entry;
-      slot.latest_ticket = ticket;
-      slot.start_id = code;
-      slot.running = 1;
-      slot.stop_claimed = false;
-      slot.starts.append(request, observed);
-      if (observed) enqueue_receipt_locked(request);
-      request = nullptr;
-    }
-    pthread_mutex_unlock(&g_service_mutex);
-    if (tracked) {
-      if (existing) pool_membership(cls, true);
-      start_stop_monitor(env);
-    }
-    __android_log_print(ANDROID_LOG_INFO, "XrGame", "Framework start service=%s id=%d ticket=%lld",
-                        cls, code, static_cast<long long>(ticket));
-    if (tracked && !schedule_service_start_ack(env, ticket)) {
+    if (ready && enqueue_service_args(env, at, at_cls, token_local, service_intent, code,
+                                      context)) {
+      const jlong ticket = request->ticket;
+      const bool observed = observes_start_receipts(env);
       pthread_mutex_lock(&g_service_mutex);
-      pending_start_locked(ticket, true);
+      auto* entry = start_locked(cls);
+      const bool tracked = entry && desk::same_binder(env, entry->token, token_local);
+      if (tracked) {
+        auto& slot = *entry;
+        slot.latest_ticket = ticket;
+        slot.start_id = code;
+        slot.running = 1;
+        slot.stop_claimed = false;
+        slot.starts.append(request, observed);
+        if (observed) enqueue_receipt_locked(request);
+        request = nullptr;
+      }
       pthread_mutex_unlock(&g_service_mutex);
-      venture::log::error("xrdroid", "Framework start barrier rejected service={} id={}", cls, code);
+      if (tracked) {
+        pool_membership(cls, true);
+        start_stop_monitor(env);
+      }
+      __android_log_print(ANDROID_LOG_INFO, "XrGame", "Framework start service=%s id=%d ticket=%lld",
+                          cls, code, static_cast<long long>(ticket));
+      if (tracked && !schedule_service_start_ack(env, ticket)) {
+        pthread_mutex_lock(&g_service_mutex);
+        pending_start_locked(ticket, true);
+        pthread_mutex_unlock(&g_service_mutex);
+        venture::log::error("xrdroid", "Framework start barrier rejected service={} id={}", cls, code);
+      }
     }
-  } else if (token_local && !existing) {
-    // CREATE was accepted but ARGS failed. Balance it with STOP. An older
-    // instance instead retains its last successfully enqueued startId.
-    stop_framework_service(env, at, at_cls, cls, -1);
   }
   delete request;
   if (token_local) env->DeleteLocalRef(token_local);
@@ -567,6 +574,36 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     env->DeleteLocalRef(at_cls);
   if (env->ExceptionCheck())
     env->ExceptionClear();
+}
+
+// 0x1981c8: nativeExc(22) start entry. Engine-ready flag (0x29523c), then the
+// process role must be "svc" (0x1a66f8), then TARGET_SERVICE_CLASS with the
+// getTarget fallback (0x29831c). 0x2969bc resolves the four H message codes
+// once, 0x16c00c performs the request and 0x1a66b4/0x1983d0 arm the slot
+// stop monitor afterwards.
+void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
+                    jobject* binding_token, jobject registration_token,
+                    const ServiceMessageContext* messages) {
+  if (!env || !args) return;
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  if (binding_host || binding_token || registration_token) {
+    submit_service_impl(env, args, code, binding_host, binding_token,
+                        registration_token, messages, nullptr, nullptr);
+    return;
+  }
+  if (!g_property_bridge_connected) return;
+  if (strcmp(engine_native_role(), "svc") != 0) return;
+  char cls[sizeof(Registration::cls)] = {};
+  if (!service_class_key(env, args, cls) || !cls[0]) return;
+  const ServiceMessageContext context = messages ? *messages
+                                                 : resolve_service_message_context(env);
+  jobject service_intent = original_service_intent(env, args);
+  if (!service_intent) return;
+  submit_service_impl(env, args, code, nullptr, nullptr, nullptr, &context, cls,
+                      service_intent);
+  env->DeleteLocalRef(service_intent);
+  const int slot = engine_native_slot();
+  if (slot > 0) service::start_stop_monitor(env);
 }
 
 // ActivityThread has inserted the instance in both maps before reporting

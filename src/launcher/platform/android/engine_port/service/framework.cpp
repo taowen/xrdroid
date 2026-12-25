@@ -501,6 +501,55 @@ bool enqueue_stop_service(JNIEnv* env, jobject at, jclass at_cls,
   return send_activity_thread_message(env, at, at_cls, messages.stop_service, binder);
 }
 
+// 0x27b364: eight-slot name -> Binder table. 0x27b2f0/0x27afac/0x255bd0
+// release the previous global ref before storing the replacement.
+namespace {
+constexpr int kServiceBinderSlots = 8;
+constexpr size_t kServiceBinderNameSize = 0x100;
+struct ServiceBinderTable {
+  char names[kServiceBinderSlots][kServiceBinderNameSize];
+  jobject binders[kServiceBinderSlots];
+  std::mutex mutex;
+};
+ServiceBinderTable g_service_binders;
+}  // namespace
+
+void remember_service_binder(JNIEnv* env, const char* name, jobject binder) {
+  if (!env || !name || !*name || !binder) return;
+  std::lock_guard<std::mutex> guard(g_service_binders.mutex);
+  int slot = -1;
+  for (int i = 0; i < kServiceBinderSlots; ++i) {
+    if (g_service_binders.binders[i] &&
+        strcmp(g_service_binders.names[i], name) == 0) {
+      // 0x255bd0: release the previous global ref for this name.
+      env->DeleteGlobalRef(g_service_binders.binders[i]);
+      g_service_binders.binders[i] = nullptr;
+      if (env->ExceptionCheck()) env->ExceptionClear();
+      slot = i;
+      break;
+    }
+  }
+  if (slot < 0) {
+    for (int i = 0; i < kServiceBinderSlots; ++i) {
+      if (!g_service_binders.binders[i]) {
+        slot = i;
+        break;
+      }
+    }
+  }
+  if (slot < 0) return;
+  // 0x23ca4c: NewGlobalRef the replacement under the service class name.
+  jobject ref = env->NewGlobalRef(binder);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  g_service_binders.binders[slot] = ref;
+  if (ref) {
+    snprintf(g_service_binders.names[slot], sizeof(g_service_binders.names[slot]),
+             "%s", name);
+  } else {
+    g_service_binders.names[slot][0] = '\0';
+  }
+}
+
 // 0x17ace4 direct branch: CreateServiceData message with the resolved
 // CREATE_SERVICE code, used when scheduleCreateService is unavailable.
 static bool send_create_service_message(JNIEnv* env, jobject at, jclass at_cls,

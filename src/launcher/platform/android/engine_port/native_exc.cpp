@@ -59,6 +59,14 @@ bool integer_arg(JNIEnv* env, jobject arg, jint& value) {
   env->DeleteLocalRef(type);
   return valid;
 }
+
+// 0x7e0c4 returns an int directly: null input or any failed lookup/exception
+// yields 0 and the callers dispatch with that value instead of rejecting.
+jint integer_value(JNIEnv* env, jobject arg) {
+  jint value = 0;
+  integer_arg(env, arg, value);
+  return value;
+}
 #endif
 
 // 0x7d0c0 string argument: GetStringUTFChars for a non-null String, null
@@ -266,36 +274,13 @@ jobject dispatch_prop(JNIEnv* env, jobject a, jobject b, jobject) {
 #ifndef XRDROID_VHOST
 namespace {
 
-// 0x7d0c0 case 22.  startId = integer_arg(c); 0x2981c8(env, b, startId);
-// when the host attach cached Integer.valueOf(int) (0x357b48 / 0x3585d8),
-// return Integer.valueOf(2).
+// 0x7d0c0 case 22 (0x16).  startId = 0x17e0c4(c); 0x1981c8(env, b, startId),
+// return value discarded; then the cached Integer.valueOf(int) (0x357b48 /
+// 0x3585d8) is called with 2. Gate checks, envelope validation and the
+// 0x2983d0 slot monitor all live in 0x1981c8 itself.
 jobject dispatch_stub_svc_args(JNIEnv* env, jobject, jobject b, jobject c) {
-  jint start_id;
-  if (!integer_arg(env, c, start_id)) return nullptr;
-  // nativeExc takes Object payloads. Only a null or Intent envelope can carry
-  // TARGET_SERVICE_CLASS; invoking Intent accessors on another type must not
-  // accept the call.
-  if (b) {
-    jclass intent_cls = env->FindClass("android/content/Intent");
-    if (!intent_cls) {
-      env->ExceptionClear();
-      return nullptr;
-    }
-    const bool is_intent = env->IsInstanceOf(b, intent_cls) == JNI_TRUE;
-    env->DeleteLocalRef(intent_cls);
-    if (env->ExceptionCheck()) {
-      env->ExceptionClear();
-      return nullptr;
-    }
-    if (!is_intent) return nullptr;
-  }
-  // 0x2969bc: resolve the four ActivityThread$H message codes and pass the
-  // context into 0x2981c8 -> 0x26c00c service dispatch.
-  const auto messages = service::resolve_service_message_context(env);
-  submit_service(env, b, start_id, nullptr, nullptr, nullptr, &messages);
-  // 0x2983d0(slot): arm the per-slot stop/exit monitor after dispatch.
-  const int slot = engine_native_slot();
-  if (slot > 0) service::start_stop_monitor(env);
+  const jint start_id = integer_value(env, c);
+  submit_service(env, b, start_id, nullptr, nullptr, nullptr, nullptr);
   if (!g_svc_args_method) return nullptr;
   return env->CallStaticObjectMethod(g_svc_args_class, g_svc_args_method, jint(2));
 }
