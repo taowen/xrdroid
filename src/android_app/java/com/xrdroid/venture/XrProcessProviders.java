@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver;
 import android.content.IntentFilter;
 import android.content.Intent;
 import android.content.pm.ProviderInfo;
+import android.os.Bundle;
 import android.os.Parcelable;
 import android.os.IBinder;
 import android.os.IInterface;
@@ -94,10 +95,10 @@ final class XrProcessProviders {
 
     private XrProcessProviders() {}
 
-    static void attach(Intent intent, String id, boolean toPanel) {
+    private static ArrayList<Parcelable> liveHolders(boolean toPanel) {
         List<Entry> batch;
         synchronized (XrProcessProviders.class) {
-            if (id == null || !id.equals(session) || published.isEmpty()) return;
+            if (published.isEmpty()) return null;
             batch = published;
         }
         // The list is immutable after publication. Do not hold the lock while
@@ -109,7 +110,21 @@ final class XrProcessProviders {
             if (toPanel && !(entry.binder instanceof android.os.Binder)) continue;
             if (!entry.info.multiprocess && entry.live()) live.add(entry.holder);
         }
-        if (live.isEmpty()) return;
+        return live.isEmpty() ? null : live;
+    }
+
+    static void attach(Intent intent, String id, boolean toPanel) {
+        if (id == null) return;
+        synchronized (XrProcessProviders.class) {
+            if (!id.equals(session)) return;
+        }
+        ArrayList<Parcelable> live = liveHolders(toPanel);
+        if (live == null) return;
+        List<Entry> batch;
+        synchronized (XrProcessProviders.class) {
+            if (!id.equals(session) || published.isEmpty()) return;
+            batch = published;
+        }
         try {
             // ProviderInfo can include large ApplicationInfo and metadata.
             // Framework slices the list to avoid a single oversized transaction.
@@ -121,6 +136,30 @@ final class XrProcessProviders {
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("Cannot parcel private provider holders", e);
         }
+    }
+
+    // Framework ParceledListSlice instances are single-use on recent Android
+    // releases. Route Intents can be parcelled again by the system service
+    // manager (for example bind then unbind), so system-delivered envelopes
+    // carry a plain Parcelable array list that can be written repeatedly.
+    static void attachDeliver(Intent intent, String id, boolean toPanel) {
+        if (id == null) return;
+        List<Entry> batch;
+        synchronized (XrProcessProviders.class) {
+            if (!id.equals(session) || published.isEmpty()) return;
+            batch = published;
+        }
+        ArrayList<Parcelable> live = liveHolders(toPanel);
+        if (live == null) return;
+        synchronized (XrProcessProviders.class) {
+            if (published == batch) intent.putParcelableArrayListExtra(EXTRA, live);
+        }
+    }
+
+    private static Object delivered(Intent envelope) {
+        if (envelope == null || !envelope.hasExtra(EXTRA)) return null;
+        Bundle extras = envelope.getExtras();
+        return extras == null ? null : extras.get(EXTRA);
     }
 
     private static synchronized void publish(XrStubContext context, String id, List<Entry> batch) {
@@ -147,7 +186,7 @@ final class XrProcessProviders {
             if (!XrStubRuntime.inPanelProcess()) {
                 Intent message = new Intent(action).setPackage(host.getPackageName())
                         .addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY | Intent.FLAG_RECEIVER_FOREGROUND);
-                attach(message, id, true);
+                attachDeliver(message, id, true);
                 if (message.hasExtra(EXTRA)) host.sendBroadcast(message);
                 return;
             }
@@ -199,7 +238,7 @@ final class XrProcessProviders {
             for (int i = 0; i < before.size(); ++i) {
                 Entry old = before.get(i);
                 if (old.live() || old.info.multiprocess) continue;
-                if (incoming == null) incoming = Framework.read(envelope.getParcelableExtra(EXTRA));
+                if (incoming == null) incoming = Framework.read(delivered(envelope));
                 Entry candidate = incoming.get(old.info.name);
                 if (candidate == null || !candidate.live()) continue;
                 if (!candidate.matches(old.info, context))
@@ -239,7 +278,7 @@ final class XrProcessProviders {
         Map<String, Entry> incoming = Collections.emptyMap();
         if (envelope != null && sessionId != null && !sessionId.isEmpty()
                 && sessionId.equals(envelope.getStringExtra("TARGET_SESSION")) && envelope.hasExtra(EXTRA))
-            incoming = Framework.read(envelope.getParcelableExtra(EXTRA));
+            incoming = Framework.read(delivered(envelope));
         List<ProviderInfo> observable = new ArrayList<>();
         List<Entry> batch = new ArrayList<>();
         List<ProviderInfo> local = new ArrayList<>();
@@ -316,12 +355,19 @@ final class XrProcessProviders {
         private final Method install = type.getDeclaredMethod("installProvider", Context.class,
                 holder, ProviderInfo.class, boolean.class, boolean.class, boolean.class);
 
-        static Map<String, Entry> read(Parcelable slice) throws ReflectiveOperationException {
-            Class<?> type = Class.forName("android.content.pm.ParceledListSlice");
+        static Map<String, Entry> read(Object source) throws ReflectiveOperationException {
             Class<?> holder = Class.forName("android.app.ContentProviderHolder");
             Field metadata = holder.getField("info");
             Field provider = holder.getField("provider");
-            List<?> entries = (List<?>) type.getMethod("getList").invoke(type.cast(slice));
+            List<?> entries;
+            if (source instanceof List) {
+                entries = (List<?>) source;
+            } else if (source instanceof Object[]) {
+                entries = java.util.Arrays.asList((Object[]) source);
+            } else {
+                Class<?> type = Class.forName("android.content.pm.ParceledListSlice");
+                entries = (List<?>) type.getMethod("getList").invoke(type.cast(source));
+            }
             Map<String, Entry> result = new HashMap<>();
             for (Object value : entries) {
                 Entry entry = new Entry(holder.cast(value), metadata, provider);

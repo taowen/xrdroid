@@ -34,12 +34,15 @@ public final class XrStubServiceHost {
             PackageInfo archive, ApplicationInfo info) {
         String pkg = extra(envelope, "TARGET_PACKAGE");
         String apk = extra(envelope, "TARGET_APK");
+        String virtualApk = pkg == null ? null : "/data/app/" + pkg + "-1/base.apk";
+        boolean sourceMatches = apk != null && info != null
+                && (apk.equals(info.sourceDir) || virtualApk.equals(info.sourceDir));
         if (pkg == null || pkg.isEmpty() || apk == null || apk.isEmpty()
                 || archive == null || !pkg.equals(archive.packageName) || info == null
-                || !pkg.equals(info.packageName) || !apk.equals(info.sourceDir)) return null;
+                || !pkg.equals(info.packageName) || !sourceMatches) return null;
         if (phase != Phase.NEW) {
             if (phase != Phase.READY || !pkg.equals(worker.appInfo.packageName)
-                    || !apk.equals(worker.appInfo.sourceDir)) return null;
+                    || !info.sourceDir.equals(worker.appInfo.sourceDir)) return null;
             return worker;
         }
         phase = Phase.INITIALIZING;

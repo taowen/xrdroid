@@ -56,6 +56,7 @@ final class XrGuestLayout {
             // then mirror the original <externalRoot>/virtual/<profile>/<pkg>
             // tree with separate files and cache leaves.
             File files = base.getExternalFilesDir(null);
+            base.getExternalCacheDir();  // provision the cache leaf as well
             if (files != null) {
                 File scoped = files.getParentFile();
                 if (scoped != null) {

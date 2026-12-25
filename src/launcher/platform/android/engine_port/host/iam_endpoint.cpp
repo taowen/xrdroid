@@ -74,6 +74,7 @@ struct Endpoint {
   AParcel* (*from_java)(JNIEnv*, jobject) = nullptr;
   int32_t (*get_size)(const AParcel*) = nullptr;
   binder_status_t (*append)(const AParcel*, AParcel*, int32_t, int32_t) = nullptr;
+  void* (*platform_parcel)(void*) = nullptr;
 };
 
 struct Hook {
@@ -168,6 +169,8 @@ bool init_parcel_api(JNIEnv* env, Endpoint* st) {
       dlsym(RTLD_DEFAULT, "AParcel_getDataSize"));
   st->append = reinterpret_cast<decltype(st->append)>(
       dlsym(RTLD_DEFAULT, "AParcel_appendFrom"));
+  st->platform_parcel = reinterpret_cast<decltype(st->platform_parcel)>(
+      dlsym(RTLD_DEFAULT, "_Z26AParcel_viewPlatformParcelP7AParcel"));
   if (!st->from_java || !st->get_size || !st->append) return false;
   jclass parcel = find_class(env, "android/os/Parcel");
   jclass manager = find_class(env, "com/xrdroid/venture/XrActivityManager");
@@ -204,7 +207,13 @@ void register_hook(JNIEnv* env, jclass stub, const char* name, bool binding) {
   if (code <= 0) return;
   for (const auto& existing : g_hooks)
     if (existing.code == code) return;
-  Hook hook{name, code, binding, env->NewStringUTF(name)};
+  // The hook table outlives this JNI call. A local string reference here
+  // becomes stale after the frame returns and is recycled by later calls,
+  // which makes dispatchParcel see a corrupted operation name.
+  jstring local = env->NewStringUTF(name);
+  Hook hook{name, code, binding, nullptr};
+  if (local) hook.op = static_cast<jstring>(env->NewGlobalRef(local));
+  if (local) env->DeleteLocalRef(local);
   if (!hook.op) { env->ExceptionClear(); return; }
   g_hooks.push_back(hook);
 }
@@ -300,31 +309,6 @@ bool transact_java(JNIEnv* env, Endpoint* st, jint code, jobject in, jobject out
   return ok && !env->ExceptionCheck();
 }
 
-binder_status_t forward_raw(Endpoint* st, transaction_code_t code, const AParcel* in,
-                            AParcel* out, int flags) {
-  if (!st->remote) return STATUS_UNKNOWN_TRANSACTION;
-  const int32_t in_size = st->get_size(in);
-  AParcel* txn = nullptr;
-  binder_status_t status = AIBinder_prepareTransaction(st->remote.get(), &txn);
-  if (status != STATUS_OK || !txn) return status;
-  if (in_size > 0) {
-    status = st->append(in, txn, 0, in_size);
-    if (status == STATUS_OK) status = AParcel_setDataPosition(txn, 0);
-    if (status != STATUS_OK) {
-      AParcel_delete(txn);
-      return status;
-    }
-  }
-  AParcel* reply = nullptr;
-  status = AIBinder_transact(st->remote.get(), code, &txn, &reply, flags);
-  if (out && status == STATUS_OK && reply) {
-    const int32_t reply_size = st->get_size(reply);
-    if (reply_size > 0) st->append(reply, out, 0, reply_size);
-  }
-  if (reply) AParcel_delete(reply);
-  return status;
-}
-
 bool call_bridge(JNIEnv* env, Endpoint* st, const Hook& hook, jobject in, jobject out) {
   const bool ok = env->CallStaticBooleanMethod(st->manager_cls, st->dispatch,
                                                hook.op, in, out);
@@ -342,7 +326,10 @@ binder_status_t on_transact(AIBinder* binder, transaction_code_t code,
   Thread thread(st->vm);
   auto env = thread.env;
   if (!env || !in) return STATUS_BAD_VALUE;
-  if (!out) return forward_raw(st, code, in, out, FLAG_ONEWAY);
+  // Oneway transactions carry an out parcel wrapper with no backing Parcel.
+  // Appending a reply to it dereferences null inside Parcel::appendFrom.
+  const bool has_reply = out && (!st->platform_parcel || st->platform_parcel(out) != nullptr);
+  const jint reply_flags = has_reply ? 0 : 1;  // IBinder.FLAG_ONEWAY
 
   const Hook* hook = nullptr;
   if (st->iam_hooks) {
@@ -369,14 +356,17 @@ binder_status_t on_transact(AIBinder* binder, transaction_code_t code,
     }
     if (!env->ExceptionCheck()) {
       if (outcome.action == IamAction::Reply) {
-        result = copy_from_java(env, st, jout, out) ? STATUS_OK : STATUS_FAILED_TRANSACTION;
+        if (!has_reply)
+          result = STATUS_OK;
+        else
+          result = copy_from_java(env, st, jout, out) ? STATUS_OK : STATUS_FAILED_TRANSACTION;
       } else {
         const jint target_code = outcome.code > 0 ? outcome.code : static_cast<jint>(code);
         jobject payload = outcome.replacement ? outcome.replacement : jin;
         env->CallVoidMethod(payload, st->seek, 0);
         if (!env->ExceptionCheck() &&
-            transact_java(env, st, target_code, payload, jout, 0) &&
-            copy_from_java(env, st, jout, out))
+            transact_java(env, st, target_code, payload, jout, reply_flags) &&
+            (!has_reply || copy_from_java(env, st, jout, out)))
           result = STATUS_OK;
       }
     }
@@ -528,32 +518,35 @@ bool install_activity_endpoints(JNIEnv* env, jobject app, const char* role,
   Endpoint* activity = get_endpoint(env, "activity");
   if (activity && build_service_endpoint(env, activity)) {
     // Capture the original interface proxy before replacing the singleton.
-    jclass am = find_class(env, "android/app/ActivityManager");
-    jclass singleton_cls = find_class(env, "android/util/Singleton");
-    jobject system = nullptr;
-    if (am && singleton_cls) {
-      jfieldID sf = env->GetStaticFieldID(am, "IActivityManagerSingleton",
-          "Landroid/util/Singleton;");
-      jobject singleton = (sf && !env->ExceptionCheck())
-                              ? env->GetStaticObjectField(am, sf) : nullptr;
-      if (env->ExceptionCheck()) { env->ExceptionClear(); singleton = nullptr; }
-      jmethodID get = env->GetMethodID(singleton_cls, "get", "()Ljava/lang/Object;");
-      if (singleton && get)
-        system = env->CallObjectMethod(singleton, get);
-      if (env->ExceptionCheck()) { env->ExceptionClear(); system = nullptr; }
-      if (system) {
-        jobject global = env->NewGlobalRef(system);
-        if (activity->system) env->DeleteGlobalRef(activity->system);
-        activity->system = global;
+    // Repeated NC1 calls must keep the original backend, not chain our own
+    // endpoint as the delegate.
+    if (!activity->system) {
+      jclass am = find_class(env, "android/app/ActivityManager");
+      jclass singleton_cls = find_class(env, "android/util/Singleton");
+      jobject system = nullptr;
+      if (am && singleton_cls) {
+        jfieldID sf = env->GetStaticFieldID(am, "IActivityManagerSingleton",
+            "Landroid/util/Singleton;");
+        jobject singleton = (sf && !env->ExceptionCheck())
+                                ? env->GetStaticObjectField(am, sf) : nullptr;
+        if (env->ExceptionCheck()) { env->ExceptionClear(); singleton = nullptr; }
+        jmethodID get = env->GetMethodID(singleton_cls, "get", "()Ljava/lang/Object;");
+        if (singleton && get)
+          system = env->CallObjectMethod(singleton, get);
+        if (env->ExceptionCheck()) { env->ExceptionClear(); system = nullptr; }
+        if (system) {
+          jobject global = env->NewGlobalRef(system);
+          if (global) activity->system = global;
+        }
+        if (singleton) env->DeleteLocalRef(singleton);
       }
-      if (singleton) env->DeleteLocalRef(singleton);
+      if (singleton_cls) env->DeleteLocalRef(singleton_cls);
+      if (am) env->DeleteLocalRef(am);
     }
-    if (singleton_cls) env->DeleteLocalRef(singleton_cls);
-    if (am) env->DeleteLocalRef(am);
 
     activity->host = host ? host : "";
     activity->guest = guest ? guest : "";
-    if (app && role && (strcmp(role, "svc") == 0 || strcmp(role, "rcv") == 0)) {
+    if (app && role && (strcmp(role, "svc") == 0 || strcmp(role, "rcv") == 0 || strcmp(role, "act") == 0)) {
       jclass ctx_cls = env->GetObjectClass(app);
       jmethodID get_app = ctx_cls ? env->GetMethodID(ctx_cls, "getApplicationContext",
                                                      "()Landroid/content/Context;") : nullptr;
@@ -836,10 +829,9 @@ bool install_window_session(JNIEnv* env) {
 
 // 0x2e0a5c: run the endpoint build + install groups in the original order.
 bool install_hook_groups(JNIEnv* env, jobject app, const char* role, const char* guest) {
-  if (!env || !app || !role || !guest || !*guest) return false;
+  if (!env || !app || !role) return false;
+  if (!guest) guest = "";
   std::lock_guard<std::mutex> guard(g_init_lock);
-  if (g_groups_installed) return g_installed_guest == guest;
-
   char host[256] = {};
   jclass app_cls = env->GetObjectClass(app);
   jmethodID get_pkg = app_cls ? env->GetMethodID(app_cls, "getPackageName",
@@ -857,6 +849,20 @@ bool install_hook_groups(JNIEnv* env, jobject app, const char* role, const char*
   }
   if (app_cls) env->DeleteLocalRef(app_cls);
   if (!host[0]) return false;
+
+  if (g_groups_installed) {
+    // An anonymous install in a host-process panel (no slot record yet) is
+    // completed once the Activity envelope names the guest.
+    if (g_installed_guest != guest && !g_installed_guest.empty()) return false;
+    if (g_installed_guest != guest) g_installed_guest = guest;
+    // Repeated NC1 refreshes the guest identity and repairs displaced
+    // package endpoints.
+    const bool activity = install_activity_endpoints(env, app, role, host, guest);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    const bool repaired = publish_package_manager(env, app);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return activity || repaired;
+  }
 
   // 0x2deb70 + 0x2e1658: IActivityManager / IActivityTaskManager.
   const bool activity = install_activity_endpoints(env, app, role, host, guest);

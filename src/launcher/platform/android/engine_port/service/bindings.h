@@ -135,7 +135,21 @@ struct BindingTable {
   bool receive(JNIEnv* env, jobject request, jint kind, jobject value) {
     if (!intent || received) return false;
     const bool legacy = !request && kind == 0;
-    if (!legacy && !env->IsSameObject(request, intent)) return false;
+    bool match = env->IsSameObject(request, intent) == JNI_TRUE;
+    if (!legacy && !match && request) {
+      // Local token transactions cross the AIDL proxy and re-materialize
+      // the Intent from a Parcel, so identity differs while the filter
+      // fields (including identifier and component) stay equal.
+      auto intent_cls = env->FindClass("android/content/Intent");
+      auto equals = intent_cls
+          ? env->GetMethodID(intent_cls, "filterEquals", "(Landroid/content/Intent;)Z")
+          : nullptr;
+      if (equals && env->IsInstanceOf(request, intent_cls))
+        match = env->CallBooleanMethod(request, equals, intent) == JNI_TRUE;
+      if (intent_cls) env->DeleteLocalRef(intent_cls);
+      if (env->ExceptionCheck()) { env->ExceptionClear(); match = false; }
+    }
+    if (!legacy && !match) return false;
     switch (op) {
       case BindingOp::bind:
         if (kind != -1) return false;

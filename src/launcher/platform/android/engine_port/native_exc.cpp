@@ -29,37 +29,54 @@
 namespace desk {
 namespace {
 
-// 0x7e0c4: Integer.intValue through java.lang.Integer.  Null yields 0; any JNI
-// failure clears the exception and yields 0.  The original does not type-check
-// before invoking intValue.
+// 0x7e0c4: Integer.intValue through java.lang.Integer.  Null yields 0.
+// Reject an unrelated object before invoking the Integer method ID on it.
 #ifndef XRDROID_VHOST
-jint integer_arg(JNIEnv* env, jobject arg) {
-  if (!arg) return 0;
+bool integer_arg(JNIEnv* env, jobject arg, jint& value) {
+  value = 0;
+  if (!arg) return true;
   jclass type = env->FindClass("java/lang/Integer");
   if (!type) {
     env->ExceptionClear();
-    return 0;
+    return false;
+  }
+  if (env->IsInstanceOf(arg, type) != JNI_TRUE) {
+    env->DeleteLocalRef(type);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return false;
   }
   jmethodID mid = env->GetMethodID(type, "intValue", "()I");
-  jint value = 0;
-  if (!mid) {
-    env->ExceptionClear();
-  } else {
+  bool valid = mid && !env->ExceptionCheck();
+  if (valid) {
     value = env->CallIntMethod(arg, mid);
     if (env->ExceptionCheck()) {
       env->ExceptionClear();
-      value = 0;
+      valid = false;
     }
+  } else {
+    env->ExceptionClear();
   }
   env->DeleteLocalRef(type);
-  return value;
+  return valid;
 }
 #endif
 
-// 0x7d0c0 string argument: GetStringUTFChars for a non-null object, null
-// otherwise.  No type test is performed, matching the reference.
+// 0x7d0c0 string argument: GetStringUTFChars for a non-null String, null
+// otherwise. Reject other object types before JNI decodes the handle.
 const char* utf_chars(JNIEnv* env, jobject obj) {
   if (!env || !obj) return nullptr;
+  jclass string_cls = env->FindClass("java/lang/String");
+  if (!string_cls) {
+    env->ExceptionClear();
+    return nullptr;
+  }
+  const bool is_string = env->IsInstanceOf(obj, string_cls) == JNI_TRUE;
+  env->DeleteLocalRef(string_cls);
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    return nullptr;
+  }
+  if (!is_string) return nullptr;
   const char* text = env->GetStringUTFChars(static_cast<jstring>(obj), nullptr);
   if (!text) {
     env->ExceptionClear();
@@ -88,11 +105,23 @@ jobject dispatch_app_init(JNIEnv* env, jobject a, jobject, jobject) {
 #ifndef XRDROID_VHOST
 namespace {
 
+bool instance_arg(JNIEnv* env, jobject arg, const char* name) {
+  if (!arg) return true;
+  jclass type = env->FindClass(name);
+  if (!type) { env->ExceptionClear(); return false; }
+  const bool ok = env->IsInstanceOf(arg, type) == JNI_TRUE;
+  env->DeleteLocalRef(type);
+  if (env->ExceptionCheck()) { env->ExceptionClear(); return false; }
+  return ok;
+}
+
 // 0x7d0c0 case 13.  Both Integer arguments go through 0x7e0c4; the third
 // argument is forwarded untouched.
 jobject dispatch_stub_activity_result(JNIEnv* env, jobject a, jobject b, jobject c) {
-  const jint request = integer_arg(env, a);
-  const jint result = integer_arg(env, b);
+  jint request, result;
+  if (!integer_arg(env, a, request) || !integer_arg(env, b, result))
+    return nullptr;
+  if (!instance_arg(env, c, "android/content/Intent")) return nullptr;
   engine_stub_activity_result(env, request, result, c);
   return nullptr;
 }
@@ -101,7 +130,8 @@ jobject dispatch_stub_activity_result(JNIEnv* env, jobject a, jobject b, jobject
 // slot < 1 returns null; activity = 0x258c30(env, slot); ExceptionClear;
 // event 2 runs 0x291c54 and event 1 runs 0x29151c; DeleteLocalRef(activity).
 jobject dispatch_stub_lifecycle(JNIEnv* env, jobject a, jobject, jobject) {
-  const jint event = integer_arg(env, a);
+  jint event;
+  if (!integer_arg(env, a, event)) return nullptr;
   const int slot = engine_current_stub_slot();
   if (slot < 1) return nullptr;
   jobject activity = engine_stub_find_activity(env, slot);
@@ -182,7 +212,10 @@ namespace {
 // "onRequestPermissionsResult" "(I[Ljava/lang/String;[I)V";
 // CallVoidMethod(activity, mid, request, b, c).
 jobject dispatch_stub_permission_result(JNIEnv* env, jobject a, jobject b, jobject c) {
-  const jint request = integer_arg(env, a);
+  jint request;
+  if (!integer_arg(env, a, request)) return nullptr;
+  if (!instance_arg(env, b, "[Ljava/lang/String;") || !instance_arg(env, c, "[I"))
+    return nullptr;
   engine_stub_permission_result(env, request, b, c);
   return nullptr;
 }
@@ -237,7 +270,25 @@ namespace {
 // when the host attach cached Integer.valueOf(int) (0x357b48 / 0x3585d8),
 // return Integer.valueOf(2).
 jobject dispatch_stub_svc_args(JNIEnv* env, jobject, jobject b, jobject c) {
-  const jint start_id = integer_arg(env, c);
+  jint start_id;
+  if (!integer_arg(env, c, start_id)) return nullptr;
+  // nativeExc takes Object payloads. Only a null or Intent envelope can carry
+  // TARGET_SERVICE_CLASS; invoking Intent accessors on another type must not
+  // accept the call.
+  if (b) {
+    jclass intent_cls = env->FindClass("android/content/Intent");
+    if (!intent_cls) {
+      env->ExceptionClear();
+      return nullptr;
+    }
+    const bool is_intent = env->IsInstanceOf(b, intent_cls) == JNI_TRUE;
+    env->DeleteLocalRef(intent_cls);
+    if (env->ExceptionCheck()) {
+      env->ExceptionClear();
+      return nullptr;
+    }
+    if (!is_intent) return nullptr;
+  }
   // 0x2969bc: resolve the four ActivityThread$H message codes and pass the
   // context into 0x2981c8 -> 0x26c00c service dispatch.
   const auto messages = service::resolve_service_message_context(env);
@@ -260,17 +311,16 @@ namespace {
 // object.
 jobject dispatch_chromium_locate(JNIEnv* env, jobject a, jobject b, jobject) {
   const char* container = utf_chars(env, a);
+  if (!container) return nullptr;
   const char* entry = utf_chars(env, b);
   char error[256] = {};
   uint64_t addresses[6] = {};
   int rc = 0;
-  if (container) {
-    if (!entry || !*entry)
-      rc = engine_locate_symbols(container, addresses, error, sizeof(error));
-    else
-      rc = engine_locate_symbols_from_apk(container, entry, addresses, error,
-                                          sizeof(error));
-  }
+  if (!entry || !*entry)
+    rc = engine_locate_symbols(container, addresses, error, sizeof(error));
+  else
+    rc = engine_locate_symbols_from_apk(container, entry, addresses, error,
+                                        sizeof(error));
   char* payload = static_cast<char*>(malloc(0x200));
   if (payload) {
     if (rc == 0) {

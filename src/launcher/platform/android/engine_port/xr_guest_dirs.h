@@ -47,6 +47,7 @@ struct GuestTarget {
 bool configure_guest_target(GuestTarget target);
 // The selected target is immutable for the lifetime of the worker.
 const venture::xr_guest_dirs::Layout* selected_layout_for(const char* package, const char* apk);
+bool engine_target_selected();
 void bind_guest_target();
 // Internal commit steps, serialized by the target owner in engine_state.cpp.
 bool publish_guest_paths(const GuestTarget& target);

@@ -29,8 +29,10 @@ public final class XrStubRuntime {
             new java.util.concurrent.atomic.AtomicLong();
     private static boolean sWatchdogStarted;
     private static String sPreparedKey;
+    private static volatile String sIsolation;
     private static volatile int panelSlot;
     static boolean inPanelProcess() { return panelSlot > 0; }
+    static String serviceIsolation() { return sIsolation; }
 
     static void preparePanelMailbox(Context host) {
         if (panelSlot > 0) XrStubRoutes.registerPanelMailbox(host.getApplicationContext(), panelSlot);
@@ -151,7 +153,14 @@ public final class XrStubRuntime {
         }
 
         if (reportStatus) XrLaunchStatus.enter("配置组件路由");
-        // 0x2e0a5c installs the framework endpoints from nativeExc(1).
+        // 0x2e0a5c already installed the endpoint during nativeExc(1). A host
+        // process running its panel Activity has no slot record during that
+        // first pass, so activate its guest identity now.
+        if (!XrActivityManager.published()) {
+            boolean installed = XrActivityManager.nativeInstallHooks(host, pkg);
+            if (!installed && XrActivityManager.published())
+                throw new IllegalStateException("Conflicting ActivityManager routing owner");
+        }
         if (reportStatus) XrLaunchStatus.enter("启动目标组件");
     }
 
@@ -180,7 +189,10 @@ public final class XrStubRuntime {
             Log.e(TAG, "Refusing to reuse a stub with a different guest process");
             return false;
         }
-        if (key.equals(sPreparedKey)) return XrProcessProviders.refresh(intent, sessionId);
+        if (key.equals(sPreparedKey)) {
+            if ("svcstub".equals(role)) sIsolation = isolation;
+            return XrProcessProviders.refresh(intent, sessionId);
+        }
         try {
             if ("svcstub".equals(role)) {
                 String name = host.getClass().getSimpleName();
@@ -194,6 +206,7 @@ public final class XrStubRuntime {
             configureTarget(host, pkg, apk, libDir, appClass, profileId, guestProcess,
                     role, false, sessionId, imageId);
             sPreparedKey = key;
+            if ("svcstub".equals(role)) sIsolation = isolation;
             Log.i(TAG, "Stub process ready role=" + role + " pkg=" + pkg
                     + " profile=" + profileId + " process=" + guestProcess);
             return true;

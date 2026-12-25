@@ -31,13 +31,15 @@ char g_host_data_dir[512] = {};
 char g_engine_root[600] = {};  // <dataDir>/virtual[/<profile>]
 char g_target_package[256] = {};
 char g_target_profile[128] = {};
-char g_target_apk[700] = {};
+char g_target_apk[1024] = {};
 char g_target_lib[700] = {};
 char g_app_class[256] = "android.app.Application";
-// 0x2958cc: target service class cached from the slot record (getTarget).
-char g_slot_target[256] = {};
+// 0x2958cc: target service class cached from the slot record (getTarget). The
+// original copies the string into a 0x200-byte global (DAT_017ca784). The
+// getProcName() buffer (0x2952b4) is 0x100 bytes.
+char g_slot_target[512] = {};
 // 0x2952b4: process name cached from the slot record (getProcName).
-char g_slot_process[128] = {};
+char g_slot_process[256] = {};
 jobject g_agent_controller = nullptr;
 namespace {
 std::mutex g_app_ref_mutex;
@@ -268,6 +270,11 @@ bool configure_guest_target(GuestTarget target) {
   if (target_bound || !publish_guest_paths(target)) return false;
   selected_target.emplace(std::move(target));
   return true;
+}
+
+bool engine_target_selected() {
+  std::lock_guard lock(target_mutex);
+  return selected_target.has_value();
 }
 
 const venture::xr_guest_dirs::Layout* selected_layout_for(const char* package, const char* apk) {

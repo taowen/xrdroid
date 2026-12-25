@@ -40,9 +40,19 @@ class ActivityOwners {
   }
 
   // ELF 0x158078 reads the selected owner adjacent to the request pairs.
+  // 0x257fa0 stores the selected slot and, when a slot is selected,
+  // 0x256cd4 marks that slot's state word (+0xc) as ready under its lock.
   void select(int slot) {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (slot > 0) current_ = slot;
+    if (slot <= 0) return;
+    current_ = slot;
+    if (slot <= kCapacity) state_[slot - 1] = 1;
+  }
+
+  // 0x256cd4: selected slot state word (0 = unset, 1 = ready).
+  int selected_state(int slot) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return slot >= 1 && slot <= kCapacity ? state_[slot - 1] : 0;
   }
 
   int current() {
@@ -179,6 +189,7 @@ class ActivityOwners {
   std::vector<Edit> journal_;
   std::size_t pending_ = 0;
   int current_ = -1;
+  int state_[kCapacity]{};
   Entry entries_[kCapacity]{};
   int count_ = 0;
   std::mutex mutex_;

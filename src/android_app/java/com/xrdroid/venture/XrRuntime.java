@@ -51,6 +51,9 @@ final class XrRuntime {
             String profile, String process, String service, int slot, String isolation);
 
     static native boolean setProcessCmdline(String processName);
+    static native boolean serviceActive(String root, String service);
+    // Slot parsed from the original host stub cmdline; -1 outside a worker.
+    static native int stubProcessSlot();
     // Virtual per-process UID exposed to guest code (pid%1000+99000).
     static native int virtualUid();
 

@@ -91,6 +91,11 @@ Java_com_xrdroid_venture_XrRuntime_setProcessCmdline(JNIEnv* env, jclass,
   return desk::engine_set_process_cmdline(value.c_str()) ? JNI_TRUE : JNI_FALSE;
 }
 
+extern "C" JNIEXPORT jint JNICALL Java_com_xrdroid_venture_XrRuntime_stubProcessSlot(
+    JNIEnv*, jclass) {
+  return desk::parse_stub_pid_from_cmdline();
+}
+
 extern "C" JNIEXPORT jint JNICALL Java_com_xrdroid_venture_XrRuntime_virtualUid(
     JNIEnv*, jclass) {
   const int uid = desk::current_virtual_uid();

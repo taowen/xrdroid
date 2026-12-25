@@ -3,6 +3,7 @@ package com.xrdroid.venture;
 
 import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.content.ServiceConnection;
 import android.os.IBinder;
 
@@ -13,6 +14,9 @@ public final class XrServiceConnection implements ServiceConnection {
     final ComponentName guest;
     private native ComponentName register(String pkg, String service);
     private native boolean finish(boolean accepted);
+    private static native IBinder reserveLocal(Intent request, boolean allowCreate);
+    private static native boolean dispatchLocal(Intent request, IBinder token, boolean bind,
+                                                java.util.function.Consumer<IBinder> reply);
     private native void publish(int event, IBinder binder, ComponentName actual);
 
     private static native XrServiceConnection[] detach(Context host, Object client);

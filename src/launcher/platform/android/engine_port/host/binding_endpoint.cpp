@@ -35,7 +35,7 @@ struct Bindings {
   jmethodID position, seek, obtain, read_intent;
   jmethodID as_interface, ensure_archive, binding_target, host;
   jmethodID component, class_name, component_package, package, equals, selector;
-  jmethodID map_get, size, get, match, priority, resolver, put_extra;
+  jmethodID map_get, size, get, match, priority, resolver, put_extra, service_active;
 } api{};
 
 jint transaction(JNIEnv* env, jclass stub, const char* name) {
@@ -297,6 +297,16 @@ IamOutcome dispatch(JNIEnv* env, jint code, jobject in, jobject out,
   if (!info) return answer(env, out, false);
   auto name = static_cast<jstring>(env->GetObjectField(info, api.service_name));
   if (!name || env->ExceptionCheck()) return answer(env, out, false);
+  // Without BIND_AUTO_CREATE Android only attaches to an already running
+  // service. A virtual guest service shares its Android stub process with
+  // siblings, so the system cannot distinguish a cold sibling from a live
+  // one; reject before rewriting or reserving a slot.
+  if ((flags & 1LL) == 0) {
+    const bool active = env->CallStaticBooleanMethod(api.routes, api.service_active,
+                                                      worker, name) == JNI_TRUE;
+    if (env->ExceptionCheck()) { env->ExceptionClear(); return answer(env, out, false); }
+    if (!active) return answer(env, out, false);
+  }
   const bool named = instance && env->GetStringLength(instance) > 0;
   const bool isolated = (env->GetIntField(info, api.service_flags) & 2) != 0;
   if (env->ExceptionCheck()) return {};
@@ -386,6 +396,8 @@ bool init_binding_hooks(JNIEnv* env) {
       "(Landroid/content/Context;Landroid/content/Intent;Ljava/lang/String;Ljava/lang/String;"
       "Ljava/lang/String;Z)Landroid/content/Intent;");
   api.host = method(api.routes, "hostPackage", "()Ljava/lang/String;");
+  api.service_active = method(api.routes, "serviceActive",
+      "(Landroid/content/Context;Ljava/lang/String;)Z");
   api.archive = env->GetStaticFieldID(api.routes, "archive", "Landroid/content/pm/PackageInfo;");
   api.filters = env->GetStaticFieldID(api.routes, "serviceFilters", "Ljava/util/Map;");
   api.selector = env->GetMethodID(intent, "getSelector", "()Landroid/content/Intent;");
@@ -417,7 +429,8 @@ bool init_binding_hooks(JNIEnv* env) {
       !api.string || !api.available || !api.append || !api.write_object || !api.write_int ||
       !api.write_long || !api.write_string || !api.position || !api.seek || !api.obtain ||
       !api.read_intent || !api.ensure_archive || !api.binding_target || !api.host ||
-      !api.services || !api.owner || !api.enabled || !api.component || !api.package ||
+      !api.service_active || !api.services || !api.owner || !api.enabled || !api.component ||
+      !api.package ||
       !api.component_package || !api.class_name || !api.equals || !api.map_get || !api.size ||
       !api.get || !api.resolver || !api.match || !api.priority)
     return false;

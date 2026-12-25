@@ -126,11 +126,12 @@ static bool worker_pool_dir(JNIEnv* env, jobject app, char* out, size_t size) {
 }
 
 // 0x2e0a5c: install the native hook groups in the original order.
-bool install_engine_hooks(JNIEnv* env, jobject app, const char* role, int slot) {
+bool install_engine_hooks(JNIEnv* env, jobject app, const char* role, int slot,
+                          const char* guest) {
   (void)slot;
-  bool ok = false;
-  if (g_target_package[0])
-    ok = host::install_hook_groups(env, app, role, g_target_package);
+  // 0x2e0a5c runs for every non-host process, even before a slot record or
+  // target package is known (for example the :stub1 fixture process).
+  bool ok = host::install_hook_groups(env, app, role, guest ? guest : "");
   if (env->ExceptionCheck()) env->ExceptionClear();
   return ok;
 }
@@ -139,11 +140,11 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
   // 0x2a6728: NC1 mirrors the original non-host call chain.
   if (!env || !app)
     return nullptr;
-  // 0x2a70bc / 0x2a724c: cache Context.getDataDir -> <dataDir>/virtual.
-  (void)is_wvr_process();               // 0x2a6198
+  // 0x2a70bc / 0x2a1764 / 0x2a6198 / 0x2a724c: cache method ids, retain the
+  // Application, probe :wvr, then read Context.getDataDir().
   cache_application_global(env, app);  // 0x2a1764
-  initialize_application_paths(env, app);
-  const char* role = engine_native_role();  // 0x2a66f8 / 0x2a6588
+  (void)is_wvr_process();               // 0x2a6198
+  initialize_application_paths(env, app);  // 0x2a70bc / 0x2a724c
   const int slot = engine_native_slot();    // 0x2a66b4 / 0x2a632c
   if (is_host_process()) {
     // 0x2a5ffc host branch: 0x2ab9b8 / 0x2a5620 only register the native
@@ -156,6 +157,12 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
     }
     return nullptr;
   }
+
+  // 0x23bfd8 / 0x23c1b4: rewrite loaded .so names to the installed layout
+  // before any slot record is examined.
+  alias_loaded_libraries();
+
+  const char* role = engine_native_role();  // 0x2a66f8 / 0x2a6588
 
   // 0x2a3b50 .. 0x2a3e70: read the claimed slot record (proc name, target
   // service class, profile, guest package). The record is already written by
@@ -188,9 +195,6 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
     }
   }
 
-  // 0x23bfd8 / 0x23c1b4: rewrite loaded .so names to the installed layout.
-  alias_loaded_libraries();
-
   // 0x2a5e04("app_init", 30000).
   wait_app_init("app_init", 30000);
 
@@ -200,8 +204,12 @@ jobject engine_app_init(JNIEnv* env, jobject app) {
   target_profile_apply_display(env, app);
   if (env->ExceptionCheck()) env->ExceptionClear();
 
-  // 0x2e0a5c: install the hook groups after both profile passes.
-  install_engine_hooks(env, app, role, slot);
+  // 0x2e0a5c: install the hook groups after both profile passes. A panel
+  // activity process publishes its guest identity only when the stub
+  // Activity claims its reservation and configures the target; worker
+  // processes publish directly from the claimed slot record.
+  install_engine_hooks(env, app, role, slot,
+                       strcmp(role, "act") == 0 ? "" : g_target_package);
 
   if (slot > 0) {
     // 0x2af380 / 0x283e68 run only for a slot whose process-name field is
@@ -354,6 +362,13 @@ StubActivitySlot* bound_slot_locked(int index) {
   return slot && slot->bound && slot->ref ? slot : nullptr;
 }
 }  // namespace
+
+// 0x291c1c -> 0x29493c: read Activity.mToken (DAT_00358ab8) for the stub
+// lifecycle transaction. Returns a local reference, or null when the field or
+// value is absent.
+jobject engine_stub_activity_token(JNIEnv* env, jobject activity) {
+  return read_activity_token(env, activity);
+}
 
 // ELF 0x155940 uses the first free token position, one-based. ActN names
 // select manifest components and do not participate in this lookup.

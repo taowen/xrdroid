@@ -99,20 +99,17 @@ jobject make_application_info(JNIEnv* env, jobject archive_app,
   }
   if (info) {
     set_string_field(env, info, ai_cls, "packageName", pkg);
-    char virtual_apk[300] = {};
-    snprintf(virtual_apk, sizeof(virtual_apk), "/data/app/%s-1/base.apk", pkg);
-    set_string_field(env, info, ai_cls, "sourceDir", virtual_apk);
-    set_string_field(env, info, ai_cls, "publicSourceDir", virtual_apk);
-    // 0x2ec4e8: guest-visible ApplicationInfo paths are virtual device paths;
-    // the seccomp-bpf rewriter maps them to host private storage.
-    char data_dir[256], device_dir[256], credential_dir[256];
-    snprintf(data_dir, sizeof(data_dir), "/data/data/%s", pkg);
-    snprintf(device_dir, sizeof(device_dir), "/data/user_de/0/%s", pkg);
-    snprintf(credential_dir, sizeof(credential_dir), "/data/user/0/%s", pkg);
-    set_string_field(env, info, ai_cls, "dataDir", data_dir);
-    set_string_field(env, info, ai_cls, "deviceProtectedDataDir", device_dir);
-    set_string_field(env, info, ai_cls, "credentialProtectedDataDir", credential_dir);
-    (void)layout;
+    // Keep the real selected image path on the guest ApplicationInfo; the
+    // seccomp path table maps any /data/app virtual access separately.
+    set_string_field(env, info, ai_cls, "sourceDir", apk);
+    set_string_field(env, info, ai_cls, "publicSourceDir", apk);
+    // Guest storage roots belong to the selected session layout; /data/data
+    // and /data/user*/0 virtual prefixes are synthesized by the path table.
+    const auto& device_root =
+        layout->device_root.empty() ? layout->data_root : layout->device_root;
+    set_string_field(env, info, ai_cls, "dataDir", layout->data_root.c_str());
+    set_string_field(env, info, ai_cls, "deviceProtectedDataDir", device_root.c_str());
+    set_string_field(env, info, ai_cls, "credentialProtectedDataDir", layout->data_root.c_str());
     {
       char virtual_lib[300] = {};
       snprintf(virtual_lib, sizeof(virtual_lib), "/data/app/%s-1/lib", pkg);
@@ -533,7 +530,10 @@ jobject worker_application_info(JNIEnv* env, jobject loaded, const char* package
     env->ReleaseStringUTFChars(value, chars);
     return same;
   };
-  const bool valid = type && matches("packageName", package) && matches("sourceDir", apk) &&
+  char virtual_apk[320] = {};
+  snprintf(virtual_apk, sizeof(virtual_apk), "/data/app/%s-1/base.apk", package);
+  const bool valid = type && matches("packageName", package) &&
+                     (matches("sourceDir", apk) || matches("sourceDir", virtual_apk)) &&
                      (!process || matches("processName", process));
   return env->PopLocalFrame(valid ? info : nullptr);
 }

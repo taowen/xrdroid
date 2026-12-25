@@ -258,7 +258,7 @@ try {
             Assert-ProbeCommand 'uninstall probe'
         }
     } finally {
-        if ($installed) {
+        if ($installed -and !$env:XR_KEEP) {
             adb -s $Device uninstall $fixture
             Assert-ProbeCommand 'uninstall isolated fixture host'
         }

@@ -75,7 +75,6 @@ final class XrActivityManager {
             boolean queued = false;
             try {
                 queued = XrStubRuntime.receive(receiverHost, envelope, stub);
-                Log.i("XrGame", "finishReceiver consumed stub queued=" + queued);
             } catch (RuntimeException | LinkageError error) {
                 Log.e("XrGame", "Pending receiver dispatch failed", error);
             } finally {
@@ -100,6 +99,48 @@ final class XrActivityManager {
                 && XrStubRoutes.isGuestTarget(source);
     }
 
+    private static final String PANEL_MARKER = "com.xrdroid.venture.PANEL_FILTER:";
+    private static final java.util.Map<String, java.lang.ref.WeakReference<XrStubContext>> panelOwners =
+            new java.util.concurrent.ConcurrentHashMap<>();
+
+    static String panelMarker(XrStubContext owner) {
+        String token = PANEL_MARKER + java.util.UUID.randomUUID();
+        panelOwners.put(token, new java.lang.ref.WeakReference<>(owner));
+        return token;
+    }
+
+    static XrStubContext panelOwner(IntentFilter filter) {
+        if (filter == null) return null;
+        java.util.Iterator<String> categories = filter.categoriesIterator();
+        while (categories != null && categories.hasNext()) {
+            String category = categories.next();
+            if (category == null || !category.startsWith(PANEL_MARKER)) continue;
+            java.lang.ref.WeakReference<XrStubContext> ref = panelOwners.get(category);
+            XrStubContext owner = ref == null ? null : ref.get();
+            if (owner != null) return owner;
+        }
+        return null;
+    }
+
+    static String[] panelMarkers() {
+        java.util.ArrayList<String> live = new java.util.ArrayList<>();
+        for (java.util.Map.Entry<String, java.lang.ref.WeakReference<XrStubContext>> entry
+                : panelOwners.entrySet()) {
+            if (entry.getValue().get() != null) live.add(entry.getKey());
+        }
+        return live.toArray(new String[0]);
+    }
+
+    static void stripPanelMarkers(Intent intent) {
+        if (intent == null) return;
+        java.util.Set<String> categories = intent.getCategories();
+        if (categories == null) return;
+        for (String category : new java.util.ArrayList<>(categories)) {
+            if (category != null && category.startsWith(PANEL_MARKER))
+                intent.removeCategory(category);
+        }
+    }
+
     static synchronized void discard(String guest) {
         if (guest != null && guest.equals(activeGuest)) {
             activeGuest = null;
@@ -115,7 +156,7 @@ final class XrActivityManager {
     private static native StubService publicationOwner(IBinder token);
     // Test-only entry: installs the 0x2e0a5c native endpoint groups when the
     // fixture does not run a guest application init pass.
-    private static native boolean nativeInstallHooks(Context host, String guest);
+    static native boolean nativeInstallHooks(Context host, String guest);
     private static native boolean routeForeground(IBinder token, Object[] request);
     private static native boolean bindingReturned(IBinder token,
             Intent request, int kind, IBinder result);
@@ -158,6 +199,7 @@ final class XrActivityManager {
             if (host.equals(intent.getPackage()) && intent.hasCategory(scope)) {
                 intent = new Intent(intent).setPackage(guest);
                 intent.removeCategory(scope);
+                stripPanelMarkers(intent);
                 if (intent.hasCategory(scope + ".added")) {
                     intent.removeCategory(scope + ".added");
                     intent.removeFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
@@ -277,6 +319,7 @@ final class XrActivityManager {
             }
             if ((source.getFlags() & Intent.FLAG_RECEIVER_REGISTERED_ONLY) == 0)
                 registered.addCategory(scope + ".added").addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+            for (String marker : panelMarkers()) registered.addCategory(marker);
             targets = new java.util.ArrayList<>(targets);
             targets.add(0, registered);
         }
@@ -368,6 +411,7 @@ final class XrActivityManager {
         if (type == int.class) return in.readInt();
         if (type == boolean.class) return in.readBoolean();
         if (type == long.class) return in.readLong();
+        if (type == IBinder.class) return in.readStrongBinder();
         if (type == String[].class) return in.createStringArray();
         if (type == Intent[].class) return in.createTypedArray(Intent.CREATOR);
         if (android.os.IInterface.class.isAssignableFrom(type)) return readInterface(in, type);
@@ -412,6 +456,7 @@ final class XrActivityManager {
     // Called from the native IAM transaction dispatcher. Decode the AIDL
     // arguments, run the existing policy path and write the complete reply.
     static boolean dispatchParcel(String operation, Parcel in, Parcel out) throws Throwable {
+        in.enforceInterface("android.app.IActivityManager");
         int count = argCount(operation);
         if (count < 0) return false;
         Method method = findMethod(operation, count);
@@ -475,8 +520,8 @@ final class XrActivityManager {
                     && method.getParameterTypes()[1] == String.class
                     && host != null && !host.isEmpty()) {
                 int filter = args.length - 4;
-                XrStubContext panel = filter > 2 && args[filter] instanceof XrStubContext.PanelFilter
-                        ? ((XrStubContext.PanelFilter) args[filter]).owner : null;
+                XrStubContext panel = filter > 2 && args[filter] instanceof IntentFilter
+                        ? panelOwner((IntentFilter) args[filter]) : null;
                 if (!guest.equals(args[1]) && !(host.equals(args[1]) && panel != null && guest.equals(panel.mPkg)))
                     return invokeSystem(method, args);
                 args = args.clone();
@@ -484,8 +529,9 @@ final class XrActivityManager {
                 String scope = worker == null ? null : receiverScope(guest);
                 if (filter > 2 && args[filter] instanceof IntentFilter) {
                     IntentFilter copy = new IntentFilter((IntentFilter) args[filter]);
-                    if (scope != null && args[filter - 1] != null && XrRuntime.scopeReceiver(
-                            args[filter - 1], guest, scope, host, panel)) {
+                    boolean scoped = scope != null && args[filter - 1] != null && XrRuntime.scopeReceiver(
+                            args[filter - 1], guest, scope, host, panel);
+                    if (scoped) {
                         copy.addCategory(scope);
                         copy.addCategory(scope + ".added");
                     }
@@ -529,7 +575,6 @@ final class XrActivityManager {
                     if (kind == 0) createReturned(token);
                     else if (kind == 1) serviceReturned(token, (Integer) args[2]);
                     else if (kind != 2) Log.w("XrGame", "Unmatched local completion " + kind);
-                    Log.i("XrGame", "Local service completion kind=" + kind);
                     return null;
                 }
             }
@@ -543,7 +588,6 @@ final class XrActivityManager {
                         publication[2] = binder;
                         try {
                             invokeSystem(method, publication);
-                            Log.i("XrGame", "Framework published target binder=" + (binder != null));
                         } catch (ReflectiveOperationException error) {
                             Log.e("XrGame", "Framework publishService failed", error);
                         }

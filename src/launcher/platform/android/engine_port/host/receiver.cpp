@@ -52,9 +52,16 @@ bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject cont
   auto field = env->GetFieldID(type, "mPendingResult",
       "Landroid/content/BroadcastReceiver$PendingResult;");
   if (!field) return false;
-  if (env->GetObjectField(receiver, field) || env->ExceptionCheck()) return false;
+  // Ordered result chains may re-enter the same result receiver from inside
+  // its previous onReceive (each step sends the next broadcast). Preserve the
+  // outer PendingResult and restore it after the nested call.
+  auto previous = env->GetObjectField(receiver, field);
+  if (env->ExceptionCheck()) return false;
   auto pending = env->GetObjectField(stub, field);
-  if (env->ExceptionCheck() || !prepare_receiver_extras(env, receiver, intent, pending)) return false;
+  if (env->ExceptionCheck() || !prepare_receiver_extras(env, receiver, intent, pending)) {
+    if (previous) env->DeleteLocalRef(previous);
+    return false;
+  }
   if (pending) {
     // An ordered registered receiver can transfer this result to another
     // thread via goAsync(). Bind the continuation before invoking guest code.
@@ -82,10 +89,11 @@ bool deliver_broadcast(JNIEnv* env, jobject stub, jobject receiver, jobject cont
       // Return only this dispatch's result, even on a synchronous exception.
       env->SetObjectField(stub, field, pending);
       if (env->ExceptionCheck()) return false;
-      env->SetObjectField(receiver, field, nullptr);
+      env->SetObjectField(receiver, field, previous);
       if (env->ExceptionCheck()) return false;
     }
   }
+  if (previous) env->DeleteLocalRef(previous);
   if (error) env->Throw(error);
   return !failed;
 }
@@ -383,53 +391,385 @@ bool load_receiver_package(JNIEnv* env, jobject host_context, const char* pkg, c
 }
 }  // namespace
 
-// NC1 0x1a6728 -> 0x1af380 / 0x183e68. The reservation has already
-// selected rows for getProcName. Use the Context registration path so
-// Android owns the registered dispatcher, filter and caller identity.
-service::ReceiverRows host::register_process_receivers(JNIEnv* env, jobject app, int slot, const char* role,
-                                                       service::ReceiverRows selected) {
-  auto table = publish_receiver_rows(std::move(selected));
-  const auto& rows = *table;
-  const bool service_worker = !strcmp(role, "svc");
-  if (rows.empty() || android_get_device_api_level() < 33) return {};
-  auto stub = env->FindClass("com/sanbuff/stub/StubReceiverBase");
-  auto ctor = stub ? env->GetMethodID(stub, "<init>", "()V") : nullptr;
-  auto install = ctor ? env->GetMethodID(stub, "register",
-      "(Landroid/content/Context;Ljava/lang/String;Landroid/content/IntentFilter;"
-      "Ljava/lang/String;IZ)V") : nullptr;
-  auto filter = install ? env->FindClass("android/content/IntentFilter") : nullptr;
-  auto create = filter ? env->GetMethodID(filter, "<init>", "()V") : nullptr;
-  auto add = create ? env->GetMethodID(filter, "addAction", "(Ljava/lang/String;)V") : nullptr;
-  if (!add) return {};
-  service::ReceiverRows registered;
-  registered.reserve(rows.size());
-  for (const auto& row : rows) {
-    if (!row.name[0] || !row.actions[0][0] || !memchr(row.name, 0, sizeof(row.name)) ||
-        !memchr(row.permission, 0, sizeof(row.permission))) continue;
-    if (env->PushLocalFrame(24) < 0) break;
-    auto actions = env->NewObject(filter, create);
-    for (const auto& action : row.actions) {
-      if (!actions || !action[0] || !memchr(action, 0, sizeof(action))) break;
-      auto value = env->NewStringUTF(action);
-      if (!value) break;
-      env->CallVoidMethod(actions, add, value);
-      if (env->ExceptionCheck()) break;
+// NC1 0x1a6728 -> 0x1af380 with 0x183e68 fallback.
+//
+// 0x2af380 registers every matching receiver row through
+// LoadedApk.getReceiverDispatcher + an IActivityManager.registerReceiver
+// binder transaction whose parcel starts with the caller IApplicationThread,
+// the string "com.vdesk", the IIntentReceiver binder, the IntentFilter typed
+// object, a null permission and zero userId/flags (0x2b0488). On this device
+// the Framework interface proxy emits that exact AIDL transaction; the call
+// is resolved dynamically so the device's own registerReceiver signature is
+// used. 0x283e68 is only attempted when 0x2af380 returned -1 (cache missing).
+namespace {
+
+// 0x2ac8fc: ServiceManager.getService("activity") -> IActivityManager proxy.
+bool activity_manager_interface(JNIEnv* env, jobject* out) {
+  *out = nullptr;
+  if (!env) return false;
+  auto sm = env->FindClass("android/os/ServiceManager");
+  auto get_service = sm
+      ? env->GetStaticMethodID(sm, "getService", "(Ljava/lang/String;)Landroid/os/IBinder;")
+      : nullptr;
+  jobject binder = nullptr;
+  if (get_service) {
+    auto name = env->NewStringUTF("activity");
+    if (name) {
+      binder = env->CallStaticObjectMethod(sm, get_service, name);
+      env->DeleteLocalRef(name);
     }
-    auto instance = env->ExceptionCheck() ? nullptr : env->NewObject(stub, ctor);
-    auto name = instance ? env->NewStringUTF(row.name) : nullptr;
-    auto permission = name && row.permission[0] ? env->NewStringUTF(row.permission) : nullptr;
+  }
+  if (env->ExceptionCheck()) { env->ExceptionClear(); binder = nullptr; }
+  if (sm) env->DeleteLocalRef(sm);
+  if (!binder) return false;
+  auto stub = env->FindClass("android/app/IActivityManager$Stub");
+  auto as_interface = stub
+      ? env->GetStaticMethodID(stub, "asInterface",
+                               "(Landroid/os/IBinder;)Landroid/app/IActivityManager;")
+      : nullptr;
+  jobject manager =
+      as_interface ? env->CallStaticObjectMethod(stub, as_interface, binder) : nullptr;
+  if (env->ExceptionCheck()) { env->ExceptionClear(); manager = nullptr; }
+  if (stub) env->DeleteLocalRef(stub);
+  env->DeleteLocalRef(binder);
+  *out = manager;
+  return manager != nullptr;
+}
+
+// 0x2b0488 parcel contents: IApplicationThread caller, "com.vdesk",
+// IIntentReceiver receiver, IntentFilter filter, null permission, userId 0,
+// flags 0. Match the runtime IActivityManager.registerReceiver overload and
+// invoke it; extra trailing parameters (featureId string, flags, etc.) are
+// filled with null / 0 / false.
+bool transact_register_receiver(JNIEnv* env, jobject manager, jobject app_thread,
+                                jobject receiver_binder, jobject filter) {
+  if (!env || !manager || !app_thread || !receiver_binder || !filter) return false;
+  auto cls = env->GetObjectClass(manager);
+  auto class_cls = env->FindClass("java/lang/Class");
+  auto method_cls = env->FindClass("java/lang/reflect/Method");
+  auto object_cls = env->FindClass("java/lang/Object");
+  if (!cls || !class_cls || !method_cls || !object_cls) {
+    clear_exception(env, "registerReceiver reflection");
+    return false;
+  }
+  auto get_methods = env->GetMethodID(cls, "getMethods", "()[Ljava/lang/reflect/Method;");
+  auto get_name = env->GetMethodID(method_cls, "getName", "()Ljava/lang/String;");
+  auto get_params = env->GetMethodID(method_cls, "getParameterTypes", "()[Ljava/lang/Class;");
+  auto invoke = env->GetMethodID(method_cls, "invoke",
+      "(Ljava/lang/Object;[Ljava/lang/Object;)Ljava/lang/Object;");
+  auto class_name = env->GetMethodID(class_cls, "getName", "()Ljava/lang/String;");
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  auto methods = (get_methods && get_name && get_params && invoke && class_name)
+      ? static_cast<jobjectArray>(env->CallObjectMethod(manager, get_methods)) : nullptr;
+  if (env->ExceptionCheck()) { env->ExceptionClear(); methods = nullptr; }
+  bool called = false;
+  const jsize method_count = methods ? env->GetArrayLength(methods) : 0;
+  for (jsize m = 0; m < method_count && !called; ++m) {
+    auto method = env->GetObjectArrayElement(methods, m);
+    if (!method) { if (env->ExceptionCheck()) env->ExceptionClear(); continue; }
+    auto name = static_cast<jstring>(env->CallObjectMethod(method, get_name));
+    bool match = false;
     if (name && !env->ExceptionCheck()) {
-      env->CallVoidMethod(instance, install, app, name, actions, permission, slot, jint(service_worker));
-      if (!env->ExceptionCheck()) registered.push_back(row);
+      const char* text = env->GetStringUTFChars(name, nullptr);
+      match = text && strcmp(text, "registerReceiver") == 0;
+      if (text) env->ReleaseStringUTFChars(name, text);
     }
-    if (env->ExceptionCheck()) {
-      env->ExceptionClear();
-      __android_log_print(ANDROID_LOG_WARN, "XrGame", "NC1 registration failed for %s", row.name);
+    if (name) env->DeleteLocalRef(name);
+    if (env->ExceptionCheck()) { env->ExceptionClear(); env->DeleteLocalRef(method); continue; }
+    if (!match) { env->DeleteLocalRef(method); continue; }
+    auto params = static_cast<jobjectArray>(env->CallObjectMethod(method, get_params));
+    if (env->ExceptionCheck()) { env->ExceptionClear(); params = nullptr; }
+    const jsize argc = params ? env->GetArrayLength(params) : 0;
+    auto args = (argc >= 6 && argc <= 16)
+        ? env->NewObjectArray(argc, object_cls, nullptr) : nullptr;
+    bool ok = args != nullptr;
+    int threads = 0, receivers = 0, filters = 0, strings = 0;
+    for (jsize i = 0; ok && i < argc; ++i) {
+      auto param = env->GetObjectArrayElement(params, i);
+      auto type = param
+          ? static_cast<jstring>(env->CallObjectMethod(param, class_name)) : nullptr;
+      char type_name[128] = {};
+      if (type && !env->ExceptionCheck()) {
+        const char* text = env->GetStringUTFChars(type, nullptr);
+        if (text) {
+          snprintf(type_name, sizeof(type_name), "%s", text);
+          env->ReleaseStringUTFChars(type, text);
+        }
+      }
+      if (env->ExceptionCheck()) { env->ExceptionClear(); ok = false; }
+      if (type) env->DeleteLocalRef(type);
+      if (param) env->DeleteLocalRef(param);
+      if (!ok) break;
+      jobject value = nullptr;
+      bool temporary = false;
+      if (!strcmp(type_name, "android.app.IApplicationThread")) {
+        value = app_thread;
+        ++threads;
+      } else if (!strcmp(type_name, "android.content.IIntentReceiver")) {
+        value = receiver_binder;
+        ++receivers;
+      } else if (!strcmp(type_name, "android.content.IntentFilter")) {
+        value = filter;
+        ++filters;
+      } else if (!strcmp(type_name, "java.lang.String")) {
+        // callingPackage = "com.vdesk"; permission and callingFeatureId null.
+        if (strings++ == 0) {
+          value = env->NewStringUTF("com.vdesk");
+          temporary = true;
+        }
+      } else if (!strcmp(type_name, "int")) {
+        value = box_int(env, 0);
+        temporary = true;
+      } else if (!strcmp(type_name, "boolean")) {
+        value = box_bool(env, JNI_FALSE);
+        temporary = true;
+      } else if (!strcmp(type_name, "long")) {
+        value = box_long(env, 0);
+        temporary = true;
+      } else {
+        ok = false;
+      }
+      if (ok && value) env->SetObjectArrayElement(args, i, value);
+      if (temporary && value) env->DeleteLocalRef(value);
+    }
+    if (ok && threads == 1 && receivers == 1 && filters == 1 && strings >= 1) {
+      env->CallObjectMethod(method, invoke, manager, args);
+      if (env->ExceptionCheck()) env->ExceptionClear();
+      else called = true;
+    }
+    if (args) env->DeleteLocalRef(args);
+    if (params) env->DeleteLocalRef(params);
+    env->DeleteLocalRef(method);
+  }
+  if (methods) env->DeleteLocalRef(methods);
+  env->DeleteLocalRef(cls);
+  env->DeleteLocalRef(class_cls);
+  env->DeleteLocalRef(method_cls);
+  env->DeleteLocalRef(object_cls);
+  return called;
+}
+
+// 0x2af380. Returns the number of rows registered, 0 when no row matched, or
+// -1 when the cached members (0x2b00b4: getReceiverDispatcher,
+// getApplicationThread, mInstrumentation, mPackageInfo) or the main Handler
+// (0x2b0220) or the activity service (0x2ac8fc) are unavailable.
+int register_receivers_activity_manager(JNIEnv* env, jobject app, const char* process,
+                                        const service::ReceiverRows& rows,
+                                        service::ReceiverRows& registered) {
+  if (!env || !app || !process || !*process) return -1;
+  if (rows.empty()) return 0;
+  auto get_receiver = framework_get_method(env, "android/app/LoadedApk",
+      "getReceiverDispatcher",
+      "(Landroid/content/BroadcastReceiver;Landroid/content/Context;Landroid/os/Handler;"
+      "Landroid/app/Instrumentation;Z)Landroid/content/IIntentReceiver;", false);
+  auto at_cls = env->FindClass("android/app/ActivityThread");
+  auto m_instrumentation = framework_get_field(env, "android/app/ActivityThread",
+      "mInstrumentation", "Landroid/app/Instrumentation;", false);
+  auto m_package_info = framework_get_field(env, "android/app/ContextImpl",
+      "mPackageInfo", "Landroid/app/LoadedApk;", false);
+  if (!get_receiver || !at_cls || !m_instrumentation || !m_package_info) {
+    clear_exception(env, "receiver registration caches");
+    if (at_cls) env->DeleteLocalRef(at_cls);
+    return -1;
+  }
+  auto looper_cls = env->FindClass("android/os/Looper");
+  auto handler_cls = env->FindClass("android/os/Handler");
+  auto get_main_looper = looper_cls
+      ? env->GetStaticMethodID(looper_cls, "getMainLooper", "()Landroid/os/Looper;")
+      : nullptr;
+  auto handler_ctor = handler_cls
+      ? env->GetMethodID(handler_cls, "<init>", "(Landroid/os/Looper;)V") : nullptr;
+  auto main_looper = get_main_looper
+      ? env->CallStaticObjectMethod(looper_cls, get_main_looper) : nullptr;
+  auto handler = (main_looper && handler_ctor)
+      ? env->NewObject(handler_cls, handler_ctor, main_looper) : nullptr;
+  if (env->ExceptionCheck()) { env->ExceptionClear(); handler = nullptr; }
+  if (main_looper) env->DeleteLocalRef(main_looper);
+  if (looper_cls) env->DeleteLocalRef(looper_cls);
+  if (handler_cls) env->DeleteLocalRef(handler_cls);
+
+  jobject manager = nullptr;
+  bool ready = handler && activity_manager_interface(env, &manager);
+
+  auto filter_cls = env->FindClass("android/content/IntentFilter");
+  auto receiver_cls = env->FindClass("com/sanbuff/stub/StubReceiverBase");
+  auto filter_ctor = filter_cls ? env->GetMethodID(filter_cls, "<init>", "()V") : nullptr;
+  auto add_action = filter_cls
+      ? env->GetMethodID(filter_cls, "addAction", "(Ljava/lang/String;)V") : nullptr;
+  auto receiver_ctor = receiver_cls
+      ? env->GetMethodID(receiver_cls, "<init>", "()V") : nullptr;
+  ready = ready && filter_ctor && add_action && receiver_ctor;
+
+  auto current = env->GetStaticMethodID(at_cls, "currentActivityThread",
+                                        "()Landroid/app/ActivityThread;");
+  auto thread = (ready && current)
+      ? env->CallStaticObjectMethod(at_cls, current) : nullptr;
+  auto app_thread = thread ? framework::application_thread(env, thread, at_cls) : nullptr;
+  auto instrumentation = (thread && app_thread && m_instrumentation)
+      ? env->GetObjectField(thread, m_instrumentation) : nullptr;
+  if (env->ExceptionCheck()) { env->ExceptionClear(); instrumentation = nullptr; }
+  ready = ready && app_thread && instrumentation;
+
+  // ContextWrapper.getBaseContext() hops (at most 8), then
+  // ContextImpl.mPackageInfo holds the LoadedApk.
+  auto wrapper_cls = env->FindClass("android/content/ContextWrapper");
+  auto get_base = wrapper_cls
+      ? env->GetMethodID(wrapper_cls, "getBaseContext", "()Landroid/content/Context;")
+      : nullptr;
+  jobject base_context = ready ? env->NewLocalRef(app) : nullptr;
+  for (int depth = 0; ready && base_context && wrapper_cls && get_base && depth < 8 &&
+                      env->IsInstanceOf(base_context, wrapper_cls) == JNI_TRUE; ++depth) {
+    auto parent = env->CallObjectMethod(base_context, get_base);
+    if (env->ExceptionCheck()) { env->ExceptionClear(); parent = nullptr; }
+    if (!parent) break;
+    env->DeleteLocalRef(base_context);
+    base_context = parent;
+  }
+  auto package_info = (ready && base_context)
+      ? env->GetObjectField(base_context, m_package_info) : nullptr;
+  if (env->ExceptionCheck()) { env->ExceptionClear(); package_info = nullptr; }
+  ready = ready && package_info;
+
+  int count = 0;
+  if (ready) {
+    for (const auto& row : rows) {
+      if (!row.name[0] || !row.actions[0][0] ||
+          !memchr(row.name, 0, sizeof(row.name))) continue;
+      if (env->PushLocalFrame(64) < 0) break;
+      auto filter = env->NewObject(filter_cls, filter_ctor);
+      bool actions_ok = filter != nullptr;
+      for (const auto& action : row.actions) {
+        if (!action[0] || !memchr(action, 0, sizeof(action))) break;
+        auto jaction = env->NewStringUTF(action);
+        if (!jaction) { actions_ok = false; break; }
+        env->CallVoidMethod(filter, add_action, jaction);
+        env->DeleteLocalRef(jaction);
+        if (env->ExceptionCheck()) { actions_ok = false; break; }
+      }
+      auto receiver = actions_ok ? env->NewObject(receiver_cls, receiver_ctor) : nullptr;
+      jobject iintent = nullptr;
+      if (receiver) {
+        jvalue call[5]{};
+        call[0].l = receiver;
+        call[1].l = app;
+        call[2].l = handler;
+        call[3].l = instrumentation;
+        call[4].z = JNI_TRUE;
+        iintent = env->CallObjectMethodA(package_info, get_receiver, call);
+        if (env->ExceptionCheck()) { env->ExceptionClear(); iintent = nullptr; }
+      }
+      if (iintent && transact_register_receiver(env, manager, app_thread, iintent, filter)) {
+        ++count;
+        registered.push_back(row);
+      } else if (env->ExceptionCheck()) {
+        env->ExceptionClear();
+      }
+      env->PopLocalFrame(nullptr);
+    }
+  }
+  if (manager) env->DeleteLocalRef(manager);
+  if (package_info) env->DeleteLocalRef(package_info);
+  if (base_context) env->DeleteLocalRef(base_context);
+  if (wrapper_cls) env->DeleteLocalRef(wrapper_cls);
+  if (instrumentation) env->DeleteLocalRef(instrumentation);
+  if (app_thread) env->DeleteLocalRef(app_thread);
+  if (thread) env->DeleteLocalRef(thread);
+  if (receiver_cls) env->DeleteLocalRef(receiver_cls);
+  if (filter_cls) env->DeleteLocalRef(filter_cls);
+  if (handler) env->DeleteLocalRef(handler);
+  env->DeleteLocalRef(at_cls);
+  if (env->ExceptionCheck()) env->ExceptionClear();
+  return ready ? count : -1;
+}
+
+// 0x283e68 fallback: only used when 0x2af380 returns -1. A process name is
+// registered at most once (four-entry table); each matching row creates an
+// IntentFilter with the row actions and a StubReceiverBase, then calls the
+// two-argument Context.registerReceiver(receiver, filter).
+int register_receivers_fallback(JNIEnv* env, jobject app, const char* process,
+                                const service::ReceiverRows& rows,
+                                service::ReceiverRows& registered) {
+  static char fallback_processes[4][256] = {};
+  static int fallback_count = 0;
+  if (!env || !app || !process || !*process) return 0;
+  for (int i = 0; i < fallback_count; ++i)
+    if (strcmp(fallback_processes[i], process) == 0) return 0;
+  auto filter_cls = env->FindClass("android/content/IntentFilter");
+  auto receiver_cls = env->FindClass("com/sanbuff/stub/StubReceiverBase");
+  auto filter_ctor = filter_cls ? env->GetMethodID(filter_cls, "<init>", "()V") : nullptr;
+  auto add_action = filter_cls
+      ? env->GetMethodID(filter_cls, "addAction", "(Ljava/lang/String;)V") : nullptr;
+  auto receiver_ctor = receiver_cls
+      ? env->GetMethodID(receiver_cls, "<init>", "()V") : nullptr;
+  auto register_receiver = framework_get_method(env, "android/content/Context",
+      "registerReceiver",
+      "(Landroid/content/BroadcastReceiver;Landroid/content/IntentFilter;)Landroid/content/Intent;",
+      false);
+  if (!filter_ctor || !add_action || !receiver_ctor || !register_receiver) {
+    clear_exception(env, "receiver fallback caches");
+    if (receiver_cls) env->DeleteLocalRef(receiver_cls);
+    if (filter_cls) env->DeleteLocalRef(filter_cls);
+    return 0;
+  }
+  int count = 0;
+  for (const auto& row : rows) {
+    if (!row.name[0] || !row.actions[0][0] ||
+        !memchr(row.name, 0, sizeof(row.name))) continue;
+    if (env->PushLocalFrame(32) < 0) break;
+    auto filter = env->NewObject(filter_cls, filter_ctor);
+    bool actions_ok = filter != nullptr;
+    for (const auto& action : row.actions) {
+      if (!action[0] || !memchr(action, 0, sizeof(action))) break;
+      auto jaction = env->NewStringUTF(action);
+      if (!jaction) { actions_ok = false; break; }
+      env->CallVoidMethod(filter, add_action, jaction);
+      env->DeleteLocalRef(jaction);
+      if (env->ExceptionCheck()) { actions_ok = false; break; }
+    }
+    auto receiver = actions_ok ? env->NewObject(receiver_cls, receiver_ctor) : nullptr;
+    if (receiver) {
+      env->CallObjectMethod(app, register_receiver, receiver, filter);
+      if (!env->ExceptionCheck()) {
+        ++count;
+        registered.push_back(row);
+      } else {
+        env->ExceptionClear();
+      }
     }
     env->PopLocalFrame(nullptr);
   }
-  __android_log_print(ANDROID_LOG_INFO, "XrGame", "nativeExc(1) %s slot=%d receivers=%zu/%zu",
-                      role, slot, registered.size(), rows.size());
+  if (count > 0 && fallback_count < 4) {
+    snprintf(fallback_processes[fallback_count], sizeof(fallback_processes[0]), "%s", process);
+    ++fallback_count;
+  }
+  env->DeleteLocalRef(receiver_cls);
+  env->DeleteLocalRef(filter_cls);
+  return count;
+}
+
+}  // namespace
+
+service::ReceiverRows host::register_process_receivers(JNIEnv* env, jobject app, int slot,
+                                                       const char* role,
+                                                       service::ReceiverRows selected) {
+  auto table = publish_receiver_rows(std::move(selected));
+  const auto& rows = *table;
+  if (rows.empty() || !env || !app || !role) return {};
+  engine_exempt_hidden_api(env);
+  // 0x2a6728 passes the slot's getProcName() buffer (0x2952b4) to both paths.
+  const char* process = g_slot_process[0] ? g_slot_process : role;
+  service::ReceiverRows registered;
+  registered.reserve(rows.size());
+  int count = register_receivers_activity_manager(env, app, process, rows, registered);
+  const bool fallback_used = count < 0;
+  if (fallback_used) {
+    registered.clear();
+    count = register_receivers_fallback(env, app, process, rows, registered);
+  }
+  __android_log_print(ANDROID_LOG_INFO, "XrGame",
+                      "nativeExc(1) %s slot=%d receivers=%d/%zu process=%s path=%s",
+                      role, slot, count, rows.size(), process,
+                      fallback_used ? "registerReceiver" : "activity_manager");
   return registered;
 }
 

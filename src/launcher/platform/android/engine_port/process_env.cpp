@@ -524,7 +524,9 @@ bool refresh_virtual_maps() {
         }
         if (app_prefix) {
           const char* tail = path_buf + strlen(app_prefix);
-          if (strncmp(tail, "/game.apk", 9) == 0 || strcmp(tail, "") == 0)
+          // .runtime/game.apk is the private runtime image of base.apk.
+          if (strncmp(tail, "/.runtime/game.apk", 18) == 0 ||
+              strncmp(tail, "/game.apk", 9) == 0 || strcmp(tail, "") == 0)
             tail = "/base.apk";
           snprintf(mapped_path, sizeof(mapped_path), "/data/app/%s-1%s",
                    g_target_package, tail);
@@ -539,7 +541,7 @@ bool refresh_virtual_maps() {
             snprintf(mapped_path, sizeof(mapped_path), "/system/lib64/%s", base);
           else
             snprintf(mapped_path, sizeof(mapped_path), "/data/user/0/%s/cache/%s",
-                     g_host_package, base);
+                     g_target_package, base);
           chosen = mapped_path;
         } else {
           chosen = path_buf;
@@ -589,6 +591,22 @@ bool publish_guest_paths(const GuestTarget& target) {
   std::string code_dir;
   if (!target.host_data.empty() && !layout.package.empty())
     code_dir = target.host_data + "/files/xrdroid/" + layout.package;
+  if (!layout.package.empty()) {
+    const std::string app_dir = "/data/app/" + layout.package;
+    // 0x2ed47c: the guest code path base.apk resolves to the real selected
+    // image (which may live at an arbitrary host path). Keep this exact entry
+    // ahead of the directory prefix below so class loading opens the image.
+    if (!target.apk.empty()) {
+      add_xr_guest_mapping(table, app_dir + "-1/base.apk", target.apk);
+      add_xr_guest_mapping(table, app_dir + "/base.apk", target.apk);
+    }
+    // Guest nativeLibraryDir points at /data/app/<pkg>-1/lib. Map it to the
+    // selected target library directory ahead of the generic code-dir prefix.
+    if (!target.library.empty()) {
+      add_xr_guest_mapping(table, app_dir + "-1/lib", target.library);
+      add_xr_guest_mapping(table, app_dir + "/lib", target.library);
+    }
+  }
   const auto mappings = venture::xr_guest_paths::build_mappings(
       layout.package, layout.data_root, layout.device_root, external_root,
       layout.obb_root, code_dir);

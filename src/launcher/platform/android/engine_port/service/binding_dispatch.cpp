@@ -2,7 +2,6 @@
 #include "binder_identity.h"
 #include "dispatch_internal.h"
 #include "common/log.h"
-#include <android/log.h>
 #include "bindings.h"
 #include <new>
 
@@ -109,7 +108,7 @@ static void drain_bindings(JNIEnv* env, const char* name, jobject token, Binding
 }
 
 static bool bind_service(JNIEnv* env, jobject host, jobject envelope, jobject reservation,
-                         jobject reply = nullptr) {
+                         jobject reply = nullptr, jobject local_token = nullptr) {
   const bool bind = reservation != nullptr;
   char name[sizeof(Registration::cls)] = {};
   if (!envelope || !service_class_key(env, envelope, name) || env->ExceptionCheck()) return false;
@@ -124,7 +123,8 @@ static bool bind_service(JNIEnv* env, jobject host, jobject envelope, jobject re
   pthread_mutex_lock(&g_service_mutex);
   if (auto* bound = bindings_locked(name)) {
     auto& target = *bound->registration;
-    const bool owner = env->IsSameObject(target.owner, host);
+    const bool owner = local_token ? desk::same_binder(env, target.token, local_token)
+                                   : env->IsSameObject(target.owner, host);
     bool accepted = owner && !bind;
     if (owner && (!bind || desk::same_binder(env, target.token, reservation))) {
       for (auto it = bound->pending.begin(); it != bound->pending.end(); ++it) {
@@ -165,7 +165,56 @@ static bool bind_service(JNIEnv* env, jobject host, jobject envelope, jobject re
   return true;
 }
 
+// A live target in this process needs no Android stub bind, private
+// endpoint or second CREATE. Pin its generation until the main-loop BIND.
+static jobject reserve_local_binding(JNIEnv* env, jobject request, bool allow_create) {
+  char cls[sizeof(Registration::cls)] = {}, pkg[256] = {}, apk[1024] = {};
+  char virtual_apk[320] = {};
+  snprintf(virtual_apk, sizeof(virtual_apk), "/data/app/%s-1/base.apk", g_target_package);
+  if (!service_class_key(env, request, cls) ||
+      !intent_get_string_extra(env, request, "TARGET_PACKAGE", pkg, sizeof(pkg)) ||
+      !intent_get_string_extra(env, request, "TARGET_APK", apk, sizeof(apk)) ||
+      strcmp(pkg, g_target_package) ||
+      (strcmp(apk, g_target_apk) && strcmp(apk, virtual_apk))) return nullptr;
+  jobject token = nullptr;
+  jobject owner = nullptr;
+  jobject owner_token = nullptr;
+  pthread_mutex_lock(&g_service_mutex);
+  auto* target = registration_locked(cls);
+  // A cold sibling can use the worker's already verified Application.
+  // Only ActivityThread's looper may inspect its live services map.
+  if (!target && allow_create) {
+    for_each_registration_locked([&](Registration& current) {
+      if (owner || !current.owner || !current.owner_token || current.retiring ||
+          current.publication != FrameworkPublication::published) return;
+      owner = env->NewLocalRef(current.owner);
+      if (owner) owner_token = env->NewLocalRef(current.owner_token);
+    });
+  }
+  if (target && !target->retiring && !target->creating &&
+      target->publication == FrameworkPublication::published &&
+      admit_locked(target, target->bind_route)) {
+    token = env->NewLocalRef(target->token);
+    if (token && !bindings_locked(cls)->reserve(env, request, {})) token = nullptr;
+  }
+  pthread_mutex_unlock(&g_service_mutex);
+  if (owner && owner_token) submit_service(env, request, 0, owner, &token, owner_token);
+  if (token) venture::log::info("xrdroid", "Framework in-process bind cold={} class={}", owner != nullptr, cls);
+  return token;
+}
+
 }  // namespace desk
+
+extern "C" JNIEXPORT jobject JNICALL
+Java_com_xrdroid_venture_XrServiceConnection_reserveLocal(JNIEnv* env, jclass, jobject request, jboolean allow_create) {
+  return desk::reserve_local_binding(env, request, allow_create);
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_xrdroid_venture_XrServiceConnection_dispatchLocal(JNIEnv* env, jclass, jobject request,
+                                                           jobject token, jboolean bind, jobject reply) {
+  return token && desk::bind_service(env, nullptr, request, bind ? token : nullptr, reply, token);
+}
 
 extern "C" JNIEXPORT jobject JNICALL
 Java_com_sanbuff_stub_StubService_beginBinding(JNIEnv* env, jobject host, jobject intent,

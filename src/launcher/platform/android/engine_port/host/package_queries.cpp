@@ -178,13 +178,13 @@ bool provider(Request& r, jfieldID member) {
 bool package_uid(Request& r, jfieldID) {
   auto key = r.env->CallObjectMethod(r.in.object, ids.read_string);
   return !r.env->ExceptionCheck() && r.own(key) && r.flags_and_user()
-      && r.out.write(0) && r.out.write(static_cast<jint>(current_virtual_uid() >= 0 ? current_virtual_uid() : real_uid()));
+      && r.out.write(0) && r.out.write(static_cast<jint>(real_uid()));
 }
 
 template<bool array>
 bool uid_owner(Request& r, jfieldID) {
   jint uid;
-  if (!r.in.read(uid) || uid != static_cast<jint>(current_virtual_uid() >= 0 ? current_virtual_uid() : real_uid())) return false;
+  if (!r.in.read(uid) || uid != static_cast<jint>(real_uid())) return false;
   if (!r.out.write(0) || (array && !r.out.write(1))) return false;
   r.env->CallVoidMethod(r.out.object, ids.write_string, r.owner);
   return true;

@@ -541,13 +541,25 @@ final class XrStubRoutes {
         return target != null && slot == livePanelSlot(host, target.process);
     }
 
+    static boolean serviceActive(Context host, String service) {
+        if (host == null || service == null || service.isEmpty()) return false;
+        return XrRuntime.serviceActive(host.getFilesDir().getPath(), service);
+    }
+
     private static Intent bindingTarget(Context host, Intent source, String service, String process,
                                         String isolation, boolean isolated) {
         if (process == null || process.isEmpty()) process = config.pkg;
-        String stub = serviceStub(host, service, process, isolation, isolated);
+        String isolationKey = isolation;
+        // A non-isolated service in the caller's own virtual process runs in
+        // the current worker. Reuse its slot and the isolation lease that
+        // worker was prepared with instead of reserving an undeclared slot.
+        if (isolationKey == null && !isolated && XrRuntime.stubProcessSlot() > 0
+                && process.equals(config.process))
+            isolationKey = XrStubRuntime.serviceIsolation();
+        String stub = serviceStub(host, service, process, isolationKey, isolated);
         if (stub == null) return null;
         Intent target = buildStubIntent(stub, source, "TARGET_SERVICE_CLASS", service, process);
-        if (isolation != null) target.putExtra("XR_SERVICE_ISOLATION", isolation);
+        if (isolationKey != null) target.putExtra("XR_SERVICE_ISOLATION", isolationKey);
         target.setIdentifier(service + ":" + java.util.UUID.randomUUID());
         return target;
     }
@@ -604,7 +616,7 @@ final class XrStubRoutes {
         if ((toPanel && !XrStubRuntime.inPanelProcess())
                 || stubClass.startsWith(STUB_SERVICE) || stubClass.startsWith(STUB_RECEIVER)
                 || stubClass.startsWith(SERVICE_RECEIVER))
-            XrProcessProviders.attach(routed, config.session, toPanel);
+            XrProcessProviders.attachDeliver(routed, config.session, toPanel);
         if (processName != null && !processName.isEmpty())
             routed.putExtra("TARGET_GUEST_PROCESS", processName);
         if (source != null) routed.putExtra("VDSK_ORIG_INTENT", source);
@@ -648,7 +660,18 @@ final class XrStubRoutes {
                 Log.i(TAG, "Stub stopService " + service + " not running");
                 return false;
             }
-            return false;
+            // A slot with one guest service maps its started state directly
+            // onto the numbered Android stub; shared slots use the pool stop.
+            try {
+                boolean stopped = host.stopService(new Intent().setClassName(
+                        config.hostPkg, STUB_SERVICE + slot));
+                Log.i(TAG, "Stub stopService " + service + " slot=" + slot
+                        + " stopped=" + stopped);
+                return stopped;
+            } catch (RuntimeException error) {
+                Log.w(TAG, "Stub stopService failed for " + service, error);
+                return false;
+            }
         }
         Intent routed = buildStubIntent(stub, source, "TARGET_SERVICE_CLASS", service, guestProcess(service));
         try {

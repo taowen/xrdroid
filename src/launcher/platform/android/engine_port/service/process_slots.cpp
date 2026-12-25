@@ -895,6 +895,47 @@ int64_t process_start_time(int pid) {
   }
   return 0;
 }
+
+// 0x2a1b78: copy one string field from a shared slot record using the record
+// version word (+4). A writer publishing a record keeps the version odd; only
+// an even version is stable. Read the version, copy the field, issue a memory
+// barrier, then confirm the version did not change. Up to eight attempts; on
+// failure the output is cleared (same as the original returning 0).
+//
+// 0x2a49c0 selects the field offset: 0 getTarget (+0x28), 1 getProcName
+// (+0x128), 2 secondary (+0x1a8), 3 getAppPkg (+0x2a8), default getProfile
+// (+0x3a8). Each field is 0x100 bytes except process (+0x80).
+bool read_record_field(int fd, off_t base, int field, char* out, size_t size) {
+  if (!out || size == 0) return false;
+  out[0] = '\0';
+  const off_t field_offset =
+      field == 0 ? offsetof(Record, primary)
+      : field == 1 ? offsetof(Record, process)
+      : field == 2 ? offsetof(Record, isolation)
+      : field == 3 ? offsetof(Record, package)
+                  : offsetof(Record, profile);
+  const size_t field_size = field == 1 ? sizeof(Record::process) : sizeof(Record::primary);
+  char buffer[sizeof(Record::primary) + 1] = {};
+  for (int attempt = 0; attempt < 8; ++attempt) {
+    uint32_t before = 0;
+    if (pread(fd, &before, sizeof(before), base + offsetof(Record, sequence)) !=
+        static_cast<ssize_t>(sizeof(before))) continue;
+    if (before & 1u) continue;
+    if (pread(fd, buffer, field_size, base + field_offset) !=
+        static_cast<ssize_t>(field_size)) continue;
+    buffer[field_size] = '\0';
+    std::atomic_thread_fence(std::memory_order_acquire);
+    uint32_t after = 0;
+    if (pread(fd, &after, sizeof(after), base + offsetof(Record, sequence)) !=
+        static_cast<ssize_t>(sizeof(after))) continue;
+    if (after != before) continue;
+    snprintf(out, size, "%.*s", static_cast<int>(size - 1 < field_size ? size - 1 : field_size),
+             buffer);
+    return true;
+  }
+  out[0] = '\0';
+  return false;
+}
 }  // namespace
 
 bool desk::service::query_slot_record(const std::string& pool_dir, int slot,
@@ -904,6 +945,11 @@ bool desk::service::query_slot_record(const std::string& pool_dir, int slot,
   File gate(pool_dir + "/pool.ipc");
   if (gate.fd < 0) return false;
   if (flock(gate.fd, LOCK_EX) != 0) return false;
+  // 0x2a3ba8 -> 0x2a56a0: validate/rebuild the pool header before reading.
+  if (!prepare_pool(gate.fd)) {
+    flock(gate.fd, LOCK_UN);
+    return false;
+  }
   Record row{};
   const off_t offset = strcmp(role, "act") == 0 ? activity_offset(slot)
                       : strcmp(role, "rcv") == 0 ? worker_offset(Worker::receiver, slot)
@@ -911,13 +957,20 @@ bool desk::service::query_slot_record(const std::string& pool_dir, int slot,
   bool ok = pread(gate.fd, &row, sizeof(row), offset) == sizeof(row) &&
             row.state == 2 && !(row.sequence & 1);
   if (ok) {
-    snprintf(out.target, sizeof(out.target), "%.*s", int(sizeof(out.target) - 1), row.primary);
-    snprintf(out.process, sizeof(out.process), "%.*s", int(sizeof(out.process) - 1), row.process);
-    snprintf(out.package, sizeof(out.package), "%.*s", int(sizeof(out.package) - 1), row.package);
-    snprintf(out.profile, sizeof(out.profile), "%.*s", int(sizeof(out.profile) - 1), row.profile);
-    // 0x2a4d20: reading a service-role record with isolation records the
-    // querying pid and its /proc start time once per client pid.
-    if (strcmp(role, "svc") == 0 && row.has_isolation && row.client != getpid()) {
+    // 0x2a3ba8 -> 0x2a1b78: every field copy goes through the versioned
+    // reader, not a single blind pread.
+    const bool fields_ok =
+        read_record_field(gate.fd, offset, 0, out.target, sizeof(out.target)) &&
+        read_record_field(gate.fd, offset, 1, out.process, sizeof(out.process)) &&
+        read_record_field(gate.fd, offset, 3, out.package, sizeof(out.package)) &&
+        read_record_field(gate.fd, offset, 4, out.profile, sizeof(out.profile));
+    ok = fields_ok;
+    if (ok) out.worker = row.worker;
+    // 0x2a4b60 / 0x2a4d20: for a non-activity, non-receiver role, reading a
+    // record with isolation stores the querying pid and /proc start time once
+    // per client pid.
+    const bool service_role = strcmp(role, "act") != 0 && strcmp(role, "rcv") != 0;
+    if (service_role && row.has_isolation && row.client != getpid()) {
       row.client = getpid();
       row.client_start = static_cast<uint64_t>(process_start_time(row.client));
       pwrite(gate.fd, &row.client, sizeof(row.client), offset + offsetof(Record, client));
@@ -952,6 +1005,28 @@ void desk::service::worker_heartbeat(const std::string& pool_dir, int slot, cons
     }
   }
   flock(gate.fd, LOCK_UN);
+}
+
+bool desk::service::service_active(const std::string& dir, const char* cls) {
+  if (dir.empty() || !cls || !*cls) return false;
+  File gate(dir + "/pool.ipc");
+  if (gate.fd < 0 || flock(gate.fd, LOCK_EX) || !prepare_pool(gate.fd)) return false;
+  bool active = false;
+  for (int i = 1; i <= kSlots && !active; ++i) {
+    Record row{};
+    if (pread(gate.fd, &row, sizeof(row), service_offset(i)) != sizeof(row)) break;
+    if (row.state != 2 || (row.sequence & 1) || row.exit_state || row.worker <= 0 ||
+        row.class_count < 0 || row.class_count > 8) continue;
+    if (!strncmp(row.primary, cls, sizeof(row.primary)) || member(row, cls) >= 0)
+      active = true;
+  }
+  flock(gate.fd, LOCK_UN);
+  return active;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_xrdroid_venture_XrRuntime_serviceActive(JNIEnv* env, jclass, jstring root, jstring cls) {
+  return desk::service::service_active(utf(env, root), utf(env, cls).c_str()) ? JNI_TRUE : JNI_FALSE;
 }
 
 extern "C" JNIEXPORT jlong JNICALL

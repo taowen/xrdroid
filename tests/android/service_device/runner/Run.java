@@ -3480,9 +3480,9 @@ public final class Run extends Instrumentation {
             require(!leaked.isDirectory(), "dirty rejected mapping");
             Class<?> stub = host.getClassLoader().loadClass("com.xrdroid.venture.XrStubRuntime");
             try {
-                call(stub, "configureTarget", new Class<?>[]{Context.class, s,s,s,s,s,s,s,boolean.class,s},
+                call(stub, "configureTarget", new Class<?>[]{Context.class, s,s,s,s,s,s,s,boolean.class,s,s},
                         host, rejected, image, root + ":invalid", null, "default", rejected,
-                        "stub", false, "invalid-image");
+                        "stub", false, "invalid-image", "image");
                 throw new AssertionError("invalid guest accepted");
             } catch (java.lang.reflect.InvocationTargetException failure) {
                 require(failure.getCause() instanceof IllegalStateException &&

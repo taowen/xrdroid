@@ -310,20 +310,8 @@ public final class XrStubContext extends ContextWrapper {
     @Override public Context getApplicationContext() {
         return mApp != null ? mApp : super.getApplicationContext();
     }
-    private ApplicationInfo mGuestInfo;
     @Override public ApplicationInfo getApplicationInfo() {
-        ApplicationInfo base = mAppInfo != null ? mAppInfo : super.getApplicationInfo();
-        if (base == null || mPkg == null) return base;
-        if (mGuestInfo == null) {
-            ApplicationInfo info = new ApplicationInfo(base);
-            info.sourceDir = "/data/app/" + mPkg + "-1/base.apk";
-            info.publicSourceDir = info.sourceDir;
-            info.nativeLibraryDir = "/data/app/" + mPkg + "-1/lib";
-            info.dataDir = "/data/data/" + mPkg;
-            info.deviceProtectedDataDir = "/data/user_de/0/" + mPkg;
-            mGuestInfo = info;
-        }
-        return mGuestInfo;
+        return mAppInfo != null ? mAppInfo : super.getApplicationInfo();
     }
     @Override public String getPackageName() {
         if (mPkg == null) return super.getPackageName();
@@ -367,6 +355,12 @@ public final class XrStubContext extends ContextWrapper {
     }
     @Override public File getDataDir() {
         if (mPkg == null) return super.getDataDir();
+        ApplicationInfo info = mAppInfo != null ? mAppInfo : super.getApplicationInfo();
+        if (info != null) {
+            String dir = isDeviceProtectedStorage()
+                    ? info.deviceProtectedDataDir : info.dataDir;
+            if (dir != null && !dir.isEmpty()) return new File(dir);
+        }
         return new File(virtualDataDir(isDeviceProtectedStorage()));
     }
     @Override public File getFilesDir() { return ensure(new File(getDataDir(), "files")); }
@@ -473,8 +467,11 @@ public final class XrStubContext extends ContextWrapper {
     }
 
     private IntentFilter panelFilter(BroadcastReceiver receiver, IntentFilter filter) {
-        return receiver != null && filter != null && mPkg != null && XrActivityManager.published()
-                ? new PanelFilter(filter, this) : filter;
+        if (receiver == null || filter == null || mPkg == null || !XrActivityManager.published())
+            return filter;
+        PanelFilter wrapped = new PanelFilter(filter, this);
+        wrapped.addCategory(XrActivityManager.panelMarker(this));
+        return wrapped;
     }
 
     @Override public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {

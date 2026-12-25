@@ -13,8 +13,11 @@ struct ServiceMessageContext {
   int receiver = 0x71;
 };
 ServiceMessageContext resolve_service_message_context(JNIEnv* env);
+// 0x27ace4 message delivery: H.obtainMessage(what, payload), then
+// Message.sendToTarget(). When `front` is true, Handler.sendMessageAtFrontOfQueue
+// is used instead if that method exists (falling back to sendToTarget).
 bool send_activity_thread_message(JNIEnv* env, jobject at, jclass at_cls,
-                                  int what, jobject payload);
+                                  int what, jobject payload, bool front = false);
 
 enum class BindingOp { bind, rebind, unbind };
 bool schedule_binding(JNIEnv* env, jobject at, jclass type, jobject token,
@@ -35,8 +38,12 @@ bool enqueue_service_args(JNIEnv* env, jobject at, jclass at_cls,
                           const ServiceMessageContext& messages);
 bool enqueue_stop_service(JNIEnv* env, jobject at, jclass at_cls,
                           jobject binder, const ServiceMessageContext& messages);
+// 0x27afe4: mode 0 schedules through ActivityThread.scheduleCreateService;
+// a non-zero mode (and the unavailable-method fallback) builds a
+// CreateServiceData and posts it with 0x27ace4 front-of-queue delivery.
 bool schedule_create_service(JNIEnv* env, jobject at, jclass at_cls,
                              jobject token, jobject service_info,
-                             jobject compat, const ServiceMessageContext& messages);
+                             jobject compat, const ServiceMessageContext& messages,
+                             int mode = 0);
 
 }  // namespace desk::service

@@ -204,36 +204,35 @@ void finish_start_barrier(JNIEnv* env, jlong ticket) {
 }  // namespace
 
 jobject original_service_intent(JNIEnv* env, jobject args) {
-  // 0x16c32c: VDSK_ORIG_INTENT is required; without it the service start is
-  // not dispatched.
+  // 0x16c32c: service_intent = args.getParcelableExtra("VDSK_ORIG_INTENT").
+  // A JNI exception is cleared and treated as null; the original returns the
+  // obtained Intent object itself (no defensive copy) and calls 0x2884f0
+  // (abort) whenever the envelope is absent or the lookup yields null.
+  if (!env || !args) abort();
   jobject service_intent = nullptr;
   jclass intent_cls = env->FindClass("android/content/Intent");
-  if (intent_cls) {
-    jmethodID get_parcelable = env->GetMethodID(
-        intent_cls, "getParcelableExtra",
-        "(Ljava/lang/String;)Landroid/os/Parcelable;");
-    if (get_parcelable) {
-      jstring key = env->NewStringUTF("VDSK_ORIG_INTENT");
-      jobject orig = env->CallObjectMethod(args, get_parcelable, key);
-      if (key)
-        env->DeleteLocalRef(key);
-      if (env->ExceptionCheck()) {
-        env->ExceptionClear();
-        orig = nullptr;
-      }
-      // Android reuses the original request for release. A guest may edit the
-      // Intent delivered to its factory or callback, including filter fields.
-      if (orig && env->IsInstanceOf(orig, intent_cls)) {
-        auto copy = env->GetMethodID(intent_cls, "<init>", "(Landroid/content/Intent;)V");
-        if (copy) service_intent = env->NewObject(intent_cls, copy, orig);
-      }
-      if (orig) env->DeleteLocalRef(orig);
-    } else {
-      env->ExceptionClear();
-    }
-    env->DeleteLocalRef(intent_cls);
-  } else {
+  if (!intent_cls) {
     env->ExceptionClear();
+    abort();
+  }
+  jmethodID get_parcelable = env->GetMethodID(
+      intent_cls, "getParcelableExtra", "(Ljava/lang/String;)Landroid/os/Parcelable;");
+  if (get_parcelable) {
+    jstring key = env->NewStringUTF("VDSK_ORIG_INTENT");
+    if (key) {
+      service_intent = env->CallObjectMethod(args, get_parcelable, key);
+      env->DeleteLocalRef(key);
+    }
+  }
+  if (env->ExceptionCheck()) {
+    env->ExceptionClear();
+    service_intent = nullptr;
+  }
+  env->DeleteLocalRef(intent_cls);
+  if (!service_intent) {
+    __android_log_print(ANDROID_LOG_FATAL, "XrGame",
+                        "service envelope missing VDSK_ORIG_INTENT (0x26c32c)");
+    abort();
   }
   return service_intent;
 }
@@ -258,8 +257,9 @@ static bool create_for_stub(JNIEnv* env, jobject at, jclass type, jobject host,
       "(Landroid/content/Context;Landroid/content/Intent;Landroid/content/Intent;"
       "Landroid/content/pm/ServiceInfo;Landroid/content/pm/PackageInfo;)Z") : nullptr;
   if (!prepare) return false;
-  bool ready = env->CallStaticBooleanMethod(worker, prepare, host, envelope, original, info, archive);
-  if (env->ExceptionCheck() || !ready) return false;
+  if (env->ExceptionCheck() ||
+      !env->CallStaticBooleanMethod(worker, prepare, host, envelope, original, info, archive))
+    return false;
   return schedule_create_service(env, at, type, token, info, compat, messages);
 }
 
@@ -305,9 +305,10 @@ void submit_service(JNIEnv* env, jobject args, int code, jobject binding_host,
     return;
   // An already running panel can also own its main-process Service.
   // findRegistration checks the Android registration and session below.
-  // 0x1981c8 gates on the original cmdline role: only "svc" dispatches.
+  // 0x1981c8 gates on the original cmdline role. A live panel service
+  // shares the Activity process (:actstubN), so both roles dispatch here.
   const char* role = engine_native_role();
-  if (strcmp(role, "svc") != 0) return;
+  if (strcmp(role, "svc") != 0 && strcmp(role, "act") != 0) return;
 
   char cls[sizeof(Registration::cls)] = {};
   if (!service_class_key(env, args, cls)) return;

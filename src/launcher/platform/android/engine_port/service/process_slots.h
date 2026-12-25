@@ -35,14 +35,16 @@ void consume_pool_stop(JNIEnv* env, uint32_t sequence);
 std::string take_pool_stop(uint32_t sequence);
 bool record_start_receipt(int32_t start_id);
 void pool_membership(const char* cls, bool added);
+bool service_active(const std::string& dir, const char* cls);
 
 // 0x2a3ba8: read one slot record field set (getTarget/getProcName/getAppPkg/
 // getProfile) from the shared pool. `role` is the cmdline role (act/svc/rcv).
 struct SlotRecord {
-  char target[256];
+  char target[512];  // 0x2958cc copies getTarget() into a 0x200-byte buffer
   char process[128];
   char package[256];
   char profile[256];
+  int32_t worker;
 };
 bool query_slot_record(const std::string& pool_dir, int slot, const char* role, SlotRecord& out);
 // 0x2a44ec: refresh the liveness timestamp/worker of the claimed slot.

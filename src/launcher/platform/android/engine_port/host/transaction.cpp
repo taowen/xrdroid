@@ -229,10 +229,19 @@ bool submit_activity(JNIEnv* env, HostState* state, jobject token, jobject paylo
 
 }  // namespace
 
-bool schedule_lifecycle_transaction(JNIEnv* env, HostState* state, jint event) {
-  auto token = env->NewLocalRef(state->token);
-  return token && submit_activity(env, state, token, lifecycle_item(env, token, event == 1),
+bool schedule_lifecycle_transaction(JNIEnv* env, HostState* state, jint event,
+                                    jobject token) {
+  if (!env || !state) return false;
+  // 0x29151c / 0x291c54 take the token from Activity.mToken; callers that
+  // already resolved it pass it in. Borrow it as a local ref either way.
+  jobject local = token ? env->NewLocalRef(token)
+                        : engine_stub_activity_token(env, state->activity);
+  if (!local) return false;
+  const bool ok = submit_activity(env, state, local,
+                                  lifecycle_item(env, local, event == 1),
                                   TransactionKind::lifecycle, event);
+  env->DeleteLocalRef(local);
+  return ok;
 }
 
 bool schedule_new_intent(JNIEnv* env, HostState* state, jobject intent) {

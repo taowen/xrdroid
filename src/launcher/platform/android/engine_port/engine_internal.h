@@ -69,11 +69,11 @@ extern char g_data_dir[512];
 extern char g_engine_root[600];
 extern char g_target_package[256];
 extern char g_target_profile[128];
-extern char g_target_apk[700];
+extern char g_target_apk[1024];
 extern char g_target_lib[700];
 extern char g_app_class[256];
-extern char g_slot_target[256];
-extern char g_slot_process[128];
+extern char g_slot_target[512];  // 0x2958cc stores the getTarget() string in 0x200 bytes
+extern char g_slot_process[256];  // 0x2952b4 stores the getProcName() string in 0x100 bytes
 extern jclass g_svc_args_class;
 extern jmethodID g_svc_args_method;
 extern bool g_target_apk_explicit;
@@ -142,7 +142,8 @@ void notify_app_init_ready();
 bool wait_app_init(const char* name, int timeout_ms);
 void alias_loaded_libraries();
 void start_worker_heartbeat(const char* role, const char* suffix, const char* pool_dir, int slot);
-bool install_engine_hooks(JNIEnv* env, jobject app, const char* role, int slot);
+bool install_engine_hooks(JNIEnv* env, jobject app, const char* role, int slot,
+                          const char* guest);
 int is_host_process();
 int host_probe();
 void init_runtime();
@@ -242,6 +243,8 @@ void engine_stub_permission_result(JNIEnv* env, int request_code,
                                    jobject permissions, jobject grants);
 int engine_current_stub_slot();
 jobject engine_stub_find_activity(JNIEnv* env, int index);
+// 0x291c1c -> 0x29493c: Activity.mToken field (DAT_00358ab8) read as a local ref.
+jobject engine_stub_activity_token(JNIEnv* env, jobject activity);
 int engine_stub_slot_of_activity(JNIEnv* env, jobject activity);
 bool engine_bind_activity(JNIEnv* env, jobject activity, jobject token, int index);
 void engine_retire_activity(JNIEnv* env, jobject activity, jobject token, int index);

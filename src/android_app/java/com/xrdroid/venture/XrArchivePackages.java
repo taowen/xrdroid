@@ -182,8 +182,17 @@ final class XrArchivePackages extends Binder {
     // A later component envelope can repeat NC1's archive selection. Keep
     // the storage owner established by LoadedApk until that Application retires.
     static synchronized boolean selectArchive(Snapshot snapshot, String apk) {
-        if (bound) return snapshot.info.packageName.equals(selected.info.packageName)
-                && apk.equals(selected.info.applicationInfo.sourceDir);
+        if (bound) {
+            String owner = selected.info.applicationInfo == null
+                    ? null : selected.info.applicationInfo.sourceDir;
+            boolean sameSource = apk.equals(owner)
+                    || (owner != null && owner.equals(
+                            "/data/app/" + selected.info.packageName + "-1/base.apk")
+                        && apk.equals("/data/app/" + selected.info.packageName + "-1/base.apk")
+                        || (owner != null && snapshot.info.applicationInfo != null
+                            && apk.equals(snapshot.info.applicationInfo.sourceDir)));
+            return snapshot.info.packageName.equals(selected.info.packageName) && sameSource;
+        }
         replace(snapshot);
         return true;
     }

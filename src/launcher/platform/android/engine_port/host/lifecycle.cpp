@@ -225,13 +225,55 @@ Java_com_sanbuff_stub_StubActivity_setRegisteredStarted(JNIEnv* env, jobject hos
   }
 }
 
+// 0x291b14: Activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED).
+// Runs at the start of the resume path (0x29151c) before the transaction is
+// built. A failure is non-fatal, matching the original's ExceptionClear.
+static bool add_hardware_accelerated_flag(JNIEnv* env, jobject activity) {
+  if (!env || !activity) return false;
+  auto get_window = framework_get_method(env, "android/app/Activity", "getWindow",
+                                         "()Landroid/view/Window;", false);
+  if (!get_window) return false;
+  jobject window = env->CallObjectMethod(activity, get_window);
+  if (env->ExceptionCheck()) {
+    clear_exception(env, "Activity.getWindow");
+    window = nullptr;
+  }
+  if (!window) return false;
+  auto add_flags = framework_get_method(env, "android/view/Window", "addFlags",
+                                        "(I)V", false);
+  bool ok = false;
+  if (add_flags) {
+    env->CallVoidMethod(window, add_flags, jint(0x01000000));
+    ok = !env->ExceptionCheck();
+    if (!ok) clear_exception(env, "Window.addFlags");
+  }
+  env->DeleteLocalRef(window);
+  return ok;
+}
+
+// 0x7d0c0 case 14.  0x29151c (event 1, resume) and 0x291c54 (event 2, pause)
+// both read the transaction token from Activity.mToken (0x291c1c -> 0x29493c).
+// The resume path additionally sets FLAG_HARDWARE_ACCELERATED (0x291b14) and,
+// after scheduling, re-selects the activity in the owner table with the state
+// word marked ready (0x256654 -> 0x28ad4c -> 0x257fa0/0x256cd4).
 void schedule_host_lifecycle(JNIEnv* env, jint event) {
   auto* st = activity_owner(activity_owners.current(), nullptr);
-  if (!st || !st->started || !st->token || (event != 1 && event != 2)) return;
-  if (!schedule_lifecycle_transaction(env, st, event)) {
+  if (!st || !st->started || !st->activity || (event != 1 && event != 2)) return;
+  jobject token = engine_stub_activity_token(env, st->activity);
+  if (!token) {
+    host_log("Activity.mToken unavailable event=%d", event);
+    return;
+  }
+  if (event == 1 && !add_hardware_accelerated_flag(env, st->activity))
+    host_log("Window.addFlags(FLAG_HARDWARE_ACCELERATED) failed");
+  if (!schedule_lifecycle_transaction(env, st, event, token)) {
     clear_exception(env, "schedule lifecycle transaction");
     host_log("Activity lifecycle submission failed event=%d", event);
+  } else if (event == 1) {
+    const int slot = engine_stub_slot_of_token(env, token);
+    if (slot > 0) activity_owners.select(slot);
   }
+  env->DeleteLocalRef(token);
 }
 
 }  // namespace desk
