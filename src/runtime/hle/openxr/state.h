@@ -1,5 +1,6 @@
 #pragma once
 #include "hle/openxr/openxr.h"
+#include "xr/adaptive_resolution.h"
 #include "xr/session.h"
 #include "xr/sanitize.h"
 #include "xr/sampler.h"
@@ -7,13 +8,16 @@
 #include "xr/color_images.h"
 #include "xr/guest_images.h"
 #include "hle/vulkan/full_rate_image.h"
+#include <algorithm>
 #include <array>
 #include <cstring>
 #include <optional>
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <map>
 #include <memory>
+#include <memory_resource>
 #include <mutex>
 #include <set>
 #include <span>
@@ -33,6 +37,13 @@ struct Object {
 // OpenXR handles are unique only within their type: a runtime may give an instance and a session the
 // same value (Virtual Desktop's VDXR numbers both from 1). Type names are string literals.
 using ObjectKey = std::pair<std::string_view, std::uintptr_t>;
+struct ObjectHash {
+  std::size_t operator()(ObjectKey k) const noexcept {
+    // A runtime can reuse a handle across types. Hash the handle bits and
+    // length cheaply. Equality still compares the full type name and handle.
+    return std::hash<std::uintptr_t>{}(k.second) ^ k.first.size();
+  }
+};
 template <class H> constexpr std::string_view handle_type();
 #define VENTURE_XR_HANDLE_TYPE(T) \
   template <> constexpr std::string_view handle_type<T>() { return #T; }
@@ -152,9 +163,10 @@ struct State {
   // GPUs Venture named for a game's VkInstance after the host refused that
   // query (xrGetVulkanGraphicsDevice2KHR), with their instance.
   std::map<VkPhysicalDevice, VkInstance> vouched_vulkan_gpus;
-  std::set<std::string> enabled;
-  std::map<ObjectKey, Object> objects;
+  std::set<std::string, std::less<>> enabled;
+  std::unordered_map<ObjectKey, Object, ObjectHash> objects;
   std::map<XrSwapchain, Swapchain> swapchains;
+  AdaptiveResolution adaptive_resolution;
   std::uint64_t presentation_epoch = 0;
   std::size_t host_swapchain_limit = 0; // learned from XR_ERROR_LIMIT_REACHED, zero means unknown
   std::uint64_t host_evictions = 0;
@@ -326,16 +338,38 @@ std::optional<MirrorEye> mirror_eye(std::span<const XrCompositionLayerBaseHeader
 void register_foveation(const Swapchain& chain);
 void forget_foveation(const Swapchain& chain);
 void foveate_eye_views(std::span<const XrCompositionLayerBaseHeader* const> layers, XrTime time);
+// Preserve the set's handle ordering for host allocation and release. A
+// frame usually has just one shared array or two independent eye images.
+class FrameSwapchains {
+ public:
+  explicit FrameSwapchains(std::pmr::memory_resource* resource = std::pmr::get_default_resource())
+      : items_(resource) {}
+  auto begin() const { return items_.begin(); }
+  auto end() const { return items_.end(); }
+  auto size() const { return items_.size(); }
+  bool contains(XrSwapchain handle) const {
+    return std::binary_search(begin(), end(), handle, std::less<>{});
+  }
+  void insert(XrSwapchain handle) {
+    if (items_.empty()) items_.reserve(2);
+    auto pos = std::lower_bound(begin(), end(), handle, std::less<>{});
+    if (pos == end() || *pos != handle) items_.insert(pos, handle);
+  }
+
+ private:
+  std::pmr::vector<XrSwapchain> items_;
+};
+
 // `eye_rects`: the largest projection-view rect this frame of each color chain
 // a projection layer shows; a new host chain for one is sized to the eye size
 // the game was told (xr/presentation.h eye_presentation_extent).
-XrResult prepare_swapchains(const std::set<XrSwapchain>& submitted, bool force_opaque = false,
+XrResult prepare_swapchains(const FrameSwapchains& submitted, bool force_opaque = false,
                             const UnderlayAlpha* underlay = nullptr, const MirrorEye* mirror = nullptr,
                             const std::map<XrSwapchain, VkExtent2D>* eye_rects = nullptr);
 XrResult destroy_host_swapchain(Swapchain&);
 // Gives the host the held images of the zero-copy chains prepare_swapchains
 // presented directly; just before the frame goes to the host.
-XrResult release_direct_images(const std::set<XrSwapchain>& submitted);
+XrResult release_direct_images(const FrameSwapchains& submitted);
 // The host chain a layer names for this guest chain this frame.
 inline XrSwapchain presented_handle(const Swapchain& r) { return r.present_direct ? r.direct_handle : r.host_handle; }
 // Zero-copy setting: on unless VENTURE_XR_ZERO_COPY=0, which keeps every chain private (copy).
@@ -344,6 +378,7 @@ XrResult convert_color_image(Swapchain&, std::uint32_t index, XrColorSpaceFB, bo
                              bool force_opaque = false, float underlay_opacity = 1, bool premultiply = false,
                              const std::array<float, 3>* key = nullptr);
 namespace guest {
+void forget_pcm_device_rates();
 XrResult create_action_for_host(XrActionSet, const XrActionCreateInfo*, XrAction*);
 XrResult create_swapchain(XrSession, const XrSwapchainCreateInfo*, XrSwapchain*, bool surface);
 // XR_META_vulkan_swapchain_create_info flags as core usage bits; FEATURE_UNSUPPORTED otherwise.

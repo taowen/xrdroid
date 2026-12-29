@@ -16,12 +16,16 @@
 //   aliases its source register; bits 32-63 must never leak into word results).
 // Every configuration: register cache, AVX, Unsafe_InaccurateNaN, FPCR.DN.
 #include <dynarmic/interface/A64/a64.h>
+#include <dynarmic/backend/x64/host_feature.h>
+#include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -44,18 +48,23 @@ alignas(16) std::uint8_t memory[64];
 
 u64 address(const void* p) { return reinterpret_cast<std::uintptr_t>(p); }
 
-struct Config { bool cache, avx, inaccurate_nan, dn; };
+struct Config { bool cache, avx, inaccurate_nan, dn; u32 disabled = 0; };
 
 class Cpu final : private A64::UserCallbacks {
  public:
-  explicit Cpu(const Config& config) {
-    A64::UserConfig c;
+  explicit Cpu(const Config& config, bool packed = false, A64::UserConfig c = {}) {
     c.callbacks = this;
     c.enable_cycle_counting = false;
     c.check_halt_on_memory_access = true;
     c.fastmem_pointer = 0; c.fastmem_address_space_bits = 64; c.silently_mirror_fastmem = false;
     c.enable_register_cache = config.cache;
+    if (packed) {
+      c.enable_bounded_halt_polling = c.nzcv_exit_liveness = true;
+      c.cold_code_region = c.compact_block_links = c.adjacent_block_links = true;
+      c.block_alignment = 1;
+    }
     if (!config.avx) c.disabled_host_features = vex_features;
+    c.disabled_host_features |= config.disabled;
     if (config.inaccurate_nan) {
       c.unsafe_optimizations = true;
       c.optimizations |= OptimizationFlag::Unsafe_InaccurateNaN;
@@ -194,6 +203,141 @@ void expect_scalar(Cpu& cpu, unsigned v, unsigned size, std::optional<u64> want,
 
 std::string describe(const Config& c) {
   return std::string(c.cache ? "cache" : "uncached") + (c.avx ? " avx" : " sse") + (c.inaccurate_nan ? " inaccurate-nan" : "") + (c.dn ? " DN" : "");
+}
+
+unsigned compare_branches(Cpu& cpu, const Config& config) {
+  unsigned checks = 0;
+  for (unsigned size : {32u, 64u}) {
+    const auto nan = default_nan(size);
+    const u64 snan = size == 32 ? 0x7f812345 : 0x7ff0000000012345;
+    const std::array<u64, 6> values{fp(size, -1), fp(size, -0.), fp(size, 0), fp(size, 1), nan, snan};
+    for (bool zero : {false, true})
+      for (bool signal : {false, true})
+        for (unsigned cond = 0; cond < 14; ++cond) {
+          // Both successors read NZCV with MRS, including unordered outcomes.
+          const u32 compare = zero ? fcmp(size, signal, 1, 0) | 8 : fcmp(size, signal, 1, 2);
+          constexpr u32 read_nzcv = 0xd53b4206;
+          const u64 pc = cpu.load({compare, 0x54000080 | cond, 0xd2800020, read_nzcv, svc, 0xd2800040, read_nzcv, svc});
+          for (u64 a : values)
+            for (u64 b : values) {
+              if (zero && b) continue;
+              cpu.reset(config);
+              cpu.jit->SetPstate(0xf0000000);
+              cpu.jit->SetFpsr(0x10); // existing inexact exception must survive
+              cpu.jit->SetVector(1, scalar(size, a, ~0u));
+              cpu.jit->SetVector(2, scalar(size, b, 0));
+              cpu.run(pc);
+              const u32 nzcv = fcmp_nzcv(size, a, b);
+              const bool pass = condition_holds(cond, nzcv);
+              const bool invalid = signal ? is_nan(size, a) || is_nan(size, b) : is_snan(size, a) || is_snan(size, b);
+              require(cpu.jit->GetPC() == pc + (pass ? 32 : 20) && cpu.jit->GetRegister(0) == (pass ? 2 : 1),
+                      "FCMP branch " + std::to_string(cond));
+              require(cpu.jit->GetPstate() == nzcv << 28 && cpu.jit->GetRegister(6) == nzcv << 28, "FCMP branch NZCV");
+              require(cpu.jit->GetFpsr() == (0x10 | u32(invalid)), "FCMP branch FPSR");
+              ++checks;
+            }
+        }
+  }
+  return checks;
+}
+
+void branch_replay() {
+  const Config config{true, true, true, false};
+  std::map<u64, std::vector<std::uint8_t>> blocks;
+  A64::UserConfig c{};
+  c.portable_block_sink = [&](u64 key, const std::uint8_t* data, std::size_t size) {
+    blocks[key].assign(data, data + size);
+  };
+  Cpu original(config, true, c);
+  // FCMP S1,#0.0 and B.MI choose MOV X0,#1 or MOV X0,#2.
+  const u64 pc = original.load({0x1e202028, 0x54000064, 0xd2800020, svc, 0xd2800040, svc});
+  const auto run = [&](Cpu& cpu, float value, u64 expected) {
+    cpu.reset(config);
+    cpu.jit->SetVector(1, {f32(value), 0});
+    cpu.run(pc);
+    require(cpu.jit->GetRegister(0) == expected, "FCMP replay target");
+    require(cpu.jit->GetPstate() == fcmp_nzcv(32, f32(value), 0) << 28, "FCMP replay flags");
+  };
+  run(original, 1, 1);
+  run(original, -1, 2);
+  require(blocks.contains(pc), "capture FCMP branch");
+  bool supplied = false, recompiled = false;
+  c.portable_block_source = [&](u64 key) -> std::pair<const std::uint8_t*, std::size_t> {
+    const auto it = blocks.find(key);
+    if (it == blocks.end()) return {};
+    if (key == pc) supplied = true;
+    return {it->second.data(), it->second.size()};
+  };
+  c.portable_block_sink = [&](u64 key, const std::uint8_t*, std::size_t) { if (key == pc) recompiled = true; };
+  Cpu replay(config, true, c);
+  run(replay, -1, 2);
+  run(replay, 0, 1);
+  require(supplied && !recompiled, "install FCMP branch");
+  const u32 mov3 = 0xd2800060;
+  std::memcpy(reinterpret_cast<void*>(pc + 16), &mov3, sizeof(mov3));
+  replay.jit->InvalidateCacheRange(pc + 16, 4);
+  run(replay, -1, 3);
+  run(replay, 1, 1);
+  replay.jit->ClearHalt(HaltReason::UserDefined1);
+  replay.jit->SetPC(pc);
+  replay.jit->SetVector(1, {f32(-1), 0});
+  replay.jit->Step();
+  require(replay.jit->GetPC() == pc + 4 && replay.jit->GetPstate() == 0x80000000u, "step FCMP");
+  replay.jit->Step();
+  require(replay.jit->GetPC() == pc + 16, "step B.MI");
+}
+
+void branch_benchmarks() {
+  const Config config{true, true, true, false};
+  Cpu cpu(config, true);
+  constexpr unsigned count = 125000;
+  std::vector<float> data(count);
+  struct Case { const char* name; unsigned size, cond; double a; bool load = false, shuffled = false, multi = false; };
+  for (auto s : {Case{"lt", 32, 11, -1}, Case{"ge", 64, 10, 1}, Case{"gt", 32, 12, 1},
+                 Case{"gt_false", 64, 12, -1}, Case{"mi", 32, 4, -1}, Case{"ls", 64, 9, 1},
+                 Case{"eq", 64, 0, 0}, Case{"ne", 32, 1, 1}, Case{"vc", 32, 7, 1},
+                 Case{"scan_lt", 32, 11, 0, true}, Case{"scan_mi", 32, 4, 0, true},
+                 Case{"scan_eq", 32, 0, 0, true}, Case{"mixed_lt", 32, 11, 0, true, true},
+                 Case{"mixed_mi", 32, 4, 0, true, true}, Case{"mixed_eq", 32, 0, 0, true, true},
+                 Case{"control", 32, 4, 0, true, false, true}, Case{"mixed_control", 32, 4, 0, true, true, true}}) {
+    u32 seed = 42;
+    for (unsigned i = 0; i < count; ++i) {
+      seed = 1664525u * seed + 1013904223u;
+      data[i] = float(int((s.shuffled ? seed >> 16 : i) % 11) - 4);
+    }
+    // Optionally load the next sample, compare with zero and count fallthroughs.
+    std::vector<u32> words;
+    if (s.load) words.push_back(0xbc4044a1); // LDR S1, [X5], #4
+    words.push_back(fcmp(s.size, false, 1, 2));
+    if (s.multi) words.push_back(0x9a9f77e6); // CSET X6,VS consumes the comparison before the branch
+    words.insert(words.end(), {0x54000040 | s.cond, 0x91000484, 0xd1000463}); // B.cond +8, ADD X4,X4,#1, SUB X3,X3,#1
+    words.push_back(0xb5000003 | ((0u - u32(words.size())) & 0x7ffff) << 5); // CBNZ X3, loop
+    words.push_back(svc);
+    const auto flags = [&](unsigned i) { return fcmp_nzcv(s.size, fp(s.size, s.load ? data[i] : s.a), 0); };
+    unsigned expected = 0;
+    for (unsigned i = 0; i < count; ++i) expected += !condition_holds(s.cond, flags(i));
+    std::array<double, 24> times{};
+    for (auto& t : times) {
+      const u64 pc = cpu.load(words);
+      cpu.reset(config);
+      cpu.jit->SetVector(1, {fp(s.size, s.a), 0});
+      cpu.jit->SetVector(2, {});
+      for (unsigned n : {256u, count}) {
+        cpu.jit->SetRegister(3, n);
+        cpu.jit->SetRegister(4, 0);
+        cpu.jit->SetRegister(5, address(data.data()));
+        const auto start = std::chrono::steady_clock::now();
+        cpu.run(pc);
+        t = std::chrono::duration<double, std::nano>(std::chrono::steady_clock::now() - start).count() / n;
+      }
+      require(cpu.jit->GetRegister(3) == 0 && cpu.jit->GetRegister(4) == expected, "FCMP loop count");
+      if (s.multi) require(cpu.jit->GetRegister(6) == 0, "FCMP loop CSET");
+      require(cpu.jit->GetPstate() == flags(count - 1) << 28 && cpu.jit->GetFpsr() == 0, "FCMP loop flags");
+    }
+    std::sort(times.begin(), times.end());
+    const double ns = (times[times.size() / 2 - 1] + times[times.size() / 2]) / 2;
+    std::printf("fpbranch case=%s iterations=%u layouts=%zu ns=%.3f\n", s.name, count, times.size(), ns);
+  }
 }
 
 unsigned compare_select(Cpu& cpu, const Config& config) {
@@ -378,6 +522,67 @@ unsigned fused(Cpu& cpu, const Config& config) {
   return checks;
 }
 
+// Keep a finite comparison in the other lane. The exceptional input may
+// influence the cumulative flags but must not change its neighbour's result.
+unsigned vector_min_max(Cpu& cpu, const Config& config) {
+  unsigned checks = 0;
+  for (const unsigned size : {32u, 64u}) {
+    const u64 sign = sign_bit(size);
+    const u64 snan = sign | (default_nan(size) ^ (size == 32 ? 0x00400000 : 0x0008000000000000)) | 7;
+    const u64 normal = size == 32 ? 0x00800000 : 0x0010000000000000;
+    const u64 inf = default_nan(size) ^ (normal >> 1);
+    const u64 neg = fp(size, -2.5), pos = fp(size, 1.25);
+    const u64 inputs[] = {0, sign, 1, sign | 1, normal - 1, sign | (normal - 1), normal,
+                          sign | normal, neg, pos, inf, sign | inf, snan, quiet(size, snan), default_nan(size)};
+    const auto mixed = [size](u64 x, u64 y) {
+      return size == 32 ? A64::Vector{x | (y << 32), y | (x << 32)} : A64::Vector{x, y};
+    };
+    const auto subnormal = [=](u64 v) {
+      return (v & ~sign) != 0 && (v & ~sign) < normal;
+    };
+    for (const bool maximum : {false, true}) {
+      const auto pc = cpu.load({fp3(maximum ? 0x4e20f400 : 0x4ea0f400, size, 0, 1, 2)});
+      for (const bool fz : {false, true}) {
+        for (const auto a : inputs) {
+          for (const auto b : inputs) {
+            cpu.reset(config);
+            cpu.jit->SetFpcr((config.dn ? fpcr_dn : 0) | (fz ? 1u << 24 : 0));
+            constexpr u32 sticky = (1u << 27) | (1u << 4); // preserve QC and IXC
+            cpu.jit->SetFpsr(sticky);
+            cpu.jit->SetVector(1, mixed(a, neg));
+            cpu.jit->SetVector(2, mixed(b, pos));
+            cpu.run(pc);
+            const auto result = cpu.jit->GetVector(0);
+            const auto lane = mask(size, result[0]);
+            const std::string what = describe(config) + (maximum ? " fmax" : " fmin") + std::to_string(size)
+                                   + (fz ? " FZ" : "") + " disabled " + hex(config.disabled)
+                                   + " inputs " + hex(a) + " " + hex(b) + " result " + vec(result);
+            require(result == mixed(lane, maximum ? pos : neg), what);
+            if (is_nan(size, a) || is_nan(size, b)) {
+              require(is_nan(size, lane) && !is_snan(size, lane), what);
+              const auto nan = is_snan(size, a) ? a : is_snan(size, b) ? b : is_nan(size, a) ? a : b;
+              if (config.dn || !config.inaccurate_nan)
+                require(lane == (config.dn ? default_nan(size) : quiet(size, nan)), what);
+            } else {
+              const auto x = fz && subnormal(a) ? a & sign : a;
+              const auto y = fz && subnormal(b) ? b & sign : b;
+              const auto order = fcmp_nzcv(size, x, y);
+              const auto expected = order == 0x6 ? (maximum ? x & y : x | y) : ((order == 0x2) == maximum ? x : y);
+              require(lane == expected, what);
+            }
+            const auto ioc = is_snan(size, a) || is_snan(size, b);
+            const auto idc = fz && (subnormal(a) || subnormal(b));
+            const u32 expected = sticky | u32(ioc) | (u32(idc) << 7);
+            require(cpu.jit->GetFpsr() == expected, what + " FPSR " + hex(cpu.jit->GetFpsr()) + " expected " + hex(expected));
+            ++checks;
+          }
+        }
+      }
+    }
+  }
+  return checks;
+}
+
 unsigned words(Cpu& cpu, const Config& config) {
   unsigned checks = 0;
   const u64 pc = cpu.load({
@@ -442,11 +647,93 @@ unsigned words(Cpu& cpu, const Config& config) {
   }
   return checks;
 }
+
+unsigned simd_lanes(Cpu& cpu, const Config& config) {
+  using V = A64::Vector;
+  const V a{0xfedcba9801234567, 0x0123456789abcdef};
+  const V b{0x0102030405060708, 0xf0f0f0f0f0f0f0f0};
+  unsigned checks = 0;
+  for (bool wide : {false, true}) {
+    const u32 q = wide ? 1u << 30 : 0;
+    for (u32 op : {0x0ea01c00u, 0x0e201c00u, 0x2e201c00u, 0x0e601c00u}) {  // ORR, AND, EOR, BIC
+      for (unsigned m : {1u, 2u}) {
+        for (unsigned d : {0u, 1u, 2u}) {
+          cpu.reset(config);
+          cpu.jit->SetVector(1, a);
+          cpu.jit->SetVector(2, b);
+          cpu.run(cpu.load({q | op | m << 16 | 1u << 5 | d}));
+          V expected{};
+          for (unsigned i = 0; i < (wide ? 2u : 1u); ++i) {
+            const u64 x = a[i], y = m == 1 ? x : b[i];
+            switch (op) {
+            case 0x0ea01c00: expected[i] = x | y; break;
+            case 0x0e201c00: expected[i] = x & y; break;
+            case 0x2e201c00: expected[i] = x ^ y; break;
+            case 0x0e601c00: expected[i] = x & ~y; break;
+            }
+          }
+          require(cpu.jit->GetVector(d) == expected, "vector logic " + describe(config) + " op " + hex(op));
+          ++checks;
+        }
+      }
+    }
+  }
+  // An indexed multiply after MOV from a Q register. Unselected NaN lanes
+  // must neither contribute to the result nor trigger invalid operation.
+  constexpr u32 snan = 0x7f800001;
+  for (unsigned index = 0; index < 4; ++index) {
+    V lanes{u64(snan) << 32 | snan, u64(snan) << 32 | snan};
+    const unsigned shift = 32 * (index & 1);
+    lanes[index / 2] ^= (f32(3.f) ^ snan) << shift;
+    for (bool wide : {false, true}) {
+      cpu.reset(config);
+      cpu.jit->SetVector(1, {f32(1.f) | f32(2.f) << 32, f32(3.f) | f32(4.f) << 32});
+      cpu.jit->SetVector(3, lanes);
+      const u32 q = wide ? 1u << 30 : 0;
+      cpu.run(cpu.load({mov16b(2, 3), q | 0x0f829020u | (index & 1) << 21 | (index >> 1) << 11}));
+      const V expected{f32(3.f) | f32(6.f) << 32, wide ? f32(9.f) | f32(12.f) << 32 : 0};
+      require(cpu.jit->GetVector(0) == expected && cpu.jit->GetVector(2) == lanes &&
+              !(cpu.jit->GetFpsr() & 1), "FMUL lane " + std::to_string(index) + " " + describe(config));
+      ++checks;
+    }
+  }
+  for (unsigned index = 0; index < 2; ++index) {
+    V lanes{0x7ff0000000000001, 0x7ff0000000000001};
+    lanes[index] = f64(3.);
+    for (bool subtract : {false, true}) {
+      cpu.reset(config);
+      cpu.jit->SetVector(0, {f64(5.), f64(11.)});
+      cpu.jit->SetVector(1, {f64(1.), f64(2.)});
+      cpu.jit->SetVector(3, lanes);
+      const u32 op = subtract ? 0x4fc25020u : 0x4fc21020u;  // FMLS, FMLA v0.2d, v1.2d, v2.d[index]
+      cpu.run(cpu.load({mov16b(2, 3), op | index << 11}));
+      const V expected = subtract ? V{f64(2.), f64(5.)} : V{f64(8.), f64(17.)};
+      require(cpu.jit->GetVector(0) == expected && !(cpu.jit->GetFpsr() & 1),
+              "FMLA/FMLS lane " + std::to_string(index) + " " + describe(config));
+      ++checks;
+    }
+  }
+  return checks;
+}
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
   try {
     unsigned checks = 0;
+    if (argc == 2 && std::string(argv[1]) == "branches") {
+      for (bool cache : {false, true})
+        for (bool avx : {false, true})
+          for (bool inaccurate_nan : {false, true})
+            for (bool dn : {false, true}) {
+              const Config config{cache, avx, inaccurate_nan, dn};
+              Cpu cpu(config, cache);
+              checks += compare_branches(cpu, config);
+            }
+      std::printf("jit_fp_branches: %u cases passed\n", checks);
+      branch_replay();
+      branch_benchmarks();
+      return 0;
+    }
     for (const bool cache : {true, false})
       for (const bool avx : {true, false})
         for (const bool inaccurate_nan : {false, true})
@@ -455,9 +742,21 @@ int main() {
             Cpu cpu(config);
             checks += compare_select(cpu, config);
             checks += arithmetic(cpu, config);
+            checks += vector_min_max(cpu, config);
             checks += words(cpu, config);
+            checks += simd_lanes(cpu, config);
             checks += fused(cpu, config);
           }
+    // Only remove available features. Exercise AVX2, AVX and SSE2 lowerings
+    // on a newer host, including the path without SSE4.1 PTEST.
+    using Feature = Dynarmic::Backend::X64::HostFeature;
+    for (const u32 disabled : {u32(Feature::AVX512F), u32(Feature::AVX512F | Feature::AVX2), ~u32(0)})
+      for (const bool inaccurate_nan : {false, true})
+        for (const bool dn : {false, true}) {
+          const Config config{true, disabled != ~u32(0), inaccurate_nan, dn, disabled};
+          Cpu cpu(config);
+          checks += vector_min_max(cpu, config);
+        }
     std::printf("jit_scalar_fp: %u cases passed\n", checks);
     return 0;
   } catch (const std::exception& e) {

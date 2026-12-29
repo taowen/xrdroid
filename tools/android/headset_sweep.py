@@ -839,7 +839,7 @@ def game_connections(dump, package, pid):
         if not any(tag in line for tag in ("ConnectionRecord{", "ContentProviderConnection{",
                                             "ContentProviderRecord{", "ServiceRecord{")):
             continue
-        for target in re.findall(r"(?<![\w.])((?:org\.venture_emu|com\.oculus|com\.meta|com\.facebook|"
+        for target in re.findall(r"(?<![\w.])((?:com\.xrdroid|org\.venture_emu|com\.oculus|com\.meta|com\.facebook|"
                                  r"com\.horizonos)\.[\w.]+)/", line):
             if target != package:
                 clients.add(target)

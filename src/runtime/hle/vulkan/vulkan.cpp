@@ -27,6 +27,7 @@
 #include "android/native_window.h"
 #include "callbacks.h"
 #include "chain.h"
+#include "texture_companions.h"
 #include "common/log.h"
 #include "core/linker.h"
 #include "core/api_result_trace.h"
@@ -38,14 +39,18 @@
 #include "core/thread.h"
 #include "core/thread_runtime.h"
 #include "core/wait.h"
+#include "platform/memory.h"
 #include "gfx/foveation_vulkan.h"
 #include "gfx/multiview_resolve.h"
 #include "gfx/gpu_device.h"
 #include "gfx/pipeline_trace.h"
+#include "gfx/pipeline_library.h"
 #include "gfx/queue_sync.h"
 #include "gfx/shared_image.h"
 #include "gfx/vulkan_enumerate.h"
+#include "bound_commands.h"
 #include "fault_markers.h"
+#include "command_pool_reset.h"
 #include "internal.h"
 #include "timing.h"
 #include "external.h"
@@ -188,12 +193,22 @@ struct Command {
 };
 struct Instance {
   bool host_properties2 = false;
+  bool host_external_memory = false;
+  bool host_device_groups = false;
+  bool private_texture_properties2 = false;
   bool guest_callbacks = false;
   std::set<std::string, std::less<>> extensions;
   std::uint32_t version = VK_API_VERSION_1_0;
+  struct DensityMaps {
+    PFN_vkGetInstanceProcAddr loader;
+    bool emulated;
+  };
+  std::map<VkPhysicalDevice, DensityMaps> density_maps;
 };
 struct Device {
   bool density_maps = false;
+  PFN_vkGetBufferDeviceAddress texture_buffer_address{};
+  bool texture_groups_32 = false;
   bool fault_enabled = false, fault_reported = false;
   // Vertex bindings a guest graphics command buffer starts with bound to VK_NULL_HANDLE.
   std::uint32_t null_vertex_bindings = 0;
@@ -204,6 +219,7 @@ struct Device {
   std::uint32_t version = VK_API_VERSION_1_0;
   PFN_vkGetInstanceProcAddr procedure_loader = nullptr;
   std::shared_ptr<const std::vector<PFN_vkVoidFunction>> procedures;
+  std::vector<VkQueueFamilyProperties> pool_families;  // immutable queueFlags from native creation
   std::map<std::uint32_t, std::uint32_t> shared_queues;  // family -> host queue count
 };
 std::recursive_mutex state_lock;
@@ -287,6 +303,25 @@ bool device_command(const Command& command) {
   return command.scope == Scope::device || command.scope == Scope::queue ||
          command.scope == Scope::command_buffer;
 }
+// vkGetDeviceProcAddr may return a pointer to a newer core command even
+// though Vulkan forbids calling it. Extension spellings have version zero
+// and remain available to the existing alias resolvers.
+bool device_entry_supported(const Command& command, const Device& device) {
+  return command.version <= std::max(device.version, VK_API_VERSION_1_0);
+}
+// Command allocation and retirement change ownership, never which layers
+// intercept a command or which native functions a device exports. Keep those
+// caches warm. Buffers sharing a bucket can only cause extra ownership misses:
+// entries still match the full handle, loader and global dispatch generation.
+auto& command_epoch(GuestAddr handle) {
+  constexpr unsigned bits = 8;
+  static std::array<std::atomic<std::uint64_t>, 1u << bits> epochs{};
+  return epochs[(handle * 0x9e3779b97f4a7c15ULL) >> (64 - bits)];
+}
+std::uint64_t child_generation(Scope scope, GuestAddr handle) {
+  return scope == Scope::command_buffer ? command_epoch(handle).load(std::memory_order_acquire) : 0;
+}
+
 struct DispatchCache {
   Scope scope{};
   GuestAddr handle{};
@@ -294,18 +329,22 @@ struct DispatchCache {
   PFN_vkGetInstanceProcAddr loader{};
   std::shared_ptr<const std::vector<PFN_vkVoidFunction>> procedures;
   bool guest_callbacks = true;
+  std::uint64_t child_generation{};
 };
 // A handful of active command buffers/device queries per thread. Cold entries
 // are filled at the outer boundary only; table ownership is retained across
 // invalidation, avoiding reclamation races and per-call shared_ptr operations.
 DispatchCache& dispatch_cache(Scope scope, GuestAddr handle) {
-  auto& cache = thread_lifetime::local<std::array<DispatchCache, 4>, struct DispatchCaches>();
-  return cache[((handle >> 4) ^ (handle >> 16) ^ static_cast<unsigned>(scope)) % cache.size()];
+  // Interleaved device queries and allocations must not evict a recording
+  // buffer merely because its address happens to hash like the device's.
+  auto& cache = thread_lifetime::local<std::array<std::array<DispatchCache, 4>, 2>, struct DispatchCaches>();
+  auto& group = cache[scope == Scope::command_buffer];
+  return group[((handle >> 4) ^ (handle >> 16) ^ static_cast<unsigned>(scope)) % group.size()];
 }
 bool cache_current(const DispatchCache& cache, Scope scope, GuestAddr handle) {
   return cache.scope == scope && cache.handle == handle && cache.procedures &&
       cache.generation == layer_procedure_generation.load(std::memory_order_acquire) &&
-      cache.loader == loader();
+      cache.child_generation == child_generation(scope, handle) && cache.loader == loader();
 }
 void retain_device_allocator(VkDevice device, const VkAllocationCallbacks* allocator) {
   if (!allocator) return;
@@ -347,9 +386,11 @@ PFN_vkVoidFunction host_proc(Scope scope, GuestAddr handle, const char* name,
         // Immutable dispatch snapshots belong to this device's lifetime. A
         // changed loader (including an interception layer) takes the original
         // resolver path; never reuse pointers from a different layer chain.
-        if (record.procedure_loader == gipa && record.procedures) {
-          if (!command) command = find_command(name);
-          if (command && device_command(*command)) return (*record.procedures)[command_slot(command)];
+        if (!command) command = find_command(name);
+        if (command && device_command(*command)) {
+          if (record.procedure_loader == gipa && record.procedures)
+            return (*record.procedures)[command_slot(command)];
+          if (!device_entry_supported(*command, record)) return nullptr;
         }
       }
     }
@@ -658,6 +699,7 @@ F host(H handle, const char* name) {
   return reinterpret_cast<F>(observed_host_proc(scope, h2g(handle), name));
 }
 const Command* find_command(std::string_view name);
+bool command_has_try_handler(std::size_t slot);
 PFN_vkVoidFunction override_proc(std::string_view name);
 PFN_vkVoidFunction dispatch_proc(Layer, std::string_view name) { return override_proc(name); }
 
@@ -676,6 +718,50 @@ VkCommandPool command_pool_of(deferred::Key command_buffer) {
   return it == command_pools.end() ? VK_NULL_HANDLE : it->second;
 }
 
+// These commands used to reach their first guest-memory read on the run
+// loop. Probe every page before attempting a borrowed JIT call. A span of
+// up to one guest page can straddle at most two pages. Larger batches and
+// any extension chain retain the original translation and fault boundary.
+bool readable_barrier_span(GuestAddr start, std::size_t bytes) {
+  if (!start || (start & 7) || start + bytes < start) return false;
+  std::uint32_t word;
+  if (!platform::guarded_load32(start, word)) return false;
+  return (start & (kGuestPageSize - 1)) + bytes <= kGuestPageSize ||
+      platform::guarded_load32(start + bytes - sizeof(word), word);
+}
+template <class T>
+bool flat_barriers(VkStructureType type, std::uint32_t count, const T* records) {
+  if (!count) return true;
+  if (count > kGuestPageSize / sizeof(T) || !readable_barrier_span(h2g(records), count * sizeof(T)))
+    return false;
+  for (std::uint32_t i = 0; i < count; ++i)
+    if (records[i].sType != type || records[i].pNext) return false;
+  return true;
+}
+bool flat_barriers(const VkDependencyInfo* info) {
+  return flat_barriers(VK_STRUCTURE_TYPE_DEPENDENCY_INFO, 1, info) &&
+      flat_barriers(VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, info->memoryBarrierCount, info->pMemoryBarriers) &&
+      flat_barriers(VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2, info->bufferMemoryBarrierCount,
+                    info->pBufferMemoryBarriers) &&
+      flat_barriers(VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2, info->imageMemoryBarrierCount,
+                    info->pImageMemoryBarriers);
+}
+
+// A driver failure in the JIT is delivered through the normal invocation.
+// The two specializations must see the same per-thread pending call.
+struct Pending {
+  bool active = false;
+  std::size_t slot{};
+  GuestAddr handle{};
+  VkResult result{};
+  bool native = false;
+  std::exception_ptr exception;
+};
+Pending& pending_state() { return thread_lifetime::local<Pending, struct PendingInvocation>(); }
+
+// The generated handler already knows which path it uses. In particular,
+// a JIT call cannot own translated input arrays or perform slow dispatch.
+template <bool Fast>
 class Invocation {
  public:
   void host_context(VkPhysicalDevice physical) { chain_.set_physical(physical); }
@@ -685,14 +771,14 @@ class Invocation {
   void density_stages(VkPipelineStageFlags& flags) { chain_.translate_stages(flags); }
   void density_stages(VkPipelineStageFlags2& flags) { chain_.translate_stages(flags); }
   void density_layout(VkImageLayout& layout) { chain_.translate_layout(layout); }
-  explicit Invocation(hle::CallContext& ctx, bool fast = false) : ctx_(ctx), cursor_(ctx), fast_(fast) {
-    if (forwarding_census_enabled) counters_ = forwarding_counters(ctx.thread(), !fast);
+  explicit Invocation(hle::CallContext& ctx) : ctx_(ctx), cursor_(ctx) {
+    if (forwarding_census_enabled) counters_ = forwarding_counters(ctx.thread(), !Fast);
   }
   ~Invocation() {
     if (counters_ && completed_) {
       counters_->sequence.fetch_add(1, std::memory_order_acq_rel);
       counters_->calls[slot_].fetch_add(1, std::memory_order_relaxed);
-      if (fast_) counters_->in_jit[slot_].fetch_add(1, std::memory_order_relaxed);
+      if (Fast) counters_->in_jit[slot_].fetch_add(1, std::memory_order_relaxed);
       counters_->sequence.fetch_add(1, std::memory_order_release);
     }
   }
@@ -734,14 +820,14 @@ class Invocation {
     } catch (const std::bad_alloc&) {
       error_ = VK_ERROR_OUT_OF_HOST_MEMORY;
     } catch (const std::exception& e) {
-      if (!fast_) log::error("vulkan", "argument translation: {}", e.what());
+      if constexpr (!Fast) log::error("vulkan", "argument translation: {}", e.what());
       error_ = VK_ERROR_INITIALIZATION_FAILED;
     }
   }
   template <class T, class N>
   void prepare_impl(T& arg, N count) {
     if constexpr (std::is_same_v<T, const VkAllocationCallbacks*>) {
-      if (fast_) { error_ = VK_ERROR_INITIALIZATION_FAILED; return; }
+      if constexpr (Fast) { error_ = VK_ERROR_INITIALIZATION_FAILED; return; }
       try {
         arg = translate_allocator(arg);
       } catch (...) {
@@ -760,18 +846,21 @@ class Invocation {
           }
           using S = std::remove_const_t<std::remove_pointer_t<T>>;
           if (!reference_forwarding && borrowable_array(arg, count)) return;
-          if (fast_) { error_ = VK_ERROR_INITIALIZATION_FAILED; return; }
-          auto data = std::shared_ptr<S[]>(new S[count]);
-          for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
-            auto* copy = static_cast<const S*>(chain_.translate(arg + i));
-            if (!copy) {
-              error_ = chain_.result();
-              return;
+          if constexpr (Fast) {
+            error_ = VK_ERROR_INITIALIZATION_FAILED;
+          } else {
+            auto data = std::shared_ptr<S[]>(new S[count]);
+            for (std::size_t i = 0; i < static_cast<std::size_t>(count); ++i) {
+              auto* copy = static_cast<const S*>(chain_.translate(arg + i));
+              if (!copy) {
+                error_ = chain_.result();
+                return;
+              }
+              data[i] = *copy;
             }
-            data[i] = *copy;
+            arg = data.get();
+            storage_.push_back(std::move(data));
           }
-          arg = data.get();
-          storage_.push_back(std::move(data));
         }
       } else {
         // Outputs are ABI-compatible and remain in guest memory. Vulkan's
@@ -796,10 +885,19 @@ class Invocation {
     using R = typename Signature<F>::Result;
     constexpr auto name = Name.value;
     slot_ = Slot;
-    if (fast_ && (error_ != VK_SUCCESS || !fast_function_)) return false;
+    if (Fast && (error_ != VK_SUCCESS || !fast_function_)) return false;
     // Calls a deferred recording takes or flushes run at the outer boundary.
-    if (fast_ && deferred::needs_slow_path<Name, F>(handle, args...)) return false;
-    const auto phase = fast_ ? api_result_trace::Phase::vulkan_fast :
+    if (Fast && deferred::needs_slow_path<Name, F>(handle, args...)) return false;
+    // Inspect image payloads only after the generated argument checks,
+    // translation requirements and deferred-recording gates have passed.
+    if constexpr (Fast && deferred::is<Name>("vkCmdPipelineBarrier")) {
+      const auto inputs = std::tie(args...);
+      if (std::get<8>(inputs) && !jit_barriers(std::get<8>(inputs), std::get<9>(inputs))) return false;
+    } else if constexpr (Fast && (deferred::is<Name>("vkCmdPipelineBarrier2") ||
+                                  deferred::is<Name>("vkCmdPipelineBarrier2KHR"))) {
+      if (!jit_barriers(std::get<1>(std::tie(args...)))) return false;
+    }
+    const auto phase = Fast ? api_result_trace::Phase::vulkan_fast :
         pending_state().active && pending_state().slot == Slot && pending_state().handle == handle ?
         api_result_trace::Phase::vulkan_delivery : api_result_trace::Phase::vulkan_slow;
     return api_result_trace::observe<std::is_same_v<R, VkResult>>(name, phase, [&](auto& trace) {
@@ -810,7 +908,7 @@ class Invocation {
   bool invoke_observed(Scope scope, GuestAddr handle, Observer& trace, A... args) {
     using R = typename Signature<F>::Result;
     constexpr auto name = Name.value;
-    if (fast_) {
+    if constexpr (Fast) {
       try {
         if constexpr (std::is_void_v<R>) reinterpret_cast<F>(fast_function_)(args...);
         else {
@@ -868,8 +966,9 @@ class Invocation {
     }
     try {
       auto fp = cached_layer_proc<Layer::dispatch, Name, dispatch_proc>();
-      // Warm the in-JIT admission slot; admission itself never resolves.
-      if (fp) cached_layer_proc<Layer::dispatch, Name, jit_dispatch_proc>();
+      // Only a generated try handler can read the admission slot. A
+      // run-loop-only override need not resolve the lower layers again.
+      if (fp && command_has_try_handler(Slot)) cached_layer_proc<Layer::dispatch, Name, jit_dispatch_proc>();
       if (!fp) fp = indexed_host_proc(scope, handle, Slot, name, true);
       if (!fp || error_ != VK_SUCCESS) {
         fail<R>(name, error_ != VK_SUCCESS ? error_ : VK_ERROR_EXTENSION_NOT_PRESENT, trace);
@@ -965,26 +1064,19 @@ class Invocation {
   ResultObservation observation_;
   hle::CallContext& ctx_;
   hle::ArgCursor cursor_;
-  Chain chain_;
+  std::conditional_t<Fast, TranslationContext, Chain> chain_;
   VkResult error_ = VK_SUCCESS;
-  std::vector<std::shared_ptr<void>> storage_;
-  bool fast_;
+  struct Borrowed {};
+  std::conditional_t<Fast, Borrowed, std::vector<std::shared_ptr<void>>> storage_;
   PFN_vkVoidFunction fast_function_{};
-  struct Pending {
-    bool active = false;
-    std::size_t slot{};
-    GuestAddr handle{};
-    VkResult result{};
-    bool native = false;
-    std::exception_ptr exception;
-  };
-  static Pending& pending_state() { return thread_lifetime::local<Pending, struct PendingInvocation>(); }
   ForwardingCounters* counters_{};
   std::size_t slot_{};
   bool completed_ = false;
 };
 
 #include "vk_commands.inc"
+
+bool command_has_try_handler(std::size_t slot) { return commands[slot].try_handler != nullptr; }
 
 const Command* find_command(std::string_view name) {
   auto it = std::lower_bound(std::begin(commands), std::end(commands), name,
@@ -1001,6 +1093,27 @@ PFN_vkVoidFunction indexed_host_proc(Scope scope, GuestAddr handle, std::size_t 
     return observe && native && command && command->driver_observer ? command->driver_observer : native;
   }
   const auto& command = commands[slot];
+  if (scope == Scope::physical && !observe) {
+    // A VkResult observer calls the driver on every query, including error
+    // paths. Reuse just its native entry point, never a VkResult or payload.
+    struct Entry {
+      GuestAddr handle{};
+      std::size_t slot{};
+      std::uint64_t generation{};
+      PFN_vkGetInstanceProcAddr loader{};
+      PFN_vkVoidFunction proc{};
+    };
+    thread_local std::array<Entry, 8> cache;
+    auto& entry = cache[slot % cache.size()];
+    const auto generation = layer_procedure_generation.load(std::memory_order_acquire);
+    const auto gipa = loader();
+    if (entry.handle == handle && entry.slot == slot && entry.generation == generation && entry.loader == gipa)
+      return entry.proc;
+    auto native = host_proc(scope, handle, name, &command);
+    if (native && physical_query_version(g2h<VkPhysicalDevice_T>(handle)))
+      entry = {handle, slot, generation, gipa, native};
+    return native;
+  }
   if (device_command(command)) {
     auto& cache = dispatch_cache(scope, handle);
     if (!cache_current(cache, scope, handle)) {
@@ -1020,7 +1133,7 @@ PFN_vkVoidFunction indexed_host_proc(Scope scope, GuestAddr handle, std::size_t 
           }
         }
         cache = {scope, handle, layer_procedure_generation.load(std::memory_order_acquire),
-                 record.procedure_loader, record.procedures, callbacks};
+                 record.procedure_loader, record.procedures, callbacks, child_generation(scope, handle)};
       }
     }
     if (cache_current(cache, scope, handle)) {
@@ -1036,6 +1149,18 @@ PFN_vkVoidFunction observed_host_proc(Scope scope, GuestAddr handle, const char*
   auto native = host_proc(scope, handle, name, command);
   if (!native) return nullptr;
   return command && command->driver_observer ? command->driver_observer : native;
+}
+
+// Hand-written queue and pool handlers use the same device snapshots,
+// loader checks and result observers as generated commands. Only the
+// command's immutable table slot is looked up once per spelling.
+template <class F, ProcedureName Name, class H>
+F lifecycle_proc(H handle) {
+  static_assert(std::is_same_v<H, VkDevice> || std::is_same_v<H, VkQueue>);
+  constexpr Scope scope = std::is_same_v<H, VkDevice> ? Scope::device : Scope::queue;
+  static const auto* const command = find_command(Name.value);
+  if (!command) return host<F>(handle, Name.value);
+  return reinterpret_cast<F>(indexed_host_proc(scope, h2g(handle), command_slot(command), Name.value, true));
 }
 
 template <class T>
@@ -1159,26 +1284,57 @@ VkResult create_instance_impl(const VkInstanceCreateInfo* info, const VkAllocati
   // Host diagnostics also work for Vulkan 1.0 guests. Checkpoints require
   // properties2 even when verbose tracing is off. Keep the
   // internal instance extension out of the guest's advertised capabilities.
-  bool host_properties2 = false;
-  if ((venture::environment::getenv("VENTURE_TRACE_VULKAN") || breadcrumbs_enabled()) &&
-      std::ranges::any_of(native_instance_extensions(), [](const auto& e) {
-        return std::string_view(e.extensionName) == VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME;
-      })) {
-    if (std::ranges::find(names, std::string_view(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME)) == names.end())
-      names.push_back(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
-    host_properties2 = true;
+  const auto available = native_instance_extensions();
+  const auto supports = [&](std::string_view name) {
+    return std::ranges::any_of(available, [&](const auto& e) { return name == e.extensionName; });
+  };
+  const auto enable = [&](const char* name) {
+    if (std::ranges::find(names, std::string_view(name)) == names.end()) names.push_back(name);
+  };
+  // A Vulkan 1.0 game can still export the desktop mirror on a modern GPU.
+  // Request the promoted dependencies by their KHR names on the host only.
+  const bool legacy = !info->pApplicationInfo || info->pApplicationInfo->apiVersion < VK_API_VERSION_1_1;
+  const bool legacy_mirror = legacy &&
+      venture::xr::mirror_mode() != venture::xr::MirrorMode::off &&
+      supports(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME) &&
+      supports(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+  const bool host_properties2 = legacy_mirror ||
+      ((venture::environment::getenv("VENTURE_TRACE_VULKAN") || breadcrumbs_enabled()) &&
+       supports(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME));
+  if (host_properties2) enable(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+  if (legacy_mirror) enable(VK_KHR_EXTERNAL_MEMORY_CAPABILITIES_EXTENSION_NAME);
+  address_log_instance_extensions(names, available);
+  // VK_KHR_buffer_device_address needs the device group extensions on
+  // Vulkan 1.0. Keep these host-only additions independent of diagnostics.
+  const auto original_count = names.size();
+  bool legacy_groups = legacy && !texture_push_override().has_value() &&
+      supports(VK_KHR_DEVICE_GROUP_CREATION_EXTENSION_NAME) &&
+      supports(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+  bool private_properties2 = false;
+  if (legacy_groups) {
+    enable(VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME);
+    private_properties2 = names.size() != original_count;
+    enable(VK_KHR_DEVICE_GROUP_CREATION_EXTENSION_NAME);
   }
-  address_log_instance_extensions(names, native_instance_extensions());
   copy.enabledExtensionCount = static_cast<std::uint32_t>(names.size());
   copy.ppEnabledExtensionNames = names.data();
   auto f = reinterpret_cast<PFN_vkCreateInstance>(observed_host_proc(Scope::global, 0, "vkCreateInstance"));
   if (!f) return VK_ERROR_INITIALIZATION_FAILED;
   auto r = f(&copy, alloc, out);
+  if (r == VK_ERROR_EXTENSION_NOT_PRESENT && names.size() != original_count) {
+    legacy_groups = false;
+    copy.enabledExtensionCount = static_cast<std::uint32_t>(original_count);
+    r = f(&copy, alloc, out);
+  }
   if (r == VK_SUCCESS) {
     address_log_attach(*out);
     adopt_instance(*out, *info, alloc != nullptr);
     std::lock_guard lock(state_lock);
     instances.at(*out).host_properties2 = host_properties2;
+    instances.at(*out).host_external_memory = legacy_mirror;
+    instances.at(*out).host_device_groups = legacy_groups;
+    instances.at(*out).private_texture_properties2 = legacy_groups && private_properties2;
+    if (host_properties2) invalidate_layer_procedures();
   }
   return r;
 }
@@ -1290,6 +1446,14 @@ std::vector<VkPhysicalDevice> same_gpu_one_driver(VkInstance instance, std::vect
               values.size(), wanted.properties.deviceName);
   return {chosen};
 }
+// Called with state_lock held. A physical handle may have been adopted from
+// another instance with different API version or extension visibility.
+void register_physical(VkInstance instance, VkPhysicalDevice physical) {
+  auto& owner = physicals[physical];
+  if (owner == instance) return;
+  owner = instance;
+  invalidate_layer_procedures();
+}
 VkResult VKAPI_CALL enumerate_physicals(VkInstance instance, std::uint32_t* count, VkPhysicalDevice* out) {
   auto f = host<PFN_vkEnumeratePhysicalDevices>(instance, "vkEnumeratePhysicalDevices");
   std::vector<VkPhysicalDevice> values;
@@ -1308,7 +1472,7 @@ VkResult VKAPI_CALL enumerate_physicals(VkInstance instance, std::uint32_t* coun
   }
   {
     std::lock_guard lock(state_lock);
-    for (auto p : values) physicals[p] = instance;
+    for (auto p : values) register_physical(instance, p);
   }
   return enumerate(values, count, out);
 }
@@ -1370,6 +1534,78 @@ bool rates_read_next_layer(VkPhysicalDevice physical, VkDevice device, const VkD
   return probe == RateLayerProbe::next_layer;
 } catch (...) {
   return false;
+}
+// Enable addresses for Venture's private texture buffers on the host copy
+// only. A device can already have the feature in either of two structures.
+struct TextureAddressRequest {
+  VkPhysicalDeviceBufferDeviceAddressFeatures features{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES};
+  VkBool32* existing{};
+  const char* proc{};
+  bool added_feature{}, added_extension{}, added_group{};
+
+  void enable(VkPhysicalDevice physical, std::uint32_t version, PFN_vkGetPhysicalDeviceFeatures2 query,
+              bool has_khr, VkDeviceCreateInfo& info, std::vector<const char*>& names) {
+    if (!query || texture_push_override().has_value()) return;
+    if (std::ranges::find(names, std::string_view(VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)) != names.end()) return;
+    auto* head = const_cast<VkBaseOutStructure*>(static_cast<const VkBaseOutStructure*>(info.pNext));
+    for (auto* p = head; p; p = p->pNext) {
+      if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES_EXT) return;
+      // Multiple physical devices also require bufferDeviceAddressMultiDevice.
+      if (p->sType == VK_STRUCTURE_TYPE_DEVICE_GROUP_DEVICE_CREATE_INFO &&
+          reinterpret_cast<const VkDeviceGroupDeviceCreateInfo*>(p)->physicalDeviceCount > 1) return;
+      if (p->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES)
+        existing = &reinterpret_cast<VkPhysicalDeviceVulkan12Features*>(p)->bufferDeviceAddress;
+      if (p->sType == features.sType)
+        existing = &reinterpret_cast<VkPhysicalDeviceBufferDeviceAddressFeatures*>(p)->bufferDeviceAddress;
+    }
+    VkPhysicalDeviceProperties properties{};
+    host<PFN_vkGetPhysicalDeviceProperties>(physical, "vkGetPhysicalDeviceProperties")(physical, &properties);
+    const auto api = std::min(properties.apiVersion, version);
+    if (properties.apiVersion < VK_API_VERSION_1_1 || (api < VK_API_VERSION_1_2 && !has_khr)) return;
+    VkPhysicalDeviceFeatures2 supported{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &features};
+    query(physical, &supported);
+    if (!features.bufferDeviceAddress) return;
+    added_feature = !existing || !*existing;
+    if (existing) {
+      *existing = VK_TRUE;
+    } else {
+      features.bufferDeviceAddressCaptureReplay = features.bufferDeviceAddressMultiDevice = VK_FALSE;
+      features.pNext = const_cast<void*>(info.pNext);
+      info.pNext = &features;
+    }
+    proc = api >= VK_API_VERSION_1_2 ? "vkGetBufferDeviceAddress" : "vkGetBufferDeviceAddressKHR";
+    constexpr std::string_view extension = VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME;
+    constexpr std::string_view group = VK_KHR_DEVICE_GROUP_EXTENSION_NAME;
+    added_group = api < VK_API_VERSION_1_1 && std::ranges::find(names, group) == names.end();
+    if (added_group) names.push_back(group.data());
+    added_extension = api < VK_API_VERSION_1_2 && std::ranges::find(names, extension) == names.end();
+    if (added_extension) names.push_back(extension.data());
+  }
+
+  void remove(VkDeviceCreateInfo& info, std::vector<const char*>& names) {
+    if (existing) *existing = VK_FALSE;
+    else info.pNext = features.pNext;
+    if (added_extension) std::erase(names, std::string_view(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME));
+    if (added_group) std::erase(names, std::string_view(VK_KHR_DEVICE_GROUP_EXTENSION_NAME));
+    proc = nullptr;
+  }
+};
+// With 32 invocations per group, LLPC for Navi 48 can keep the ASTC block
+// in one wave32 and use fewer scalar registers for BC7 and ETC2. Other GPU
+// families can use more vector registers. No subgroup feature is enabled,
+// and correct output does not depend on the driver's choice of wave size.
+bool prefer_small_texture_groups(VkPhysicalDevice physical, const VkPhysicalDeviceProperties& properties) {
+  if (properties.vendorID != 0x1002 || properties.deviceID != 0x7550 || properties.apiVersion < VK_API_VERSION_1_3)
+    return false;
+  auto query = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+      raw_physical_proc(physical, "vkGetPhysicalDeviceProperties2"));
+  if (!query) return false;
+  VkPhysicalDeviceSubgroupSizeControlProperties sizes{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_PROPERTIES};
+  VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES, &sizes};
+  VkPhysicalDeviceProperties2 info{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
+  query(physical, &info);
+  return driver.driverID == VK_DRIVER_ID_AMD_PROPRIETARY && sizes.minSubgroupSize == 32 &&
+         (sizes.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT);
 }
 VkResult create_device_impl(VkPhysicalDevice physical, const VkDeviceCreateInfo* info,
                             const VkAllocationCallbacks* alloc, VkDevice* out, bool xr) {
@@ -1470,6 +1706,7 @@ VkResult create_device_impl(VkPhysicalDevice physical, const VkDeviceCreateInfo*
   VkPhysicalDeviceFeatures native_features{};
   host<PFN_vkGetPhysicalDeviceFeatures>(physical, "vkGetPhysicalDeviceFeatures")(physical, &native_features);
   std::uint32_t family_count = 0;
+  const auto family_loader = loader();
   auto family_query = host<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(physical,
       "vkGetPhysicalDeviceQueueFamilyProperties");
   family_query(physical, &family_count, nullptr);
@@ -1632,6 +1869,7 @@ VkResult create_device_impl(VkPhysicalDevice physical, const VkDeviceCreateInfo*
         bool(requested_robust2 && requested_robust2->nullDescriptor));
   VkPhysicalDeviceFaultFeaturesEXT fault{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
   PFN_vkGetPhysicalDeviceFeatures2 query_features{};
+  bool legacy_external_memory = false, legacy_groups = false;
   std::uint32_t instance_version{};
   VkInstance host_instance{};
   {
@@ -1639,6 +1877,8 @@ VkResult create_device_impl(VkPhysicalDevice physical, const VkDeviceCreateInfo*
     auto pi = physicals.find(physical);
     host_instance = pi != physicals.end() ? pi->second : gfx::gpu_device().instance;
     auto ii = instances.find(host_instance);
+    legacy_external_memory = ii != instances.end() && ii->second.host_external_memory;
+    legacy_groups = ii != instances.end() && ii->second.host_device_groups;
     instance_version = ii != instances.end() ? ii->second.version : gfx::gpu_device().api_version;
     const bool core = ii != instances.end() ? ii->second.version >= VK_API_VERSION_1_1
                                            : gfx::gpu_device().api_version >= VK_API_VERSION_1_1;
@@ -1832,8 +2072,7 @@ VkResult create_device_impl(VkPhysicalDevice physical, const VkDeviceCreateInfo*
       names.push_back(name);
       marker_names.push_back(name);
     }
-  // Keep texture dispatch descriptors in the command buffer. A large Unity
-  // upload can otherwise bind thousands of single-use sets (#235). The KHR
+  // ETC2/EAC and direct image decodes can push descriptors. The KHR
   // extension requires core 1.1 or KHR_get_physical_device_properties2.
   const bool texture_push = query_features && std::ranges::any_of(host_extensions, [](const auto& e) {
     return std::string_view(e.extensionName) == VK_KHR_PUSH_DESCRIPTOR_EXTENSION_NAME;
@@ -1843,12 +2082,28 @@ VkResult create_device_impl(VkPhysicalDevice physical, const VkDeviceCreateInfo*
   // XR Surface swapchains import decoded video pictures from the media
   // decoder's device on this GPU (gfx/shared_image.h). Host-only; enabling it
   // changes nothing else.
-  const bool shared_images = instance_version >= VK_API_VERSION_1_1 &&
-      std::ranges::any_of(host_extensions, [](const auto& e) {
-        return std::string_view(e.extensionName) == gfx::shared_image_extension;
-      });
-  if (shared_images && unique_names.insert(gfx::shared_image_extension).second)
-    names.push_back(gfx::shared_image_extension);
+  const auto can_enable = [&](std::string_view name) {
+    return std::ranges::any_of(host_extensions, [&](const auto& e) { return name == e.extensionName; });
+  };
+  constexpr const char* legacy_dependencies[] = {
+      VK_KHR_EXTERNAL_MEMORY_EXTENSION_NAME, VK_KHR_GET_MEMORY_REQUIREMENTS_2_EXTENSION_NAME,
+      VK_KHR_DEDICATED_ALLOCATION_EXTENSION_NAME};
+  const bool shared_images = can_enable(gfx::shared_image_extension) &&
+      (instance_version >= VK_API_VERSION_1_1 ||
+       (legacy_external_memory && std::ranges::all_of(legacy_dependencies, can_enable)));
+  if (shared_images) {
+    if (instance_version < VK_API_VERSION_1_1)
+      for (const auto* name : legacy_dependencies)
+        if (unique_names.insert(name).second) names.push_back(name);
+    if (unique_names.insert(gfx::shared_image_extension).second) names.push_back(gfx::shared_image_extension);
+  }
+  TextureAddressRequest addresses;
+  const bool can_address = can_enable(VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME) &&
+      (instance_version >= VK_API_VERSION_1_1 || (legacy_groups && can_enable(VK_KHR_DEVICE_GROUP_EXTENSION_NAME)));
+  auto address_query = query_features;
+  if (!address_query && can_address && legacy_groups)
+    address_query = host<PFN_vkGetPhysicalDeviceFeatures2>(physical, "vkGetPhysicalDeviceFeatures2KHR");
+  addresses.enable(physical, instance_version, address_query, can_address, copy, names);
   copy.enabledExtensionCount = static_cast<std::uint32_t>(names.size());
   copy.ppEnabledExtensionNames = names.data();
   const bool trace = venture::environment::getenv("VENTURE_TRACE_VULKAN") != nullptr;
@@ -1873,7 +2128,19 @@ VkResult create_device_impl(VkPhysicalDevice physical, const VkDeviceCreateInfo*
   // Foveated rendering's shading-rate attachments (gfx/foveation_vulkan.h).
   gfx::foveation::DeviceAdditions foveated;
   gfx::foveation::add_to_device(loader(), host_instance, physical, copy, foveated);
-  auto r = f(physical, &foveated.info, alloc, out);
+  gfx::LibraryRequest library_request;
+  bool libraries = false;
+  if (gfx::pipeline_libraries_requested() && gfx::async_pipeline_extensions_allowed(unique_names) && query_features) {
+    auto library_properties = host<PFN_vkGetPhysicalDeviceProperties2>(physical,
+        instance_version >= VK_API_VERSION_1_1 ? "vkGetPhysicalDeviceProperties2" : "vkGetPhysicalDeviceProperties2KHR");
+    libraries = library_request.enable(physical, query_features, library_properties, host_extensions, foveated.info);
+  }
+  auto r = f(physical, libraries ? &library_request.info : &foveated.info, alloc, out);
+  if (libraries && r != VK_SUCCESS) {
+    log::warn("vulkan-device", "vkCreateDevice returned {} with shader libraries, retrying without them", int(r));
+    libraries = false;
+    r = f(physical, &foveated.info, alloc, out);
+  }
   if (priority.applied && r != VK_SUCCESS) {
     log::warn("vulkan-device", "Queue priority {}: vkCreateDevice returned {}; creating the device without it",
               gfx::queue_priority_name(priority.level), int(r));
@@ -1894,6 +2161,14 @@ VkResult create_device_impl(VkPhysicalDevice physical, const VkDeviceCreateInfo*
     gfx::foveation::add_to_device(loader(), host_instance, physical, copy, foveated);
     r = f(physical, &foveated.info, alloc, out);
   }
+  if ((r == VK_ERROR_EXTENSION_NOT_PRESENT || r == VK_ERROR_FEATURE_NOT_PRESENT) && addresses.added_feature) {
+    log::warn("vulkan", "vkCreateDevice returned {} with texture buffer addresses; retrying with descriptors", int(r));
+    addresses.remove(copy, names);
+    copy.enabledExtensionCount = static_cast<std::uint32_t>(names.size());
+    copy.ppEnabledExtensionNames = names.data();
+    gfx::foveation::add_to_device(loader(), host_instance, physical, copy, foveated);
+    r = f(physical, &foveated.info, alloc, out);
+  }
   if (trace) log::info("vulkan-device", "Host vkCreateDevice returned {}", int(r));
   if (r != VK_SUCCESS) {
     guest_device_create_failure.store(int(r), std::memory_order_relaxed);
@@ -1906,10 +2181,15 @@ VkResult create_device_impl(VkPhysicalDevice physical, const VkDeviceCreateInfo*
   if (r == VK_SUCCESS) {
     try {
       adopt_device(physical, *out, *info, alloc != nullptr, shared_queues);
+      const auto texture_address = addresses.proc
+          ? reinterpret_cast<PFN_vkGetBufferDeviceAddress>(raw_device_proc(*out, addresses.proc)) : nullptr;
       choose_sampled_input_reads(physical, *out, *info, gpu_probe_cache_directory());
       {
         std::lock_guard lock(state_lock);
-        devices[*out].null_vertex_bindings = null_vertex_bindings;
+        auto& record = devices.at(*out);
+        record.null_vertex_bindings = null_vertex_bindings;
+        record.texture_buffer_address = texture_address;
+        if (record.procedure_loader == family_loader) record.pool_families = std::move(families);
         gfx::note_shared_image_device(*out, shared_images);
       }
       install_queue_facades(*out, *info, shared_queues);
@@ -1953,8 +2233,14 @@ VkResult create_device_impl(VkPhysicalDevice physical, const VkDeviceCreateInfo*
       log::info("vulkan-fault", "Host device fault diagnostics enabled={}", fault_enabled);
     VkPhysicalDeviceProperties properties{};
     host<PFN_vkGetPhysicalDeviceProperties>(physical, "vkGetPhysicalDeviceProperties")(physical, &properties);
+    const bool groups_32 = instance_version >= VK_API_VERSION_1_1 && prefer_small_texture_groups(physical, properties);
     std::uint32_t version;
-    { std::lock_guard lock(state_lock); version = devices.at(*out).version; }
+    {
+      std::lock_guard lock(state_lock);
+      auto& record = devices.at(*out);
+      version = record.version;
+      record.texture_groups_32 = groups_32;
+    }
     const bool feedback = unique_names.contains(VK_EXT_PIPELINE_CREATION_FEEDBACK_EXTENSION_NAME) ||
         (properties.apiVersion >= VK_API_VERSION_1_3 && version >= VK_API_VERSION_1_3);
     auto gdpa = reinterpret_cast<PFN_vkGetDeviceProcAddr>(loader()(device_instance(*out), "vkGetDeviceProcAddr"));
@@ -1974,8 +2260,8 @@ VkResult create_device_impl(VkPhysicalDevice physical, const VkDeviceCreateInfo*
                                     foveated.host_copy,
                                     foveated.added && !foveated.density && rates_read_next_layer(physical, *out, *info),
                                     foveated.density);
-    gfx::multiview_resolve::register_device(*out, physical, loader(), device_instance(*out), gdpa,
-                                            std::span(info->pQueueCreateInfos, info->queueCreateInfoCount));
+    gfx::multiview_resolve::register_device(*out, physical, loader(), device_instance(*out), gdpa, *info);
+    if (libraries) gfx::enable_pipeline_libraries(*out);
     invalidate_layer_procedures();
     if (trace) log::info("vulkan-device", "Guest device queue configured");
     prepare_texture_device(*out);
@@ -2122,7 +2408,8 @@ VkResult VKAPI_CALL queue_submit(VkQueue queue, std::uint32_t count, const VkSub
   note_breadcrumb_submits(queue, count, submits);
   fault_markers_submit(queue, count, submits);
   deferred_free_submitting(queue);
-  auto r = texture_submit(queue, count, submits, fence, host<PFN_vkQueueSubmit>(queue, "vkQueueSubmit"));
+  const auto submit = lifecycle_proc<PFN_vkQueueSubmit, "vkQueueSubmit">(queue);
+  auto r = texture_submit(queue, count, submits, fence, submit);
   if (r == VK_SUCCESS) sync_fd_submitted(queue, count, submits);
   if (r == VK_SUCCESS) deferred_free_submitted(queue);
   return r;
@@ -2140,8 +2427,8 @@ VkResult VKAPI_CALL queue_submit2(VkQueue queue, std::uint32_t count, const VkSu
   NoteGuestSubmission noted(queue, fence);
   note_breadcrumb_submits(queue, count, submits);
   fault_markers_submit(queue, count, submits);
-  auto fn = host<PFN_vkQueueSubmit2>(queue, "vkQueueSubmit2");
-  if (!fn) fn = host<PFN_vkQueueSubmit2>(queue, "vkQueueSubmit2KHR");
+  auto fn = lifecycle_proc<PFN_vkQueueSubmit2, "vkQueueSubmit2">(queue);
+  if (!fn) fn = lifecycle_proc<PFN_vkQueueSubmit2, "vkQueueSubmit2KHR">(queue);
   if (!fn) return VK_ERROR_EXTENSION_NOT_PRESENT;
   deferred_free_submitting(queue);
   auto r = texture_submit2(queue, count, submits, fence, fn);
@@ -2151,7 +2438,7 @@ VkResult VKAPI_CALL queue_submit2(VkQueue queue, std::uint32_t count, const VkSu
 }
 VkResult VKAPI_CALL queue_wait_idle(VkQueue queue) {
   if (auto facade = queue_facade(queue)) return facade->deferred->wait_idle(facade->deferred_index);
-  auto r = host<PFN_vkQueueWaitIdle>(queue, "vkQueueWaitIdle")(queue);
+  auto r = lifecycle_proc<PFN_vkQueueWaitIdle, "vkQueueWaitIdle">(queue)(queue);
   if (r == VK_SUCCESS) texture_queue_idle(queue);
   if (r == VK_SUCCESS) deferred_free_queue_idle(queue);
   return r;
@@ -2164,7 +2451,7 @@ VkResult VKAPI_CALL queue_bind_sparse(VkQueue queue, std::uint32_t count,
   texture_queue_uncertain(queue);
   // Sparse binding is queue work: later frees of the memory wait for it.
   deferred_free_submitting(queue);
-  return host<PFN_vkQueueBindSparse>(queue, "vkQueueBindSparse")(queue, count, binds, fence);
+  return lifecycle_proc<PFN_vkQueueBindSparse, "vkQueueBindSparse">(queue)(queue, count, binds, fence);
 }
 template<class F> F next_device(VkDevice device, const char* name) {
   if (auto next = next_proc(Layer::dispatch, name)) return reinterpret_cast<F>(next);
@@ -2256,83 +2543,108 @@ VkResult VKAPI_CALL device_wait_idle(VkDevice device) {
 }
 VkResult VKAPI_CALL allocate_commands(VkDevice device, const VkCommandBufferAllocateInfo* info,
                                       VkCommandBuffer* out) {
-  auto r = host<PFN_vkAllocateCommandBuffers>(device, "vkAllocateCommandBuffers")(device, info, out);
+  auto r = lifecycle_proc<PFN_vkAllocateCommandBuffers, "vkAllocateCommandBuffers">(device)(device, info, out);
   if (r == VK_SUCCESS) {
     std::lock_guard lock(state_lock);
     for (std::uint32_t i = 0; i < info->commandBufferCount; ++i) {
       children[h2g(out[i])] = device;
       command_pools[out[i]] = info->commandPool;
       pool_commands[info->commandPool].insert(out[i]);
+      command_epoch(h2g(out[i])).fetch_add(1, std::memory_order_release);
     }
     lifetime_events[0].fetch_add(1, std::memory_order_relaxed);
-    invalidate_layer_procedures();
   }
   return r;
 }
-VkResult VKAPI_CALL create_pool(VkDevice device, const VkCommandPoolCreateInfo* info,
-                                const VkAllocationCallbacks* alloc, VkCommandPool* out) {
-  auto r = host<PFN_vkCreateCommandPool>(device, "vkCreateCommandPool")(device, info, alloc, out);
-  if (r != VK_SUCCESS) return r;
-  auto physical = device_physical(device);
+VkQueueFlags pool_family_flags(VkDevice device, std::uint32_t family) {
+  const auto current_loader = loader();
+  VkPhysicalDevice physical{};
+  {
+    std::lock_guard lock(state_lock);
+    auto it = devices.find(device);
+    if (it == devices.end()) throw std::runtime_error("untracked Vulkan device");
+    const auto& record = it->second;
+    if (!reference_forwarding && record.procedure_loader == current_loader && family < record.pool_families.size())
+      return record.pool_families[family].queueFlags;
+    physical = record.physical;
+  }
+  // Adopted devices and a replaced interception layer use the original query.
   auto query = host<PFN_vkGetPhysicalDeviceQueueFamilyProperties>(physical,
-                                                                  "vkGetPhysicalDeviceQueueFamilyProperties");
+                                                                 "vkGetPhysicalDeviceQueueFamilyProperties");
   std::uint32_t count = 0;
   query(physical, &count, nullptr);
   std::vector<VkQueueFamilyProperties> families(count);
   query(physical, &count, families.data());
+  return families.at(family).queueFlags;
+}
+VkResult VKAPI_CALL create_pool(VkDevice device, const VkCommandPoolCreateInfo* info,
+                                const VkAllocationCallbacks* alloc, VkCommandPool* out) {
+  auto r = lifecycle_proc<PFN_vkCreateCommandPool, "vkCreateCommandPool">(device)(device, info, alloc, out);
+  if (r != VK_SUCCESS) return r;
+  const auto flags = pool_family_flags(device, info->queueFamilyIndex);
   std::lock_guard lock(state_lock);
-  pool_flags[*out] = families.at(info->queueFamilyIndex).queueFlags;
+  pool_flags[*out] = flags;
   if (auto it = devices.find(device); it != devices.end() && it->second.null_vertex_bindings &&
       (pool_flags[*out] & VK_QUEUE_GRAPHICS_BIT))
     pool_null_vertex_bindings[*out] = it->second.null_vertex_bindings;
   pool_callbacks[*out] = {device, alloc != nullptr};
   lifetime_events[2].fetch_add(1, std::memory_order_relaxed);
-  invalidate_layer_procedures();
   return r;
 }
 void VKAPI_CALL free_commands(VkDevice device, VkCommandPool pool, std::uint32_t count,
                               const VkCommandBuffer* cmds) {
-  host<PFN_vkFreeCommandBuffers>(device, "vkFreeCommandBuffers")(device, pool, count, cmds);
+  // Another thread can allocate the same command handle from a different
+  // pool as soon as the driver releases it. Retire all records first, and
+  // keep state_lock out of both resource cleanup and the host call.
+  const auto free = host<PFN_vkFreeCommandBuffers>(device, "vkFreeCommandBuffers");
   for (std::uint32_t i = 0; i < count; ++i) {
     release_texture_commands(device, cmds[i]);
     release_render_commands(cmds[i]);
     fault_markers_free(cmds[i]);
   }
-  std::lock_guard lock(state_lock);
-  for (std::uint32_t i = 0; i < count; ++i) {
-    if (!cmds[i]) continue;
-    children.erase(h2g(cmds[i]));
-    command_pools.erase(cmds[i]);
-    if (auto owner = pool_commands.find(pool); owner != pool_commands.end()) owner->second.erase(cmds[i]);
+  release_bound_commands({cmds, count});
+  {
+    std::lock_guard lock(state_lock);
+    for (std::uint32_t i = 0; i < count; ++i) {
+      if (!cmds[i]) continue;
+      children.erase(h2g(cmds[i]));
+      command_pools.erase(cmds[i]);
+      command_epoch(h2g(cmds[i])).fetch_add(1, std::memory_order_release);
+      if (auto owner = pool_commands.find(pool); owner != pool_commands.end()) owner->second.erase(cmds[i]);
+    }
+    lifetime_events[1].fetch_add(1, std::memory_order_relaxed);
   }
-  lifetime_events[1].fetch_add(1, std::memory_order_relaxed);
-  invalidate_layer_procedures();
+  free(device, pool, count, cmds);
 }
 VkResult VKAPI_CALL reset_pool(VkDevice device, VkCommandPool pool, VkCommandPoolResetFlags flags) {
-  auto r = host<PFN_vkResetCommandPool>(device, "vkResetCommandPool")(device, pool, flags);
+  auto r = lifecycle_proc<PFN_vkResetCommandPool, "vkResetCommandPool">(device)(device, pool, flags);
   if (r != VK_SUCCESS) return r;
   std::vector<VkCommandBuffer> commands;
   {
     std::lock_guard lock(state_lock);
-    if (auto owner = pool_commands.find(pool); owner != pool_commands.end())
-      commands.assign(owner->second.begin(), owner->second.end());
+    if (auto owner = pool_commands.find(pool); owner != pool_commands.end()) {
+      commands.reserve(owner->second.size());
+      for (auto command : owner->second) commands.push_back(command);
+    }
   }
-  for (auto command : commands) {
-    release_texture_commands(device, command);
-    release_render_commands(command);
+  if (!commands.empty()) {
+    release_texture_commands(device, commands);
+    release_render_commands(commands);
   }
   if (flags & VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT) trim_texture_pool(device, pool);
   return r;
 }
 void VKAPI_CALL trim_pool(VkDevice device, VkCommandPool pool, VkCommandPoolTrimFlags flags) {
-  auto fn = host<PFN_vkTrimCommandPool>(device, "vkTrimCommandPool");
-  if (!fn) fn = host<PFN_vkTrimCommandPool>(device, "vkTrimCommandPoolKHR");
+  auto fn = lifecycle_proc<PFN_vkTrimCommandPool, "vkTrimCommandPool">(device);
+  if (!fn) fn = lifecycle_proc<PFN_vkTrimCommandPool, "vkTrimCommandPoolKHR">(device);
   if (!fn) throw std::runtime_error("missing Vulkan command vkTrimCommandPool");
   fn(device, pool, flags);
   trim_texture_pool(device, pool);
 }
 void VKAPI_CALL destroy_pool(VkDevice device, VkCommandPool pool, const VkAllocationCallbacks* alloc) {
-  host<PFN_vkDestroyCommandPool>(device, "vkDestroyCommandPool")(device, pool, alloc);
+  // As with free_commands, the driver can recycle the pool and all of
+  // its command handles before this call returns.
+  const auto destroy = host<PFN_vkDestroyCommandPool>(device, "vkDestroyCommandPool");
   std::vector<VkCommandBuffer> removed;
   {
     std::lock_guard lock(state_lock);
@@ -2344,18 +2656,20 @@ void VKAPI_CALL destroy_pool(VkDevice device, VkCommandPool pool, const VkAlloca
         removed.push_back(command);
         command_pools.erase(command);
         children.erase(h2g(command));
+        command_epoch(h2g(command)).fetch_add(1, std::memory_order_release);
       }
       pool_commands.erase(owner);
     }
     lifetime_events[3].fetch_add(1, std::memory_order_relaxed);
-    invalidate_layer_procedures();
   }
   for (auto command : removed) {
     release_texture_commands(device, command);
     release_render_commands(command);
     fault_markers_free(command);
   }
+  release_bound_commands(removed);
   trim_texture_pool(device, pool);
+  destroy(device, pool, alloc);
 }
 // The emulated Quest's Adreno is an integrated GPU, and a CPU implementation's
 // unified, host-visible memory matches that class; Unity never selects a
@@ -2529,18 +2843,56 @@ bool emulated_density_maps(VkPhysicalDevice physical) {
     return !value || std::string_view(value) != "0";
   }();
   if (!requested || !physical) return false;
-  static std::mutex cache_mutex;
-  static std::map<VkPhysicalDevice, bool> cache;
-  std::lock_guard lock(cache_mutex);
-  if (auto it = cache.find(physical); it != cache.end()) return it->second;
+  // Physical handles can be reused after instance teardown. Cache only a
+  // complete enumeration from this owner and loader, and leave state_lock
+  // before entering the driver (or a layer that can re-enter us).
+  auto owner = [&] {
+    auto p = physicals.find(physical);
+    return p == physicals.end() ? instances.end() : instances.find(p->second);
+  };
+  const auto gipa = loader();
+  const auto generation = layer_procedure_generation.load(std::memory_order_acquire);
+  // Image support probes often visit many formats on one physical device.
+  struct Recent {
+    VkPhysicalDevice physical{};
+    std::uint64_t generation{};
+    Instance::DensityMaps maps{};
+  };
+  thread_local Recent recent;
+  if (recent.physical == physical && recent.generation == generation && recent.maps.loader == gipa)
+    return recent.maps.emulated;
+  VkInstance instance{};
+  {
+    std::lock_guard lock(state_lock);
+    if (auto i = owner(); i != instances.end()) {
+      instance = i->first;
+      const auto& cache = i->second.density_maps;
+      if (auto it = cache.find(physical); it != cache.end() && it->second.loader == gipa) {
+        recent = {physical, generation, it->second};
+        return it->second.emulated;
+      }
+    }
+  }
   auto f = host<PFN_vkEnumerateDeviceExtensionProperties>(physical, "vkEnumerateDeviceExtensionProperties");
-  if (!f) return cache[physical] = false;  // a host that cannot list extensions is offered nothing extra
-  const auto values = extensions([&](auto n, auto p) { return f(physical, nullptr, n, p); });
+  if (!f) return false;
+  std::vector<VkExtensionProperties> values;
+  auto result = gfx::enumerate_vulkan(values, [&](auto n, auto p) { return f(physical, nullptr, n, p); });
+  if (result < 0) return false;
   const bool emulated = std::ranges::none_of(values, [](const auto& e) {
     return std::string_view(e.extensionName) == VK_EXT_FRAGMENT_DENSITY_MAP_EXTENSION_NAME;
   });
-  if (emulated) log::info("vulkan", "Guests are offered fragment density maps as on Quest; the host renders at full rate");
-  return cache[physical] = emulated;
+  bool inserted = false;
+  if (result == VK_SUCCESS && instance && gipa == loader()) {
+    std::lock_guard lock(state_lock);
+    if (auto i = owner(); i != instances.end() && i->first == instance &&
+        generation == layer_procedure_generation.load(std::memory_order_acquire)) {
+      recent = {physical, generation, {gipa, emulated}};
+      inserted = i->second.density_maps.insert_or_assign(physical, recent.maps).second;
+    }
+  }
+  if (inserted && emulated)
+    log::info("vulkan", "Guests are offered fragment density maps as on Quest; the host renders at full rate");
+  return emulated;
 }
 ForwardingSample forwarding_sample() {
   ForwardingSample result{layer_procedure_generation.load(std::memory_order_acquire), {}, 0, 0, {}};
@@ -2587,6 +2939,7 @@ constexpr std::pair<Layer, PFN_vkVoidFunction (*)(std::string_view)> layer_chain
     {Layer::shader, shader_proc},
     {Layer::bound_sets, bound_sets_proc},
     {Layer::texture, texture_proc},
+    {Layer::pipeline_inputs, pipeline_input_proc},
     {Layer::pipeline, gfx::pipeline_proc},
     {Layer::deferred_free, deferred_free_proc},
     {Layer::descriptor_fill, descriptor_fill_proc},
@@ -2601,6 +2954,10 @@ constexpr std::pair<Layer, PFN_vkVoidFunction (*)(std::string_view)> layer_chain
 // blocking waits. Failures throw and are reported by the outer boundary
 // without replay, as for the native driver call.
 constexpr std::pair<Layer, std::string_view> jit_layer_functions[] = {
+    // Invocation admits only flat borrowed barriers with simple image
+    // transitions. Both layers still process and track the layouts.
+    {Layer::wsi, "vkCmdPipelineBarrier"},     {Layer::wsi, "vkCmdPipelineBarrier2"},
+    {Layer::texture, "vkCmdPipelineBarrier"}, {Layer::texture, "vkCmdPipelineBarrier2"},
     {Layer::render_area, "vkCmdBindPipeline"}, {Layer::render_area, "vkCmdSetScissor"},
     {Layer::texture, "vkCmdBindPipeline"},     {Layer::texture, "vkCmdBindDescriptorSets"},
     {Layer::texture, "vkCmdPushConstants"},    {Layer::texture, "vkUpdateDescriptorSets"},
@@ -2697,7 +3054,7 @@ void adopt_device(VkPhysicalDevice physical, VkDevice device, const VkDeviceCrea
     try {
       auto procedures = std::make_shared<std::vector<PFN_vkVoidFunction>>(std::size(commands));
       for (const auto& command : commands)
-        if (device_command(command))
+        if (device_command(command) && device_entry_supported(command, record))
           (*procedures)[command_slot(&command)] = gdpa(device, command.name.data());
       record.procedures = std::move(procedures);
     } catch (const std::bad_alloc&) {
@@ -2744,7 +3101,7 @@ std::uint32_t host_queue_index(VkDevice device, std::uint32_t family, std::uint3
 }
 void adopt_physical_device(VkInstance instance, VkPhysicalDevice physical) {
   std::lock_guard lock(state_lock);
-  physicals[physical] = instance;
+  register_physical(instance, physical);
 }
 VkPhysicalDevice shared_physical_device_in(VkInstance instance) {
   if (!instance || !gfx::gpu_device().physical_device) return VK_NULL_HANDLE;
@@ -2947,8 +3304,17 @@ GuestAddr instance_proc(VkInstance instance, const char* name) {
     auto it = instances.find(instance);
     if (it == instances.end() || !it->second.extensions.contains("VK_KHR_android_surface"))
       return missing("Android surface extension not enabled");
-  } else if (!override_proc(name) && (!loader() || !loader()(instance, name)))
-    return missing("host resolver");
+  } else if (!override_proc(name)) {
+    // A Vulkan 1.0 guest can use proc availability to choose between the
+    // legacy and KHR queries. Keep its original view of the host resolver.
+    if (c->extensions == VK_KHR_GET_PHYSICAL_DEVICE_PROPERTIES_2_EXTENSION_NAME) {
+      std::lock_guard lock(state_lock);
+      auto it = instances.find(instance);
+      if (it != instances.end() && it->second.private_texture_properties2)
+        return missing("host-only texture extension");
+    }
+    if (!loader() || !loader()(instance, name)) return missing("host resolver");
+  }
   return thunk(*c);
 }
 GuestAddr device_proc(VkDevice device, const char* name) {
@@ -3041,10 +3407,27 @@ PFN_vkVoidFunction raw_device_proc_uncached(VkDevice device, const char* name) {
     }
   return nullptr;
 }
+PFN_vkVoidFunction FixedDeviceProcedure::lookup(VkDevice device, const char* name) {
+  if (reference_forwarding) return raw_device_proc(device, name);
+  const auto generation = layer_procedure_generation.load(std::memory_order_acquire);
+  const auto gipa = loader();
+  // Keep a few devices warm together. The general cache handles the
+  // rest without evicting an existing entry on each device switch.
+  for (auto& entry : entries) {
+    if (entry.generation == generation && entry.loader == gipa) {
+      if (entry.device == device) return entry.function;
+      continue;
+    }
+    auto function = raw_device_proc_uncached(device, name);
+    if (function) entry = {device, generation, gipa, function};
+    return function;
+  }
+  return raw_device_proc(device, name);
+}
 PFN_vkVoidFunction cleanup_device_proc(VkDevice device, const char* name) {
   return host_proc(Scope::device, h2g(device), name);
 }
-PFN_vkVoidFunction raw_physical_proc(VkPhysicalDevice physical, const char* name) {
+PFN_vkVoidFunction raw_physical_proc_uncached(VkPhysicalDevice physical, const char* name) {
   // Pointer availability does not permit a core 1.1 query on a 1.0 instance.
   // Our decode and resolve layers must use the enabled KHR alias there too.
   constexpr std::array<std::pair<const char*, const char*>, 7> properties2{{
@@ -3082,22 +3465,65 @@ PFN_vkVoidFunction raw_physical_proc(VkPhysicalDevice physical, const char* name
     }
   return nullptr;
 }
+std::uint32_t physical_instance_version(VkPhysicalDevice physical) {
+  std::lock_guard lock(state_lock);
+  if (auto p = physicals.find(physical); p != physicals.end())
+    if (auto i = instances.find(p->second); i != instances.end()) return i->second.version;
+  return 0;
+}
+std::uint32_t physical_query_version(VkPhysicalDevice physical) {
+  return reference_forwarding ? 0 : physical_instance_version(physical);
+}
+PFN_vkVoidFunction raw_physical_proc(VkPhysicalDevice physical, const char* name) {
+  if (reference_forwarding) return raw_physical_proc_uncached(physical, name);
+  // Cache only successful lookups for registered instances. Their lifetime,
+  // enabled aliases and physical mappings are covered by the layer generation.
+  // The name may be a mutable caller buffer. Retain the registry's spelling.
+  struct Entry {
+    VkPhysicalDevice physical{};
+    std::string_view name;
+    std::uint64_t generation{};
+    PFN_vkGetInstanceProcAddr loader{};
+    PFN_vkVoidFunction proc{};
+  };
+  // Alternate image and format probes must not evict each other depending
+  // on the placement of string literals. Allow two spellings of equal length.
+  thread_local std::array<std::array<Entry, 2>, 8> cache;
+  const std::string_view requested{name};
+  const auto key = reinterpret_cast<std::uintptr_t>(physical);
+  auto& entries = cache[(requested.size() ^ (key >> 3) ^ (key >> 11)) % cache.size()];
+  const auto generation = layer_procedure_generation.load(std::memory_order_acquire);
+  const auto gipa = loader();
+  for (const auto& entry : entries)
+    if (entry.physical == physical && entry.generation == generation && entry.loader == gipa && entry.name == requested)
+      return entry.proc;
+  const auto proc = raw_physical_proc_uncached(physical, name);
+  if (!proc) return nullptr;
+  const auto* command = find_command(requested);
+  if (command && command->scope == Scope::physical && physical_query_version(physical)) {
+    if (entries[0].physical != physical || entries[0].name != requested) entries[1] = entries[0];
+    entries[0] = {physical, command->name, generation, gipa, proc};
+  }
+  return proc;
+}
 VkDevice command_device(VkCommandBuffer command) {
-  // Every children erase bumps the generation, so a warm entry is never stale.
+  // The device generation covers teardown. A freed buffer, including
+  // implicit retirement with its pool, changes its own bucket as well.
   struct Entry {
     VkCommandBuffer command{};
-    std::uint64_t generation{};
+    std::uint64_t generation{}, epoch{};
     VkDevice device{};
   };
   thread_local std::array<Entry, 8> cache;
   const auto key = reinterpret_cast<std::uintptr_t>(command);
   auto& entry = cache[((key >> 4) ^ (key >> 16)) % cache.size()];
   const auto generation = layer_procedure_generation.load(std::memory_order_acquire);
-  if (entry.command == command && entry.generation == generation) return entry.device;
+  const auto epoch = command_epoch(key).load(std::memory_order_acquire);
+  if (entry.command == command && entry.generation == generation && entry.epoch == epoch) return entry.device;
   std::lock_guard lock(state_lock);
   auto it = children.find(h2g(command));
   if (it == children.end()) throw std::runtime_error("untracked Vulkan command buffer");
-  entry = {command, generation, it->second};
+  entry = {command, generation, epoch, it->second};
   return it->second;
 }
 VkCommandPool command_pool(VkCommandBuffer command) {
@@ -3137,6 +3563,16 @@ std::uint32_t device_api_version(VkDevice device) {
   auto it = devices.find(device);
   if (it == devices.end()) throw std::runtime_error("untracked Vulkan device");
   return it->second.version;
+}
+PFN_vkGetBufferDeviceAddress texture_buffer_address(VkDevice device) {
+  std::lock_guard lock(state_lock);
+  auto it = devices.find(device);
+  return it == devices.end() ? nullptr : it->second.texture_buffer_address;
+}
+bool texture_groups_32(VkDevice device) {
+  std::lock_guard lock(state_lock);
+  auto it = devices.find(device);
+  return it != devices.end() && it->second.texture_groups_32;
 }
 bool device_null_descriptor(VkDevice device) {
   std::lock_guard lock(state_lock);

@@ -11,7 +11,9 @@
 
 #include "tests/A64/testenv.h"
 #include "tests/native/testenv.h"
+#include "dynarmic/common/fp/fpcr.h"
 #include "dynarmic/common/fp/fpsr.h"
+#include "dynarmic/common/fp/op/FPMulAdd.h"
 #include "dynarmic/interface/exclusive_monitor.h"
 #include "dynarmic/interface/optimization_flags.h"
 #include <algorithm>
@@ -25,6 +27,48 @@
 
 using namespace Dynarmic;
 using namespace oaknut::util;
+
+TEST_CASE("A64: BSL, BIT and BIF select individual bits with overlapping registers", "[a64][simd]") {
+    // Mask AVX-512 and then all optional x64 features. A narrow write must
+    // also clear the high half, even if the old destination was the mask.
+    for (u32 disabled : {0u, 0x0fe0u, ~0u}) {
+        A64TestEnv env;
+        A64::UserConfig config{};
+        config.callbacks = &env;
+        config.code_cache_size = 16 * 1024 * 1024;
+        config.disabled_host_features = disabled;
+        A64::Jit jit{config};
+        const std::array<Vector, 3> input{{
+            {0x513e6c97f008aa55, 0xf30c39b6ff0055aa},
+            {0xf53719ee4010bed0, 0x686cac217701fabe},
+            {0x033cc0f7bf800001, 0x1928395aabcd3210},
+        }};
+        for (u32 op : {0u, 1u, 2u}) {
+            for (u32 q : {0u, 1u}) {
+                for (u32 n : {0u, 1u}) {
+                    for (u32 m : {0u, 1u, 2u}) {
+                        jit.SetPC(env.code_mem.size() * 4);
+                        env.code_mem.push_back((0x2e601c00u + (op << 22)) | (q << 30) | (m << 16) | (n << 5));
+                        env.code_mem.push_back(0x14000000);  // b .
+                        for (size_t i = 0; i < input.size(); ++i)
+                            jit.SetVector(i, input[i]);
+                        env.ticks_left = 2;
+                        CheckedRun([&] { jit.Run(); });
+                        Vector expected{};
+                        for (u32 i = 0; i <= q; ++i) {
+                            const auto d = input[0][i], a = input[n][i], b = input[m][i];
+                            expected[i] = op == 0 ? (d & a) | (~d & b) :
+                                          op == 1 ? (b & a) | (~b & d) : (b & d) | (~b & a);
+                        }
+                        CHECK(jit.GetVector(0) == expected);
+                        CHECK(jit.GetVector(1) == input[1]);
+                        CHECK(jit.GetVector(2) == input[2]);
+                    }
+                }
+            }
+        }
+    }
+}
 
 TEST_CASE("A64: SIMD forwarding agrees with architectural register reloads", "[a64][register-allocation]") {
     // Mix scalar writes, vector aliases and dependent operations with enough
@@ -1207,6 +1251,26 @@ TEST_CASE("A64: FNMSUB 2", "[a64]") {
     CheckedRun([&]() { jit.Run(); });
 
     REQUIRE(jit.GetVector(14) == Vector{0x0000000080045284, 0x0000000000000000});
+}
+
+TEST_CASE("A64: fused fallback keeps the exponent after near cancellation", "[a64][fp]") {
+    // 2^e - 2^e(1 + 2^-p)(1 - 2^-p) = 2^(e-2p). All inputs and results
+    // are normal and exactly representable. Cross the high/low word boundary
+    // of the internal double-width significand in both directions.
+    constexpr u64 sign = u64(1) << 63;
+    const auto power = [](int e) { return u64(1023 + e) << 52; };
+    for (int e : {-900, -301, 0, 700}) {
+        for (int p = 1; p <= 52; ++p) {
+            const u64 a = power(e);
+            const u64 b = a + (u64(1) << (52 - p));
+            const u64 c = power(0) - (u64(1) << (53 - p));
+            const u64 expected = power(e - 2 * p);
+            FP::FPSR fpsr{};
+            REQUIRE(FP::FPMulSub<u64>(a, b, c, FP::FPCR{}, fpsr) == expected);
+            REQUIRE(FP::FPMulAdd<u64>(a | sign, b, c, FP::FPCR{}, fpsr) == (expected | sign));
+            REQUIRE(fpsr.Value() == 0);
+        }
+    }
 }
 
 TEST_CASE("A64: FMADD", "[a64]") {
@@ -3637,6 +3701,61 @@ TEST_CASE("A64: fastmem recovers a non-canonical access through the cached LR", 
     CHECK(env.reads.front() == tagged);
     CHECK(jit.GetRegister(0) == 0x0706050403020100);  // A64TestEnv's memory reads u8(address)
     CHECK(jit.GetRegister(30) == tagged);
+}
+
+TEST_CASE("A64: tagged LR keeps its full address across indexed loads, stores and aborts", "[a64][register-cache]") {
+    struct Env : A64TestEnv {
+        A64::Jit* jit = nullptr;
+        bool abort = false;
+        std::vector<u64> reads;
+        std::vector<std::pair<u64, u64>> writes;
+        u64 MemoryRead(u64 address, size_t) override {
+            reads.push_back(address);
+            if (abort)
+                jit->HaltExecution(HaltReason::MemoryAbort);
+            return 123;
+        }
+        void MemoryWrite(u64 address, u64 value, size_t) override {
+            writes.emplace_back(address, value);
+        }
+    };
+    constexpr u64 tagged = 0xb400'0000'0000'1000;
+    for (bool abort : {false, true}) {
+        Env env;
+        A64::UserConfig config{};
+        config.callbacks = &env;
+        config.check_halt_on_memory_access = true;
+        config.enable_register_cache = true;
+        config.fastmem_pointer = 0;
+        config.fastmem_address_space_bits = 64;
+        config.silently_mirror_fastmem = false;
+        config.recompile_on_fastmem_failure = false;
+        A64::Jit jit{config};
+        env.jit = &jit;
+        env.abort = abort;
+        env.code_mem = {
+            0xf90007c1,  // str x1,[x30,#8]
+            0xf8627bc7,  // ldr x7,[x30,x2,lsl #3]
+            0xf90003de,  // str x30,[x30]
+            0x14000000,
+        };
+        jit.SetRegister(1, 42);
+        jit.SetRegister(2, 3);
+        jit.SetRegister(7, 99);
+        jit.SetRegister(30, tagged);
+        env.ticks_left = env.code_mem.size();
+        const auto halt = jit.Run();
+        CHECK(Has(halt, HaltReason::MemoryAbort) == abort);
+        CHECK(env.reads == std::vector<u64>{tagged + 24});
+        REQUIRE(env.writes.size() == (abort ? 1 : 2));
+        CHECK(env.writes[0] == std::make_pair(tagged + 8, u64{42}));
+        if (abort)
+            CHECK(jit.GetPC() == 4);
+        else
+            CHECK(env.writes[1] == std::make_pair(tagged, tagged));
+        CHECK(jit.GetRegister(7) == (abort ? 99 : 123));
+        CHECK(jit.GetRegister(30) == tagged);
+    }
 }
 
 TEST_CASE("A64: fastmem fallbacks are built on first use and survive cache clears", "[a64][fastmem]") {

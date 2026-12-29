@@ -1,13 +1,16 @@
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <bit>
 #include <cstring>
+#include <future>
 #include <map>
 #include <filesystem>
 #include <fstream>
 #include "core/elf.h"
 #include "core/linker.h"
 #include "core/process.h"
+#include "core/thread_api.h"
 #include "core/thread_runtime.h"
 #include <thread>
 
@@ -139,6 +142,9 @@ TEST_CASE("HotSpot JNI tables, all invocation families and native trampolines") 
     REQUIRE(state);
     REQUIRE(missing);
     env->ThrowNew(state, "pending before lookup");
+    test::FakeCpu pending_cpu;
+    invoke("ExceptionCheck", pending_cpu);
+    CHECK(pending_cpu.xs[0] == JNI_TRUE);
     CHECK(method(object, "hashCode", "()I"));
     REQUIRE(env->ExceptionCheck());
     auto thrown = env->ExceptionOccurred();
@@ -149,7 +155,8 @@ TEST_CASE("HotSpot JNI tables, all invocation families and native trampolines") 
     thrown = env->ExceptionOccurred();
     CHECK(env->IsInstanceOf(thrown, missing));
     env->DeleteLocalRef(thrown);
-    env->ExceptionClear();
+    invoke("ExceptionClear", pending_cpu);
+    CHECK_FALSE(env->ExceptionCheck());
     env->DeleteLocalRef(object);
     env->DeleteLocalRef(state);
     env->DeleteLocalRef(missing);
@@ -651,11 +658,13 @@ TEST_CASE("HotSpot JNI tables, all invocation families and native trampolines") 
     // They must terminate the Java invocation, preserving real faults as errors.
     for (bool fault : {false, true}) {
       test::java_guest_call = [=](GuestAddr, const GuestCallArgs&) -> GuestCallResult {
+        CHECK(NativeJniScope::current() == &thread_state());
         if (fault) throw std::runtime_error("native regression fault");
         throw ThreadExit(0);
       };
       env->CallStaticByteMethod(cls, exercise);
       REQUIRE(env->ExceptionCheck());
+      CHECK(NativeJniScope::current() == nullptr);
       auto exception = env->ExceptionOccurred();
       env->ExceptionClear();
       auto expected = env->FindClass(fault ? "java/lang/InternalError" : "java/lang/ThreadDeath");
@@ -698,7 +707,9 @@ TEST_CASE("HotSpot JNI tables, all invocation families and native trampolines") 
       cpu.xs[1] = args.integers[1];
       cpu.xs[2] = h2g(recursive);
       cpu.xs[3] = args.integers[2];
+      CHECK(NativeJniScope::current() == &thread_state());
       invoke("CallStaticIntMethod", cpu);
+      CHECK(NativeJniScope::current() == &thread_state());
       return GuestCallResult{cpu.xs[0]};
     };
     auto id = env->GetStaticMethodID(cls, "unicode", "()C");
@@ -728,18 +739,27 @@ TEST_CASE("HotSpot JNI tables, all invocation families and native trampolines") 
     REQUIRE(id);
     CHECK(env->CallStaticIntMethod(cls, id, 12) == 19);
     REQUIRE_FALSE(env->ExceptionCheck());
+    CHECK(NativeJniScope::current() == nullptr);
     id = env->GetStaticMethodID(cls, "throwsGuest", "()V");
     REQUIRE(id);
     env->CallStaticVoidMethod(cls, id);
     REQUIRE(env->ExceptionCheck());
+    auto original = env->ExceptionOccurred();
     test::FakeCpu cpu;
+    cpu.xs[1] = cpu.xs[2] = h2g(object);
+    invoke("IsSameObject", cpu);
+    CHECK(cpu.xs[0] == JNI_TRUE);
     invoke("ExceptionCheck", cpu);
     CHECK(cpu.xs[0] == JNI_TRUE);
     invoke("ExceptionOccurred", cpu);
     REQUIRE(cpu.xs[0]);
     auto exception = g2h<_jthrowable>(cpu.xs[0]);
     invoke("ExceptionClear", cpu);
+    invoke("ExceptionCheck", cpu);
+    CHECK(cpu.xs[0] == JNI_FALSE);
     CHECK_FALSE(env->ExceptionCheck());
+    CHECK(env->IsSameObject(original, exception));
+    env->DeleteLocalRef(original);
     env->DeleteLocalRef(exception);
   }
   {
@@ -814,18 +834,96 @@ TEST_CASE("HotSpot JNI tables, all invocation families and native trampolines") 
   {
     std::atomic<bool> attached = false, detached = false, affine = false;
     std::thread worker([&] {
+      CHECK(attached_thread_state() == nullptr);
       CHECK(env_no_attach() == nullptr);
       auto* worker_env = host_env();
       attached = worker_env != nullptr && worker_env != env;
-      auto worker_guest = guest_env(GuestThread::adopt_current());
+      CHECK(attached_thread_state() == &thread_state());
+      auto& worker_thread = GuestThread::adopt_current();
+      auto worker_guest = guest_env(worker_thread);
       affine = worker_guest != guest;
       CHECK(guest_env(GuestThread::adopt_current()) == worker_guest);
+      // Enter the handler directly. invoke() supplies a fresh, valid wrapper.
+      const auto entry = jni_entries().front();
+      CHECK(std::string_view(entry.name) == "GetVersion");
+      auto probe = [&](GuestAddr wrapper) {
+        test::FakeCpu cpu;
+        cpu.xs[0] = wrapper;
+        hle::FunctionInfo info{entry.handler, nullptr, "JNIEnv", entry.name, 0};
+        hle::CallContext ctx(worker_thread, cpu, info);
+        entry.handler(ctx);
+        return cpu.xs[0];
+      };
+      test::FakeCpu status;
+      invoke("ExceptionCheck", status);
+      CHECK(status.xs[0] == JNI_FALSE);
+      CHECK(probe(guest) == 0);
+      invoke("ExceptionCheck", status);
+      CHECK(status.xs[0] == JNI_TRUE);
+      auto failure = worker_env->ExceptionOccurred();
+      CHECK(failure != nullptr);
+      CHECK(probe(worker_guest) != 0);
+      auto restored = worker_env->ExceptionOccurred();
+      invoke("ExceptionClear", status);
+      CHECK(worker_env->IsSameObject(failure, restored));
+      worker_env->DeleteLocalRef(failure);
+      worker_env->DeleteLocalRef(restored);
+      invoke("ExceptionCheck", status);
+      CHECK(status.xs[0] == JNI_FALSE);
       detached = detach_host() == JNI_OK && env_no_attach() == nullptr;
+      CHECK(attached_thread_state() == nullptr);
+      CHECK(probe(worker_guest) == 0);
+      CHECK(env_no_attach() == nullptr);
+      // A detach outside Venture leaves the wrapper and cached env intact.
+      // Without a Java frame, a guest call must still consult the VM.
+      void* raw = nullptr;
+      const auto result = host_vm()->AttachCurrentThread(&raw, nullptr);
+      CHECK(result == JNI_OK);
+      if (result != JNI_OK) return;
+      CHECK(guest_env(worker_thread) == worker_guest);
+      CHECK(probe(worker_guest) != 0);
+      CHECK(host_vm()->DetachCurrentThread() == JNI_OK);
+      CHECK(probe(worker_guest) == 0);
+      CHECK(env_no_attach() == nullptr);
     });
     worker.join();
     CHECK(attached);
     CHECK(detached);
     CHECK(affine);
+  }
+  {
+    // Short-lived JNI workers can leave without an explicit detach. Check
+    // each worker's own registration, since other VM threads can come and go.
+    auto live = [](std::int32_t tid) {
+      return std::ranges::any_of(threads::list(), [tid](const auto& entry) { return entry.first == tid; });
+    };
+    struct Worker {
+      std::int32_t tid;
+      GuestAddr wrapper;
+      bool registered;
+      bool reused;
+    };
+    for (int i = 0; i < 16; ++i) {
+      CAPTURE(i);
+      std::packaged_task<Worker()> enter([&] {
+        host_env();
+        auto& adopted = GuestThread::adopt_current();
+        auto wrapper = guest_env(adopted);
+        auto& again = GuestThread::adopt_current();
+        return Worker{adopted.tid(), wrapper, live(adopted.tid()),
+                      &again == &adopted && guest_env(again) == wrapper};
+      });
+      auto result = enter.get_future();
+      std::thread(std::move(enter)).join();
+      auto worker = result.get();
+      CAPTURE(worker.tid);
+      REQUIRE(worker.registered);
+      CHECK(worker.wrapper != 0);
+      CHECK(worker.wrapper != guest);
+      CHECK(worker.reused);
+      CHECK_FALSE(live(worker.tid));
+    }
+    CHECK(guest_env(thread) == guest);
   }
   {
     // The real Bait/Gorilla libgame pattern: exports but no JNI_OnLoad.

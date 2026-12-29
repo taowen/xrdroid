@@ -36,7 +36,7 @@ struct VulkanDevice {
   VkCommandBuffer command{};
   std::uint32_t family = 0;
   explicit VulkanDevice(bool synchronization2 = false, bool window_surface = false, bool timeline_semaphore = false,
-                        bool maintenance4 = false, std::uint32_t api_version = 0) {
+                        bool maintenance4 = false, std::uint32_t api_version = 0, bool multiview = false) {
     VkApplicationInfo app{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     app.apiVersion = api_version ? api_version :
         (synchronization2 || maintenance4 ? VK_API_VERSION_1_3 : VK_API_VERSION_1_2);
@@ -55,7 +55,7 @@ struct VulkanDevice {
     std::vector<VkQueueFamilyProperties> families(count);
     vk_call("vkGetPhysicalDeviceQueueFamilyProperties", physical, &count, families.data());
     while (family < count && !(families[family].queueFlags &
-        (window_surface ? VK_QUEUE_GRAPHICS_BIT : VK_QUEUE_COMPUTE_BIT))) ++family;
+        ((window_surface || multiview) ? VK_QUEUE_GRAPHICS_BIT : VK_QUEUE_COMPUTE_BIT))) ++family;
     REQUIRE(family < count);
     float priority = 1;
     VkDeviceQueueCreateInfo qi{VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO};
@@ -77,6 +77,12 @@ struct VulkanDevice {
       maintenance.maintenance4 = VK_TRUE;
       maintenance.pNext = const_cast<void*>(di.pNext);
       di.pNext = &maintenance;
+    }
+    VkPhysicalDeviceMultiviewFeatures views{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTIVIEW_FEATURES};
+    if (multiview) {
+      views.multiview = VK_TRUE;
+      views.pNext = const_cast<void*>(di.pNext);
+      di.pNext = &views;
     }
     di.queueCreateInfoCount = 1;
     di.pQueueCreateInfos = &qi;
@@ -205,7 +211,8 @@ struct VulkanImage {
     b.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
     b.srcQueueFamilyIndex = b.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     b.image = image;
-    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, layers};
+    // Transition the whole image, including every 3D slice with maintenance9.
+    b.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, levels, 0, VK_REMAINING_ARRAY_LAYERS};
     vk_call("vkCmdPipelineBarrier", gpu.command, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
             VK_PIPELINE_STAGE_TRANSFER_BIT, 0u, 0u, nullptr, 0u, nullptr, 1u, &b);
   }

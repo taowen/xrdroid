@@ -17,6 +17,223 @@ using namespace venture;
 using namespace venture::hle::libc;
 using namespace venture::test::libc_b;
 
+TEST_CASE("Memory streams preserve input and only terminate writes at the data end") {
+  Thread thread;
+  char bytes[] = {'a', 'b', 'c', 'd'};
+  auto open = [&](const char* mode, std::uint64_t n = 4) {
+    return static_cast<GuestAddr>(call("fmemopen", {h2g(bytes), n, h2g(mode)}));
+  };
+  auto f = open("r");
+  REQUIRE(f != 0);
+  CHECK(call("fgetc", {f}) == 'a');
+  CHECK(call("fflush", {f}) == 0);
+  CHECK(std::string_view(bytes, 4) == "abcd");
+  CHECK(call("fclose", {f}) == 0);
+  CHECK(std::string_view(bytes, 4) == "abcd");
+
+  f = open("r+");
+  REQUIRE(f != 0);
+  CHECK(call("fseek", {f, 1, 0}) == 0);
+  CHECK(call("fputc", {'X', f}) == 'X');
+  CHECK(call("fclose", {f}) == 0);
+  CHECK(std::string_view(bytes, 4) == "aXcd");
+
+  f = open("r", 0);
+  REQUIRE(f != 0);
+  CHECK(static_cast<int>(call("fgetc", {f})) == -1);
+  CHECK(call("feof", {f}) != 0);
+  CHECK(call("fclose", {f}) == 0);
+  CHECK(std::string_view(bytes, 4) == "aXcd");
+
+  f = open("w");
+  REQUIRE(f != 0);
+  CHECK(call("fwrite", {h2g("test"), 1, 4, f}) == 3);
+  CHECK(call("ferror", {f}) != 0);
+  CHECK(call("fclose", {f}) == 0);
+  CHECK(std::memcmp(bytes, "tes", 4) == 0);
+
+  f = open("w+");
+  REQUIRE(f != 0);
+  CHECK(call("fwrite", {h2g("abc"), 1, 4, f}) == 4);
+  CHECK(call("ftell", {f}) == 4);
+  CHECK(call("fclose", {f}) == 0);
+  CHECK(std::memcmp(bytes, "abc", 4) == 0);
+
+  bytes[1] = 0;
+  f = open("a+");
+  REQUIRE(f != 0);
+  CHECK(call("ftell", {f}) == 1);
+  CHECK(call("fseek", {f, 0, 0}) == 0);
+  CHECK(call("fputc", {'!', f}) == '!');
+  CHECK(call("fclose", {f}) == 0);
+  CHECK(std::memcmp(bytes, "a!", 3) == 0);
+}
+
+TEST_CASE("Growing memory streams publish the position and preserve the tail") {
+  Thread thread;
+  char* output = nullptr;
+  std::uint64_t size = 1;
+  auto f = static_cast<GuestAddr>(call("open_memstream", {h2g(&output), h2g(&size)}));
+  REQUIRE(f != 0);
+  REQUIRE(output != nullptr);
+  CHECK(size == 0);
+  std::string page(4096, 'x');
+  REQUIRE(call("fwrite", {h2g(page.data()), 1, page.size(), f}) == 4096);
+  REQUIRE(call("fseek", {f, 1, 0}) == 0);
+  REQUIRE(call("fputc", {'z', f}) == 'z');
+  REQUIRE(call("fflush", {f}) == 0);
+  CHECK(size == 2);
+  CHECK(std::string_view(output, 3) == "xzx");
+  REQUIRE(call("fseek", {f, 0, 2}) == 0);
+  CHECK(call("fflush", {f}) == 0);
+  REQUIRE(size == 4096);
+  CHECK(output[size] == 0);
+  REQUIRE(call("fseek", {f, 8192, 0}) == 0);
+  REQUIRE(call("fputc", {'!', f}) == '!');
+  REQUIRE(call("fclose", {f}) == 0);
+  REQUIRE(size == 8193);
+  CHECK(output[1] == 'z');
+  CHECK(output[4095] == 'x');
+  CHECK(std::all_of(output + 4096, output + 8192, [](char c) { return !c; }));
+  CHECK(output[8192] == '!');
+  CHECK(output[8193] == 0);
+  call("free", {h2g(output)});
+}
+
+TEST_CASE("getdelim stops on both high bytes and NUL without consuming the next field") {
+  Thread thread;
+  char input[] = {'a', static_cast<char>(0xff), 'c', 0, 'e'};
+  auto f = static_cast<GuestAddr>(call("fmemopen", {h2g(input), sizeof(input), h2g("r")}));
+  REQUIRE(f != 0);
+  char* line = nullptr;
+  std::uint64_t capacity = 0;
+  auto next = [&](unsigned end) { return call("getdelim", {h2g(&line), h2g(&capacity), end, f}); };
+  REQUIRE(next(255) == 2);
+  CHECK(std::memcmp(line, input, 2) == 0);
+  CHECK(line[2] == 0);
+  REQUIRE(next(0) == 2);
+  CHECK(std::memcmp(line, input + 2, 2) == 0);
+  CHECK(line[2] == 0);
+  CHECK(call("fgetc", {f}) == 'e');
+  CHECK(call("fclose", {f}) == 0);
+  call("free", {h2g(line)});
+}
+
+TEST_CASE("Stream scans and line reads share pushback, offsets and end of file") {
+  Thread thread;
+  std::string input = "\n 123\n-7.25x\n" + std::string(32768, 'm') + "\nlast";
+  auto f = static_cast<GuestAddr>(call("fmemopen", {h2g(input.data()), input.size(), h2g("r")}));
+  REQUIRE(f != 0);
+  int integer = 0, consumed = -1;
+  double value = 0;
+  CHECK(call("fscanf", {f, h2g("%d%lf%n"), h2g(&integer), h2g(&value), h2g(&consumed)}) == 2);
+  CHECK(integer == 123);
+  CHECK(value == -7.25);
+  CHECK(consumed == 11);
+  CHECK(call("ftell", {f}) == consumed);
+  CHECK(call("fscanf", {f, h2g("%d"), h2g(&integer)}) == 0);
+  CHECK(call("fgetc", {f}) == 'x');
+  CHECK(call("ungetc", {'Q', f}) == 'Q');
+  char* line = nullptr;
+  std::uint64_t capacity = 0;
+  auto next = [&] { return call("getline", {h2g(&line), h2g(&capacity), f}); };
+  REQUIRE(next() == 2);
+  CHECK(std::string_view(line) == "Q\n");
+  REQUIRE(next() == 32769);
+  CHECK(std::string_view(line, 32769) == std::string_view(input).substr(13, 32769));
+  CHECK(line[32769] == 0);
+  CHECK(call("feof", {f}) == 0);
+  REQUIRE(next() == 4);
+  CHECK(std::string_view(line) == "last");
+  CHECK(call("feof", {f}) != 0);
+  CHECK(next() == -1);
+  CHECK(call("ungetc", {'\n', f}) == '\n');
+  CHECK(call("feof", {f}) == 0);
+  REQUIRE(next() == 1);
+  CHECK(std::string_view(line) == "\n");
+  CHECK(call("ferror", {f}) == 0);
+  CHECK(call("fclose", {f}) == 0);
+  CHECK(input.back() == 't');
+  call("free", {h2g(line)});
+}
+
+TEST_CASE("Paged directory reads share one scan across duplicate descriptors and refresh on rewind") {
+  struct DirectoryStub final : DirectorySource {
+    int scans = 0;
+    bool fail = false;
+    int enumerate(Listing& out) override {
+      ++scans;
+      out.add(10 * scans, 8, "a");
+      out.add(10 * scans + 1, 8, "bbbbbbb");
+      out.add(10 * scans + 2, 8, std::string(255, 'c'));
+      return fail ? -err::eio : 0;
+    }
+  };
+  auto listing = std::make_shared<DirectoryStub>();
+  auto& table = FdTable::get();
+  auto fd = table.insert(listing);
+  REQUIRE(fd >= 0);
+  auto alias = table.duplicate(fd, 0, false);
+  REQUIRE(alias >= 0);
+  Dirent d{};
+  CHECK(fd_getdents(fd, &d, 23) == -err::einval);
+  CHECK(fd_getdents(alias, nullptr, sizeof(d)) == -err::efault);
+  CHECK(listing->seek(0, 1) == 0);
+  REQUIRE(fd_getdents(fd, &d, 24) == 24);
+  CHECK(d.off == 1);
+  CHECK(d.ino == 10);
+  CHECK(d.reclen == 24);
+  CHECK(std::string_view(d.name) == "a");
+  CHECK(listing->seek(0, 1) == 1);
+  CHECK(listing->seek(INT64_MAX, 1) == -err::einval);
+  REQUIRE(fd_getdents(alias, &d, 32) == 32);
+  CHECK(d.off == 2);
+  CHECK(d.ino == 11);
+  CHECK(d.reclen == 32);
+  CHECK(std::string_view(d.name) == "bbbbbbb");
+  CHECK(table.close(fd) == 0);
+  REQUIRE(fd_getdents(alias, &d, sizeof(d)) == 280);
+  CHECK(d.ino == 12);
+  CHECK(d.off == 3);
+  CHECK(d.reclen == 280);
+  CHECK(std::strlen(d.name) == 255);
+  CHECK(fd_getdents(alias, &d, sizeof(d)) == 0);
+  CHECK(listing->scans == 1);
+  REQUIRE(listing->seek(0, 0) == 0);
+  REQUIRE(fd_getdents(alias, &d, 24) == 24);
+  CHECK(d.ino == 20);
+  REQUIRE(listing->seek(0, 0) == 0);
+  listing->fail = true;
+  CHECK(fd_getdents(alias, &d, 24) == -err::eio);
+  listing->fail = false;
+  REQUIRE(fd_getdents(alias, &d, 24) == 24);
+  CHECK(d.ino == 40);
+  REQUIRE(listing->seek(2, 0) == 2);
+  CHECK(fd_getdents(alias, &d, sizeof(d) - 1) == -err::einval);
+  CHECK(listing->seek(0, 1) == 2);
+  REQUIRE(listing->seek(-1, 1) == 1);
+  REQUIRE(fd_getdents(alias, &d, 32) == 32);
+  CHECK(d.ino == 41);
+  REQUIRE(fd_getdents(alias, &d, UINT64_MAX) == 280);
+  CHECK(d.ino == 42);
+  // Seeking into a completed scan must clear the EOF marker.
+  REQUIRE(listing->seek(1, 0) == 1);
+  REQUIRE(fd_getdents(alias, &d, 32) == 32);
+  CHECK(d.ino == 51);
+  // A separate opendir listing uses full-size records without disturbing the page.
+  std::vector<Dirent> full;
+  REQUIRE(listing->entries(full) == 0);
+  REQUIRE(full.size() == 3);
+  CHECK(full[0].reclen == sizeof(Dirent));
+  CHECK(full[1].ino == 61);
+  CHECK(std::string_view(full[1].name) == "bbbbbbb");
+  CHECK(std::strlen(full[2].name) == 255);
+  REQUIRE(fd_getdents(alias, &d, sizeof(d)) == 280);
+  CHECK(d.ino == 52);
+  CHECK(table.close(alias) == 0);
+  CHECK(fd_getdents(alias, &d, sizeof(d)) == -err::ebadf);
+}
+
 TEST_CASE("Native players can discover a shared folder under /storage and read a movie") {
   Thread thread;
   struct RestoreRoots {
@@ -147,6 +364,63 @@ TEST_CASE("posix_fadvise accepts read-only cache hints and returns errors direct
   for (int pipe_fd : pipes) CHECK(call("close", {std::uint64_t(pipe_fd)}) == 0);
   CHECK(call("close", {reader}) == 0);
   CHECK(call("unlink", {h2g(path.c_str())}) == 0);
+}
+
+TEST_CASE("guest disk reads preserve offsets across the 2 GiB boundary") {
+  Thread thread;
+  constexpr std::int64_t boundary = 1LL << 31;
+  const auto path = process_config().guest_data_dir() + "/large-file-offset.bin";
+  const int fd = fd_open(path.c_str(), 0100 | 01000 | 2, 0600);
+  REQUIRE(fd >= 0);
+  struct Cleanup {
+    int fd;
+    const std::string& path;
+    ~Cleanup() {
+      FdTable::get().close(fd);
+      call("unlink", {h2g(path.c_str())});
+    }
+  } cleanup{fd, path};
+#ifdef _WIN32
+  // Mark the file sparse before writing the marker. Use a separate handle so
+  // the first pread still exercises the non-exported descriptor path.
+  const auto host = process_config().data_dir / "large-file-offset.bin";
+  HANDLE handle = CreateFileW(host.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                              nullptr, OPEN_EXISTING, 0, nullptr);
+  REQUIRE(handle != INVALID_HANDLE_VALUE);
+  DWORD returned = 0;
+  const auto sparse = DeviceIoControl(handle, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &returned, nullptr);
+  CloseHandle(handle);
+  REQUIRE(sparse);
+#endif
+  REQUIRE(fd_pwrite(fd, "abcdEFGHijkl", 12, boundary - 4) == 12);
+  Stat stat{};
+  REQUIRE(fd_stat(fd, &stat) == 0);
+  CHECK(stat.size == boundary + 8);
+  const auto guest_fd = std::uint64_t(fd);
+  char bytes[12]{};
+  REQUIRE(call("lseek64", {guest_fd, boundary - 1, 0}) == boundary - 1);
+  REQUIRE(call("read", {guest_fd, h2g(bytes), 5}) == 5);
+  CHECK(std::string_view(bytes, 5) == "dEFGH");
+  REQUIRE(call("pread64", {guest_fd, h2g(bytes), 8, boundary}) == 8);
+  CHECK(std::string_view(bytes, 8) == "EFGHijkl");
+  REQUIRE(fd_pread(fd, bytes, 12, boundary - 4) == 12);
+  CHECK(std::string_view(bytes, 12) == "abcdEFGHijkl");
+  REQUIRE(fd_pread(fd, bytes, 12, boundary + 5) == 3);
+  CHECK(std::string_view(bytes, 3) == "jkl");
+  CHECK(fd_pread(fd, bytes, 1, boundary + 8) == 0);
+  CHECK(fd_pread(fd, bytes, 1, -boundary) == -err::einval);
+  CHECK(fd_seek(fd, 0, 1) == boundary + 4);
+  REQUIRE(fd_read(fd, bytes, 4) == 4);
+  CHECK(std::string_view(bytes, 4) == "ijkl");
+  CHECK(fd_seek(fd, -8, 2) == boundary);
+
+  const auto stream = GuestAddr(call("fopen", {h2g(path.c_str()), h2g("rb")}));
+  REQUIRE(stream != 0);
+  CHECK(call("fseeko64", {stream, boundary + 1, 0}) == 0);
+  CHECK(call("fread", {h2g(bytes), 1, 7, stream}) == 7);
+  CHECK(std::string_view(bytes, 7) == "FGHijkl");
+  CHECK(call("ftello64", {stream}) == boundary + 8);
+  CHECK(call("fclose", {stream}) == 0);
 }
 
 TEST_CASE("positioned file IO preserves guest and exported descriptor offsets") {

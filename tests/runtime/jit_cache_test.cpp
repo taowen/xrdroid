@@ -7,13 +7,22 @@
 #include <dynarmic/common/fp/op/FPRecipStepFused.h>
 #include <dynarmic/common/fp/op/FPRSqrtStepFused.h>
 #include <dynarmic/common/fp/op/FPRecipEstimate.h>
+#include <dynarmic/common/fp/op/FPRSqrtEstimate.h>
 #include <dynarmic/common/fp/fpsr.h>
 #include <dynarmic/common/fp/fpcr.h>
 #include "platform/memory.h"
+#include "cpu/jit_backend.h"
+#include "cpu/portable_cache.h"
+#include "common/environment.h"
 #include <dynarmic/backend/x64/a64_jitstate.h>
 #include <dynarmic/backend/x64/a32_jitstate.h>
 #include <dynarmic/backend/x64/block_of_code.h>
+#include <dynarmic/backend/x64/host_feature.h>
+#include <dynarmic/backend/x64/shared_code.h>
 #include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <thread>
 #include <map>
 #include <utility>
 #include <optional>
@@ -30,7 +39,13 @@ constexpr unsigned MiB = 1024 * 1024;
 struct JitCacheTrace {
   inline static JitCacheTrace* current = nullptr;
   unsigned clears = 0;
-  static void emitted(const void*, const void*, std::string_view name) {
+  std::size_t private_bytes = 0;
+  const std::uint8_t* last_end = nullptr;
+  static void emitted(const void* begin, const void* end, std::string_view name) {
+    if (current && name.starts_with("a64_")) {
+      current->last_end = static_cast<const std::uint8_t*>(end);
+      current->private_bytes += current->last_end - static_cast<const std::uint8_t*>(begin);
+    }
     if (current && name == "cache_clear") ++current->clears;
   }
   JitCacheTrace() { current = this; Dynarmic::SetCodeRegistrationCallback(emitted); }
@@ -119,6 +134,25 @@ struct A32CacheCallbacks : Dynarmic::A32::UserCallbacks {
 };
 }
 
+TEST_CASE("The x64 emitter masks dependent host features together") {
+  using namespace Dynarmic::Backend::X64;
+  using F = HostFeature;
+  const auto masked = [](F disabled) { return GetHostFeatures(static_cast<std::uint32_t>(disabled)); };
+  const auto avx512 = F::AVX512F | F::AVX512CD | F::AVX512VL | F::AVX512BW | F::AVX512DQ | F::AVX512BITALG | F::AVX512VBMI;
+  const auto avx = F::AVX | F::AVX2 | F::FMA | F::F16C | avx512;
+  const auto host = GetHostFeatures();
+  CHECK(masked(F::AVX) == (host & ~avx));
+  CHECK(masked(F::AVX512F) == (host & ~avx512));
+  CHECK(masked(F::BMI2) == (host & ~(F::BMI2 | F::FastBMI2)));
+  CHECK(masked(F::FastBMI2) == (host & ~F::FastBMI2));
+  CHECK(GetHostFeatures(~0u) == F{});
+  for (unsigned bit = 0; bit < 32; ++bit) {
+    const auto removed = static_cast<F>(1u << bit);
+    CHECK((masked(removed) & removed) == F{});
+    CHECK((masked(removed) & ~host) == F{});
+  }
+}
+
 TEST_CASE("A64 pretranslation preserves state and executes fresh code after invalidation") {
   A64CacheCallbacks cb;
   Dynarmic::A64::UserConfig config{};
@@ -169,6 +203,59 @@ TEST_CASE("A32 pretranslation preserves state and respects invalidation") {
     jit.Regs()[15] = 0x1000; jit.Regs()[0] = 0; jit.Regs()[6] = 0x1100; jit.Regs()[8] = 2;
     jit.Run(); CHECK(jit.Regs()[0] == expected); CHECK(jit.Regs()[15] == 0x100c);
     cb.changed = true; jit.InvalidateCacheRange(0x1100, 4);
+  }
+}
+
+TEST_CASE("A CPU reset preserves outstanding code invalidation") {
+  for (const bool clear : {false, true}) {
+    CAPTURE(clear);
+    auto replace = [clear](auto& jit, auto& cb) {
+      cb.changed = true;
+      if (clear) jit.ClearCache();
+      else jit.InvalidateCacheRange(0x1100, 1);
+      jit.Reset();
+    };
+    {
+      A32CacheCallbacks cb;
+      Dynarmic::A32::UserConfig config{};
+      config.callbacks = &cb;
+      config.enable_cycle_counting = false;
+      Dynarmic::A32::Jit jit(config);
+      cb.jit = &jit;
+      for (const unsigned pass : {0u, 1u, 2u}) {
+        const auto before = Dynarmic::GetCompileTotals().blocks;
+        if (pass == 1) jit.Reset();
+        if (pass == 2) replace(jit, cb);
+        const unsigned expected = pass == 2 ? 2u : 1u;
+        jit.SetCpsr(0x10);
+        jit.Regs()[14] = 0x1008;
+        jit.Regs()[15] = 0x1100;
+        jit.Run();
+        CHECK(jit.Regs()[0] == expected);
+        CHECK(cb.services == pass + 1);
+        if (pass == 1) CHECK(Dynarmic::GetCompileTotals().blocks == before);
+      }
+    }
+    {
+      A64CacheCallbacks cb;
+      Dynarmic::A64::UserConfig config{};
+      config.callbacks = &cb;
+      config.enable_cycle_counting = false;
+      Dynarmic::A64::Jit jit(config);
+      cb.jit = &jit;
+      for (const unsigned pass : {0u, 1u, 2u}) {
+        const auto before = Dynarmic::GetCompileTotals().blocks;
+        if (pass == 1) jit.Reset();
+        if (pass == 2) replace(jit, cb);
+        const unsigned expected = pass == 2 ? 2u : 1u;
+        jit.SetRegister(30, 0x1008);
+        jit.SetPC(0x1100);
+        jit.Run();
+        CHECK(jit.GetRegister(0) == expected);
+        CHECK(cb.services == pass + 1);
+        if (pass == 1) CHECK(Dynarmic::GetCompileTotals().blocks == before);
+      }
+    }
   }
 }
 
@@ -233,6 +320,95 @@ TEST_CASE("Failed pretranslation invalidates before the next A64 execution") {
   CHECK(_mm_getcsr() == host);
   jit.SetPC(0x1000); jit.SetRegister(0, 0); jit.SetRegister(6, 0x1100); jit.SetRegister(8, 2);
   jit.Run(); CHECK(jit.GetRegister(0) == 3); CHECK(trace.clears == 1);
+}
+
+TEST_CASE("A32 known imports fold only an intact ARM return and use the callback state") {
+  struct Callbacks final : A32CacheCallbacks {
+    enum Action { normal, redirect, arm, thumb, fpscr, halt } action = normal;
+    unsigned returns = 0;
+    void PreCodeTranslationHook(bool, Addr pc, Dynarmic::A32::IREmitter&) override {
+      if (pc == 0x110c) ++returns;
+    }
+    std::optional<std::uint32_t> MemoryReadCode(Addr p) override {
+      switch (p) {
+      case 0x1100: return 0xe300c011; // movw r12,#17
+      case 0x1104: return 0xe340c000; // movt r12,#0
+      case 0x1108: return 0xef000002; // svc #2
+      case 0x110c: return changed ? 0x012fff1eu : 0xe12fff1eu; // bxeq lr (Z clear) or bx lr
+      case 0x1110: return 0xe2800002; // add r0,r0,#2
+      case 0x1114: return 0xe12fff1e;
+      case 0x1200: return 0xe2800064; // add r0,r0,#100
+      case 0x1204: return 0xef000001;
+      case 0x1300: return 0x2007bf00; // thumb nop / movs r0,#7
+      case 0x1304: return 0xbf00df01; // thumb svc #1 / nop
+      default: return A32CacheCallbacks::MemoryReadCode(p);
+      }
+    }
+    void CallSVC(std::uint32_t svc) override {
+      CHECK(svc == 1);
+      jit->HaltExecution();
+    }
+    void CallSVCFastKnown(std::uint32_t svc, const void* metadata, void*) override {
+      CHECK(svc == 2);
+      CHECK(metadata == this);
+      ++services;
+      CHECK(jit->Regs()[12] == 17);
+      CHECK(jit->Regs()[14] == 0x1004);
+      CHECK(jit->Regs()[15] == 0x110c);
+      if (action == redirect) jit->Regs()[15] = 0x1200;
+      if (action == arm) jit->Regs()[14] = 0x1202;
+      if (action == thumb) jit->Regs()[14] = 0x1303;
+      if (action == fpscr) jit->SetFpscr(1u << 24);
+      if (action == halt) jit->HaltExecution();
+    }
+  };
+  for (bool fold : {false, true}) for (bool fp : {false, true}) {
+    CAPTURE(fold);
+    CAPTURE(fp);
+    Callbacks cb;
+    Dynarmic::A32::UserConfig c{};
+    c.callbacks = &cb;
+    c.enable_cycle_counting = false;
+    c.svc_inline_bx = fold;
+    c.svc_fast = fp ? 3 : 2;
+    c.svc_fp_transfer = fp ? 2 : 3;
+    c.svc_lookup = [&](auto pc, auto svc) -> const void* {
+      return pc == 0x1100 && svc == 2 ? &cb : nullptr;
+    };
+    Dynarmic::A32::Jit jit(c);
+    cb.jit = &jit;
+    auto run = [&](Callbacks::Action action, std::uint32_t result, std::uint32_t pc) {
+      CAPTURE(action);
+      const auto before = cb.services;
+      cb.action = action;
+      jit.SetCpsr(0x10);
+      jit.SetFpscr(0);
+      jit.Regs() = {};
+      jit.Regs()[6] = 0x1100;
+      jit.Regs()[8] = 1;
+      jit.Regs()[15] = 0x1000;
+      jit.Run();
+      REQUIRE(cb.services == before + 1);
+      CHECK(jit.Regs()[0] == result);
+      CHECK(jit.Regs()[15] == pc);
+      CHECK(bool(jit.Cpsr() & 0x20) == (action == Callbacks::thumb));
+    };
+    run(Callbacks::normal, 1, 0x100c);
+    run(Callbacks::normal, 1, 0x100c);
+    CHECK(cb.returns == (fold ? 0 : 1));
+    run(Callbacks::redirect, 100, 0x1208);
+    run(Callbacks::arm, 100, 0x1208);
+    run(Callbacks::thumb, 7, 0x1306);
+    run(Callbacks::fpscr, 1, 0x100c);
+    CHECK(jit.Fpscr() == 1u << 24);
+    run(Callbacks::halt, 0, 0x110c);
+    jit.Run();
+    CHECK(jit.Regs()[0] == 1);
+    CHECK(jit.Regs()[15] == 0x100c);
+    cb.changed = true;
+    jit.InvalidateCacheRange(0x110f, 1);
+    run(Callbacks::normal, 3, 0x100c);
+  }
 }
 
 TEST_CASE("A32 registered SVC callbacks preserve state under Run and Step") {
@@ -367,6 +543,70 @@ TEST_CASE("Bounded larger A32 cache retains linked blocks, RSB and fast dispatch
   }
 }
 
+TEST_CASE("A32 fast dispatch keeps zero PC distinct from empty pages across resets") {
+  struct Callbacks final : A32CacheCallbacks {
+    std::optional<std::uint32_t> MemoryReadCode(Addr p) override {
+      switch (p) {
+      case 0: return changed ? 0xe2800002u : 0xe2800001u; // add r0,r0,#2 or #1
+      case 0x40020: return 0xe2800008; // same slot as zero after folding
+      case 0xabcd3210: return 0x47702017; // thumb movs r0,#23 / bx lr
+      case 0x9abc4320: return changed ? 0xe2800020u : 0xe2800010u;
+      case 0x9abc4324:
+      case 4:
+      case 0x40024: return 0xe12fff1e; // bx lr
+      default: return A32CacheCallbacks::MemoryReadCode(p);
+      }
+    }
+    void CallSVC(std::uint32_t svc) override {
+      CHECK(svc == 1);
+      jit->HaltExecution();
+    }
+  };
+  for (bool fast : {false, true}) for (bool baseline : {false, true}) {
+    CAPTURE(fast);
+    CAPTURE(baseline);
+    Callbacks cb;
+    Dynarmic::A32::UserConfig config{};
+    config.callbacks = &cb;
+    config.enable_cycle_counting = false;
+    if (!fast) config.optimizations &= ~Dynarmic::OptimizationFlag::FastDispatch;
+    if (baseline) config.disabled_host_features = ~std::uint32_t(0);
+    Dynarmic::A32::Jit jit(config);
+    cb.jit = &jit;
+    auto run = [&](std::uint32_t target, std::uint32_t expected) {
+      jit.SetCpsr(0x10);
+      jit.Regs() = {};
+      jit.Regs()[15] = 0x1000;
+      jit.Regs()[6] = target;
+      jit.Run();
+      REQUIRE(jit.Regs()[0] == expected);
+      REQUIRE(jit.Regs()[15] == 0x100c);
+    };
+    run(0, 1);
+    run(0, 1);
+    run(0x40020, 8);
+    run(0, 1);
+    cb.changed = true;
+    jit.InvalidateCacheRange(0, 4);
+    run(0, 2);
+    jit.ClearCache();
+    run(0, 2);
+    run(0x40020, 8);
+    run(0, 2);
+    run(0x9abc4320, 32);
+    cb.changed = false;
+    jit.InvalidateCacheRange(0x9abc4320, 4);
+    run(0x9abc4320, 16);
+    run(0xabcd3211, 23);
+    run(0xabcd3211, 23);
+    run(0x9abc4322, 16);  // ARM target masks bit 1.
+    jit.SetFpscr(1u << 24);
+    run(0xabcd3211, 23);
+    run(0, 1);
+    CHECK(jit.Fpscr() == 1u << 24);
+  }
+}
+
 TEST_CASE("A64 fast dispatch keeps location zero empty across table sizes, clears and invalidation") {
   struct Callbacks final : A64CacheCallbacks {
     bool doubled = false;
@@ -395,8 +635,8 @@ TEST_CASE("A64 fast dispatch keeps location zero empty across table sizes, clear
       ++no_execute; jit->HaltExecution();
     }
   };
-  // sites: 0 shared handler, 1 inline lookups, 2 per-site slots.
-  for (const bool pages : {false, true}) for (const unsigned bits : {10u, 20u}) for (const bool census : {false, true}) for (const int sites : {0, 1, 2}) {
+  // sites: 0 shared handler, 1 inline lookups, 2 one-way, 3 two-way.
+  for (const bool pages : {false, true}) for (const unsigned bits : {10u, 20u}) for (const bool census : {false, true}) for (const int sites : {0, 1, 2, 3}) {
     CAPTURE(pages);
     CAPTURE(bits);
     CAPTURE(census);
@@ -411,7 +651,8 @@ TEST_CASE("A64 fast dispatch keeps location zero empty across table sizes, clear
     config.fast_dispatch_table_pages = pages; // OS zero pages, or upstream's filled array
     if (census) config.fast_dispatch_census = counts.data();
     config.inline_fast_dispatch = sites == 1;
-    config.dispatch_site_cache = sites == 2;
+    config.dispatch_site_cache = sites >= 2;
+    config.dispatch_site_second_target = sites == 3;
     Dynarmic::A64::Jit jit(config); cb.jit = &jit;
     // 2^10 entries cannot hold 2048 targets: evictions and refills on every pass.
     const auto calls = [&](std::uint64_t expected) {
@@ -452,6 +693,90 @@ TEST_CASE("A64 fast dispatch keeps location zero empty across table sizes, clear
   }
 }
 
+TEST_CASE("A64 automatic inline returns require a recognized Linux x64 Zen 4 model") {
+#if defined(__linux__) && defined(__x86_64__)
+  using venture::jit_backend::inline_rsb_model;
+  const auto amd = [](unsigned signature) {
+    return inline_rsb_model(0x68747541, 0x69746e65, 0x444d4163, signature); // AuthenticAMD
+  };
+  CHECK(amd(0x00a10f11)); // Genoa
+  CHECK(amd(0x00a60f12)); // Raphael
+  CHECK_FALSE(amd(0x00a20f12)); // Zen 3
+  CHECK_FALSE(amd(0x00aa0f02)); // Zen 4c
+  CHECK_FALSE(amd(0x00b40f40)); // Zen 5
+  CHECK_FALSE(amd(0));
+  CHECK_FALSE(amd(0x00a10f20)); // Adjacent unknown model
+  CHECK_FALSE(inline_rsb_model(0x756e6547, 0x49656e69, 0x6c65746e, 0x00a10f11)); // GenuineIntel
+  CHECK_FALSE(inline_rsb_model(0, 0, 0, 0x00a60f12));
+#else
+  CHECK_FALSE(venture::jit_backend::prefer_inline_rsb_pop());
+#endif
+}
+
+TEST_CASE("A64 dispatch handles colliding branch targets across invalidation and clears") {
+  struct Callbacks final : A64CacheCallbacks {
+    std::array<unsigned, 4> values{1, 2, 3, 4};
+    std::optional<std::uint32_t> MemoryReadCode(Addr p) override {
+      if (p == 0x3000) return 0xd61f00c0; // br x6
+      if (p == 0x3100) return 0xd63f00c0; // blr x6
+      // Without SSE4.2 all four map to the same 10-bit table index.
+      if (p >= 0x4000 && p <= 0x10004) {
+        if (p % 0x4000 == 0) return 0xd2800000 | (values[p / 0x4000 - 1] << 5); // mov x0,#n
+        if (p % 0x4000 == 4) return 0xd4000021; // svc #1
+      }
+      return std::nullopt;
+    }
+    void CallSVC(std::uint32_t) override { jit->HaltExecution(); }
+  };
+  for (const unsigned ways : {0u, 1u, 2u}) for (const bool collide : {false, true}) {
+    CAPTURE(ways);
+    CAPTURE(collide);
+    Callbacks cb;
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &cb;
+    config.enable_cycle_counting = false;
+    config.enable_bounded_halt_polling = true;
+    config.enable_register_cache = true;
+    config.fastmem_pointer = 0;
+    config.fastmem_address_space_bits = 64;
+    config.silently_mirror_fastmem = false;
+    config.dispatch_site_cache = ways != 0;
+    config.dispatch_site_second_target = ways == 2;
+    if (collide)
+      config.disabled_host_features = static_cast<std::uint32_t>(Dynarmic::Backend::X64::HostFeature::SSE42);
+    config.fast_dispatch_table_bits = 10;
+    config.fast_dispatch_table_pages = true;
+    Dynarmic::A64::Jit jit(config); cb.jit = &jit;
+    for (const unsigned pc : {0x3000, 0x3100}) {
+      CAPTURE(pc);
+      const auto run = [&](unsigned target, std::uint64_t tag = 0) {
+        const auto address = (target + 1) * 0x4000;
+        const auto x9 = 0x0909090909090909ull + target;
+        const auto x10 = 0x1010101010101010ull + target;
+        jit.SetPC(pc); jit.SetRegister(0, 0); jit.SetRegister(6, tag | address);
+        jit.SetRegister(9, x9); jit.SetRegister(10, x10);
+        jit.Run();
+        REQUIRE(jit.GetRegister(0) == cb.values[target]);
+        CHECK(jit.GetRegister(9) == x9);
+        CHECK(jit.GetRegister(10) == x10);
+        CHECK(jit.GetPC() == address + 8);
+        if (pc == 0x3100) CHECK(jit.GetRegister(30) == pc + 4);
+      };
+      // Two disjoint phases. In two-way mode target 2 is now secondary
+      // and target 3 is primary. Invalidate each immediately before reuse.
+      for (auto index : {0, 1, 0, 1, 2, 3, 2, 3}) run(index);
+      cb.values[2] += 4; jit.InvalidateCacheRange(0xc000, 4);
+      run(2); run(3); run(2);
+      cb.values[3] += 4; jit.InvalidateCacheRange(0x10000, 4);
+      run(3); run(1); run(0, 0xab00000000000000ull);
+      jit.SetFpcr(1u << 24); run(0); run(1);
+      jit.SetFpcr(0); run(2); run(0);
+      ++cb.values[0]; ++cb.values[2]; jit.ClearCache();
+      run(2); run(0);
+    }
+  }
+}
+
 TEST_CASE("A64 inline fast dispatch and RSB pops look up targets with the FPCR they run under") {
   struct Callbacks final : A64CacheCallbacks {
     std::optional<std::uint32_t> MemoryReadCode(Addr p) override {
@@ -473,12 +798,19 @@ TEST_CASE("A64 inline fast dispatch and RSB pops look up targets with the FPCR t
     void CallSVC(std::uint32_t) override { jit->HaltExecution(); }
   };
   constexpr std::uint32_t fz = 1u << 24;
-  for (const int sites : {0, 1, 2, 3}) {
+  for (const int sites : {0, 1, 2, 3, 4, 5}) {
     CAPTURE(sites);
     Callbacks cb;
     Dynarmic::A64::UserConfig config{}; config.callbacks = &cb;
     config.enable_cycle_counting = false; config.inline_fast_dispatch = sites == 1;
-    config.inline_rsb_pop = sites == 1; config.dispatch_site_cache = sites == 2;
+    // Combine inline returns with either a single target or a pair.
+    config.inline_rsb_pop = sites == 1 || sites >= 4;
+    config.dispatch_site_cache = sites == 2 || sites >= 4;
+    config.dispatch_site_second_target = sites == 5;
+    if (sites >= 4) {
+      config.fastmem_pointer = 0; config.fastmem_address_space_bits = 64; config.silently_mirror_fastmem = false;
+      config.enable_register_cache = true;
+    }
     config.compact_rsb_pop = sites == 3;
     Dynarmic::A64::Jit jit(config); cb.jit = &jit;
     // Smallest normal * 0.5 is denormal: kept with FZ clear, flushed to +0 with FZ set.
@@ -509,6 +841,63 @@ TEST_CASE("A64 inline fast dispatch and RSB pops look up targets with the FPCR t
       CHECK(call(fz, fz) == 0);
       CHECK(call(fz, 0) == 0x00400000);
     }
+  }
+}
+
+TEST_CASE("A64 adjacent compact link falls through and unlinks on target invalidation") {
+  struct Callbacks final : A64CacheCallbacks {
+    std::optional<std::uint32_t> MemoryReadCode(Addr p) override {
+      switch (p) {
+      case 0x7ffc: return 0xf9400023; // ldr x3,[x1] puts a fallback in the cold region
+      case 0x8000: return 0x14000040; // b 0x8100
+      case 0x8100: return changed ? 0x91000800 : 0x91000400; // add x0,x0,#2 or #1
+      case 0x8104: return 0xd4000021; // svc #1
+      }
+      return std::nullopt;
+    }
+  };
+  for (bool adjacent : {false, true}) for (bool load : {false, true}) {
+    CAPTURE(adjacent);
+    CAPTURE(load);
+    const auto pc = load ? 0x7ffcu : 0x8000u;
+    std::uint64_t value = 42;
+    Callbacks cb;
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &cb;
+    config.enable_cycle_counting = false;
+    config.fastmem_pointer = 0;
+    config.fastmem_address_space_bits = 64;
+    config.silently_mirror_fastmem = false;
+    config.cold_code_region = config.compact_block_links = true;
+    config.block_alignment = 1;
+    config.adjacent_block_links = adjacent;
+    Dynarmic::A64::Jit jit(config);
+    cb.jit = &jit;
+    JitCacheTrace trace;
+    REQUIRE(jit.Precompile(pc));
+    const auto* end = trace.last_end;
+    REQUIRE(end != nullptr);
+    REQUIRE(jit.Precompile(0x8100));
+    const auto* slot = end - (load ? 6 : 7);
+    const std::array<std::uint8_t, 5> nop = load ? std::array<std::uint8_t, 5>{0x66, 0x0f, 0x1f, 0x44, 0}
+                                                : std::array<std::uint8_t, 5>{0x0f, 0x1f, 0x80, 0, 0};
+    CHECK(std::equal(nop.begin(), nop.end(), slot) == adjacent);
+    const auto run = [&] {
+      jit.SetPC(pc);
+      jit.SetRegister(1, reinterpret_cast<std::uintptr_t>(&value));
+      jit.SetRegister(0, 0);
+      jit.Run();
+      if (load) CHECK(jit.GetRegister(3) == value);
+      return jit.GetRegister(0);
+    };
+    CHECK(run() == 1);
+    cb.changed = true;
+    jit.InvalidateCacheRange(0x8100, 4);
+    CHECK(run() == 2);
+    CHECK(run() == 2);
+    CHECK(slot[0] == 0xe9); // recompiled target is no longer adjacent
+    if (!load) CHECK(end[-2] == 0xcc);
+    CHECK(end[-1] == 0xcc);
   }
 }
 
@@ -549,6 +938,190 @@ TEST_CASE("A64 supervisor-call returns link to the next block and follow a chang
     cb.next = 0x91000800; // add x0,x0,#2
     jit.InvalidateCacheRange(0x8004, 4);
     CHECK(run(0) == std::pair<std::uint64_t, std::uint64_t>{2, 0x800c});
+  }
+}
+
+TEST_CASE("A64 portable replacement across CPUs" * doctest::skip()) {
+  const auto* stage = venture::environment::getenv("VENTURE_TEST_REPLACEMENT");
+  REQUIRE(stage);
+  REQUIRE(venture::environment::getenv("VENTURE_JIT_PTC_DIR"));
+  const std::string_view phase(stage);
+  auto* cache = venture::PortableBlockCache::get();
+  REQUIRE(cache);
+  constexpr unsigned count = 2048;
+  constexpr std::uint64_t first = 0x10000, stop = 0x80000;
+  struct Program final : A64CacheCallbacks {
+    unsigned value = 1;
+    std::optional<std::uint32_t> MemoryReadCode(Addr pc) override {
+      if (pc == stop) return 0xd4000021; // svc #1
+      if (pc < first || pc >= first + count * 8) return {};
+      if (pc & 4) return 0xd65f03c0; // ret
+      const auto add = pc & 8 ? 1 : value; // only half the methods change
+      return 0x91000000u | (add << 10); // add x0,x0,#add
+    }
+    void CallSVC(std::uint32_t) override { jit->HaltExecution(); }
+  };
+  auto compile = [&](const char* label, unsigned value) {
+    Program cb;
+    cb.value = value;
+    Dynarmic::A64::UserConfig c{};
+    c.callbacks = &cb;
+    c.enable_cycle_counting = false;
+    c.enable_bounded_halt_polling = true;
+    c.enable_register_cache = true;
+    c.fastmem_pointer = 0;
+    c.fastmem_address_space_bits = 64;
+    c.silently_mirror_fastmem = false;
+    c.cold_code_region = c.compact_block_links = true;
+    c.fast_dispatch_table_bits = 12;
+    c.code_cache_size = 32 * MiB;
+    std::vector<std::uint8_t> buffer;
+    unsigned translated = 0;
+    c.portable_block_source = [&](auto descriptor) { return cache->find(descriptor, buffer); };
+    c.portable_block_sink = [&](auto descriptor, const auto* data, auto size) {
+      if (descriptor == stop) return;
+      ++translated;
+      cache->store(descriptor, data, size);
+    };
+    Dynarmic::A64::Jit jit(c);
+    cb.jit = &jit;
+    using Clock = std::chrono::steady_clock;
+    const auto start = Clock::now();
+    unsigned ready = 0;
+    for (unsigned i = 0; i < count; ++i) ready += jit.Precompile(first + 8 * i);
+    const auto us = std::chrono::duration<double, std::micro>(Clock::now() - start).count();
+    REQUIRE(ready == count);
+    for (unsigned i : {0u, 1u, count - 2, count - 1}) {
+      jit.SetPC(first + 8 * i);
+      jit.SetRegister(0, 0);
+      jit.SetRegister(30, stop);
+      jit.Run();
+      CHECK(jit.GetPC() == stop + 4);
+      CHECK(jit.GetRegister(0) == (i & 1 ? 1 : value));
+    }
+    std::printf("replacement phase=%s blocks=%u translated=%u us=%.3f\n", label, count, translated, us);
+    return translated;
+  };
+  if (phase == "seed") {
+    CHECK(compile("seed", 1) == count);
+    cache->flush();
+    REQUIRE(cache->mark_explored([](auto) { return true; }));
+  } else if (phase == "change") {
+    REQUIRE(cache->explored(first));
+    std::vector<std::uint8_t> original, updated;
+    REQUIRE(cache->copy(first, original));
+    CHECK(compile("change", 2) == count / 2);
+    CHECK_FALSE(cache->explored(first));
+    CHECK(cache->explored(first + 8));
+    REQUIRE(cache->copy(first, updated));
+    CHECK(updated != original);
+    CHECK(compile("peer", 2) == 0);
+    cache->flush();
+    CHECK(compile("flushed", 2) == 0);
+    CHECK(compile("again", 3) == count / 2);
+    CHECK(compile("second_peer", 3) == 0);
+    cache->flush();
+  } else {
+    REQUIRE(phase == "reopen");
+    CHECK_FALSE(cache->explored(first));
+    CHECK(cache->explored(first + 8));
+    CHECK(compile("reopen", 3) == 0);
+  }
+}
+
+TEST_CASE("A64 registered SVC returns respect redirects, halts and rewritten RET instructions") {
+  struct Callbacks final : A64CacheCallbacks {
+    bool replace = false;
+    unsigned captures = 0, separate_returns = 0;
+    enum Action { normal, redirect, fpcr, halt } action = normal;
+    std::optional<std::uint32_t> MemoryReadCode(Addr pc) override {
+      switch (pc) {
+      case 0x7000: return 0x94000400; // bl 0x8000
+      case 0x7004: return 0x91000400; // add x0,x0,#1
+      case 0x7008: return 0xd4000021; // svc #1
+      case 0x8000: return 0xd4000041; // svc #2
+      case 0x8004: return replace ? 0x91000800u : 0xd65f03c0u; // add x0,x0,#2 or ret
+      case 0x8008: return 0xd65f03c0;
+      case 0x8100: return 0x91019000; // add x0,x0,#100
+      case 0x8104: return 0xd65f03c0;
+      }
+      return std::nullopt;
+    }
+    void CallSVC(std::uint32_t svc) override {
+      CHECK(svc == 1);
+      jit->HaltExecution();
+    }
+    void CallSVCFastKnown(std::uint32_t svc, const void* metadata, void*) override {
+      CHECK(svc == 2);
+      CHECK(metadata == this);
+      ++services;
+      if (action == redirect) jit->SetPC(0x8100);
+      if (action == fpcr) jit->SetFpcr(1u << 24);
+      if (action == halt) jit->HaltExecution();
+    }
+  };
+  for (bool cached : {false, true}) for (bool local : {false, true}) {
+    CAPTURE(cached);
+    CAPTURE(local);
+    std::vector<std::uint8_t> record;
+    for (int phase = 0; phase < 3; ++phase) {
+      CAPTURE(phase);
+      Callbacks cb;
+      cb.replace = phase == 2;
+      Dynarmic::A64::UserConfig c{};
+      c.callbacks = &cb;
+      c.enable_cycle_counting = false;
+      c.enable_bounded_halt_polling = true;
+      c.svc_return_link = true;
+      c.inline_rsb_pop = local;
+      c.enable_register_cache = cached;
+      c.svc_fast = 2;
+      c.svc_lookup = [&](auto pc, auto svc) -> const void* { return pc == 0x8000 && svc == 2 ? &cb : nullptr; };
+      c.fastmem_pointer = 0;
+      c.fastmem_address_space_bits = 64;
+      c.silently_mirror_fastmem = false;
+      c.cold_code_region = c.compact_block_links = true;
+      c.fast_dispatch_table_bits = 12;
+      c.code_cache_size = 32 * MiB;
+      c.portable_block_sink = [&](auto descriptor, const auto* data, auto size) {
+        if (descriptor == 0x8000) {
+          ++cb.captures;
+          if (phase == 0 && record.empty()) record.assign(data, data + size);
+        }
+        if (descriptor == 0x8004) ++cb.separate_returns;
+      };
+      if (phase) c.portable_block_source = [&](auto descriptor) -> std::pair<const std::uint8_t*, std::size_t> {
+        if (descriptor == 0x8000) return {record.data(), record.size()};
+        return {};
+      };
+      Dynarmic::A64::Jit jit(c);
+      cb.jit = &jit;
+      auto run = [&](Callbacks::Action action) {
+        cb.action = action;
+        const auto before = cb.services;
+        jit.SetFpcr(0);
+        jit.SetPC(0x7000);
+        jit.SetRegister(0, 0);
+        jit.Run();
+        CHECK(cb.services == before + 1);
+        CHECK(jit.GetPC() == (action == Callbacks::halt ? 0x8004 : 0x700c));
+        return jit.GetRegister(0);
+      };
+      CHECK(run(Callbacks::normal) == (cb.replace ? 3 : 1));
+      REQUIRE(!record.empty());
+      CHECK(cb.captures == (phase == 1 ? 0 : 1));
+      CHECK(cb.separate_returns == (cb.replace ? 1 : 0));
+      if (cb.replace) continue;
+      CHECK(run(Callbacks::redirect) == 101);
+      CHECK(run(Callbacks::fpcr) == 1);
+      CHECK(jit.GetFpcr() == (1u << 24));
+      CHECK(run(Callbacks::halt) == 0);
+      jit.Run();
+      CHECK(jit.GetRegister(0) == 1);
+      cb.replace = true;
+      jit.InvalidateCacheRange(0x8004, 4);
+      CHECK(run(Callbacks::normal) == 3);
+    }
   }
 }
 
@@ -877,6 +1450,119 @@ TEST_CASE("A64 FRECPS and FRSQRTS infinity-times-zero lanes match the Arm refere
   }
 }
 
+TEST_CASE("A32 VRECPE and VRSQRTE ignore inactive D-register lanes") {
+  struct Callbacks final : A32CacheCallbacks {
+    std::uint32_t instruction = 0;
+    std::optional<std::uint32_t> MemoryReadCode(Addr p) override {
+      if (p == 0x5000) return instruction;
+      if (p == 0x5004) return 0xef000001; // svc #1
+      return std::nullopt;
+    }
+    void CallSVC(std::uint32_t) override { jit->HaltExecution(); }
+  };
+  for (const auto instruction : {0xf3bb0502u, 0xf3bb0582u}) { // vrecpe.f32 / vrsqrte.f32 d0, d2
+    for (bool enabled : {true, false}) {
+      CAPTURE(instruction);
+      CAPTURE(enabled);
+      Callbacks cb; cb.instruction = instruction;
+      Dynarmic::A32::UserConfig config{}; config.callbacks = &cb;
+      config.enable_cycle_counting = false;
+      if (!enabled) config.optimizations &= ~Dynarmic::OptimizationFlag::InlineRecipEstimate;
+      Dynarmic::A32::Jit jit(config); cb.jit = &jit;
+      jit.SetCpsr(0x10); jit.SetFpscr(0x10);
+      jit.Regs()[15] = 0x5000;
+      jit.ExtRegs().fill(0x7f800001); // signalling NaNs in every other lane
+      jit.ExtRegs()[4] = jit.ExtRegs()[5] = 0x3f800000; // 1.0f
+      jit.Run();
+      CHECK(jit.Regs()[15] == 0x5008);
+      CHECK(jit.ExtRegs()[0] == 0x3f7f8000);
+      CHECK(jit.ExtRegs()[1] == 0x3f7f8000);
+      CHECK(jit.ExtRegs()[2] == 0x7f800001);
+      CHECK(jit.Fpscr() == 0x10);
+    }
+  }
+}
+
+TEST_CASE("A64 FRSQRTE preserves the Arm result and cumulative exceptions") {
+  struct Callbacks final : A64CacheCallbacks {
+    std::uint32_t instruction = 0;
+    std::optional<std::uint32_t> MemoryReadCode(Addr p) override {
+      if (p == 0x5000) return instruction;
+      if (p == 0x5004) return 0xd4000021; // svc #1
+      return std::nullopt;
+    }
+    void CallSVC(std::uint32_t) override { jit->HaltExecution(); }
+  };
+  using U64 = std::uint64_t;
+  using U32 = std::uint32_t;
+  // S, D, V.2S, V.4S and V.2D. Inactive input lanes contain signalling
+  // NaNs. Only active lanes contribute flags and the destination is cleared.
+  for (const U32 instruction : {0x7ea1d820u, 0x7ee1d820u, 0x2ea1d820u, 0x6ea1d820u, 0x6ee1d820u}) {
+    const bool wide = instruction & (1u << 22);
+    const unsigned width = wide ? 52 : 23;
+    const unsigned lanes = (instruction & (1u << 28)) ? 1 : (wide || instruction == 0x2ea1d820u) ? 2 : 4;
+    const U64 sign = U64(1) << (wide ? 63 : 31);
+    const U64 inf = sign - (U64(1) << width);
+    const U64 snan = inf | 7;
+    const U64 qnan = snan | (U64(1) << (width - 1));
+    std::vector<U64> inputs;
+    for (const U64 value : {U64(0), U64(1), (U64(1) << width) - 1, U64(1) << width, inf - 1, inf, snan, qnan}) {
+      inputs.push_back(value);
+      inputs.push_back(value | sign);
+    }
+    // Every exponent and lookup index, with both ends of the ignored bits.
+    const U64 low = (U64(1) << (width - 7)) - 1;
+    for (unsigned exponent = 1; exponent < (inf >> width); ++exponent)
+      inputs.push_back((U64(exponent) << width) | ((exponent & 127ull) << (width - 7)));
+    for (unsigned i = 0; i < 256; ++i) {
+      const U64 value = (U64(256 + i) << (width - 7));
+      inputs.push_back(value);
+      inputs.push_back(value | low);
+    }
+    // Exercise native dispatch, the table with and without SSE4.1, and the fallback
+    // without ever enabling an instruction unsupported by this machine.
+    using Feature = Dynarmic::Backend::X64::HostFeature;
+    for (const auto disabled : {0u, unsigned(Feature::AVX512F), 0xffffffffu, unsigned(Feature::AVX)}) {
+      CAPTURE(instruction);
+      CAPTURE(disabled);
+      Callbacks cb; cb.instruction = instruction;
+      Dynarmic::A64::UserConfig config{}; config.callbacks = &cb;
+      config.enable_cycle_counting = false;
+      config.disabled_host_features = disabled;
+      if (disabled == unsigned(Feature::AVX))
+        config.optimizations &= ~Dynarmic::OptimizationFlag::InlineRecipEstimate;
+      Dynarmic::A64::Jit jit(config); cb.jit = &jit;
+      for (U32 mode = 0; mode < 16; ++mode) {
+        const U32 fpcr = mode << 22;
+        for (size_t i = 0; i < inputs.size(); ++i) {
+          Dynarmic::FP::FPSR flags;
+          Dynarmic::A64::Vector operand{}, expected{};
+          for (unsigned lane = 0; lane < (wide ? 2u : 4u); ++lane) {
+            const auto value = lane < lanes ? inputs[(i + 7 * lane) % inputs.size()] : snan;
+            const unsigned word = wide ? lane : lane / 2, shift = wide ? 0 : 32 * (lane % 2);
+            operand[word] |= value << shift;
+            if (lane < lanes) {
+              const U64 result = wide ? Dynarmic::FP::FPRSqrtEstimate<U64>(value, Dynarmic::FP::FPCR{fpcr}, flags)
+                                      : Dynarmic::FP::FPRSqrtEstimate<U32>(U32(value), Dynarmic::FP::FPCR{fpcr}, flags);
+              expected[word] |= result << shift;
+            }
+          }
+          jit.SetFpcr(fpcr); jit.SetFpsr(0x10); jit.SetPC(0x5000);
+          jit.SetVector(1, operand);
+          jit.Run();
+          if (jit.GetVector(0) != expected || jit.GetFpsr() != (flags.Value() | 0x10)) {
+            CAPTURE(i);
+            CAPTURE(fpcr);
+            REQUIRE(jit.GetVector(0) == expected);
+            REQUIRE(jit.GetFpsr() == (flags.Value() | 0x10));
+          }
+        }
+      }
+      CHECK(jit.GetPC() == 0x5008);
+    }
+  }
+}
+
 TEST_CASE("A64 FRECPE inline estimates match the Arm reference") {
   struct Callbacks final : A64CacheCallbacks {
     std::uint32_t instruction = 0;
@@ -912,14 +1598,12 @@ TEST_CASE("A64 FRECPE inline estimates match the Arm reference") {
         std::size_t mismatches = 0;
         for (std::size_t first = 0; first < inputs.size(); first += lanes) {
           std::array<std::uint32_t, 4> operand{}, expected{};
-          // The reference handles the four lanes the JIT reads; D-register forms read zero upper lanes.
+          // Only architectural lanes contribute to FPSR, including in V.2S.
           Dynarmic::FP::FPSR fpsr;
-          for (std::size_t lane = 0; lane < 4; ++lane) {
-            if (lane < lanes && first + lane < inputs.size()) operand[lane] = inputs[first + lane];
-            if (lanes != 1 || lane == 0)
-              expected[lane] = Dynarmic::FP::FPRecipEstimate<std::uint32_t>(operand[lane], Dynarmic::FP::FPCR{fpcr}, fpsr);
+          for (std::size_t lane = 0; lane < lanes; ++lane) {
+            if (first + lane < inputs.size()) operand[lane] = inputs[first + lane];
+            expected[lane] = Dynarmic::FP::FPRecipEstimate<std::uint32_t>(operand[lane], Dynarmic::FP::FPCR{fpcr}, fpsr);
           }
-          if (lanes == 2) expected[2] = expected[3] = 0;
           jit.SetFpcr(fpcr); jit.SetFpsr(0); jit.SetPC(0x5000);
           jit.SetVector(1, {operand[0] | std::uint64_t(operand[1]) << 32, operand[2] | std::uint64_t(operand[3]) << 32});
           jit.Run(); REQUIRE(jit.GetPC() == 0x5008);
@@ -1217,6 +1901,77 @@ TEST_CASE("Windows A64 exclusive vector callback exceptions unwind the 72-byte h
   }
 }
 
+TEST_CASE("Windows A64 retries a failed indirect lookup without a cache clear") {
+  struct Callbacks final : A64CacheCallbacks {
+    unsigned attempts = 0;
+    std::optional<std::uint32_t> MemoryReadCode(Addr p) override {
+      switch (p) {
+      case 0x3000: return 0xd61f00c0; // br x6
+      case 0x4000: return 0xd2800020; // mov x0,#1
+      case 0x8000:
+        if (!attempts++) throw std::bad_alloc{};
+        return 0xd2800040; // mov x0,#2
+      case 0x4004: case 0x8004: return 0xd4000021; // svc #1
+      }
+      return std::nullopt;
+    }
+    void CallSVC(std::uint32_t) override { jit->HaltExecution(); }
+  };
+  for (const bool sites : {false, true}) {
+    CAPTURE(sites);
+    Callbacks cb;
+    Dynarmic::A64::UserConfig config{};
+    config.callbacks = &cb; config.enable_cycle_counting = false;
+    config.dispatch_site_cache = sites;
+    // Force the two targets to share an entry on hosts with CRC32 too.
+    config.disabled_host_features = static_cast<std::uint32_t>(Dynarmic::Backend::X64::HostFeature::SSE42);
+    config.fast_dispatch_table_bits = 10;
+    Dynarmic::A64::Jit jit(config); cb.jit = &jit;
+    const auto branch = [&](std::uint64_t target) {
+      jit.SetPC(0x3000); jit.SetRegister(6, target); jit.Run();
+    };
+    branch(0x4000);
+    REQUIRE(jit.GetRegister(0) == 1);
+    REQUIRE_THROWS_AS(branch(0x8000), std::bad_alloc);
+    branch(0x8000);
+    CHECK(cb.attempts == 2);
+    CHECK(jit.GetRegister(0) == 2);
+    CHECK(jit.GetPC() == 0x8008);
+  }
+}
+
+TEST_CASE("Windows A32 retries a failed indirect lookup without a cache clear") {
+  struct Callbacks final : A32CacheCallbacks {
+    unsigned attempts = 0;
+    std::optional<std::uint32_t> MemoryReadCode(Addr p) override {
+      switch (p) {
+      case 0x3000: return 0xe12fff16; // bx r6
+      case 0x4000: return 0xe3a00001; // mov r0,#1
+      case 0x104000:
+        if (!attempts++) throw std::bad_alloc{};
+        return 0xe3a00002; // mov r0,#2
+      case 0x4004: case 0x104004: return 0xef000001; // svc #1
+      }
+      return std::nullopt;
+    }
+    void CallSVC(std::uint32_t) override { jit->HaltExecution(); }
+  } cb;
+  Dynarmic::A32::UserConfig config{};
+  config.callbacks = &cb; config.enable_cycle_counting = false;
+  config.disabled_host_features = static_cast<std::uint32_t>(Dynarmic::Backend::X64::HostFeature::SSE42);
+  Dynarmic::A32::Jit jit(config); cb.jit = &jit; jit.SetCpsr(0x10);
+  const auto branch = [&](std::uint32_t target) {
+    jit.Regs()[15] = 0x3000; jit.Regs()[6] = target; jit.Run();
+  };
+  branch(0x4000);
+  REQUIRE(jit.Regs()[0] == 1);
+  REQUIRE_THROWS_AS(branch(0x104000), std::bad_alloc);
+  branch(0x104000);
+  CHECK(cb.attempts == 2);
+  CHECK(jit.Regs()[0] == 2);
+  CHECK(jit.Regs()[15] == 0x104008);
+}
+
 TEST_CASE("Windows A64 cache-pressure lookup exceptions unwind the active dispatcher") {
   JitCacheTrace trace;
   struct Callbacks : A64CacheCallbacks {
@@ -1263,5 +2018,441 @@ TEST_CASE("Windows A32 cache-pressure lookup exceptions unwind the active dispat
   CHECK(trace.clears == 1);
   CHECK(jit.Regs()[0] > 0);
   cb.stop = true; jit.Run();
+}
+#endif
+
+#ifdef VENTURE_DUAL_MAPPED_CODE
+namespace {
+namespace portable = Dynarmic::Backend::X64;
+using LivePool = portable::SharedCode;
+using PortableRecords = std::map<std::uint64_t, std::vector<std::uint8_t>>;
+struct SharingCallbacks final : A64CacheCallbacks {
+  static constexpr unsigned blocks = 256, pairs = 48;
+  static constexpr Addr first = 0x10000, stride = 512, end = first + stride * blocks;
+  enum class Mode { plain, memory, conditional, neon, packed, vector_load, vector_fp, pressure };
+  bool baseline_isa = false;
+  Mode mode = Mode::plain;
+  unsigned lookups = 0;
+  std::optional<std::uint32_t> MemoryReadCode(Addr pc) override {
+    if (pc == end || (mode == Mode::packed && pc == first + stride)) return 0xd4000021; // SVC #1
+    if (pc < first || pc >= end) return std::nullopt;
+    const auto index = unsigned((pc - first) / stride);
+    const auto word = unsigned((pc - first) % stride / 4);
+    if (mode == Mode::conditional && word >= pairs * 2) {
+      switch (word - pairs * 2) {
+      case 0: return 0xeb01001f; // CMP X0, X1
+      case 1: return 0x54000040; // B.EQ to SVC
+      case 2: return 0xd2800022; // MOV X2, #1
+      default: return 0xd4000021;
+      }
+    }
+    if (word == pairs * 2) return 0x14000000u | (stride / 4 - word); // B next
+    if (mode == Mode::pressure) {
+      // Keep 24 independent sums live across the two loops. Sharing
+      // requires a spill-free body even if every opcode is eligible.
+      const auto i = word % 24;
+      if (word % 48 < 24) return 0x4eff8400u | i << 5 | i; // ADD Vi.2D, Vi.2D, V31.2D
+      return 0x6e201c00u | i << 16; // EOR V0.16B, V0.16B, Vi.16B
+    }
+    if (mode == Mode::packed) {
+      constexpr std::uint32_t mixed[] = {
+          0x4ea19c00, 0x4e629c00, 0x2e228400, 0x6e205800, // MUL.4S, MUL.8H, SUB.8B, NOT.16B
+          0x4e641c00, 0x4ea51c00, 0x4e261c00, 0x4e638400, // BIC, ORR, AND, ADD.8H
+          0x6ea38400, 0x6ee38c07, 0x6e271c00, 0x6ee78400, // SUB.4S, CMEQ.2D, EOR, SUB.2D
+      };
+      return mixed[word % std::size(mixed)];
+    }
+    if (mode == Mode::neon || mode == Mode::vector_load || mode == Mode::vector_fp) {
+      if (pc == first && mode == Mode::vector_load) return 0x3dc00020; // LDR Q0, [X1]
+      if (pc == first && mode == Mode::vector_fp) return 0x4e21d400; // FADD V0.4S, V0.4S, V1.4S
+      if (word % 2) return 0x6e231c00; // EOR V0.16B, V0.16B, V3.16B
+      const bool other = ((index >> ((word / 2) % 8)) & 1) != (changed && pc == first);
+      return other ? 0x4ee28400 : 0x4ee18400; // ADD V0.2D, V0.2D, V2.2D or V1.2D
+    }
+    if (mode == Mode::memory && pc == first) return 0xf9400020; // LDR X0, [X1]
+    if (word % 2) return 0xca140000; // EOR X0, X0, X20 (cached guest register)
+    const unsigned imm = index + 1 + unsigned(changed && pc == first);
+    return 0x91000000u | (imm << 10); // ADD X0, X0, #imm
+  }
+  void CallSVC(std::uint32_t) override {
+    ++services;
+    jit->HaltExecution();
+  }
+  Dynarmic::A64::UserConfig config() {
+    Dynarmic::A64::UserConfig c{};
+    c.callbacks = this;
+    if (baseline_isa) c.disabled_host_features = ~std::uint32_t(0);
+    c.fastmem_pointer = 0;
+    c.fastmem_address_space_bits = 64;
+    c.silently_mirror_fastmem = false;
+    c.enable_register_cache = true;
+    c.enable_cycle_counting = false;
+    c.cold_code_region = true;
+    c.compact_block_links = true;
+    c.adjacent_block_links = true;
+    c.block_alignment = 1;
+    c.fast_dispatch_table_bits = 12;
+    c.code_cache_size = 32 * MiB;
+    return c;
+  }
+  std::uint64_t reference(std::uint64_t seed, unsigned lane = 0) const {
+    if (mode == Mode::neon) {
+      auto value = lane ? ~seed : seed;
+      for (unsigned i = 0; i < blocks; ++i) {
+        for (unsigned j = 0; j < pairs; ++j) {
+          const bool other = ((i >> (j % 8)) & 1) != (changed && !i && !j);
+          const auto add = other ? (lane ? seed * 9 + 7 : seed + 41) : (lane ? seed * 3 : seed + 17);
+          value = (value + add) ^ (lane ? seed + 53 : seed * 5);
+        }
+      }
+      return value;
+    }
+    auto value = seed;
+    const unsigned length = mode == Mode::conditional ? 1 : blocks;
+    for (unsigned i = 0; i < length; ++i) {
+      for (unsigned j = 0; j < pairs; ++j)
+        value = (value + i + 1 + (changed && !i && !j)) ^ (seed + 17);
+    }
+    return value;
+  }
+  std::uint64_t run(std::uint64_t seed) {
+    jit->SetPC(first);
+    if (mode == Mode::neon) {
+      jit->SetVector(0, {seed, ~seed});
+      jit->SetVector(1, {seed + 17, seed * 3});
+      jit->SetVector(2, {seed + 41, seed * 9 + 7});
+      jit->SetVector(3, {seed * 5, seed + 53});
+      jit->Run();
+      return jit->GetVector(0)[0];
+    }
+    jit->SetRegister(0, seed);
+    jit->SetRegister(20, seed + 17);
+    jit->Run();
+    return jit->GetRegister(0);
+  }
+};
+
+using Fixture = SharingCallbacks;
+PortableRecords capture_records(Fixture::Mode mode = Fixture::Mode::plain, bool baseline = false) {
+  Fixture cb;
+  cb.baseline_isa = baseline;
+  cb.mode = mode;
+  PortableRecords records;
+  auto c = cb.config();
+  c.portable_block_sink = [&](auto descriptor, const auto* data, auto n) {
+    records[descriptor].assign(data, data + n);
+  };
+  Dynarmic::A64::Jit writer(c);
+  for (auto pc = Fixture::first; pc < Fixture::end; pc += Fixture::stride) {
+    REQUIRE(writer.Precompile(pc));
+    if (mode != Fixture::Mode::plain && mode != Fixture::Mode::neon) break;
+  }
+  return records;
+}
+
+struct LiveCpu {
+  Fixture cb;
+  std::unique_ptr<Dynarmic::A64::Jit> jit;
+  void install(const PortableRecords& records, const std::shared_ptr<LivePool>& pool) {
+    auto c = cb.config();
+    c.shared_code = pool;
+    c.portable_block_source = [this, &records](auto descriptor) -> std::pair<const std::uint8_t*, std::size_t> {
+      const auto it = records.find(descriptor);
+      if (it == records.end()) return {};
+      ++cb.lookups;
+      return {it->second.data(), it->second.size()};
+    };
+    jit = std::make_unique<Dynarmic::A64::Jit>(c);
+    cb.jit = jit.get();
+  }
+};
+
+template<unsigned count>
+void benchmark_sharing(const PortableRecords& records, Fixture::Mode mode = Fixture::Mode::plain) {
+  const bool neon = mode == Fixture::Mode::neon;
+  using Clock = std::chrono::steady_clock;
+  std::size_t baseline = 0, baseline_pages = 0;
+  for (bool enabled : {false, true}) {
+    const auto pool = enabled ? std::make_shared<LivePool>() : nullptr;
+    std::array<LiveCpu, count> cpus;
+    for (auto& cpu : cpus) {
+      cpu.cb.mode = mode;
+      cpu.install(records, pool);
+    }
+    const auto committed = [&] {
+      std::size_t total = 0;
+      for (const auto& cpu : cpus) total += cpu.jit->CodeCacheCommitted();
+      return total;
+    };
+    const auto initial = committed();
+    std::size_t private_bytes;
+    auto start = Clock::now();
+    {
+      JitCacheTrace trace;
+      for (auto& cpu : cpus) {
+        for (auto pc = Fixture::first; pc < Fixture::end; pc += Fixture::stride)
+          REQUIRE(cpu.jit->Precompile(pc));
+        CHECK(cpu.cb.lookups == Fixture::blocks);
+      }
+      private_bytes = trace.private_bytes;
+    }
+    const auto elapsed = [&] { return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count(); };
+    const auto install_us = elapsed();
+    REQUIRE(private_bytes > 0);
+    const auto stats = pool ? pool->GetStats() : LivePool::Stats{};
+    const auto page_bytes = committed() - initial + stats.committed;
+    if (!enabled) {
+      baseline = private_bytes;
+      baseline_pages = page_bytes;
+    } else {
+      CHECK(stats.bodies == (count == 1 ? 0 : Fixture::blocks));
+      CHECK(stats.reuses == (count - 1) * Fixture::blocks);
+      CHECK(stats.committed >= stats.used);
+      CHECK(stats.committed <= LivePool::capacity);
+      if constexpr (count == 1) {
+        CHECK(stats.committed == 0);
+        CHECK(private_bytes == baseline);
+        CHECK(page_bytes == baseline_pages);
+      } else {
+        CHECK(private_bytes + stats.committed < baseline / 2);
+        CHECK(page_bytes < baseline_pages / 2);
+      }
+    }
+    for (unsigned i = 0; i < count; ++i) {
+      REQUIRE(cpus[i].cb.run(i + 1) == cpus[i].cb.reference(i + 1));
+      if (neon) CHECK(cpus[i].jit->GetVector(0)[1] == cpus[i].cb.reference(i + 1, 1));
+    }
+    // Timings are diagnostic. The stable assertion is the emitted footprint
+    // including committed shared storage, with the same portable cache on.
+    start = Clock::now();
+    std::uint64_t result = 0;
+    for (unsigned j = 0; j < 512; ++j) result += cpus[0].cb.run(j);
+    const auto run_us = elapsed();
+    std::uint64_t expected = 0;
+    for (unsigned j = 0; j < 512; ++j) expected += cpus[0].cb.reference(j);
+    CHECK(result == expected);
+    std::printf("%s sharing %d cpus=%u blocks=%u private=%zu pool=%zu reuses=%zu install_us=%lld run_us=%lld committed_growth=%zu\n",
+                neon ? "neon" : "portable", int(enabled), count, Fixture::blocks, private_bytes, stats.committed, stats.reuses,
+                static_cast<long long>(install_us), static_cast<long long>(run_us), page_bytes);
+
+    if constexpr (count == 1) continue;
+
+    // Other CPUs must still land in their own terminals when the first
+    // owner goes away, one guest image changes, or a local link is patched.
+    cpus[0].jit.reset();
+    std::array<std::uint64_t, count> results{};
+    std::vector<std::thread> threads;
+    for (unsigned i = 1; i < count; ++i) {
+      threads.emplace_back([&, i] {
+        auto& cpu = cpus[i];
+        if (i == 1) {
+          cpu.cb.changed = true;
+          cpu.jit->InvalidateCacheRange(Fixture::first, 4);
+        }
+        if (i == 2) cpu.jit->ClearCache();
+        for (unsigned j = 0; j < 32; ++j) results[i] += cpu.cb.run(i);
+      });
+    }
+    for (auto& t : threads) t.join();
+    for (unsigned i = 1; i < count; ++i) {
+      CHECK(results[i] == 32 * cpus[i].cb.reference(i));
+      if (neon) CHECK(cpus[i].jit->GetVector(0)[1] == cpus[i].cb.reference(i, 1));
+      CHECK(cpus[i].cb.services == 33);
+    }
+  }
+}
+
+}  // namespace
+
+TEST_CASE("A64 portable code sharing keeps links and invalidation private across live CPUs") {
+  const auto records = capture_records();
+  REQUIRE(records.size() == Fixture::blocks);
+  const auto first = portable::DeserializePortableBlock(records.at(Fixture::first));
+  REQUIRE(first.has_value());
+  INFO("hot bytes " << first->size << ", relocations " << first->relocs.size() << ", links " << first->links.size());
+  REQUIRE(first->leaf_size >= LivePool::min_body);
+  benchmark_sharing<1>(records);
+  benchmark_sharing<6>(records);
+}
+
+TEST_CASE("A64 portable code sharing runs integer NEON on each CPU's vector state") {
+  const auto mode = Fixture::Mode::neon;
+  const auto records = capture_records(mode);
+  REQUIRE(records.size() == Fixture::blocks);
+  benchmark_sharing<1>(records, mode);
+  benchmark_sharing<6>(records, mode);
+}
+
+TEST_CASE("A64 portable code sharing checks NEON fallback paths and register pressure") {
+  for (bool baseline : {false, true}) {
+    CAPTURE(baseline);
+    for (auto mode : {Fixture::Mode::vector_load, Fixture::Mode::vector_fp, Fixture::Mode::pressure}) {
+      CAPTURE(int(mode));
+      const auto records = capture_records(mode, baseline);
+      REQUIRE(records.size() == 1);
+      const auto block = portable::DeserializePortableBlock(records.at(Fixture::first));
+      REQUIRE(block.has_value());
+      CHECK(block->size >= LivePool::min_body);
+      CHECK(block->leaf_size == 0);
+    }
+    const auto records = capture_records(Fixture::Mode::packed, baseline);
+    // A record written before NEON sharing has no prefix boundary.
+    auto old = portable::DeserializePortableBlock(records.at(Fixture::first));
+    REQUIRE(old.has_value());
+    REQUIRE(old->leaf_size >= LivePool::min_body);
+    old->leaf_size = 0;
+    const PortableRecords legacy{{Fixture::first, portable::SerializePortableBlock(*old)}};
+    const PortableRecords empty;
+    const auto pool = std::make_shared<LivePool>();
+    LiveCpu direct, first, second, previous;
+    const std::array cpus{&direct, &first, &second, &previous};
+    for (auto* cpu : cpus) {
+      cpu->cb.mode = Fixture::Mode::packed;
+      cpu->cb.baseline_isa = baseline;
+      if (cpu == &direct) cpu->install(empty, {});
+      else cpu->install(cpu == &previous ? legacy : records, pool);
+    }
+    for (auto* cpu : cpus) {
+      REQUIRE(cpu->jit->Precompile(Fixture::first));
+      CHECK(cpu->cb.lookups == (cpu == &direct ? 0 : 1));
+      for (std::uint64_t i = 0; i <= 7; ++i)
+        cpu->jit->SetVector(i, {i * 123456789 + 3, ~(i * 99301)});
+      cpu->jit->SetPC(Fixture::first);
+    }
+    REQUIRE(pool->GetStats().bodies == 1);
+    REQUIRE(pool->GetStats().reuses == 1);
+    for (auto* cpu : cpus) {
+      cpu->jit->Run();
+      CHECK(cpu->cb.services == 1);
+      CHECK(cpu->jit->GetVector(0) == direct.jit->GetVector(0));
+      CHECK(cpu->jit->GetVector(7) == direct.jit->GetVector(7));
+    }
+  }
+}
+
+TEST_CASE("A64 portable code sharing follows live JITs even with other pool owners") {
+  const auto records = capture_records();
+  const auto pool = std::make_shared<LivePool>();
+  const auto cache_owner = pool;
+  LiveCpu first, second;
+  first.install(records, pool);
+  REQUIRE(first.jit->Precompile(Fixture::first));
+  CHECK(cache_owner->GetStats().committed == 0);
+  second.install(records, pool);
+  const auto next = Fixture::first + Fixture::stride;
+  REQUIRE(first.jit->Precompile(next));
+  REQUIRE(second.jit->Precompile(next));
+  CHECK(pool->GetStats().bodies == 1);
+  CHECK(pool->GetStats().reuses == 1);
+  second.jit.reset();
+  REQUIRE(first.jit->Precompile(next + Fixture::stride));
+  CHECK(pool->GetStats().bodies == 1);
+  CHECK(first.cb.run(12) == first.cb.reference(12));
+}
+
+TEST_CASE("A64 portable code sharing excludes memory and resets old record metadata") {
+  const auto records = capture_records(Fixture::Mode::memory);
+  REQUIRE(records.size() == 1);
+  portable::PortableBlock scratch;
+  scratch.leaf_size = 300;
+  REQUIRE(portable::DeserializePortableBlock(records.begin()->second, scratch));
+  CHECK(scratch.leaf_size == 0);
+  auto pool = std::make_shared<LivePool>();
+  LiveCpu cpu, peer;
+  peer.install(records, pool);  // Keep sharing eligible during the exclusion check.
+  cpu.cb.mode = Fixture::Mode::memory;
+  cpu.install(records, pool);
+  REQUIRE(cpu.jit->Precompile(Fixture::first));
+  CHECK(cpu.cb.lookups == 1);
+  CHECK(pool->GetStats().used == 0);
+
+  // Invalid boundaries are rejected on decode. A valid old record must
+  // always clear the previous record's cut point in this same scratch.
+  scratch.leaf_size = scratch.size + 1;
+  const auto corrupt = portable::SerializePortableBlock(scratch);
+  CHECK_FALSE(portable::DeserializePortableBlock(corrupt, scratch));
+  REQUIRE(portable::DeserializePortableBlock(records.begin()->second, scratch));
+  CHECK(scratch.leaf_size == 0);
+}
+
+TEST_CASE("A64 portable code sharing preserves conditional flags, samples and prior code") {
+  const auto records = capture_records(Fixture::Mode::conditional);
+  REQUIRE(records.size() == 1);
+  auto pool = std::make_shared<LivePool>();
+  LiveCpu cpu, peer;
+  peer.install(records, pool);
+  cpu.cb.mode = Fixture::Mode::conditional;
+  cpu.install(records, pool);
+  REQUIRE(cpu.jit->Precompile(Fixture::first));
+  REQUIRE(pool->GetStats().bodies == 1);
+  peer.jit.reset();
+  const auto block = portable::DeserializePortableBlock(records.begin()->second);
+  REQUIRE(block.has_value());
+  auto body = std::span{block->hot}.first(block->leaf_size);
+  const void* leaf = pool->Intern(block->descriptor, body);
+  REQUIRE(leaf != nullptr);
+  const std::uintptr_t ip = reinterpret_cast<std::uintptr_t>(leaf) + 10;
+  REQUIRE(pool->Contains(ip));
+  std::uint64_t guest_pc = 0;
+  cpu.jit->ResolveHostAddresses(&ip, &guest_pc, 1);
+  CHECK(guest_pc == Fixture::first);
+
+  std::vector<std::uint8_t> changed(body.begin(), body.end());
+  changed.back() ^= 1;
+  CHECK(pool->Intern(block->descriptor, changed) == nullptr);
+  CHECK(pool->GetStats().bodies == 1);
+  std::weak_ptr<LivePool> lifetime = pool;
+  pool.reset();
+  CHECK_FALSE(lifetime.expired());
+  for (auto difference : {0u, 1u}) {
+    constexpr unsigned seed = 5;
+    cpu.jit->SetRegister(1, cpu.cb.reference(seed) + difference);
+    cpu.jit->SetRegister(2, 0);
+    CHECK(cpu.cb.run(seed) == cpu.cb.reference(seed));
+    CHECK(cpu.jit->GetRegister(2) == difference);
+  }
+  cpu.jit.reset();
+  CHECK(lifetime.expired());
+}
+
+TEST_CASE("A64 disk cache seed with sharing disabled" * doctest::skip()) {
+  auto* cache = venture::PortableBlockCache::get();
+  REQUIRE(cache);
+  CHECK_FALSE(cache->shared_code());
+  const auto records = capture_records();
+  REQUIRE(records.size() == Fixture::blocks);
+  for (const auto& [descriptor, bytes] : records)
+    cache->store(descriptor, bytes.data(), bytes.size());
+  cache->flush();
+}
+
+TEST_CASE("A64 disk cache reload with sharing on by default" * doctest::skip()) {
+  auto* cache = venture::PortableBlockCache::get();
+  REQUIRE(cache);
+  const auto pool = cache->shared_code();
+  REQUIRE(pool);
+  PortableRecords records;
+  for (auto pc = Fixture::first; pc < Fixture::end; pc += Fixture::stride) {
+    std::vector<std::uint8_t> scratch;
+    const auto [bytes, size] = cache->find(pc, scratch);
+    REQUIRE(bytes != nullptr);
+    records[pc].assign(bytes, bytes + size);
+  }
+  std::array<LiveCpu, 2> cpus;
+  cpus[0].install(records, pool);
+  CHECK(cpus[0].cb.run(42) == cpus[0].cb.reference(42));
+  CHECK(pool->GetStats().committed == 0);
+  cpus[1].install(records, pool);
+  CHECK(cpus[1].cb.run(42) == cpus[1].cb.reference(42));
+  CHECK(pool->GetStats().bodies == Fixture::blocks);
+  CHECK(pool->GetStats().reuses == 0);
+  // The first CPU's live blocks stay private. Its next installation can
+  // use the second CPU's copies without changing cache contents on disk.
+  CHECK(cpus[0].cb.run(43) == cpus[0].cb.reference(43));
+  cpus[0].jit->ClearCache();
+  CHECK(cpus[0].cb.run(44) == cpus[0].cb.reference(44));
+  CHECK(pool->GetStats().bodies == Fixture::blocks);
+  CHECK(pool->GetStats().reuses == Fixture::blocks);
+  cache->flush();
 }
 #endif

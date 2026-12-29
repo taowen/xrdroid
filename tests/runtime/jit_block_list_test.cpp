@@ -126,6 +126,21 @@ TEST_CASE("JIT block list persists validated module-relative hints per thread na
   JitBlockList other; other.name("Other", false);
   CHECK(drain(other).empty());
   {
+    const auto hints = cache_directory / "Second-64.vhl";
+    paths::atomic_write(hints, hint_file({modules[0], "stale"}, {
+        {0, 0x184, 0}, {0, 0x180, mode}, {0, 0x180, 2ull << 56}, {0, 0x180, 1},
+        {0, 0x181, 0}, {0, 0x1000, 0}, {0, ~0ull, 0}, {1, 0x180, 0}}));
+    paths::atomic_write(cache_directory / "Bad-64.vhl", "VHL1");
+    paths::atomic_write(cache_directory / "Other-32.vhl", hint_file(modules, {{0, 0x180, 0}}));
+    std::filesystem::last_write_time(cache, std::filesystem::last_write_time(hints) - std::chrono::seconds(5));
+    const auto run = [] { return false; };
+    CHECK(JitBlockList::refresh_hints(16, run) == std::vector<std::uint64_t>{entry + 4, entry | mode});
+    CHECK(JitBlockList::refresh_hints(1, run) == std::vector<std::uint64_t>{entry + 4});
+    CHECK(JitBlockList::refresh_hints(16, [] { return true; }).empty());
+    for (const auto& file : {hints, cache_directory / "Bad-64.vhl", cache_directory / "Other-32.vhl"})
+      std::filesystem::remove(file);
+  }
+  {
     // A hint compiled again counts from its latest compilation: A, B, A, C saves as B, A, C.
     JitBlockList order; order.name("Order", false);
     for (const auto m : {1ull, 2ull, 1ull, 3ull}) order.record(entry | (m << 56));
@@ -135,6 +150,19 @@ TEST_CASE("JIT block list persists validated module-relative hints per thread na
     CHECK(saved[0].mode == 2ull << 56);
     CHECK(saved[1].mode == 1ull << 56);
     CHECK(saved[2].mode == 3ull << 56);
+
+    // Pressure can rise before installation starts or partway through the queue.
+    JitBlockList replay; replay.name("Order", false);
+    JitBlockList::flush();
+    for (const auto& row : saved) {
+      CHECK_FALSE(replay.hints_ready(memory_pressure::Level::tight));
+      CHECK_FALSE(replay.hints_ready(memory_pressure::Level::critical));
+      REQUIRE(replay.hints_ready(memory_pressure::Level::normal));
+      std::uint64_t descriptor;
+      REQUIRE(replay.next_hint(descriptor));
+      CHECK(descriptor == (entry | row.mode));
+    }
+    CHECK_FALSE(replay.hints_ready(memory_pressure::Level::normal));
   }
   CHECK(thread.call(entry, {}) == 42);
   {
@@ -146,7 +174,10 @@ TEST_CASE("JIT block list persists validated module-relative hints per thread na
     auto entered = gate.entered.get_future();
     JitBlockListTestAccess::observe(snapshot_observer);
     pause_next_snapshot = true;
-    auto naming = std::async(std::launch::async, [&] { JitBlockList list; list.name("Unit thread", false); return list.hints_pending(); });
+    auto naming = std::async(std::launch::async, [&] {
+      JitBlockList list; list.name("Unit thread", false);
+      return list.hints_ready(memory_pressure::Level::normal);
+    });
     CHECK(naming.wait_for(5s) == std::future_status::ready);
     const bool paused = entered.wait_for(5s) == std::future_status::ready;
     CHECK(paused);

@@ -47,6 +47,7 @@
 
 #include "chain.h"
 #include "common/log.h"
+#include "command_pool_reset.h"
 #include "internal.h"
 
 namespace venture::vulkan {
@@ -137,7 +138,7 @@ struct Substitution {
 std::unordered_map<VkFramebuffer, Substitution> substitutions;
 // Host placeholders standing in for a degenerate guest framebuffer's null attachments.
 std::unordered_map<VkFramebuffer, std::pair<VkDevice, std::vector<StandIn>>> placeholders;
-std::unordered_map<VkPhysicalDevice, bool> whole_extent_resolves;
+std::unordered_map<VkDevice, bool> whole_extent_resolves;
 std::optional<bool> forced_stand_ins;
 
 template <class F>
@@ -575,22 +576,28 @@ template <class F>
 F raw(VkDevice d, const char* name) {
   return reinterpret_cast<F>(raw_device_proc(d, name));
 }
-// Whether the device's driver is SwiftShader, which resolves a source's whole
-// extent. Queried once per physical device.
+void forget_resolve_driver(VkDevice device) {
+  std::lock_guard lock(mutex);
+  whole_extent_resolves.erase(device);
+}
+// SwiftShader resolves a source's whole extent. Keep the driver decision for
+// this device's lifetime only, since either handle can be reused later.
 bool resolves_whole_extent(VkDevice d) {
-  const auto physical = device_physical(d);
   {
     std::lock_guard lock(mutex);
     if (forced_stand_ins) return *forced_stand_ins;
-    if (auto it = whole_extent_resolves.find(physical); it != whole_extent_resolves.end()) return it->second;
+    if (auto it = whole_extent_resolves.find(d); it != whole_extent_resolves.end()) return it->second;
   }
+  const auto physical = device_physical(d);
+  auto get = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
+      raw_physical_proc(physical, "vkGetPhysicalDeviceProperties2"));
+  if (!get) return false;
   VkPhysicalDeviceDriverProperties driver{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
   VkPhysicalDeviceProperties2 properties{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, &driver};
-  if (auto get = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties2>(
-          raw_physical_proc(physical, "vkGetPhysicalDeviceProperties2")))
-    get(physical, &properties);
+  get(physical, &properties);
+  add_device_release_hook(forget_resolve_driver);
   std::lock_guard lock(mutex);
-  return whole_extent_resolves[physical] = driver.driverID == VK_DRIVER_ID_GOOGLE_SWIFTSHADER;
+  return whole_extent_resolves[d] = driver.driverID == VK_DRIVER_ID_GOOGLE_SWIFTSHADER;
 }
 // Without separateDepthStencilLayouts a layout transition covers both aspects.
 VkImageSubresourceRange transition_range(VkImageSubresourceRange range, VkFormat format) {
@@ -695,7 +702,8 @@ VkResult create_host_framebuffer(VkDevice d, const VkFramebufferCreateInfo* info
   };
   std::vector<Source> sources;
   const bool imageless = info->flags & VK_FRAMEBUFFER_CREATE_IMAGELESS_BIT;
-  const bool whole_extent = !imageless && resolves_whole_extent(d);
+  // A size mismatch requires separate source and target attachments.
+  const bool whole_extent = !imageless && info->attachmentCount >= 2 && resolves_whole_extent(d);
   {
     std::lock_guard lock(mutex);
     if (!imageless)
@@ -1047,6 +1055,8 @@ void VKAPI_CALL set_scissor_with_count(VkCommandBuffer cmd, std::uint32_t count,
   s.host.assign(dst, dst + count);
   host<PFN_vkCmdSetScissorWithCount>(cmd, "vkCmdSetScissorWithCount")(cmd, count, dst);
 }
+// Begin and end must traverse the same layers. The multiview workaround
+// removes in-pass resolves at creation and queues their replacements here.
 void VKAPI_CALL begin_pass(VkCommandBuffer cmd, const VkRenderPassBeginInfo* info, VkSubpassContents contents) {
   note_final_layouts(cmd, info);
   const auto area = pass_area(info);
@@ -1054,7 +1064,7 @@ void VKAPI_CALL begin_pass(VkCommandBuffer cmd, const VkRenderPassBeginInfo* inf
   transition(cmd, begin.before);
   auto copy = with_area(*info, area);
   copy.framebuffer = begin.framebuffer;
-  host<PFN_vkCmdBeginRenderPass>(cmd, "vkCmdBeginRenderPass")(cmd, &copy, contents);
+  next_cmd<PFN_vkCmdBeginRenderPass, "vkCmdBeginRenderPass">(cmd)(cmd, &copy, contents);
   begin_area(cmd, area, inline_subpass(contents), std::move(begin.after));
 }
 void VKAPI_CALL begin_pass2(VkCommandBuffer cmd, const VkRenderPassBeginInfo* info, const VkSubpassBeginInfo* sub) {
@@ -1064,13 +1074,13 @@ void VKAPI_CALL begin_pass2(VkCommandBuffer cmd, const VkRenderPassBeginInfo* in
   transition(cmd, begin.before);
   auto copy = with_area(*info, area);
   copy.framebuffer = begin.framebuffer;
-  host<PFN_vkCmdBeginRenderPass2>(cmd, "vkCmdBeginRenderPass2")(cmd, &copy, sub);
+  next_cmd<PFN_vkCmdBeginRenderPass2, "vkCmdBeginRenderPass2">(cmd)(cmd, &copy, sub);
   begin_area(cmd, area, inline_subpass(sub->contents), std::move(begin.after));
 }
 void VKAPI_CALL begin_rendering(VkCommandBuffer cmd, const VkRenderingInfo* info) {
   const auto area = rendering_area(info);
   const auto copy = with_area(*info, area);
-  host<PFN_vkCmdBeginRendering>(cmd, "vkCmdBeginRendering")(cmd, &copy);
+  next_cmd<PFN_vkCmdBeginRendering, "vkCmdBeginRendering">(cmd)(cmd, &copy);
   // VK_RENDERING_CONTENTS_SECONDARY_COMMAND_BUFFERS_BIT does not restrict commands.
   begin_area(cmd, area, true);
 }
@@ -1212,13 +1222,19 @@ VkExtent2D attachment_extent(VkImage image) {
   return it == images.end() ? VkExtent2D{} : it->second.extent;
 }
 void release_render_commands(VkCommandBuffer command) {
-  forget_command_layouts(command);
+  release_render_commands({&command, 1});
+}
+void release_render_commands(std::span<const VkCommandBuffer> commands) {
+  forget_command_layouts(commands);
   std::lock_guard lock(states_mutex);
-  if (auto it = states.find(command); it != states.end()) {
-    it->second->owner.store(VK_NULL_HANDLE, std::memory_order_release);
-    clear_scissors(*it->second);
-    free_states.push_back(it->second);
-    states.erase(it);
+  if (states.empty()) return;
+  for (auto command : commands) {
+    if (auto it = states.find(command); it != states.end()) {
+      it->second->owner.store(VK_NULL_HANDLE, std::memory_order_release);
+      clear_scissors(*it->second);
+      free_states.push_back(it->second);
+      states.erase(it);
+    }
   }
 }
 void force_resolve_stand_ins(std::optional<bool> enabled) {

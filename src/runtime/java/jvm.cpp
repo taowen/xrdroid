@@ -24,7 +24,9 @@ std::atomic<JavaVM*> vm{nullptr};
 std::mutex lifecycle_mutex;
 std::condition_variable lifecycle_changed;
 enum class State { New, Starting, Running, Failed, Stopping, Stopped };
-State state = State::New;
+// Transitions still hold lifecycle_mutex. Native callbacks can observe the
+// running state without taking that lock on every guest JNI call.
+std::atomic<State> state{State::New};
 std::thread::id starter;
 std::vector<NativeRegistrar> registrars;
 std::string startup_error;
@@ -39,13 +41,29 @@ ThreadState::~ThreadState() {
   if (wrapper) AddressSpace::get().free(wrapper);
 }
 JavaVM* host_vm() { return vm.load(); }
-JNIEnv* env_no_attach() {
+ThreadState* attached_thread_state() {
   auto* current = host_vm();
   if (!current) return nullptr;
   void* env = nullptr;
   if (current->GetEnv(&env, JNI_VERSION_1_6) != JNI_OK) return nullptr;
-  local().env = static_cast<JNIEnv*>(env);
-  return local().env;
+  auto& thread = local();
+  thread.env = static_cast<JNIEnv*>(env);
+  return &thread;
+}
+JNIEnv* env_no_attach() {
+  auto* thread = attached_thread_state();
+  return thread ? thread->env : nullptr;
+}
+NativeJniScope::NativeJniScope(JNIEnv* env) : previous_(current_) {
+  auto* thread = attached_thread_state();
+  if (!env || !thread || thread->env != env)
+    throw std::runtime_error("host JNIEnv mismatch at native transition");
+  current_ = thread;
+}
+NativeJniScope::~NativeJniScope() { current_ = previous_; }
+bool NativeJniScope::vm_running() {
+  // Daemon threads can continue executing native code during JVM teardown.
+  return state.load(std::memory_order_acquire) == State::Running;
 }
 jint attach_host(bool daemon, JavaVMAttachArgs* args, JNIEnv** out) {
   *out = nullptr;
@@ -279,6 +297,7 @@ bool stop_jvm(std::string* error) {
   vm.store(nullptr);
   local().env = nullptr;
   local().attached_here = false;
+  if (process_config().isa() == GuestIsa::a32) jni32::trim_copies();
   {
     std::lock_guard lock(lifecycle_mutex);
     state = State::Stopped;

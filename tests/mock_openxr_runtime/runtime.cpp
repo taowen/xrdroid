@@ -79,6 +79,7 @@ MockXrScript script;
 MockXrStats stats{};
 std::uint64_t haptic_per_hand[2]{};
 std::deque<MockXrHapticRecord> haptic_log;
+std::vector<float> haptic_envelope;
 std::atomic<std::int64_t> haptic_delay_override_us{-1};
 std::uintptr_t next_id = 0x10000;
 template <class H> std::uintptr_t handle_id(H value) {
@@ -1633,6 +1634,7 @@ XrResult m_xrCreateSession(XrInstance, const XrSessionCreateInfo *info, XrSessio
   return XR_SUCCESS;
 }
 std::atomic<bool> fault_next_destroy_session{false};
+std::atomic<bool> fail_next_action_creation{false};
 XrResult m_xrDestroySession(XrSession s) {
   std::lock_guard lock(mutex);
   if (gated_end) ++destroys_during_end;
@@ -1789,6 +1791,12 @@ XrResult m_xrEnumerateReferenceSpaces(XrSession, std::uint32_t cap, std::uint32_
 }
 XrResult m_xrCreateReferenceSpace(XrSession, const XrReferenceSpaceCreateInfo *info, XrSpace *out) {
   std::lock_guard space_lock(mutex);
+  if (info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR) {
+    if (const char* reason = venture::environment::getenv("VENTURE_MOCK_REFUSE_LOCAL_FLOOR"))
+      return std::strcmp(reason, "runtime") == 0 ? XR_ERROR_RUNTIME_FAILURE : XR_ERROR_REFERENCE_SPACE_UNSUPPORTED;
+  }
+  if (info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_STAGE &&
+      venture::environment::getenv("VENTURE_MOCK_STAGE_BUSY")) return XR_ERROR_LIMIT_REACHED;
   if (info->referenceSpaceType != XR_REFERENCE_SPACE_TYPE_VIEW &&
       info->referenceSpaceType != XR_REFERENCE_SPACE_TYPE_LOCAL &&
       info->referenceSpaceType != XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR &&
@@ -2086,6 +2094,17 @@ XrResult m_xrEndFrame(XrSession, const XrFrameEndInfo *info) {
       for (std::uint32_t eye = 0; eye < p.viewCount; ++eye) {
         submitted.push_back(p.views[eye].subImage);
         projection_fov.push_back(p.views[eye].fov);
+#ifdef __ANDROID__
+        // Opt-in for the stereo fixture only. Read the image OpenXR
+        // received, even if a different game slot was used to draw it.
+        if (stats.projection < 12 && d3d11::active() && std::getenv("VENTURE_MOCK_EYE_PIXELS")) {
+          const auto& sub = p.views[eye].subImage;
+          const auto& chain = chains.at(sub.swapchain);
+          if (chain.last_released < chain.d3d_images.size())
+            d3d11::log_eye_pixel(chain.d3d_images[chain.last_released], chain.info, sub,
+                                 std::uint32_t(stats.projection + 1), eye);
+        }
+#endif
       }
       ++stats.projection;
       break;
@@ -2489,6 +2508,7 @@ XrResult m_xrDestroyActionSet(XrActionSet h) {
   return action_sets.erase(h) ? XR_SUCCESS : XR_ERROR_HANDLE_INVALID;
 }
 XrResult m_xrCreateAction(XrActionSet parent, const XrActionCreateInfo *info, XrAction *out) {
+  if (fail_next_action_creation.exchange(false)) return XR_ERROR_OUT_OF_MEMORY;
   if (!action_sets.contains(parent)) return XR_ERROR_HANDLE_INVALID;
   if (attached_sets.contains(parent)) return XR_ERROR_ACTIONSETS_ALREADY_ATTACHED;
   if (info->countSubactionPaths && !info->subactionPaths) return XR_ERROR_VALIDATION_FAILURE;
@@ -2601,6 +2621,7 @@ ActionState source_state(XrPath path) {
 }
 XrResult m_xrSyncActions(XrSession s, const XrActionsSyncInfo *info) {
   TRACE_XR_CALL(xrSyncActions);
+  if (script.fail_sync) return XR_ERROR_RUNTIME_FAILURE;
   if (s != session) return XR_ERROR_HANDLE_INVALID;
   if (!running) return XR_ERROR_SESSION_NOT_RUNNING;
   if (session_state != XR_SESSION_STATE_FOCUSED) {
@@ -2796,6 +2817,11 @@ XrResult m_xrGetCurrentInteractionProfile(XrSession s, XrPath hand, XrInteractio
   return m_xrStringToPath(instance, current_profile().c_str(), &out->interactionProfile);
 }
 XrResult get_action_state(XrSession s, const XrActionStateGetInfo* info, XrActionType type, ActionState& out) {
+  ++stats.action_reads;
+  if (script.fail_next_action_read) {
+    script.fail_next_action_read = false;
+    return XR_ERROR_RUNTIME_FAILURE;
+  }
   if (s != session || !actions.contains(info->action)) return XR_ERROR_HANDLE_INVALID;
   const auto& action = actions.at(info->action);
   if (action.type != type) return XR_ERROR_ACTION_TYPE_MISMATCH;
@@ -2966,7 +2992,7 @@ void haptic_host_delay() {
     std::unique_lock lock(mutex, std::adopt_lock);
     gated_haptics = true;
     haptic_changed.notify_all();
-    haptic_changed.wait(lock, [] { return !gate_haptics; });
+    haptic_changed.wait(lock, [] { return !gate_haptics || !gated_haptics; });
     gated_haptics = false;
     lock.release();
   }
@@ -3026,6 +3052,22 @@ XrResult m_xrApplyHapticFeedback(XrSession s, const XrHapticActionInfo *info,
     return XR_ERROR_ACTION_TYPE_MISMATCH;
   if (!attached_sets.contains(action_parents.at(info->action))) return XR_ERROR_ACTIONSET_NOT_ATTACHED;
   if (session_state != XR_SESSION_STATE_FOCUSED) return XR_SESSION_NOT_FOCUSED;
+  if (header && header->type == XR_TYPE_HAPTIC_AMPLITUDE_ENVELOPE_VIBRATION_FB) {
+    const auto &v = *reinterpret_cast<const XrHapticAmplitudeEnvelopeVibrationFB *>(header);
+    if (v.next || v.duration <= 0 || !v.amplitudes || !v.amplitudeCount ||
+        v.amplitudeCount > XR_MAX_HAPTIC_AMPLITUDE_ENVELOPE_SAMPLES_FB) return XR_ERROR_VALIDATION_FAILURE;
+    float peak = 0;
+    for (std::uint32_t i = 0; i < v.amplitudeCount; ++i) {
+      const auto a = v.amplitudes[i];
+      if (!std::isfinite(a) || a < 0 || a > 1) return XR_ERROR_VALIDATION_FAILURE;
+      peak = std::max(peak, a);
+    }
+    haptic_envelope.assign(v.amplitudes, v.amplitudes + v.amplitudeCount);
+    if (peak > 0)
+      for (auto hand : haptic_hands(info)) record_haptic(hand, peak, v.duration);
+    haptic_changed.notify_all();
+    return XR_SUCCESS;
+  }
   // With a positive VENTURE_MOCK_PCM_RATE the mock plays PCM buffers itself (XR_FB_haptic_pcm).
   if (header && header->type == XR_TYPE_HAPTIC_PCM_VIBRATION_FB && pcm_rate() && *pcm_rate() > 0) {
     auto &p = *reinterpret_cast<const XrHapticPcmVibrationFB *>(header);
@@ -3263,6 +3305,14 @@ extern "C" VENTURE_MOCK_EXPORT void ventureMockXrSetProfile(const char *profile)
   mock::profile_override = profile ? profile : "";
   mock::profile_changed = true;
 }
+extern "C" VENTURE_MOCK_EXPORT void ventureMockXrFailNextActionCreation() {
+  mock::fail_next_action_creation.store(true);
+}
+extern "C" VENTURE_MOCK_EXPORT bool ventureMockXrHasAction(const char *name) {
+  for (const auto &[handle, action] : mock::actions)
+    if (action.name == name) return true;
+  return false;
+}
 extern "C" VENTURE_MOCK_EXPORT std::uint32_t ventureMockXrSuggestedBindings(const char *profile, char *out,
                                                                           std::uint32_t capacity) {
   std::lock_guard lock(mock::mutex);
@@ -3377,13 +3427,25 @@ extern "C" VENTURE_MOCK_EXPORT std::uint32_t ventureMockXrHapticLog(MockXrHaptic
   for (std::uint32_t i = 0; out && i < count && i < capacity; ++i) out[i] = mock::haptic_log[i];
   return count;
 }
+extern "C" VENTURE_MOCK_EXPORT std::uint32_t ventureMockXrHapticEnvelope(float *out, std::uint32_t capacity) {
+  std::lock_guard lock(mock::mutex);
+  const auto count = std::uint32_t(mock::haptic_envelope.size());
+  if (out) std::copy_n(mock::haptic_envelope.begin(), std::min(count, capacity), out);
+  return count;
+}
 extern "C" VENTURE_MOCK_EXPORT void ventureMockXrClearHapticLog() {
   std::lock_guard lock(mock::mutex);
   mock::haptic_log.clear();
+  mock::haptic_envelope.clear();
 }
 extern "C" VENTURE_MOCK_EXPORT void ventureMockXrGateHaptics(bool hold) {
   std::lock_guard lock(mock::mutex);
   mock::gate_haptics = hold;
+  mock::haptic_changed.notify_all();
+}
+extern "C" VENTURE_MOCK_EXPORT void ventureMockXrStepHaptic() {
+  std::lock_guard lock(mock::mutex);
+  mock::gated_haptics = false;
   mock::haptic_changed.notify_all();
 }
 extern "C" VENTURE_MOCK_EXPORT bool ventureMockXrAwaitGatedHaptic(std::uint32_t milliseconds) {

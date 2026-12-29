@@ -4,6 +4,10 @@ synthetic APKs (missing entries, compressed or misaligned native libraries, no
 signature block). The real APK is built by the android-arm64 preset and checked
 by the same script in CI."""
 from pathlib import Path
+import hashlib
+import ssl
+import shutil
+import subprocess
 import struct
 import sys
 import tempfile
@@ -107,6 +111,21 @@ class HeadsetInstallerTest(unittest.TestCase):
 
 
 class HeadsetSweepTest(unittest.TestCase):
+    def test_fixed_pose_checks_each_released_eye_and_frame(self):
+        samples = []
+        for frame in range(1, 13):
+            left = (10, 20, 30)[(frame - 1) % 3]
+            right = (10, 30, 20)[(frame - 1) % 3]
+            samples += [f"Test eye pixel frame={frame} eye=0 rgba={left},{frame + 10},51,255",
+                        f"Test eye pixel frame={frame} eye=1 rgba={right},{frame + 10},204,255"]
+        log = "\n".join(samples)
+        self.assertEqual(headset_play_test.stereo_errors(log), [])
+        for bad in (log.replace("10,11,51,255", "0,0,0,0"),
+                    log.replace("30,13,51,255", "10,11,51,255"),
+                    log.replace("10,11,204,255", "10,11,51,255"),
+                    log.replace(samples[-1], "")):
+            self.assertTrue(headset_play_test.stereo_errors(bad))
+
     def test_signed_headset_launch_markers(self):
         pimax = """E: meta-data (line=1)
            A: android:name(0x01010003)="com.pimax.vr.application.mode"
@@ -581,6 +600,8 @@ def complete_entries():
     return {
         'AndroidManifest.xml': (b'manifest', deflated),
         'resources.arsc': (b'table', stored),
+        'res/xml/network_security_config.xml': (b'config', deflated),
+        'res/raw/isrg_root_yr.pem': (b'cert', deflated),
         'classes.dex': (b'dex\n035', deflated),
         'lib/arm64-v8a/libventure.so': (b'\x7fELF' + b'\0' * 100, stored),
         'assets/game/lib/arm64-v8a/libopenxr_loader.so': (a64, stored),
@@ -590,6 +611,7 @@ def complete_entries():
         'assets/game/lib/arm64-v8a/libovrplatformloader.so': (a64, deflated),
         'assets/game/lib/arm64-v8a/libvrapi.so': (a64, deflated),
         'assets/game/lib/arm64-v8a/libventure_gles.so': (a64, deflated),
+        'assets/game/lib/arm64-v8a/libhzos.meta.so': (a64, deflated),
         'assets/game/lib/arm64-v8a/libvrintegrationloader.so': (a64, deflated),
         'assets/game/platform_alias.so': (a64, deflated),
         'assets/game/meta/com.oculus.os.dex': (b'dex\n035', deflated),
@@ -784,6 +806,9 @@ class ManifestPermissions(unittest.TestCase):
     # Install-time permissions (normal, signature or app-op): no runtime dialog.
     NORMAL = {
         'android.permission.INTERNET',
+        'android.permission.WAKE_LOCK',
+        'android.permission.FOREGROUND_SERVICE',
+        'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
         'android.permission.ACCESS_NETWORK_STATE',
         'android.permission.REQUEST_INSTALL_PACKAGES',
         'android.permission.REQUEST_DELETE_PACKAGES',
@@ -810,6 +835,46 @@ class ManifestPermissions(unittest.TestCase):
 
     def permissions(self):
         return {e.get(ANDROID + 'name'): e for e in self.root.findall('uses-permission')}
+
+    def test_private_headset_components(self):
+        app = self.root.find('application')
+        service = next(e for e in app.findall('service') if e.get(ANDROID + 'name') == '.DownloadService')
+        self.assertEqual(service.get(ANDROID + 'foregroundServiceType'), 'dataSync')
+        self.assertEqual(service.get(ANDROID + 'exported'), 'false')
+        activity = next(e for e in app.findall('activity') if e.get(ANDROID + 'name') == '.PicoSignInActivity')
+        self.assertEqual(activity.get(ANDROID + 'exported'), 'false')
+
+    @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'JDK required')
+    def test_pico_sign_in_navigation(self):
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(['javac', '-d', work,
+                            ROOT / 'src/android_app/java/com/xrdroid/venture/SignInOrigin.java',
+                            ROOT / 'tests/android/SignInOriginTest.java'], check=True)
+            subprocess.run(['java', '-cp', work, 'com.xrdroid.venture.SignInOriginTest'], check=True)
+
+    @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'JDK required')
+    def test_expansion_space_includes_temporary_copies_and_skips_current_files(self):
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(['javac', '-d', work,
+                            ROOT / 'src/android_app/java/com/xrdroid/venture/ExpansionCopy.java',
+                            ROOT / 'tests/android/ExpansionCopyTest.java'], check=True)
+            subprocess.run(['java', '-ea', '-cp', work, 'com.xrdroid.venture.ExpansionCopyTest', work], check=True)
+
+    def test_report_service_trust_is_scoped_to_dpaste(self):
+        app = self.root.find('application')
+        self.assertEqual(app.get(ANDROID + 'networkSecurityConfig'), '@xml/network_security_config')
+        res = ROOT / 'src/android_app/res'
+        config = ET.parse(res / 'xml/network_security_config.xml').getroot()
+        self.assertEqual([node.tag for node in config], ['domain-config'])
+        rule = config.find('domain-config')
+        self.assertEqual(rule.get('cleartextTrafficPermitted'), 'false')
+        self.assertEqual([(d.text, d.get('includeSubdomains')) for d in rule.iter('domain')],
+                         [('dpaste.com', 'false')])
+        self.assertCountEqual([c.get('src') for c in rule.findall('trust-anchors/certificates')],
+                              ['system', '@raw/isrg_root_yr'])
+        cert = ssl.PEM_cert_to_DER_cert((res / 'raw/isrg_root_yr.pem').read_text(encoding='ascii'))
+        self.assertEqual(hashlib.sha256(cert).hexdigest(),
+                         'e57b7e6f150c419102e8d5c055729ff967b9d1a829bf00cec89ca604ebf4a86f')
 
     def test_launcher_default_panel(self):
         app = self.root.find('application')
@@ -873,6 +938,10 @@ class ManifestPermissions(unittest.TestCase):
         install = play.index('"install", "(')
         self.assertLess(install, play.index('copy_to_obb(package, files)'))
         self.assertIn('text(env, package)', play[install:play.index('copy_to_obb(package, files)')])
+        # A failed copy or launch must leave the first permission prompt pending.
+        launch = play.index('check(call("launch"')
+        self.assertLess(play.index('copy_to_obb(package, files)'), launch)
+        self.assertLess(launch, play.index('paths::atomic_write(permissions_file(data, package), *pending_permissions)'))
 
 
 if __name__ == '__main__':

@@ -490,7 +490,7 @@ std::int64_t advise(GuestAddr p, std::uint64_t n, int advice) {
     auto& r = it->second;
     if (r.prot & kProtExec) cpu_backend().invalidate(r.start, r.size, InvalidationCause::advise);
     if (!each_backing(s, r.start, r.size, [&](auto p, auto n, bool) {
-          return platform::decommit(p, n) && (!r.prot || platform::commit(p, n, r.prot));
+          return platform::discard(p, n, r.prot);
         }))
       return -err::kENOMEM;
   }
@@ -529,10 +529,14 @@ bool accessible(GuestAddr p, std::uint64_t n, bool write) {
 bool executable(GuestAddr p) { return state().snapshot.permitted(p, 1, kProtExec); }
 bool query(GuestAddr p, std::uint64_t n, std::uint32_t prot) noexcept {
   if (!valid(p, n) || !prot || (prot & ~7u)) return false;
-  if ((prot & kProtExec) && !state().snapshot.permitted(p, n, kProtExec)) return false;
-  if ((prot & kProtRead) && !accessible(p, n, false)) return false;
-  if ((prot & kProtWrite) && !accessible(p, n, true)) return false;
-  return true;
+  // An executable page also satisfies the snapshot's read check. A
+  // code fetch needs just one snapshot probe and the heap liveness check.
+  const auto& snapshot = state().snapshot;
+  if (prot & kProtExec) {
+    if (!snapshot.permitted(p, n, kProtExec)) return false;
+  } else if ((prot & kProtRead) && !snapshot.accessible(p, n, false)) return false;
+  if ((prot & kProtWrite) && !snapshot.accessible(p, n, true)) return false;
+  return !(prot & (kProtRead | kProtWrite)) || guest_heap::accessible(p, n);
 }
 bool covered(GuestAddr p, std::uint64_t n) {
   auto& s = state();

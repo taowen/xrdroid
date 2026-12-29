@@ -3,9 +3,19 @@
 #include <functional>
 #include <map>
 #include <stop_token>
+#include <stdexcept>
 #include <vector>
 
 namespace venture::http {
+struct NetworkInterrupted : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
+// The file server refuses the transfer itself, whatever part of the file it asks for: too many requests
+// (HTTP 429), an expired session (401), or a page instead of the file. HTTP 403 is not among them,
+// because it can also be the answer to a part the server doesn't have.
+struct Refused : std::runtime_error {
+  using std::runtime_error::runtime_error;
+};
 using Fields = std::vector<std::pair<std::string, std::string>>;
 struct Response {
   long status = 0;
@@ -30,6 +40,8 @@ bool secure_binary(std::string_view url);
 std::string with_delivery_token(std::string_view url, std::string_view token);
 Response post(std::string_view url, const Fields &fields,
               std::stop_token stop = {}, const Fields &headers = {});
+// Already encoded POST body, with its Content-Type in headers.
+Response post_body(std::string_view url, std::string body, std::stop_token stop, const Fields &headers);
 Response get_meta(std::string_view url, const Fields &headers,
                   std::stop_token stop = {});
 // Explicit test transport; only the numeric loopback address can receive
@@ -75,6 +87,15 @@ struct RangeDecision {
 std::string refusal(long status, bool meta = true);
 RangeDecision check_range(long status, uint64_t offset, uint64_t expected,
                           std::string_view content_range, uint64_t length);
+// Whether curl's error `code` says that the connection could not be made or broke off; it may be back in
+// a moment. A TLS handshake broke off if `os_error` (CURLINFO_OS_ERRNO) is a reset or an abort; another
+// number there can be left over from an address of the host that was tried before. Anything else is not
+// the user's network: a server that ends its answer too early but in good order (CURLE_PARTIAL_FILE,
+// CURLE_GOT_NOTHING), a handshake the two sides can't agree on, a refused write.
+bool connection_lost(int code, long os_error);
+// Whether a server asked for the rest of a file sends none of it: no byte follows its 206, or it stays
+// silent although the connection is up. A connection that breaks before any answer doesn't tell.
+bool rest_withheld(int code, long status, bool connected);
 using Progress = std::function<void(uint64_t done, uint64_t total)>;
 void download(std::string url, const fs::path &destination, uint64_t expected,
               std::stop_token stop, const Progress &progress);
@@ -88,4 +109,7 @@ std::string get_release_text(std::string url, std::stop_token stop = {});
 // credentials in the URL. No account data is sent.
 bool allowed_mod_download(std::string_view url);
 void download_mod(std::string url, const fs::path &destination, std::stop_token stop);
+// download() from a server on the loopback address, for tests.
+void download_loopback(uint16_t port, std::string_view path, const fs::path &destination, uint64_t expected,
+                       std::stop_token stop, const Progress &progress);
 } // namespace venture::http

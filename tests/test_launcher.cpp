@@ -1,5 +1,6 @@
 #include "common/standalone.h"
 #include "common/environment.h"
+#include "common/first_launch.h"
 #include "launcher/exit_report.h"
 #include "launcher/debug_report.h"
 #include "launcher/drives.h"
@@ -65,6 +66,44 @@ struct Directory {
   }
 };
 } // namespace
+TEST_CASE("idle preparation refreshes only recent played versions with stale code") {
+  Directory temp;
+  const auto runtime = temp.root / "runtime", plan = temp.root / "plan.json", cache = temp.root / "cache";
+  paths::atomic_write(runtime, "build 1");
+  paths::atomic_write(plan, "{}");
+  constexpr uint64_t now = 1800000000;
+  const auto rank = [&](uint64_t recent) { return first_launch::pending_priority(cache, plan, recent, now); };
+  const auto state = [&] { return first_launch::stamp_state(cache, runtime); };
+  CHECK(rank(0) == first_launch::kInstall);
+  fs::last_write_time(plan, fs::file_time_type::clock::now() - std::chrono::days(15));
+  CHECK(rank(0) == 0);
+  fs::create_directories(cache);
+  CHECK(rank(now) == 0);
+  const auto stamp = [&](bool complete, bool refresh) {
+    paths::atomic_write(cache / "prepared.json",
+                        Json{{"runtime", first_launch::runtime_identity(runtime)}, {"complete", complete},
+                             {"refresh", refresh}}.dump());
+  };
+  stamp(false, false);
+  CHECK(state() == first_launch::State::started);
+  fs::create_directories(cache / "jit-block-lists");
+  stamp(true, false);
+  CHECK(state() == first_launch::State::complete);
+  paths::atomic_write(runtime, "new build");
+  CHECK(state() == first_launch::State::none);
+  CHECK(rank(now) > rank(now - 60));
+  CHECK(rank(now - 60) > 0);
+  CHECK(rank(0) == 0);
+  CHECK(rank(now - 14 * 86400) == 0);
+  CHECK(rank(now + 1) == 0);
+  stamp(false, true);
+  CHECK(state() == first_launch::State::refreshing);
+  CHECK(rank(now) == now);
+  CHECK(rank(0) == 0);
+  stamp(true, true);
+  CHECK(state() == first_launch::State::complete);
+}
+
 TEST_CASE("native SSO callbacks bind to one challenge and reject duplicate "
           "parameters") {
   auto q = "?token=" + meta::sha256("fixture challenge").substr(0, 16) +
@@ -652,6 +691,7 @@ TEST_CASE("resume checks restart on 200 and validate range and total on 206") {
   CHECK(http::refusal(404).find("came with the headset") != std::string::npos);
   CHECK(http::refusal(404).find("Sign in again") == std::string::npos);
   CHECK(http::refusal(401).find("Sign in again") != std::string::npos);
+  CHECK(http::refusal(429).find("Sign in again") == std::string::npos);
   // A 404 from Venture's releases (the 2D component of a diagnostic build) is not Meta's refusal.
   CHECK(http::refusal(404, false).find("Meta") == std::string::npos);
 }
@@ -781,6 +821,21 @@ TEST_CASE("library folders are saved, and the install dialog's ask setting "
   json.erase("steamAsk");
   paths::atomic_write(d.root / "settings.json", json.dump());
   CHECK(library::Settings::load(d.root).install_ask);
+}
+TEST_CASE("OpenXR layers require explicit approval and can be disabled again") {
+  Directory d;
+  auto settings = library::Settings::defaults(d.root);
+  CHECK(settings.approved_openxr_layers.empty());
+  settings.approved_openxr_layers.insert("org.example.layers:7");
+  settings.save(d.root);
+  CHECK(library::Settings::load(d.root).approved_openxr_layers == settings.approved_openxr_layers);
+  settings.approved_openxr_layers.clear();
+  settings.save(d.root);
+  CHECK(library::Settings::load(d.root).approved_openxr_layers.empty());
+  auto json = paths::read_json(d.root / "settings.json");
+  json.erase("approvedOpenXrLayers");
+  paths::atomic_write(d.root / "settings.json", json.dump());
+  CHECK(library::Settings::load(d.root).approved_openxr_layers.empty());
 }
 TEST_CASE("looking up imported games online is on by default, and turning it off is saved") {
   Directory d;
@@ -972,6 +1027,68 @@ TEST_CASE("the sidebar starts expanded") {
   paths::atomic_write(d.root / "settings.json", "{}");
   CHECK_FALSE(library::Settings::load(d.root).sidebar_collapsed);
 }
+TEST_CASE("dynamic resolution follows the global setting unless a game overrides it") {
+  Directory d;
+  auto settings = library::Settings::defaults(d.root);
+  auto adaptive = [&](const std::string& id) {
+    for (const auto& [key, value] : library::launch_environment(settings, id))
+      if (key == "VENTURE_XR_ADAPTIVE_RESOLUTION") return value;
+    return std::string{};
+  };
+  CHECK(adaptive("1") == "1");
+  auto game = library::game_display_defaults();
+  CHECK(game.dynamic_resolution.empty());
+  game.dynamic_resolution = "off";
+  settings.game_display["1"] = game;
+  settings.save(d.root);
+  settings = library::Settings::load(d.root);
+  CHECK(adaptive("1") == "0");
+  CHECK(adaptive("2") == "1");
+
+  settings.display.dynamic_resolution = "off";
+  settings.game_display.at("1").dynamic_resolution = "auto";
+  settings.save(d.root);
+  settings = library::Settings::load(d.root);
+  CHECK(adaptive("1") == "1");
+  CHECK(adaptive("2") == "0");
+
+  auto json = paths::read_json(d.root / "settings.json");
+  json["gameDisplay"]["1"]["dynamicResolution"] = "unknown";
+  paths::atomic_write(d.root / "settings.json", json.dump());
+  settings = library::Settings::load(d.root);
+  CHECK(!settings.game_display.contains("1"));
+  CHECK(adaptive("1") == "0");
+}
+TEST_CASE("custom dynamic resolution saves and inherits both parameters as a unit") {
+  Directory d;
+  auto settings = library::Settings::defaults(d.root);
+  auto tuning = [&](const std::string& id) {
+    std::map<std::string, std::string> env;
+    for (const auto& [key, value] : library::launch_environment(settings, id)) env[key] = value;
+    CHECK(env["VENTURE_XR_ADAPTIVE_RESOLUTION"] == "1");
+    return DynamicResolution::parse(env.at("VENTURE_XR_ADAPTIVE_MINIMUM").c_str(),
+                                    env.at("VENTURE_XR_ADAPTIVE_RESPONSE").c_str());
+  };
+  settings.display.dynamic_resolution = "custom";
+  settings.display.dynamic_custom = DynamicResolution::parse("65", "fast");
+  auto game = library::game_display_defaults();
+  game.dynamic_resolution = "custom";
+  game.dynamic_custom = DynamicResolution::parse("95", "slow");
+  settings.game_display["1"] = game;
+  settings.save(d.root);
+  settings = library::Settings::load(d.root);
+  CHECK(tuning("1") == game.dynamic_custom);
+  CHECK(tuning("2") == DynamicResolution::parse("65", "fast"));
+  settings.game_display.at("1").dynamic_resolution = "auto";
+  CHECK(tuning("1") == DynamicResolution{});
+  settings.game_display.at("1") = library::game_display_defaults();
+  CHECK(tuning("1") == tuning("2"));
+  auto invalid = library::display_from_json({{"dynamicResolution", "custom"}, {"dynamicMinimum", 67},
+                                             {"dynamicResponse", "invalid"}}, false);
+  CHECK(invalid.dynamic_custom == DynamicResolution{});
+  CHECK(DynamicResolution::parse("50x", "invalid") == DynamicResolution{});
+}
+
 TEST_CASE("foveation strength is kept for fixed and dynamic apart, globally or per game") {
   Directory d;
   auto settings = library::Settings::defaults(d.root);
@@ -1140,13 +1257,8 @@ TEST_CASE("a game's texture compression follows the global one unless it picks i
   Directory d;
   auto settings = library::Settings::defaults(d.root);
   using Choice = std::pair<std::string, int>;
-  auto launched = [](const library::Settings& s, const std::string& id) {
-    const auto own = s.game_display.find(id);
-    return library::texture_compression_environment(s.texture_compression, s.texture_compression_threshold,
-                                                    own == s.game_display.end() ? nullptr : &own->second);
-  };
   CHECK(settings.texture_compression == 0);
-  CHECK(launched(settings, "1") == Choice{"always", 0});
+  CHECK(settings.texture_compression_for("1") == Choice{"always", 0});
   CHECK(library::game_display_defaults().texture_compression.empty());
   CHECK(library::game_display_defaults().texture_compression_threshold == 0);
   settings.texture_compression = 2;
@@ -1173,21 +1285,32 @@ TEST_CASE("a game's texture compression follows the global one unless it picks i
   CHECK(loaded.game_display["2"] == global_threshold);
   CHECK(loaded.game_display["3"] == always);
   CHECK_FALSE(loaded.game_display.contains("4"));
-  CHECK(launched(loaded, "1") == Choice{"auto", 75});
-  CHECK(launched(loaded, "2") == Choice{"auto", 50});
-  CHECK(launched(loaded, "3") == Choice{"always", 0});
-  CHECK(launched(loaded, "4") == Choice{"never", 0});
+  CHECK(loaded.texture_compression_for("1") == Choice{"auto", 75});
+  CHECK(loaded.texture_compression_for("2") == Choice{"auto", 50});
+  CHECK(loaded.texture_compression_for("3") == Choice{"always", 0});
+  CHECK(loaded.texture_compression_for("4") == Choice{"never", 0});
   // A global Automatic gives its threshold to games following it.
   loaded.texture_compression = 1;
   loaded.texture_compression_threshold = 25;
-  CHECK(launched(loaded, "4") == Choice{"auto", 25});
-  CHECK(launched(loaded, "2") == Choice{"auto", 25});
+  CHECK(loaded.texture_compression_for("4") == Choice{"auto", 25});
+  CHECK(loaded.texture_compression_for("2") == Choice{"auto", 25});
+  // Compare values as launched, including a threshold inherited by Automatic.
+  const auto running = loaded.texture_compression_for("2");
+  loaded.game_display["2"].texture_compression_threshold = 25;
+  CHECK(loaded.texture_compression_for("2") == running);
+  loaded.texture_compression_threshold = 90;
+  CHECK(loaded.texture_compression_for("2") == running);
+  loaded.game_display["2"].texture_compression_threshold = 0;
+  CHECK(loaded.texture_compression_for("2") != running);
+  loaded.texture_compression_threshold = 25;
+  CHECK(loaded.texture_compression_for("2") == running);
+  CHECK_FALSE(loaded.game_display.contains("4"));
   // A game's threshold counts only with its own Automatic.
   auto never = library::game_display_defaults();
   never.texture_compression = "never";
   never.texture_compression_threshold = 90;
   loaded.game_display["5"] = never;
-  CHECK(launched(loaded, "5") == Choice{"never", 0});
+  CHECK(loaded.texture_compression_for("5") == Choice{"never", 0});
   // Settings from before the choice, and unknown values, follow the global setting.
   json = paths::read_json(d.root / "settings.json");
   json["display"] = {{"mirror", "full"}, {"textureCompression", "never"}};
@@ -1205,7 +1328,7 @@ TEST_CASE("a game's texture compression follows the global one unless it picks i
   CHECK(loaded.game_display["3"].texture_compression.empty());
   CHECK(loaded.game_display["3"].texture_compression_threshold == 0);
   CHECK_FALSE(loaded.game_display.contains("6"));
-  CHECK(launched(loaded, "3") == Choice{"never", 0});
+  CHECK(loaded.texture_compression_for("3") == Choice{"never", 0});
 }
 TEST_CASE("turning texture compression down from Always warns every time") {
   CHECK(library::Settings::texture_compression_warns("always", "auto"));
@@ -1962,6 +2085,18 @@ TEST_CASE("a HotSpot fatal error report names the native crash like Venture's cr
   CHECK(venture::hotspot_fatal_summary("  1.0 1 E [linker] library not found: libMemoryPolling.so\n").empty());
 }
 
+TEST_CASE("shortcut update prompts default on and can be disabled independently") {
+  Directory d;
+  paths::atomic_write(d.root / "settings.json", R"({"checkForUpdates":true})");
+  auto settings = library::Settings::load(d.root);
+  CHECK(settings.shortcut_updates);
+  settings.shortcut_updates = false;
+  settings.save(d.root);
+  const auto saved = library::Settings::load(d.root);
+  CHECK_FALSE(saved.shortcut_updates);
+  CHECK(saved.check_updates);
+}
+
 TEST_CASE("updates pick this platform's release file and its checksum") {
   using namespace venture::launcher;
   const auto release = Json::parse(R"({"assets": [
@@ -2198,6 +2333,8 @@ TEST_CASE("a folder update replaces the launcher and removes obsolete files at t
   write(root / "lib/old.dll", "dropped");
   write(root / "lib/kept.dll", "old kept");
   write(root / "settings-of-the-user.txt", "mine");
+  const auto cached = root / ".venture-cache/com.example.game/7/users/local/cache/data.old-update";
+  write(cached, "game data");
   auto incoming = Json::parse(manifest("lib/new/added.dll"));
   if (use_array) {
     incoming["metadata"] = incoming.at("files");
@@ -2221,6 +2358,7 @@ TEST_CASE("a folder update replaces the launcher and removes obsolete files at t
   CHECK_FALSE(fs::exists(root / "lib/old.dll.old-update"));
   CHECK_FALSE(fs::exists(root / "lib/kept.dll.old-update"));
   CHECK(read(root / "settings-of-the-user.txt") == "mine");
+  CHECK(read(cached) == "game data");
   // A launcher present on disk but missing from the manifest used to restart the old build.
   write(staged / launcher, "next exe");
   const auto installed = read(root / "release-files.json");

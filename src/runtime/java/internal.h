@@ -20,7 +20,26 @@ struct ThreadState {
   ~ThreadState();
 };
 ThreadState& thread_state();
+// Query the VM on each call. An external detach can invalidate a cached env.
+ThreadState* attached_thread_state();
 JNIEnv* env_no_attach();
+// A Java thread cannot detach with a Java method on the stack. Borrow the
+// verified environment only for a JVM entry into a registered native method.
+// A method hook can also run directly from guest code, so native_depth alone
+// does not establish that lifetime.
+class NativeJniScope {
+ public:
+  explicit NativeJniScope(JNIEnv* env);
+  ~NativeJniScope();
+  NativeJniScope(const NativeJniScope&) = delete;
+  NativeJniScope& operator=(const NativeJniScope&) = delete;
+  static ThreadState* current() { return current_ && vm_running() ? current_ : nullptr; }
+
+ private:
+  static bool vm_running();
+  static inline thread_local ThreadState* current_ = nullptr;
+  ThreadState* previous_;
+};
 jint attach_host(bool daemon, JavaVMAttachArgs* args, JNIEnv** out);
 jint detach_host();
 void throw_java(JNIEnv*, const char* type, const char* message) noexcept;
@@ -78,7 +97,7 @@ struct MethodInfo {
 };
 void remember_method(jmethodID, std::string_view signature, bool is_static,
                      LoadRedirect redirect = LoadRedirect::None);
-MethodInfo method_info(jmethodID);
+std::shared_ptr<const MethodInfo> method_info(jmethodID);
 std::string reflected_descriptor(JNIEnv*, jobject executable);
 jclass find_class(JNIEnv*, const char* name, jobject loader);
 void bind_class(JNIEnv*, jclass cls);

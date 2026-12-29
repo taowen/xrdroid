@@ -179,6 +179,9 @@ PFN_vkVoidFunction raw_device_proc(VkDevice device, const char* name);
 // this bypasses result-observer wrappers, which resolve the driver again at call time.
 PFN_vkVoidFunction cleanup_device_proc(VkDevice device, const char* name);
 PFN_vkVoidFunction raw_physical_proc(VkPhysicalDevice physical, const char* name);
+std::uint32_t physical_instance_version(VkPhysicalDevice physical);
+// Zero for unregistered physicals and reference forwarding, which bypass caches.
+std::uint32_t physical_query_version(VkPhysicalDevice physical);
 VkDevice command_device(VkCommandBuffer command);
 VkCommandPool command_pool(VkCommandBuffer command);
 VkPhysicalDevice device_physical(VkDevice device);
@@ -192,6 +195,8 @@ bool device_density_maps_enabled(VkDevice device);
 bool emulated_density_maps(VkPhysicalDevice physical);
 inline constexpr VkExtent2D emulated_density_texel_min{8, 8}, emulated_density_texel_max{32, 32};
 std::uint32_t device_api_version(VkDevice device);
+PFN_vkGetBufferDeviceAddress texture_buffer_address(VkDevice device);
+bool texture_groups_32(VkDevice device);
 VkInstance device_instance(VkDevice device);
 bool command_supports_compute(VkCommandBuffer command);
 // The queue flags of the family of the command buffer's pool (0: unknown).
@@ -204,7 +209,8 @@ std::uint32_t command_null_vertex_bindings(VkCommandBuffer command);
 // The pass-through layers between the guest's dispatch and the host, top first.
 // A layer forwards a command it intercepts to the next layer below it that also
 // intercepts it, else to the host, so every layer sees every call it hooks.
-enum class Layer { dispatch, breadcrumbs, render_check, render_area, multiview, hardware_buffer, sync_fd, external, wsi, shader, bound_sets, texture, pipeline, deferred_free, descriptor_fill, multiview_resolve, foveation };
+enum class Layer { dispatch, breadcrumbs, render_check, render_area, multiview, hardware_buffer, sync_fd, external, wsi, shader, bound_sets, texture, pipeline_inputs, pipeline, deferred_free, descriptor_fill, multiview_resolve, foveation };
+PFN_vkVoidFunction pipeline_input_proc(std::string_view name);
 // Whether the device has nullDescriptor enabled (VENTURE_VULKAN_NULL_DESCRIPTORS).
 bool device_null_descriptor(VkDevice device);
 // New descriptor sets start with null descriptors (descriptor_fill.cpp).
@@ -300,8 +306,6 @@ PFN_vkVoidFunction next_proc(Layer self, std::string_view name);
 // The dispatch-level entry for `name` when it is a layer function and every
 // layer intercepting `name` is audited for in-JIT forwarding, else nullptr.
 PFN_vkVoidFunction jit_dispatch_proc(Layer self, std::string_view name);
-// Only layer entry points are cached here. Native procedures retain their
-// device/loader-scoped resolver and observation wrappers.
 inline std::atomic<std::uint64_t> layer_procedure_generation{1};
 inline void invalidate_layer_procedures() {
   layer_procedure_generation.fetch_add(1, std::memory_order_release);
@@ -312,6 +316,28 @@ template <std::size_t N> struct ProcedureName {
     for (std::size_t i = 0; i < N; ++i) value[i] = name[i];
   }
 };
+// A literal command name identifies its own slot, so the hot path can
+// skip dynamic-name hashing and string comparison. Keep device, loader
+// and lifetime checks distinct from the layer-only cache below.
+class FixedDeviceProcedure {
+ public:
+  template <ProcedureName Name> static PFN_vkVoidFunction get(VkDevice device) {
+    thread_local FixedDeviceProcedure cache;
+    return cache.lookup(device, Name.value);
+  }
+
+ private:
+  struct Entry {
+    VkDevice device{};
+    std::uint64_t generation{};
+    PFN_vkGetInstanceProcAddr loader{};
+    PFN_vkVoidFunction function{};
+  };
+  std::array<Entry, 4> entries{};
+  PFN_vkVoidFunction lookup(VkDevice device, const char* name);
+};
+// Only layer entry points are cached here. Native procedures retain their
+// device/loader-scoped resolver and observation wrappers.
 template <Layer Self, ProcedureName Name, auto Resolve = next_proc>
 struct LayerProcedureSlot {
   struct Entry {
@@ -353,10 +379,12 @@ enum class SubpassInputProbe { own_layer, other_layer, unavailable };
 // with subpassLoad and reads back what view 1 got. Uses a graphics queue the
 // device was created with (queues[0] of a family without create flags) before
 // anything else submits to it. Never throws: unavailable on any failure.
-// Writes the elapsed time to `milliseconds` when given.
+// Writes the elapsed time to `milliseconds` when given. Keep startup
+// bounded to one second. Explicit readback tests can request a longer wait.
 SubpassInputProbe probe_subpass_inputs(VkPhysicalDevice physical, VkDevice device,
                                        std::span<const VkDeviceQueueCreateInfo> queues,
-                                       double* milliseconds = nullptr);
+                                       double* milliseconds = nullptr, PFN_vkCreateGraphicsPipelines create = nullptr,
+                                       std::uint64_t wait_ns = 1'000'000'000);
 // The probe's file in `directory`, one per driver: vendor, device and driver version.
 std::filesystem::path subpass_input_probe_file(const std::filesystem::path& directory, std::uint32_t vendor_id,
                                                std::uint32_t device_id, std::uint32_t driver_version);
@@ -466,6 +494,7 @@ void release_texture_device(VkDevice device);
 // Start the decoder on a worker at device setup. First use shares its result;
 // device release joins it before destroying any Vulkan objects.
 void prepare_texture_device(VkDevice device);
+std::optional<bool> texture_push_override();
 VkPipeline wait_texture_pipeline(VkDevice device);
 // A reset, free or re-recording of `command`: Venture's objects recorded into it
 // (descriptor pools, scratch, sources) are released once the device's queues
@@ -474,6 +503,8 @@ void release_texture_commands(VkDevice device, VkCommandBuffer command);
 // Tests: released command buffers of the device whose passes may still run.
 std::size_t texture_commands_retiring(VkDevice device);
 void trim_texture_pool(VkDevice device, VkCommandPool pool);
+// Returns only bytes of idle private scratch handed back to its allocator.
+std::uint64_t trim_idle_decode_buffers(VkDevice device, VkDeviceSize keep);
 void texture_extensions(VkPhysicalDevice physical, std::vector<VkExtensionProperties>& extensions);
 void guest_texture_features(VkPhysicalDevice physical, VkPhysicalDeviceFeatures& features);
 VkResult host_texture_features(VkPhysicalDevice physical, VkPhysicalDeviceFeatures& requested);

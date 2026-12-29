@@ -29,7 +29,7 @@ install(FILES ${venture_vma_SOURCE_DIR}/LICENSE.txt DESTINATION LICENSES RENAME 
 set(vk_generated ${CMAKE_CURRENT_BINARY_DIR}/generated)
 add_custom_command(OUTPUT ${vk_generated}/vk_commands.inc ${vk_generated}/vk_structs.inc ${vk_generated}/vk_members.inc
   ${vk_generated}/vk_borrow_traits.inc ${vk_generated}/vk_borrow_members.inc
-  ${vk_generated}/vk_plain_members.inc ${vk_generated}/vk_plain_borrow.inc ${vk_generated}/vk_structure_extensions.inc
+  ${vk_generated}/vk_plain_members.inc ${vk_generated}/vk_plain_borrow.inc ${vk_generated}/vk_density_structures.inc
   COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/codegen/vk_generate.py
           --registry ${venture_vulkan_headers_SOURCE_DIR}/registry/vk.xml --out ${vk_generated}
   DEPENDS ${PROJECT_SOURCE_DIR}/tools/codegen/vk_generate.py
@@ -40,7 +40,7 @@ add_library(venture_vulkan STATIC
   vulkan.cpp multiview.cpp multiview_pipeline.cpp input_attachments.cpp callbacks.cpp chain.cpp hardware_buffer.cpp sync_fd.cpp timing.cpp window_readback.cpp wsi.cpp address_log.cpp breadcrumbs.cpp fault_markers.cpp shader.cpp full_rate_image.cpp
   ${vk_generated}/vk_commands.inc ${vk_generated}/vk_structs.inc ${vk_generated}/vk_members.inc
   ${vk_generated}/vk_borrow_traits.inc ${vk_generated}/vk_borrow_members.inc
-  ${vk_generated}/vk_plain_members.inc ${vk_generated}/vk_plain_borrow.inc ${vk_generated}/vk_structure_extensions.inc)
+  ${vk_generated}/vk_plain_members.inc ${vk_generated}/vk_plain_borrow.inc ${vk_generated}/vk_density_structures.inc)
 target_include_directories(venture_vulkan PUBLIC ${PROJECT_SOURCE_DIR}/src/runtime
   ${venture_vulkan_headers_SOURCE_DIR}/include ${vk_generated})
 target_link_libraries(venture_vulkan PUBLIC venture_common venture_runtime venture_gfx venture_android)
@@ -104,39 +104,33 @@ else()
   set_target_properties(glslang-standalone PROPERTIES IMPORTED_LOCATION "${host_glslang}")
   add_dependencies(glslang-standalone venture_host_glslang)
 endif()
-add_custom_command(OUTPUT ${vk_generated}/texture_decode.inc
-  COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0
-    -I${CMAKE_CURRENT_SOURCE_DIR}/shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders/decode.comp
-    -o ${vk_generated}/texture_decode.spv
-  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/codegen/vk_spirv.py
-    ${vk_generated}/texture_decode.spv ${vk_generated}/texture_decode.inc
-  DEPENDS glslang-standalone shaders/decode.comp shaders/astc_decompressor.glsl
-    shaders/astc_lookup_tables.glsl shaders/etc2.glsl ${PROJECT_SOURCE_DIR}/tools/codegen/vk_spirv.py
-  VERBATIM)
-add_custom_command(OUTPUT ${vk_generated}/astc_hdr_6x6.inc
-  COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0
-    -I${CMAKE_CURRENT_SOURCE_DIR}/shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders/astc_hdr_6x6.comp
-    -o ${vk_generated}/astc_hdr_6x6.spv
-  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/codegen/vk_spirv.py
-    ${vk_generated}/astc_hdr_6x6.spv ${vk_generated}/astc_hdr_6x6.inc
-  DEPENDS glslang-standalone shaders/astc_hdr_6x6.comp shaders/astc_decompressor.glsl
-    shaders/astc_lookup_tables.glsl ${PROJECT_SOURCE_DIR}/tools/codegen/vk_spirv.py
-  VERBATIM)
-target_sources(venture_vulkan PRIVATE ${vk_generated}/astc_hdr_6x6.inc)
-add_custom_command(OUTPUT ${vk_generated}/texture_depth.inc
-  COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0
-    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/depth_convert.comp -o ${vk_generated}/texture_depth.spv
-  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/codegen/vk_spirv.py
-    ${vk_generated}/texture_depth.spv ${vk_generated}/texture_depth.inc
-  DEPENDS glslang-standalone shaders/depth_convert.comp ${PROJECT_SOURCE_DIR}/tools/codegen/vk_spirv.py
-  VERBATIM)
-add_custom_command(OUTPUT ${vk_generated}/texture_bc7.inc
-  COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0
-    ${CMAKE_CURRENT_SOURCE_DIR}/shaders/bc7_encode.comp -o ${vk_generated}/texture_bc7.spv
-  COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/codegen/vk_spirv.py
-    ${vk_generated}/texture_bc7.spv ${vk_generated}/texture_bc7.inc
-  DEPENDS glslang-standalone shaders/bc7_encode.comp ${PROJECT_SOURCE_DIR}/tools/codegen/vk_spirv.py
-  VERBATIM)
+function(texture_shader name shader)
+  cmake_parse_arguments(SHADER "" "" "DEFINES;INCLUDES" ${ARGN})
+  add_custom_command(OUTPUT ${vk_generated}/${name}.inc
+    COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0 ${SHADER_DEFINES}
+      -I${CMAKE_CURRENT_SOURCE_DIR}/shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${shader}
+      -o ${vk_generated}/${name}.spv
+    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/codegen/vk_spirv.py
+      ${vk_generated}/${name}.spv ${vk_generated}/${name}.inc
+    DEPENDS glslang-standalone shaders/${shader} ${SHADER_INCLUDES} ${PROJECT_SOURCE_DIR}/tools/codegen/vk_spirv.py
+    VERBATIM)
+  target_sources(venture_vulkan PRIVATE ${vk_generated}/${name}.inc)
+endfunction()
+
+function(texture_buffer_shaders name shader)
+  texture_shader(${name} ${shader} INCLUDES ${ARGN})
+  texture_shader(${name}_address ${shader} DEFINES -DTEXTURE_ADDRESS
+    INCLUDES shaders/texture_address.glsl ${ARGN})
+  # Keep the original modules and their cache keys on other GPUs.
+  texture_shader(${name}_32 ${shader} DEFINES -DTEXTURE_GROUP_32 INCLUDES ${ARGN})
+  texture_shader(${name}_address_32 ${shader} DEFINES -DTEXTURE_GROUP_32 -DTEXTURE_ADDRESS
+    INCLUDES shaders/texture_address.glsl ${ARGN})
+endfunction()
+texture_buffer_shaders(texture_decode decode.comp shaders/astc_decompressor.glsl)
+texture_buffer_shaders(etc2_decode etc2_decode.comp shaders/etc2.glsl)
+texture_buffer_shaders(texture_bc7 bc7_encode.comp)
+texture_shader(texture_depth depth_convert.comp)
+
 # The multiview subpass input self-test (subpass_input_probe.cpp).
 foreach(shader subpass_probe.vert subpass_probe_write.frag subpass_probe_read.frag rate_probe.frag)
   string(REPLACE "." "_" shader_name ${shader})
@@ -150,7 +144,8 @@ foreach(shader subpass_probe.vert subpass_probe_write.frag subpass_probe_read.fr
   target_sources(venture_vulkan PRIVATE ${vk_generated}/${shader_name}.inc)
 endforeach()
 target_sources(venture_vulkan PRIVATE subpass_input_probe.cpp rate_layer_probe.cpp)
-target_sources(venture_vulkan PRIVATE texture.cpp render_area.cpp render_checks.cpp subpass_sync.cpp deferred_free.cpp descriptor_fill.cpp bound_sets.cpp tracked_layouts.cpp ${vk_generated}/texture_decode.inc ${vk_generated}/texture_depth.inc ${vk_generated}/texture_bc7.inc)
+target_sources(venture_vulkan PRIVATE pipeline_inputs.cpp)
+target_sources(venture_vulkan PRIVATE texture.cpp render_area.cpp render_checks.cpp subpass_sync.cpp deferred_free.cpp descriptor_fill.cpp bound_sets.cpp tracked_layouts.cpp)
 foreach(mode float_array srgb_array float_volume srgb_volume unorm_array unorm_volume)
   set(image_defines -DIMAGE_OUTPUT=1)
   if(mode MATCHES "srgb|unorm")
@@ -161,14 +156,6 @@ foreach(mode float_array srgb_array float_volume srgb_volume unorm_array unorm_v
   if(mode MATCHES "volume")
     list(APPEND image_defines -DIMAGE_VOLUME=1)
   endif()
-  add_custom_command(OUTPUT ${vk_generated}/texture_decode_${mode}.inc
-    COMMAND $<TARGET_FILE:glslang-standalone> -V --target-env vulkan1.0 ${image_defines}
-      -I${CMAKE_CURRENT_SOURCE_DIR}/shaders ${CMAKE_CURRENT_SOURCE_DIR}/shaders/decode.comp
-      -o ${vk_generated}/texture_decode_${mode}.spv
-    COMMAND ${Python3_EXECUTABLE} ${PROJECT_SOURCE_DIR}/tools/codegen/vk_spirv.py
-      ${vk_generated}/texture_decode_${mode}.spv ${vk_generated}/texture_decode_${mode}.inc
-    DEPENDS glslang-standalone shaders/decode.comp shaders/astc_decompressor.glsl
-      shaders/astc_lookup_tables.glsl shaders/etc2.glsl ${PROJECT_SOURCE_DIR}/tools/codegen/vk_spirv.py
-    VERBATIM)
-  target_sources(venture_vulkan PRIVATE ${vk_generated}/texture_decode_${mode}.inc)
+  texture_shader(texture_decode_${mode} decode.comp DEFINES ${image_defines}
+    INCLUDES shaders/astc_decompressor.glsl)
 endforeach()

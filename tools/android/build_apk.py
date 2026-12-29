@@ -178,8 +178,7 @@ def main() -> None:
         listing = work / f"sources-{name}.txt"
         listing.write_text("\n".join(f'"{s}"'.replace("\\", "/") for s in sources), encoding="utf-8")
         search = ["-sourcepath", os.pathsep.join(str(p) for p in sourcepath), "-implicit:none"] if sourcepath else []
-        run([exe(java_bin, "javac"), "-source", "8", "-target", "8", "-bootclasspath",
-             os.pathsep.join(map(str, [args.android_jar, tools / "core-lambda-stubs.jar"])),
+        run([exe(java_bin, "javac"), "-source", "8", "-target", "8", "-bootclasspath", args.android_jar,
              "-classpath", classes, *search, "-Xlint:-options", "-encoding", "UTF-8", "-nowarn", "-d", classes,
              f"@{listing}"])
         class_list = work / f"classes-{name}.txt"
@@ -238,7 +237,8 @@ def main() -> None:
     signed = work / "signed.apk"
     run([exe(java_bin, "java"), "-jar", tools / "lib" / "apksigner.jar", "sign", "--ks", store,
          "--ks-pass", "env:VENTURE_APK_SIGN_PASS", "--ks-key-alias", alias, "--min-sdk-version", args.min_sdk,
-         "--v1-signing-enabled", "false", "--v2-signing-enabled", "true", "--v3-signing-enabled", "true",
+         "--v1-signing-enabled", "true" if int(args.min_sdk) < 24 else "false",
+         "--v2-signing-enabled", "true", "--v3-signing-enabled", "true",
          "--out", signed, aligned], env={**os.environ, "VENTURE_APK_SIGN_PASS": password})
     run([exe(java_bin, "java"), "-jar", tools / "lib" / "apksigner.jar", "verify", "--min-sdk-version",
          args.min_sdk, signed])

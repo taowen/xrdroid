@@ -222,7 +222,8 @@ class Stream : public std::enable_shared_from_this<Stream> {
   float before_zero_ = 0;
   bool sounded_ = false;
   void render(float* output, const float* input, std::uint32_t frames);
-  void track_gaps(const float* frames, std::uint32_t count);  // producer side, io_lock
+  // Producer side, io_lock held.
+  void track_gaps(const float* frames, std::uint32_t count, std::uint32_t non_silent);
 };
 
 class Backend {
@@ -299,6 +300,9 @@ class Backend {
     std::atomic<unsigned> readers{0};
   };
   std::array<Slot, 64> slots_{};
+  // A snapshot narrows a device pull to its direction. Only the existing
+  // reader pin and a fresh pointer load authorize accessing a stream.
+  std::array<std::atomic<std::uint64_t>, 2> attached_{};
   std::mutex device_lock_;
   ma_context context_{};
   // A host without a usable microphone records silence, as a muted Quest

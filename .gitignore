@@ -11,9 +11,6 @@ CMakeUserPresets.json
 __pycache__/
 *.pyc
 
-# WorkBuddy workspace notes
-/.workbuddy/
-
 # Editors / OS
 .vs/
 .vscode/

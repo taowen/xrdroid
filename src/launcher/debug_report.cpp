@@ -1,4 +1,5 @@
 #include "launcher/debug_report.h"
+#include "launcher/report_upload.h"
 #include "launcher/diagnosis.h"
 #include "launcher/updater.h"
 #include "common/environment.h"
@@ -50,7 +51,6 @@ namespace {
 constexpr size_t kRuntimeLog = 448 << 10, kSideLog = 128 << 10, kLauncherLog = 128 << 10;
 constexpr size_t kReportBudget = 900'000, kPasteLimit = 1'000'000;
 constexpr size_t kKeptReports = 10;
-constexpr const char *kPasteDays = "90";
 
 std::string read_file(const fs::path &file, size_t limit = 64 << 10) {
   std::ifstream in(file, std::ios::binary);
@@ -371,6 +371,8 @@ void settings_section(std::string &out, const fs::path &data, const std::string 
       if (!game->pc_audio.empty()) lines += std::format("  PC audio: {}\n", game->pc_audio);
       if (!game->match_resolution.empty())
         lines += std::format("  match game resolution: {}\n", game->match_resolution);
+      if (!game->dynamic_resolution.empty())
+        lines += std::format("  dynamic resolution: {}\n", game->dynamic_resolution);
       if (!game->anisotropy.empty()) lines += std::format("  anisotropic filtering: {}\n", game->anisotropy);
       if (!game->foveation.empty()) lines += std::format("  foveated rendering: {}\n", game->foveation);
       if (!game->overlay.empty()) lines += std::format("  performance overlay: {}\n", game->overlay);
@@ -417,6 +419,12 @@ void settings_section(std::string &out, const fs::path &data, const std::string 
   out += std::format("  match game resolution: {} ({})\n", library::eye_scale_environment(display),
                      source(game && !game->match_resolution.empty(),
                             s.display.match_resolution == global.match_resolution));
+  out += std::format("  dynamic resolution: {} ({})\n", display.dynamic_resolution,
+                     source(game && !game->dynamic_resolution.empty(),
+                            s.display.dynamic_resolution == global.dynamic_resolution));
+  if (display.dynamic_resolution == "custom")
+    out += std::format("  minimum per dimension: {}%, response: {}\n",
+                       display.dynamic_custom.minimum, display.dynamic_custom.speed());
   out += std::format("  anisotropic filtering: {} ({})\n", library::anisotropy_environment(display),
                      source(game && !game->anisotropy.empty(), s.display.anisotropy == global.anisotropy));
   out += std::format("  foveated rendering: {} ({})\n", library::foveation_environment(display),
@@ -916,7 +924,7 @@ Run read_run(const fs::path &log, const fs::path &console) {
   run.ended = modified(log);
   if (auto c = modified(console); c && (!run.ended || *c > *run.ended)) run.ended = c;
   std::optional<int> exit;
-  bool stopped = false, runtime_error = false, host_quit = false;
+  bool stopped = false, runtime_error = false, host_quit = false, java_fatal = false;
   // A guest's fatal signal (libc's line, or Unity's crash handler). The process can end
   // in its crash handler before Venture logs an exit code (Trombone Champ).
   std::optional<int> guest_signal;
@@ -940,6 +948,9 @@ Run read_run(const fs::path &log, const fs::path &console) {
     if (auto at = line.find(terminal); at != std::string::npos && !exit)
       exit = std::atoi(line.c_str() + at + terminal.size());
     if (line.find(" E [runtime] ") != std::string::npos) runtime_error = true;
+    // Unity can finish shutdown with status zero after AppMain reports a
+    // fatal worker exception (Noclip VR). Keep the original failure visible.
+    if (line.find(" E [AndroidRuntime] FATAL EXCEPTION: ") != std::string::npos) java_fatal = true;
     for (std::string_view fatal : {" E [libc] Fatal signal ", " E [CRASH] signal "})
       if (auto at = line.find(fatal); at != std::string::npos)
         if (const int n = std::atoi(line.c_str() + at + fatal.size()); n > 0 && n < 32) guest_signal = n;
@@ -963,7 +974,7 @@ Run read_run(const fs::path &log, const fs::path &console) {
     run.result = std::format("stopped from Venture (exit code {})", *exit);
   } else if (host_quit) {
     run.result = "quit from the VR runtime's menu, which ended it before its quit finished";
-  } else if (exit && *exit == 0) {
+  } else if (exit && *exit == 0 && !java_fatal) {
     run.result = "the game exited normally (exit code 0)";
   } else if (exit || runtime_error) {
     // A runtime that failed before opening its log still wrote its console.
@@ -1267,8 +1278,8 @@ std::string evidence_section(std::string &out, const Window &window, [[maybe_unu
              return (n.ends_with(".txt") || n.ends_with(".log")) && std::regex_search(n, steam_log);
            }))
         add("SteamVR", file, log_errors(file, 5, false));
-    // Which app SteamVR took the game for, and its bindings: a game named like a Steam app
-    // can get that app's bindings (H3VR2's SteamVR bindings were the PC game's legacy ones).
+    // Compare SteamVR's generated app key and action manifest with the binding editor's
+    // requests. H3VR2 showed legacy bindings with an unescaped '&' in the requested key.
     static const std::regex app_line(R"((app.?key|SetApplicationPid|action manifest|bindings? (for|from|loaded))|interaction profile)",
                                      std::regex::icase);
     for (const auto &dir : dirs)
@@ -1486,6 +1497,10 @@ std::string module_lines(const fs::path &log) {
 }
 
 std::string latest_launched_package(const fs::path &data) {
+#ifdef __ANDROID__
+  const auto last = read_file(data / "headset" / "last-launch", 512);
+  if (paths::safe_package(last)) return last;
+#endif
   std::error_code ec;
   std::string package;
   // libstdc++'s file clock epoch is in 2174, so present times are negative.
@@ -1696,10 +1711,12 @@ fs::path write_debug_report(const DebugReport &request) {
   for (const char *name : {"settings.json", "host-displays.json", "passthrough.json"}) {
     if (!request.runtime && std::string_view(name) != "settings.json") continue;
     std::string text = read_file(request.data / name);
-    if (std::string_view(name) == "settings.json" && text.find("sharedFolders") != std::string::npos) {
+    if (std::string_view(name) == "settings.json" &&
+        (text.find("sharedFolders") != std::string::npos || text.find("cacheDirectory") != std::string::npos)) {
       auto settings = Json::parse(text, nullptr, false);
       if (!settings.is_object()) continue;
       settings.erase("sharedFolders");
+      settings.erase("cacheDirectory");
       text = settings.dump(2);
     }
     if (text.empty()) continue;
@@ -1855,12 +1872,9 @@ std::string upload_debug_report(const fs::path &file, std::stop_token stop) {
   std::string text = read_file(file, kPasteLimit + 1);
   if (text.empty()) throw std::runtime_error("The report is empty.");
   if (text.size() > kPasteLimit) throw std::runtime_error("The report is too large to upload.");
-  auto r = http::post("https://dpaste.com/api/v2/",
-                      {{"content", text}, {"title", paths::utf8(file.filename())}, {"expiry_days", kPasteDays}},
-                      stop);
-  std::string url = r.body.substr(0, r.body.find_first_of("\r\n"));
-  if (r.status != 201 || !url.starts_with("https://dpaste.com/"))
-    throw std::runtime_error(std::format("The upload service answered {}.", r.status));
-  return url;
+  auto form = report_upload::encode(std::move(text));
+  auto r = http::post_body("https://dpaste.com/api/v2/", std::move(form.body), stop,
+                           {{"Content-Type", form.content_type}, {"Accept", "text/plain"}});
+  return report_upload::result(r.status, r.body);
 }
 } // namespace venture::launcher

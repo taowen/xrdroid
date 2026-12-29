@@ -12,6 +12,7 @@
 
 #include <cstdint>
 #include <map>
+#include <set>
 #include <span>
 #include <string>
 #include <string_view>
@@ -34,9 +35,26 @@ struct ApkProfile {
   // another name (an SDK's renamed copy), found by what they export.
   std::map<std::string, std::vector<std::string>> platform_copies;
   bool horizon_platform = false;
+  bool needs_horizon_audio = false;  // ARM64 Meta Spatial SDK requires Horizon OS spatial audio at load time
 };
 ApkProfile profile(const Manifest& manifest, std::span<const std::string> entry_names);
 ApkProfile profile(const fs::path& apk);
+
+// An installed app that offers OpenXR API layers to the games Venture adapts:
+// a service for the action Khronos reserves for API layers and their
+// components (kApiLayerService), with each layer's standard manifest where a
+// loader reads it inside an APK (kImplicitLayers) and its library, named by a
+// bare file name, in the APK's lib/<abi>/.
+inline constexpr std::string_view kApiLayerService = "org.khronos.openxr.OpenXRApiLayerService";
+inline constexpr std::string_view kImplicitLayers = "assets/openxr/1/api_layers/implicit.d/";
+struct LayerProvider {
+  std::string package, version;  // its versionName
+  std::int64_t updated = 0;      // when Android last installed or updated it (ms): then the games are adapted again
+  fs::path apk;
+  // Approval is for this installation only. An updated app can supply different native code.
+  std::string key() const { return package + ":" + std::to_string(updated); }
+};
+using LayerApprovals = std::set<std::string>;
 
 // What the headset reports about itself, probed on the device by Venture's
 // companion (Build.SUPPORTED_ABIS, SDK_INT, the runtime's negotiated version
@@ -62,6 +80,9 @@ struct HostProfile {
   std::map<std::string, std::string> xr_system_libraries;
   // Of xr_permission_names(), the ones the device defines (Android XR's).
   std::vector<std::string> xr_permissions;
+  std::vector<LayerProvider> layer_providers;
+  LayerApprovals approved_layers;
+  std::vector<LayerProvider> enabled_layers() const;
 };
 
 // The XR permissions a Quest game's Meta permissions stand for on another
@@ -137,11 +158,13 @@ struct Plan {
   bool quest_layer = false;  // Venture's implicit OpenXR API layer is added
   // Quest extensions the device's runtime lacks that the layer answers.
   std::vector<std::string> layer_extensions;
+  bool pico_scene = false;  // game requested scene access and the host supplies a native scene provider
   bool lower_api_version = false;  // the runtime accepts only OpenXR 1.0: the layer serves 1.1 games on it
   bool meta_java = false;          // Meta's Java classes (horizonos/metavr Build, com.oculus.*) are added
   // The platform loader is Venture's: the manifest declares its start-up
   // provider, lets the game see and call the Venture app, and use the network.
   bool platform_broker = false;
+  bool horizon_audio_fallback = false;  // supply the missing library and report spatial audio unavailable
   // System libraries the manifest declares (<uses-native-library>, not
   // required) so the game's loader may open the device's OpenXR runtime.
   std::vector<std::string> native_libraries;
@@ -150,6 +173,10 @@ struct Plan {
   // them, and asks them once when the game starts (xr_permissions_to_ask).
   // One the game declares itself is the game's to ask.
   std::vector<std::string> xr_permissions;
+  // Eligible games track the approved providers even when the selection is empty.
+  // Venture's own layer is independent of these approvals.
+  bool takes_layers = false;
+  std::vector<LayerProvider> layer_providers;
   bool supplies_vrapi() const;
   bool supplies_xr_loader() const;
   std::vector<std::string> add_categories;
@@ -175,7 +202,10 @@ inline constexpr std::string_view kVenturePackage = "com.xrdroid.venture";
 inline constexpr std::string_view kPlatformProvider = "org.venture_emu.game.PlatformInit";
 inline constexpr std::string_view kPlatformXrProvider = "org.venture_emu.game.PlatformInit$WithXr";
 inline constexpr std::string_view kSettingsProvider = "org.venture_emu.game.PlatformInit$SettingsOnly";
+inline constexpr std::string_view kPlatformOpenXrProvider = "org.venture_emu.game.PlatformInit$WithOpenXr";
+inline constexpr std::string_view kOpenXrProvider = "org.venture_emu.game.PlatformInit$OpenXrOnly";
 inline constexpr std::string_view kPlatformLoader = "libovrplatformloader.so";
+inline constexpr std::string_view kHorizonAudio = "libhzos.meta.so";
 // The Khronos Android loader's runtime brokers and permissions (OpenXR
 // loader specification, Android): a game whose loader Venture supplies
 // declares them.

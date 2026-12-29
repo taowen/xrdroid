@@ -3,6 +3,7 @@ import json
 import os
 import platform
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -22,6 +23,19 @@ with tempfile.TemporaryDirectory(prefix="venture-settings-cli-") as temporary:
     def run(*args):
         return command("settings", *args)
     assert run()["passthrough"] is True  # on by default
+    assert run()["cache-folder"] == "default"
+    cache = root / "Venture files"
+    run("set", "cache-folder", str(cache))
+    assert Path(run()["cache-folder"]) == cache
+    assert Path(json.loads((root / "settings.json").read_text())["cacheDirectory"]) == cache
+    assert (cache / ".venture-cache").is_dir()
+    assert not list((cache / ".venture-cache").iterdir())
+    rejected = subprocess.run([binary, "--offline", "--json", "settings", "set", "cache-folder",
+                               str(root / "settings.json")], env=env, capture_output=True, text=True, timeout=30)
+    assert rejected.returncode != 0 and Path(run()["cache-folder"]) == cache
+    run("set", "cache-folder", "default")
+    assert run()["cache-folder"] == "default"
+    assert "cacheDirectory" not in json.loads((root / "settings.json").read_text())
     frame = sys.platform == "linux" and platform.machine() == "aarch64"
     assert run()["mirror"] == ("off" if frame else "cropped") and run()["mirror-eye"] == "left"
     run("set", "mirror-eye", "right")
@@ -131,4 +145,27 @@ with tempfile.TemporaryDirectory(prefix="venture-settings-cli-") as temporary:
     assert len(copies) == 1 and copies[0].read_text() == "first"
     run("set", "steam-frame-passthrough", "on")  # legacy command remains usable
     assert run()["passthrough"] is True
+# A command that needs nothing from Meta looks up no store pages, online too: any connection would come to this proxy.
+with tempfile.TemporaryDirectory(prefix="venture-local-cli-") as temporary, socket.create_server(("127.0.0.1", 0)) as proxy:
+    root = Path(temporary)
+    (root / "settings.json").write_text(json.dumps({"checkForUpdates": False, "addGamesToSteam": False}))
+    install = root / "games" / "org.venture.store" / "1"
+    install.mkdir(parents=True)
+    (install / "fixture.apk").write_bytes(b"base")
+    (install / "plan.json").write_text(json.dumps({
+        "appId": "1000000000000001", "binaryId": "2000000000000001", "package": "org.venture.store", "version": "1",
+        "versionCode": 1, "files": [{"id": "2000000000000001", "name": "fixture.apk", "kind": "apk", "size": 4}],
+    }))
+    env = dict(os.environ, VENTURE_DATA_DIR=temporary, HTTPS_PROXY=f"http://127.0.0.1:{proxy.getsockname()[1]}")
+    result = subprocess.run([binary, "--json", "uninstall", "org.venture.store", "--yes"], env=env,
+                            capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0 and not install.exists(), result.stdout + result.stderr
+    proxy.setblocking(False)
+    try:
+        connection, _ = proxy.accept()
+    except BlockingIOError:
+        pass
+    else:
+        connection.close()
+        raise AssertionError("uninstalling a game connected to the network")
 print("PASS saved mixed reality, PC audio, performance overlay and texture compression settings and actual launcher-to-child environment")

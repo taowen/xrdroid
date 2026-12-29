@@ -1,15 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A minimal Quest-style game for tools/android/headset_play_test.py. It is a
-// NativeActivity whose APK ships stand-ins for Meta's libvrapi.so and
-// libovrplatformloader.so. Venture replaces them with its own libraries when
-// it adapts the game. At start the game loads both and calls into them as a
-// Quest game does: ovr_PlatformInitializeAndroid, then vrapi_Initialize. It
+// NativeActivity whose APK ships stand-ins for XR and Platform loaders.
+// Venture replaces them when it adapts the game. Exercise both early OpenXR
+// layer discovery and the engine's explicit loader initialization. The game
 // logs each step to logcat under VentureTestGame and finishes.
 #include <android/log.h>
+#include <android/looper.h>
 #include <android/native_activity.h>
 #include <dlfcn.h>
 #include <jni.h>
 #include <stdint.h>
+#include <string.h>
+#include <sys/eventfd.h>
+#include <unistd.h>
+
+#define XR_USE_PLATFORM_ANDROID
+#include <openxr/openxr.h>
+#include <openxr/openxr_platform.h>
 
 #define TAG "VentureTestGame"
 #define say(...) __android_log_print(ANDROID_LOG_INFO, TAG, __VA_ARGS__)
@@ -39,6 +46,59 @@ typedef const char* (*VrapiVersion)(void);
 
 void start_frames(ANativeActivity* activity, ANativeWindow* window);
 
+// The native app's lifecycle commands are delivered on its looper. Queue
+// one readable descriptor before VrApi startup and check it was not polled.
+static int event_seen(int fd, int events, void* data) {
+  (void)fd;
+  (void)events;
+  *(int*)data = 1;
+  return 0;
+}
+
+static int initialize_vrapi(VrapiInit init, const InitParms* parms) {
+  ALooper* looper = ALooper_forThread();
+  int seen = 0;
+  int fd = eventfd(1, EFD_CLOEXEC | EFD_NONBLOCK);
+  int queued = looper && fd >= 0 &&
+               ALooper_addFd(looper, fd, ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, event_seen, &seen) == 1;
+  int result = init(parms);
+  if (queued && !seen) ALooper_removeFd(looper, fd);
+  if (fd >= 0) close(fd);
+  say("vrapi: startup event %s", !queued ? "unavailable" : seen ? "consumed" : "preserved");
+  return result;
+}
+
+// Listing the game's own layers works even on an emulator with no runtime.
+static int has_quest_layer(PFN_xrEnumerateApiLayerProperties enumerate) {
+  XrApiLayerProperties layers[32] = {0};
+  for (unsigned i = 0; i < 32; ++i) layers[i].type = XR_TYPE_API_LAYER_PROPERTIES;
+  uint32_t count = 0;
+  if (XR_FAILED(enumerate(32, &count, layers))) return 0;
+  for (uint32_t i = 0; i < count; ++i)
+    if (!strcmp(layers[i].layerName, "XR_APILAYER_VENTURE_quest_compat")) return 1;
+  return 0;
+}
+
+static void check_loader(ANativeActivity* activity) {
+  void* loader = dlopen("libopenxr_loader.so", RTLD_NOW);
+  if (!loader) {
+    say("openxr: not loaded: %s", dlerror());
+    return;
+  }
+  PFN_xrEnumerateApiLayerProperties enumerate = dlsym(loader, "xrEnumerateApiLayerProperties");
+  PFN_xrGetInstanceProcAddr get = dlsym(loader, "xrGetInstanceProcAddr");
+  PFN_xrInitializeLoaderKHR initialize = NULL;
+  if (get) get(XR_NULL_HANDLE, "xrInitializeLoaderKHR", (PFN_xrVoidFunction*)&initialize);
+  if (!enumerate || !initialize) {
+    say("openxr: missing loader entry points");
+    return;
+  }
+  const int early = has_quest_layer(enumerate);
+  XrLoaderInitInfoAndroidKHR info = {XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR, NULL, activity->vm, activity->clazz};
+  const XrResult result = initialize((const XrLoaderInitInfoBaseHeaderKHR*)&info);
+  say("openxr: layer before=%d init=%d after=%d", early, result, has_quest_layer(enumerate));
+}
+
 static void run(ANativeActivity* activity) {
   JNIEnv* env = activity->env;
   say("start %s", GAME_ABI);
@@ -52,6 +112,7 @@ static void run(ANativeActivity* activity) {
     if (init) say("platform: ovr_PlatformInitializeAndroid returned %d", init("1234567890", activity->clazz, env));
   }
 
+  check_loader(activity);
   void* vrapi = dlopen("libvrapi.so", RTLD_NOW);
   if (!vrapi) {
     say("vrapi: not loaded: %s", dlerror());
@@ -62,7 +123,7 @@ static void run(ANativeActivity* activity) {
     if (init) {
       // VRAPI_STRUCTURE_TYPE_INIT_PARMS, VrApi 1.1, OpenGL ES 3.
       InitParms parms = {1, 1, 1, 1, 0, 0x10300, {activity->vm, env, activity->clazz}};
-      int result = init(&parms);
+      int result = initialize_vrapi(init, &parms);
       say("vrapi: vrapi_Initialize returned %d", result);
       if (result == 0) {
         activity->instance = vrapi;

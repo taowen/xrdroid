@@ -1,4 +1,7 @@
 import android.os.*;
+import android.speech.SpeechRecognizer;
+import android.view.DragEvent;
+import android.view.animation.*;
 import android.text.style.TtsSpan;
 import com.venture.runtime.*;
 import java.nio.file.*;
@@ -211,6 +214,49 @@ public final class FrameworkTest {
     boolean invalid = false;
     try { android.util.Base64.decode("a===", 0); } catch (IllegalArgumentException expected) { invalid = true; }
     check(invalid, "Base64 rejects malformed padding");
+    for (String malformed : List.of("!AAA=====", " AA=A=", "AA!==AB", "Zg=!")) {
+      invalid = false;
+      try { android.util.Base64.decode(malformed, 0); } catch (IllegalArgumentException expected) { invalid = true; }
+      check(invalid, "Base64 validates padding even with skipped bytes in " + malformed);
+    }
+    check(Arrays.equals(android.util.Base64.decode(" Z!g= =\u00a0", 0), new byte[]{'f'})
+        && Arrays.equals(android.util.Base64.decode(new byte[]{'x', 'Z', 'g', '=', '=', 'x'}, 1, 4, 0), new byte[]{'f'}),
+        "Base64 ignores skipped characters between padding bytes and respects decode bounds");
+    check(Arrays.equals(android.util.Base64.decode("-+/8=", 0), new byte[]{(byte) 0xfb, (byte) 0xff})
+        && Arrays.equals(android.util.Base64.decode("+ -_8=", 8), new byte[]{(byte) 0xfb, (byte) 0xff}),
+        "Base64 skips bytes from the other alphabet");
+    byte[] payload = new byte[230];
+    new Random(77).nextBytes(payload);
+    var original = payload.clone();
+    for (int flags = 0; flags < 16; flags++) {
+      var encoder = (flags & 8) == 0 ? java.util.Base64.getEncoder() : java.util.Base64.getUrlEncoder();
+      if ((flags & 1) != 0) encoder = encoder.withoutPadding();
+      String expected = encoder.encodeToString(payload);
+      if ((flags & 2) == 0) expected = expected.replaceAll(".{1,76}", "$0" + ((flags & 4) == 0 ? "\n" : "\r\n"));
+      byte[] encoded = android.util.Base64.encode(payload, flags);
+      check(Arrays.equals(payload, original) && Arrays.equals(encoded, expected.getBytes(java.nio.charset.StandardCharsets.US_ASCII))
+          && Arrays.equals(android.util.Base64.decode(encoded, flags), original), "Base64 multiline round trip, flags " + flags);
+    }
+    for (int size : new int[]{57, 58, 59, 60, 114, 115, 116, 117}) {
+      byte[] plain = Arrays.copyOf(payload, size);
+      for (int flags : new int[]{android.util.Base64.DEFAULT, android.util.Base64.CRLF}) {
+        byte[] lines = android.util.Base64.encode(plain, flags);
+        byte[] framed = new byte[lines.length + 7];
+        System.arraycopy(lines, 0, framed, 3, lines.length);
+        check(Arrays.equals(android.util.Base64.decode(framed, 3, lines.length, android.util.Base64.NO_WRAP), plain),
+            "Base64 wrapped slices honor all final quartet lengths at " + size + " bytes, flags " + flags);
+      }
+    }
+    byte[] irregular = android.util.Base64.encode(payload, android.util.Base64.DEFAULT);
+    irregular[76] = irregular[75];
+    irregular[75] = '\n';
+    check(Arrays.equals(android.util.Base64.decode(irregular, 0), payload), "noncanonical line breaks are still skipped");
+    byte[] earlyPad = android.util.Base64.encode(payload, android.util.Base64.DEFAULT);
+    earlyPad[10] = '=';
+    boolean rejectedPadding = false;
+    try { android.util.Base64.decode(earlyPad, 0); }
+    catch (IllegalArgumentException expected) { rejectedPadding = true; }
+    check(rejectedPadding, "wrapped data rejects interior padding");
     var pair = android.util.Pair.create("a", null);
     check(android.util.Log.getStackTraceString(null).isEmpty(), "Log stack trace of no throwable is empty");
     check(android.util.Log.getStackTraceString(new RuntimeException(new java.net.UnknownHostException())).isEmpty(),
@@ -228,6 +274,54 @@ public final class FrameworkTest {
     var copy = sparse.clone(); copy.removeAtRange(1, 99);
     check(copy.size() == 1 && sparse.size() == 3 && copy.valueAt(0) == equal, "SparseArray clone owns arrays and shares values");
     copy.clear(); check(copy.size() == 0 && sparse.size() == 3, "SparseArray clear releases independent entries");
+    var ids = new android.util.SparseIntArray(0);
+    var timestamps = new android.util.SparseLongArray(1);
+    var enabled = new android.util.SparseBooleanArray(0);
+    copy.append(Integer.MIN_VALUE, null);
+    for (int i = 0; i < 65; i++) {
+      copy.append(i, first);
+      ids.append(i, i);
+      timestamps.put(i, Long.MIN_VALUE + i);
+      enabled.append(i, true);
+    }
+    copy.append(Integer.MAX_VALUE, equal);
+    copy.set(Integer.MAX_VALUE, null);
+    check(copy.size() == 67 && copy.keyAt(0) == Integer.MIN_VALUE && copy.keyAt(66) == Integer.MAX_VALUE
+        && copy.valueAt(66) == null && copy.valueAt(65) == first, "sparse object append grows and replaces the last key");
+    ids.append(64, -1); ids.put(-1, 99);
+    timestamps.append(-1, 0L); timestamps.append(64, Long.MAX_VALUE);
+    enabled.append(-1, true); enabled.put(64, false);
+    check(ids.size() == 66 && ids.keyAt(0) == -1 && ids.get(64) == -1 && ids.get(63) == 63
+        && timestamps.size() == 66 && timestamps.valueAt(64) == Long.MIN_VALUE + 63 && timestamps.get(64) == Long.MAX_VALUE
+        && enabled.size() == 66 && enabled.keyAt(0) == -1 && enabled.get(63) && !enabled.get(64),
+        "sparse primitives preserve sorted keys and values after growth, insertion and replacement");
+    copy.clear(); ids.clear(); timestamps.clear(); enabled.clear();
+    check(copy.indexOfKey(0) == -1 && ids.indexOfKey(0) == -1
+        && timestamps.indexOfKey(0) == -1 && enabled.indexOfKey(0) == -1, "sparse empty insertion points after clear");
+    for (int key : new int[] { -9, 0, 12 }) {
+      copy.put(key, equal); ids.put(key, key); timestamps.put(key, key); enabled.put(key, true);
+    }
+    for (int key : new int[] { Integer.MIN_VALUE, -4, 4, Integer.MAX_VALUE }) {
+      int insertion = key < -9 ? 0 : key < 0 ? 1 : key < 12 ? 2 : 3;
+      check(copy.indexOfKey(key) == ~insertion && ids.indexOfKey(key) == ~insertion
+          && timestamps.indexOfKey(key) == ~insertion && enabled.indexOfKey(key) == ~insertion,
+          "sparse signed insertion point for " + key);
+    }
+    copy.put(-9, first); ids.put(12, 99); timestamps.put(-9, Long.MIN_VALUE); enabled.put(12, false);
+    check(copy.size() == 3 && copy.valueAt(0) == first && ids.size() == 3 && ids.valueAt(2) == 99
+        && timestamps.size() == 3 && timestamps.valueAt(0) == Long.MIN_VALUE && enabled.size() == 3 && !enabled.valueAt(2),
+        "sparse endpoint replacements retain indices");
+    copy.removeAt(2); ids.removeAt(2); timestamps.removeAt(2); enabled.removeAt(2);
+    check(copy.indexOfKey(12) == ~2 && ids.indexOfKey(12) == ~2 && timestamps.indexOfKey(12) == ~2
+        && enabled.indexOfKey(12) == ~2, "sparse tail removal excludes old entries");
+    ids.clear();
+    for (int key = -10; key <= 10; ++key) ids.put(key, key);
+    check(ids.indexOfKey(0) == 10 && ids.get(7) == 7, "sparse dense keys span zero");
+    ids.removeAt(10);
+    check(ids.indexOfKey(0) == ~10 && ids.indexOfKey(1) == 10, "sparse gap changes a dense insertion point");
+    ids.put(Integer.MIN_VALUE, 1); ids.put(Integer.MAX_VALUE, 2);
+    check(ids.indexOfKey(0) == ~11 && ids.get(-8) == -8, "sparse key span can exceed a signed integer");
+    sparseRemovals();
     check(android.util.Size.parseSize("1920*1080").equals(new android.util.Size(1920, 1080)), "Size parses both separators");
     check(android.util.SizeF.parseSizeF("1.5x2.25").getHeight() == 2.25f, "SizeF fractional dimensions");
     var sizeParcel = Parcel.obtain();
@@ -256,7 +350,122 @@ public final class FrameworkTest {
         && rotation[1] == 1 && rotation[3] == -1, "sensor axes remap correctly in place");
     check(!android.hardware.SensorManager.remapCoordinateSystem(rotation, 1, 1, new float[9]), "duplicate sensor axes are invalid");
   }
+  private static void sparseRemovals() {
+    var items = new android.util.SparseArray<String>(8);
+    for (int i = 0; i < 6; ++i) items.append(i * 10, "v" + i);
+    items.removeAt(1);
+    items.removeAt(1);
+    check(items.get(10, "gone").equals("gone"), "SparseArray get sees a deleted key without shifting indices");
+    items.removeAt(2);
+    var copy = items.clone();
+    check(items.toString().equals("{0=v0, 30=v3, 40=v4, 50=v5}"), "SparseArray consecutive removals keep original indices");
+    copy.removeAtRange(2, 2);
+    copy.put(10, null);
+    copy.put(15, "new");
+    check(copy.size() == 5 && copy.get(10, "gone") == null && copy.indexOfKey(15) == 2
+        && copy.keyAt(3) == 40 && items.size() == 4, "SparseArray clone independently reuses deleted entries");
+    items.remove(30);
+    items.put(-1, "first");
+    items.removeAt(4);
+    check(items.indexOfValue("first") == 0 && items.indexOfKey(40) == 2 && items.size() == 3,
+        "SparseArray shifts pending deletions on insertion and compacts scattered gaps");
+    items.removeAt(0);
+    items.setValueAt(0, "zero");
+    check(items.keyAt(0) == 0 && items.get(0).equals("zero"), "SparseArray indexed writes compact pending deletions");
+
+    items.clear();
+    for (int i = 0; i < 6; ++i) items.append(i * 10, "v" + i);
+    items.removeAt(4);
+    items.removeAt(3);
+    items.removeAt(1);
+    items.delete(20);
+    check(items.size() == 2 && items.keyAt(0) == 0 && items.keyAt(1) == 50,
+        "SparseArray deletes by key after backward and scattered removals");
+
+    var full = new android.util.SparseArray<String>(3);
+    full.append(1, "a"); full.append(2, "b"); full.append(3, "c");
+    full.removeAtRange(0, 2);
+    full.put(1, "a"); full.put(2, "b"); full.append(4, "d");
+    full.delete(3);
+    var expected = new android.util.SparseArray<String>();
+    expected.append(1, "a"); expected.append(2, "b"); expected.append(4, "d");
+    check(expected.contentEquals(full) && expected.contentHashCode() == full.contentHashCode(),
+        "SparseArray growth after restoration preserves content equality");
+    full.removeAtRange(0, 3);
+    full.clear(); full.put(0, "reset");
+    check(full.size() == 1 && full.valueAt(0).equals("reset"), "SparseArray clear drops pending deletions");
+  }
+  static void editableLineCounts(android.content.Context context) {
+    var editor = new android.widget.EditText(context);
+    check(editor.getLineCount() == 0, "empty editor has no lines");
+    editor.setText("plain");
+    var previous = editor.getText();
+    editor.setText((CharSequence) null);
+    previous.append('\n');
+    check(editor.length() == 0 && editor.getLineCount() == 0, "null replaces the previous editable with an empty one");
+    editor.setText("a\r\n雪\u2028🙂\n\n");
+    check(editor.getLineCount() == 4 && editor.getLineCount() == 4, "only LF separates lines, including trailing blanks");
+    var text = editor.getText();
+    text.replace(1, 3, "x");
+    check(editor.getLineCount() == 3, "direct replacement removes a break");
+    text.insert(0, "\n");
+    text.delete(text.length() - 2, text.length());
+    check(editor.getLineCount() == 2, "insert and delete update the same editable");
+    text.clear();
+    check(editor.getLineCount() == 0, "clear resets the count");
+    editor.append("a");
+    check(editor.getLineCount() == 1, "append after clear");
+    editor.setFilters(new android.text.InputFilter[]{new android.text.InputFilter.LengthFilter(3)});
+    editor.append("\nb\n");
+    check(editor.getLineCount() == 2, "only the filtered replacement contributes breaks");
+
+    var observed = new ArrayList<Integer>();
+    var watched = new android.widget.EditText(context);
+    watched.setText("hello");
+    watched.addTextChangedListener(new android.text.TextWatcher() {
+      public void beforeTextChanged(CharSequence s, int start, int count, int after) { observed.add(watched.getLineCount()); }
+      public void onTextChanged(CharSequence s, int start, int before, int count) { observed.add(watched.getLineCount()); }
+      public void afterTextChanged(android.text.Editable e) {
+        if (e.length() == 6) e.append('\n');
+      }
+    });
+    watched.append("\n");
+    check(observed.equals(List.of(1, 2, 2, 3)) && watched.getLineCount() == 3, "nested edits update before callbacks");
+
+    var spans = new android.text.SpannableStringBuilder("abc");
+    spans.setSpan("left", 0, 1, 18);
+    spans.setSpan(Integer.valueOf(7), 1, 2, 18);
+    spans.setSpan("right", 1, 3, 18);
+    var names = spans.getSpans(1, 1, String.class);
+    check(Arrays.equals(names, new String[]{"left", "right"}), "typed spans preserve touching endpoints and insertion order");
+    spans.removeSpan(names[0]);
+    check(names[0].equals("left") && Arrays.equals(spans.getSpans(0, 3, Object.class), new Object[]{7, "right"}),
+        "span results are independent snapshots");
+
+    var display = new StringBuilder("one");
+    var queriedWatchers = new ArrayList<Class<?>>();
+    editor.setFilters(new android.text.InputFilter[0]);
+    editor.setEditableFactory(new android.text.Editable.Factory() {
+      public android.text.Editable newEditable(CharSequence source) {
+        check(source instanceof android.text.Editable, "custom factory receives an intermediate editable");
+        return new android.text.SpannableStringBuilder(source) {
+          @Override public String toString() { return display.toString(); }
+          @Override public <T> T[] getSpans(int start, int end, Class<T> type) {
+            queriedWatchers.add(type);
+            return super.getSpans(start, end, type);
+          }
+        };
+      }
+    });
+    editor.setText("plain");
+    editor.append("!");
+    check(queriedWatchers.contains(android.text.TextWatcher.class), "custom buffer supplies its own watcher query");
+    check(editor.getLineCount() == 1, "custom editable controls displayed text");
+    display.append("\ntwo");
+    check(editor.getLineCount() == 2, "custom editable can change without replace");
+  }
   private static void censusWidgets(android.content.Context context) {
+    editableLineCounts(context);
     var box = new android.widget.CheckBox(context);
     var changes = new ArrayList<Boolean>();
     box.setOnCheckedChangeListener((button, checked) -> {
@@ -476,6 +685,53 @@ public final class FrameworkTest {
             && jsonFailure("", false, r -> r.peek()) instanceof java.io.EOFException
             && jsonFailure("[1]", false, r -> r.beginObject()) instanceof IllegalStateException,
         "strict JsonReader refuses lenient syntax, NaN, octal, unterminated input and wrong token kinds");
+    for (int length : new int[]{0, 1, 1020, 1021, 1022, 1023, 1024, 2049}) {
+      String part = "x".repeat(length);
+      try (var chunked = new android.util.JsonReader(new java.io.StringReader(
+          "[\"" + part + "\",{\"" + part + "\":\"" + part + "\\u732b\\n\\\"tail\"}]"))) {
+        chunked.beginArray();
+        check(chunked.nextString().equals(part), "plain JSON value across buffer boundary " + length);
+        chunked.beginObject();
+        check(chunked.nextName().equals(part) && chunked.nextString().equals(part + "猫\n\"tail"),
+            "JSON names and escaped values survive refills " + length);
+        chunked.endObject();
+        chunked.endArray();
+      }
+      try (var literalReader = new android.util.JsonReader(new java.io.StringReader(
+          "{" + " ".repeat(length) + "id:-42,ok:true,unused:null}"))) {
+        literalReader.setLenient(true);
+        literalReader.beginObject();
+        check(literalReader.nextName().equals("id") && literalReader.nextInt() == -42
+            && literalReader.nextName().equals("ok") && literalReader.nextBoolean()
+            && literalReader.nextName().equals("unused"), "unquoted JSON names and literals at buffer offset " + length);
+        literalReader.nextNull();
+        literalReader.endObject();
+      }
+    }
+    check(jsonFailure("[\"abc\nxy", false, r -> { r.beginArray(); r.nextString(); }).getMessage()
+        .contains("line 2 column 3"), "a raw newline resets the JSON column inside a quoted value");
+    try (var skipReader = new android.util.JsonReader(new java.io.StringReader(
+        "[[],{\"drop\":[\"" + "x".repeat(3001) + "\\u732b\\n\"],\"keep\":\"cat\"}]"))) {
+      skipReader.beginArray();
+      skipReader.beginArray();
+      try {
+        skipReader.skipValue();
+        throw new AssertionError("skipped past an empty array");
+      } catch (IllegalStateException expected) {
+        check(!skipReader.hasNext(), "a failed skip leaves the container end available");
+      }
+      skipReader.endArray();
+      skipReader.beginObject();
+      check(skipReader.nextName().equals("drop"), "JSON field before a skipped region");
+      skipReader.skipValue();
+      check(skipReader.nextName().equals("keep") && skipReader.nextString().equals("cat"),
+          "skipping nested, escaped and long strings preserves following names and values");
+      skipReader.endObject();
+      skipReader.endArray();
+    }
+    Throwable escapeFailure = jsonFailure("[\"\\u0x34\"]", false, r -> { r.beginArray(); r.skipValue(); });
+    check(escapeFailure instanceof NumberFormatException && "\\u0x34".equals(escapeFailure.getMessage()),
+        "skipped Unicode escapes still validate every digit");
     var loose = new android.util.JsonReader(new java.io.StringReader(
         ")]}'\n{a=>1; 'b'=x # comment\n, c:[1,,2,] /* block */ // line\n, d:NaN} true"));
     loose.setLenient(true);
@@ -528,11 +784,115 @@ public final class FrameworkTest {
     var uri = android.net.Uri.parse("https://user@EXAMPLE.test:443/a%2Fb//c/?q=a+b%20c#f");
     check(uri.getPort() == 443 && uri.getUserInfo().equals("user") && uri.getPathSegments().equals(List.of("a/b", "c")), "URI splits encoded paths before decoding");
     check(uri.getQueryParameter("q").equals("a b c") && android.net.Uri.decode("a+b").equals("a+b"), "only query parameters decode plus as space");
+    var paths = android.net.Uri.parse("content://p//a///b%2Fc%20%E7%8C%AB///?skip=/another");
+    check(paths.getPathSegments().equals(List.of("a", "b/c 猫")) && paths.getLastPathSegment().equals("b/c 猫"),
+        "last segment skips trailing separators and preserves encoded slashes");
+    try {
+      paths.getPathSegments().set(0, "changed");
+      throw new AssertionError("modified URI path segments");
+    } catch (UnsupportedOperationException expected) {
+      check(paths.getPathSegments().equals(List.of("a", "b/c 猫")), "URI path segments stay immutable across reads");
+    }
+    check(opaque.getLastPathSegment() == null && android.net.Uri.parse("content://p///").getLastPathSegment() == null
+        && android.net.Uri.parse("one").getLastPathSegment().equals("one"), "missing, root and relative last segments");
+    var params = android.net.Uri.parse("/p?bare&&a+b=A+B&a%20b=C+D&a+b=E%2BF&bare=x=y&");
+    check(new ArrayList<>(params.getQueryParameterNames()).equals(List.of("bare", "", "a+b", "a b"))
+        && android.net.Uri.parse("/?q&").getQueryParameterNames().equals(Set.of("q"))
+        && android.net.Uri.parse("/?").getQueryParameterNames().equals(Set.of("")),
+        "query names retain first occurrence order and empty names before the final separator");
+    check(params.getQueryParameter("a b").equals("C D") && params.getQueryParameters("a b").equals(List.of("A+B", "E+F")),
+        "Android 12L uses different space conventions in singular and plural parameter lookups");
+    check(params.getQueryParameters("bare").equals(List.of("", "x=y")) && params.getQueryParameter("bar") == null
+        && params.getQueryParameters("").equals(List.of("", "")), "query lookup respects name and value boundaries");
+    var boundaries = android.net.Uri.parse("/p?alias=aa&aaa=prefix&xaa=suffix&aa=first&a%26%3Db=x&aa#&aa=fragment");
+    check(boundaries.getQueryParameter("aa").equals("first") && boundaries.getQueryParameters("aa").equals(List.of("first", ""))
+        && boundaries.getQueryParameter("a&=b").equals("x") && boundaries.getQueryParameter("fragment") == null,
+        "query lookup skips values, partial names and fragments, and matches escaped separators");
+    check(android.net.Uri.encode("a/猫?🐱", "/猫").equals("a/猫%3F%F0%9F%90%B1")
+        && android.net.Uri.decode("a%2Bb%F0%9F%90%B1%20c").equals("a+b🐱 c"), "URI allows named Unicode characters and escapes UTF-8");
+    check(android.net.Uri.decode("x%41%Gz%3").equals("xA\ufffd\0z\ufffd"), "partial and malformed escapes preserve Android replacement behavior");
     check(android.net.Uri.decode("%").equals("\ufffd") && uri.buildUpon().build().equals(uri), "malformed escapes are lenient and builder preserves components");
     check(android.net.Uri.parse("mailto:a b@example.test").isOpaque() && android.net.Uri.parse("relative/a").isRelative(), "opaque and relative StringUri classification");
     check(new android.content.Intent().setType("text/plain").setData(uri).getType() == null
         && new android.content.Intent().setData(uri).setType("text/plain").getData() == null, "Intent data/type setters clear the other component");
   }
+  private static void typedIntentExtras() {
+    var intent = new android.content.Intent();
+    intent.removeExtra("x");
+    check(intent.getExtras() == null && !intent.hasExtra("x") && intent.getIntExtra("x", 23) == 23
+        && intent.getStringExtra("x") == null && new android.content.Intent(intent).getExtras() == null,
+        "absent extras stay absent on reads, removal and copy");
+    check(intent.putExtras(new android.content.Intent()).getExtras() == null, "putExtras ignores absent bundles");
+    try {
+      intent.putExtras((Bundle) null);
+      throw new AssertionError("accepted null putExtras bundle");
+    } catch (NullPointerException expected) {
+      check(intent.getExtras() == null, "a rejected null source leaves extras absent");
+    }
+    check(intent.putExtras(new Bundle()).getExtras().isEmpty(), "explicit empty extras are present");
+    intent.removeExtra("x");
+    check(intent.getExtras() == null, "removal clears an empty bundle");
+    var source = new android.content.Intent("test").putExtra("a", 7).putExtra("b", (String) null);
+    intent.replaceExtras(source);
+    source.removeExtra("b");
+    intent.getExtras().clear();
+    check(intent.hasExtra("b") && intent.getIntExtra("a", 0) == 7, "replacement and retrieval copy extra mappings");
+    intent.removeExtra("b");
+    intent.removeExtra("a");
+    check(intent.getExtras() == null, "removing the last key makes extras absent");
+    Bundle values = new Bundle();
+    values.putInt("a", 2);
+    intent.replaceExtras(values);
+    values.clear();
+    source.putExtra("c", "other");
+    intent.fillIn(source, 0);
+    check(intent.getIntExtra("a", 0) == 2 && "other".equals(intent.getStringExtra("c")),
+        "fillIn copies incoming extras while retaining local values");
+    intent.replaceExtras((Bundle) null);
+    Parcel parcel = Parcel.obtain();
+    intent.writeToParcel(parcel, 0);
+    new android.content.Intent("empty").putExtras(new Bundle()).writeToParcel(parcel, 0);
+    source.writeToParcel(parcel, 0);
+    source.removeExtra("a");
+    parcel.writeParcelable(intent, 0);
+    parcel.setDataPosition(0);
+    check("test".equals(parcel.readString()) && parcel.readBundle() == null
+        && "empty".equals(parcel.readString()) && parcel.readBundle().isEmpty()
+        && "test".equals(parcel.readString()) && parcel.readBundle().getInt("a") == 7
+        && parcel.<android.content.Intent>readParcelable(null).getExtras() == null && parcel.dataAvail() == 0,
+        "Intent parcel slots preserve null extras and snapshot present bundles");
+    parcel.recycle();
+    var uri = android.net.Uri.parse("content://test/item");
+    var numbers = new ArrayList<>(List.of(1, -2));
+    var names = new ArrayList<>(List.of("one", "two"));
+    var labels = new ArrayList<CharSequence>(List.of("text", new StringBuilder("value")));
+    check(intent.putExtra("b", (byte) -7).putExtra("s", (short) 1234).putExtra("c", 'λ')
+        .putExtra("flags", new boolean[]{true, false}).putExtra("shorts", new short[]{-4})
+        .putExtra("chars", new char[]{'a', 'λ'}).putExtra("longs", new long[]{Long.MAX_VALUE})
+        .putExtra("floats", new float[]{1.25f}).putExtra("doubles", new double[]{-3.5})
+        .putExtra("text", new CharSequence[]{"a", null}).putExtra("items", new Parcelable[]{uri, null})
+        .putIntegerArrayListExtra("numbers", numbers).putStringArrayListExtra("names", names)
+        .putCharSequenceArrayListExtra("labels", labels) == intent, "typed extra setters return the same Intent");
+    check(intent.getByteExtra("b", (byte) 0) == -7 && intent.getShortExtra("s", (short) 0) == 1234
+        && intent.getCharExtra("c", '0') == 'λ' && intent.getIntExtra("b", 91) == 91,
+        "narrow Intent extras preserve their Android types");
+    check(intent.getByteExtra("s", (byte) 5) == 5 && intent.getShortExtra("missing", (short) 42) == 42
+        && intent.getCharExtra("b", 'q') == 'q' && intent.getFloatArrayExtra("doubles") == null
+        && intent.getStringArrayListExtra("missing") == null, "typed Intent extras honor defaults on absent or wrong types");
+    check(intent.getBooleanArrayExtra("flags")[0] && intent.getShortArrayExtra("shorts")[0] == -4
+        && intent.getCharArrayExtra("chars")[1] == 'λ' && intent.getLongArrayExtra("longs")[0] == Long.MAX_VALUE
+        && intent.getFloatArrayExtra("floats")[0] == 1.25f && intent.getDoubleArrayExtra("doubles")[0] == -3.5,
+        "Intent preserves primitive array values");
+    check(intent.getCharSequenceArrayExtra("text")[1] == null && intent.getParcelableArrayExtra("items")[0] == uri
+        && intent.getIntegerArrayListExtra("numbers").equals(numbers) && intent.getStringArrayListExtra("names").equals(names)
+        && intent.getCharSequenceArrayListExtra("labels").get(1) == labels.get(1), "Intent preserves array and list entries");
+    var copy = new android.content.Intent(intent);
+    intent.putExtra("items", (Parcelable[]) null).putIntegerArrayListExtra("numbers", null);
+    check(intent.hasExtra("items") && intent.getParcelableArrayExtra("items") == null
+        && intent.getIntegerArrayListExtra("numbers") == null && copy.getParcelableArrayExtra("items")[0] == uri
+        && copy.getExtras().getIntegerArrayList("numbers").equals(numbers), "Intent copies own their extra mappings");
+  }
+
   private static void intentMatching() throws Exception {
     var type = new android.content.IntentFilter("view", "image/*");
     check(type.matchData("image/png", "content", android.net.Uri.parse("content://media/a")) >= 0
@@ -977,6 +1337,12 @@ public final class FrameworkTest {
         "recreating a channel updates its name but cannot raise its importance");
     check(notifications.areNotificationsEnabled() && notifications.getImportance() == android.app.NotificationManager.IMPORTANCE_DEFAULT,
         "the app's notifications are enabled");
+    class Listener extends android.service.notification.NotificationListenerService {}
+    var listenerComponent = new android.content.ComponentName(context, Listener.class);
+    check(!notifications.isNotificationListenerAccessGranted(listenerComponent),
+        "posting notifications does not grant notification listener access");
+    check(new Listener().onBind(new android.content.Intent(Listener.SERVICE_INTERFACE)) == null,
+        "notification listeners have no system binding");
     var action = new android.app.Notification.Action.Builder(
         android.graphics.drawable.Icon.createWithResource(context, 5), "Pause", alarm).build();
     var notification = new android.app.Notification.Builder(context, "emulation").addAction(action)
@@ -1020,6 +1386,11 @@ public final class FrameworkTest {
     storage.unmountObb(obbImage.toString(), false, new android.os.storage.OnObbStateChangeListener() {});
     check(!storage.isObbMounted(obbImage.toString()), "an unmounted OBB image is no longer mounted");
     var activities = (android.app.ActivityManager) context.getSystemService(android.content.Context.ACTIVITY_SERVICE);
+    var activityService = android.app.ActivityManager.getService();
+    activityService.setRenderThread(android.os.Process.myTid());
+    check(activityService == android.app.ActivityManager.getService()
+        && activityService.asBinder().queryLocalInterface("android.app.IActivityManager") == activityService,
+        "HardwareRenderer can register its thread with the local activity manager");
     check(activities.getHistoricalProcessExitReasons(null, 0, 0).isEmpty(), "no earlier process exits are recorded");
     var attributes = new android.media.AudioAttributes.Builder()
         .setLegacyStreamType(android.media.AudioManager.STREAM_ALARM).build();
@@ -1077,6 +1448,15 @@ public final class FrameworkTest {
     check(audio.requestAudioFocus(focus) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         && audio.abandonAudioFocusRequest(focus) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
         && audio.generateAudioSessionId() != audio.generateAudioSessionId(), "audio focus requests and session ids");
+    // SKYBOX 2.1.0 loads a subclass of AudioPlaybackCallback during startup.
+    var playback = new android.media.AudioManager.AudioPlaybackCallback() {
+      @Override public void onPlaybackConfigChanged(List<android.media.AudioPlaybackConfiguration> configs) {
+        super.onPlaybackConfigChanged(configs);
+      }
+    };
+    audio.registerAudioPlaybackCallback(playback, null);
+    check(audio.getActivePlaybackConfigurations().isEmpty(), "no playback is active at startup");
+    audio.unregisterAudioPlaybackCallback(playback);
     check(audio.getActiveRecordingConfigurations().isEmpty(), "no recordings are active without an AudioRecord");
     var horizon = context.createPackageContext("com.oculus.horizon", 0);
     check(horizon.getPackageName().equals("com.oculus.horizon")
@@ -1260,6 +1640,136 @@ public final class FrameworkTest {
         && cursor.getPosition() == 2 && !cursor.move(-5) && cursor.isBeforeFirst(), "cursor positions clamp");
     cursor.close();
     check(cursor.isClosed() && !cursor.hasWindow(), "closing a cursor releases its window");
+  }
+  // YouTube VR loads a listener implementation during Application.onCreate,
+  // before any view needs to draw an animation.
+  private static void viewAnimationListener() throws Exception {
+    class AppListener implements android.view.animation.Animation.AnimationListener {
+      public void onAnimationStart(android.view.animation.Animation animation) {}
+      public void onAnimationEnd(android.view.animation.Animation animation) {}
+      public void onAnimationRepeat(android.view.animation.Animation animation) {}
+    }
+    Class<?> listener = Class.forName("android.view.animation.Animation$AnimationListener");
+    check(listener.isInstance(new AppListener()), "app can load a view animation listener");
+    for (String name : java.util.List.of("onAnimationStart", "onAnimationEnd", "onAnimationRepeat")) {
+      check(listener.getMethod(name, android.view.animation.Animation.class).getReturnType() == void.class,
+          "view animation listener signature: " + name);
+    }
+  }
+  private static void viewAnimations() throws Exception {
+    var frame = new Transformation();
+    float[] matrix = new float[9];
+    var slide = new TranslateAnimation(Animation.RELATIVE_TO_SELF, -1,
+        Animation.RELATIVE_TO_PARENT, 0.5f, Animation.ABSOLUTE, 10, Animation.ABSOLUTE, 20);
+    slide.setInterpolator(new LinearInterpolator());
+    slide.setDuration(100);
+    slide.setStartOffset(10);
+    slide.setRepeatCount(1);
+    slide.setRepeatMode(Animation.REVERSE);
+    var events = new ArrayList<String>();
+    slide.setAnimationListener(new Animation.AnimationListener() {
+      public void onAnimationStart(Animation a) { events.add("start"); }
+      public void onAnimationRepeat(Animation a) { events.add("repeat"); }
+      public void onAnimationEnd(Animation a) { events.add("end"); }
+    });
+    slide.initialize(40, 30, 200, 100);
+    slide.start();
+    check(slide.getTransformation(500, frame), "slide starts on first frame");
+    frame.getMatrix().getValues(matrix);
+    check(matrix[2] == -40 && matrix[5] == 10, "start offset holds initial translation");
+    slide.getTransformation(560, frame);
+    frame.getMatrix().getValues(matrix);
+    check(matrix[2] == 30 && matrix[5] == 15, "relative and absolute translation midpoint");
+    check(slide.getTransformation(610, frame), "repeat keeps animation alive");
+    slide.getTransformation(620, frame);
+    check(!slide.getTransformation(730, frame), "reverse finishes");
+    frame.getMatrix().getValues(matrix);
+    slide.cancel();
+    check(matrix[2] == -40 && events.equals(List.of("start", "repeat", "end")),
+        "reverse returns to origin with one end callback");
+    slide.start();
+    slide.getTransformation(800, frame);
+    slide.cancel();
+    check(!slide.getTransformation(810, frame) && slide.hasEnded() && events.size() == 5,
+        "restart and cancellation");
+
+    var set = new AnimationSet(true);
+    set.setDuration(100);
+    set.setInterpolator(new LinearInterpolator());
+    set.addAnimation(new ScaleAnimation(1, 2, 1, 2, Animation.RELATIVE_TO_SELF, 0.5f,
+        Animation.RELATIVE_TO_SELF, 0.5f));
+    set.addAnimation(new TranslateAnimation(0, 20, 0, 10));
+    set.addAnimation(new AlphaAnimation(1, 0));
+    set.initialize(40, 20, 200, 100);
+    set.setStartTime(100);
+    check(set.getTransformation(150, frame, 1), "set runs all children");
+    frame.getMatrix().getValues(matrix);
+    check(matrix[0] == 1.5f && matrix[2] == 0 && matrix[5] == 0 && frame.getAlpha() == 0.5f,
+        "scale around center, then translate and fade");
+    check(!set.getTransformation(200, frame) && set.hasEnded(), "set completion");
+    var curve = new PathInterpolator(0.42f, 0, 0.58f, 1);
+    check(Math.abs(curve.getInterpolation(0.5f) - 0.5f) < 0.001f
+        && new AccelerateInterpolator().getInterpolation(0.5f) == 0.25f
+        && new DecelerateInterpolator().getInterpolation(0.5f) == 0.75f, "interpolators");
+
+    var resources = new android.content.res.Resources(null, new android.util.DisplayMetrics(), null) {
+      @Override public java.io.InputStream openRawResource(int id) {
+        String xml = id == 1 ? """
+            <set xmlns:android="http://schemas.android.com/apk/res/android" android:duration="100">
+              <translate android:fromXDelta="-50%" android:toXDelta="50%p"/>
+              <alpha android:fromAlpha="0" android:toAlpha="1"/>
+            </set>""" : "<linearInterpolator/>";
+        return new java.io.ByteArrayInputStream(xml.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+      }
+    };
+    var system = new android.content.Context();
+    var fade = AnimationUtils.loadAnimation(system, android.R.anim.fade_in);
+    check(fade.getDuration() > 0 && fade.getDuration() < 10000, "compiled fade duration");
+    fade.initialize(100, 100, 100, 100);
+    fade.setStartTime(0);
+    frame.clear();
+    fade.getTransformation(fade.getDuration() / 2, frame);
+    check(frame.getAlpha() > 0 && frame.getAlpha() < 1, "compiled fade alpha");
+    var thread = new HandlerThread("view animation test");
+    thread.start();
+    try {
+      var context = new android.content.Context() {
+        @Override public android.content.res.Resources getResources() { return resources; }
+        @Override public Looper getMainLooper() { return thread.getLooper(); }
+      };
+      var loaded = AnimationUtils.loadAnimation(context, 1);
+      loaded.setInterpolator(AnimationUtils.loadInterpolator(context, 2));
+      loaded.initialize(40, 20, 200, 100);
+      loaded.setStartTime(100);
+      loaded.getTransformation(150, frame);
+      frame.getMatrix().getValues(matrix);
+      check(matrix[2] == 40 && frame.getAlpha() == 0.5f, "XML set resolves percentages");
+      var view = new android.view.View(context);
+      var replacement = new RotateAnimation(0, 90);
+      replacement.setFillAfter(true);
+      var done = new CountDownLatch(1);
+      var first = new TranslateAnimation(0, 10, 0, 0);
+      first.setAnimationListener(new Animation.AnimationListener() {
+        public void onAnimationStart(Animation a) {}
+        public void onAnimationRepeat(Animation a) {}
+        public void onAnimationEnd(Animation a) { view.startAnimation(replacement); }
+      });
+      replacement.setAnimationListener(new Animation.AnimationListener() {
+        public void onAnimationStart(Animation a) {}
+        public void onAnimationRepeat(Animation a) {}
+        public void onAnimationEnd(Animation a) { view.post(done::countDown); }
+      });
+      view.startAnimation(first);
+      view.post(view::attach);
+      check(done.await(5, TimeUnit.SECONDS) && view.getAnimation() == replacement,
+          "attached view retains fillAfter animation started by callback");
+      view.clearAnimation();
+      check(view.getAnimation() == null, "clear animation");
+      view.detach();
+    } finally {
+      thread.quitSafely();
+      thread.join(3000);
+    }
   }
   // GameAnalytics (Puzzling Places) samples FPS with an infinitely repeating
   // ValueAnimator started on the main Looper and ends it from the GA thread's posts.
@@ -1483,6 +1993,9 @@ public final class FrameworkTest {
     memoryHostField.set(null, java.lang.reflect.Proxy.newProxyInstance(Host.class.getClassLoader(), new Class<?>[]{Host.class},
         (p, method, args) -> {
           if (method.getName().equals("processMemory")) return new long[]{4096, 1024};
+          if (method.getName().equals("audioDevices")) return new android.media.AudioDeviceInfo[]{
+              new android.media.AudioDeviceInfo(1, false, "speaker"),
+              new android.media.AudioDeviceInfo(2, true, "mic")};
           if (method.getName().equals("audioOutputProperties")) return new int[]{0, 0};  // no output device
           throw new UnsupportedOperationException(method.getName());
         }));
@@ -1510,8 +2023,17 @@ public final class FrameworkTest {
           "AudioSystem reports the primary output's rate and period");
       // Meta XR Audio's EPS (Batman 1.0) opens its output at the device's last listed
       // rate and refused 192000: whatever the host endpoint runs at, the guest sees Quest's.
-      var speakerRates = new android.media.AudioDeviceInfo(1, false, "speaker").getSampleRates();
-      var micRates = new android.media.AudioDeviceInfo(2, true, "mic").getSampleRates();
+      var outputs = new android.media.AudioManager().getDevices(android.media.AudioManager.GET_DEVICES_OUTPUTS);
+      check(outputs.length == 1 && outputs[0].getType() == android.media.AudioDeviceInfo.TYPE_BUILTIN_SPEAKER
+          && outputs[0].isSink() && !outputs[0].isSource(), "voice chat can identify the headset speaker");
+      var speakerRates = outputs[0].getSampleRates();
+      var inputs = new android.media.AudioManager().getDevices(android.media.AudioManager.GET_DEVICES_INPUTS);
+      check(inputs.length == 1 && inputs[0].getType() == android.media.AudioDeviceInfo.TYPE_BUILTIN_MIC
+          && inputs[0].isSource() && !inputs[0].isSink(), "voice chat can identify the headset microphone");
+      var micRates = inputs[0].getSampleRates();
+      for (int encoding : inputs[0].getEncodings())
+        check(android.media.AudioRecord.getMinBufferSize(48000, android.media.AudioFormat.CHANNEL_IN_MONO, encoding) > 0,
+            "AudioRecord supports advertised microphone encoding " + encoding);
       check(java.util.Arrays.equals(speakerRates, new int[]{48000}) && micRates[micRates.length - 1] == 48000,
           "audio devices list Quest's rates, never a host endpoint's 96 or 192 kHz");
       // Photon Voice's echo-cancelling input routes voice chat (Android 12+).
@@ -1646,6 +2168,33 @@ public final class FrameworkTest {
     canvas.setMatrix(null);
     check(target.getPixel(3, 26) == 0xffffffff, "Canvas.setMatrix scales drawing");
     var fit = new android.graphics.Matrix();
+    fit.setValues(new float[]{0, -2, 11, 3, 1, 7, 0, 0, 1});
+    float[] points = {1, 2, 3, 4, 5};
+    float[] pairs = new float[5];
+    fit.mapPoints(pairs, points);
+    check(java.util.Arrays.equals(pairs, new float[]{7, 12, 3, 20, 0}),
+        "Matrix.mapPoints maps complete pairs and preserves an odd tail");
+    fit.mapVectors(pairs, points);
+    check(java.util.Arrays.equals(pairs, new float[]{-4, 5, -8, 13, 0}),
+        "Matrix.mapVectors uses only the linear part");
+    fit.mapPoints(pairs, 1, points, 0, 2);
+    fit.mapVectors(points, 1, points, 0, 2);
+    check(java.util.Arrays.equals(points, new float[]{1, -4, 5, -8, 13})
+        && java.util.Arrays.equals(pairs, new float[]{-4, 7, 12, 3, 20}),
+        "offset point and vector writes preserve unread inputs");
+    fit.mapVectors(points);
+    check(java.util.Arrays.equals(points, new float[]{8, -1, 16, 7, 13}),
+        "vectors can be mapped in place");
+    try {
+      fit.mapPoints(pairs, 1, points, 2, 2);
+      throw new AssertionError("short source accepted");
+    } catch (ArrayIndexOutOfBoundsException expected) {}
+    try {
+      fit.mapVectors(pairs, 2, points, 2, Integer.MAX_VALUE);
+      throw new AssertionError("overflowing pair count accepted");
+    } catch (ArrayIndexOutOfBoundsException expected) {}
+    check(java.util.Arrays.equals(pairs, new float[]{-4, 7, 12, 3, 20}),
+        "invalid ranges fail before changing the destination");
     var mapped = new android.graphics.RectF(0, 0, 100, 50);
     check(fit.setRectToRect(new android.graphics.RectF(0, 0, 100, 50), new android.graphics.RectF(0, 0, 200, 200),
               android.graphics.Matrix.ScaleToFit.CENTER) && fit.mapRect(mapped)
@@ -1660,6 +2209,50 @@ public final class FrameworkTest {
     check(mapped.left == 10 && mapped.bottom == 210 && fit.invert(undo) && undo.mapRect(back, mapped)
               && Math.abs(back.right - 100) < 1e-3 && Math.abs(back.bottom - 50) < 1e-3,
           "Matrix FILL, mapRect and invert");
+    var sourceRect = new android.graphics.RectF(1, 2, 4, 6);
+    fit.setValues(new float[]{-2, 0, 5, 0, 3, -1, 0, 0, 1});
+    check(fit.mapRect(mapped, sourceRect) && mapped.equals(new android.graphics.RectF(-3, 5, 3, 17))
+        && sourceRect.equals(new android.graphics.RectF(1, 2, 4, 6)),
+        "Matrix negative scale sorts the mapped bounds and preserves the source");
+    fit.setScale(0, -1);
+    check(fit.mapRect(mapped) && mapped.equals(new android.graphics.RectF(0, -17, 0, -5)),
+        "Matrix maps a collapsed axis in place and reports a scale transform");
+    fit.setValues(new float[]{0, -2, 12, 3, 0, 2, 0, 0, 1});
+    check(fit.mapRect(mapped, sourceRect) && mapped.equals(new android.graphics.RectF(0, 5, 8, 14)),
+        "Matrix swaps axes on a scaled quarter turn");
+    fit.setValues(new float[]{1, -1, 0, 1, 1, 0, 0, 0, 1});
+    check(!fit.mapRect(mapped, sourceRect) && mapped.equals(new android.graphics.RectF(-5, 3, 2, 10)),
+        "Matrix rotation needs all four corners");
+    fit.setScale(-1, 2);
+    mapped.set(Float.NEGATIVE_INFINITY, -1, 2, Float.POSITIVE_INFINITY);
+    check(fit.mapRect(mapped) && mapped.left == -2 && mapped.top == -2
+        && mapped.right == Float.POSITIVE_INFINITY && mapped.bottom == Float.POSITIVE_INFINITY,
+        "Matrix scaling keeps infinite coordinates on their own axis");
+    mapped.set(0f, -0f, 0f, Float.NaN);
+    check(fit.mapRect(mapped) && Float.floatToRawIntBits(mapped.left) == Float.floatToRawIntBits(-0f)
+        && Float.isNaN(mapped.top) && Float.isNaN(mapped.bottom),
+        "Matrix scaling keeps signed zero and propagates NaN in its axis");
+    fit.reset();
+    fit.postRotate(180);
+    fit.postRotate(270);
+    fit.preRotate(90);
+    float[] edge = {0, -3, 0, 15};
+    fit.mapPoints(edge);
+    mapped.set(0, -3, 7, 15);
+    check(fit.mapRect(mapped) && Float.floatToIntBits(mapped.right) == Float.floatToIntBits(Math.max(edge[0], edge[2])),
+        "Matrix uses both ends of a signed-zero edge after composition");
+    fit.reset();
+    fit.preScale(Float.NEGATIVE_INFINITY, Float.MIN_VALUE);
+    fit.postRotate(270);
+    mapped.set(Float.NEGATIVE_INFINITY, -0f, Float.MIN_VALUE, Float.POSITIVE_INFINITY);
+    check(fit.mapRect(mapped) && Float.isNaN(mapped.left) && Float.isNaN(mapped.right),
+        "Matrix preserves nonfinite corner propagation after composition");
+    var subclass = new android.graphics.Matrix() {
+      @Override public void mapPoints(float[] points) { Arrays.fill(points, 42); }
+      @Override public boolean rectStaysRect() { return false; }
+    };
+    check(!subclass.mapRect(mapped, sourceRect) && mapped.equals(new android.graphics.RectF(42, 42, 42, 42)),
+        "Matrix preserves overridden mapping behavior");
     check(!fit.setRectToRect(new android.graphics.RectF(), new android.graphics.RectF(0, 0, 1, 1),
               android.graphics.Matrix.ScaleToFit.START) && fit.isIdentity(),
           "Matrix.setRectToRect from an empty rectangle resets and fails");
@@ -2614,6 +3207,223 @@ public final class FrameworkTest {
     thread.quitSafely();
   }
 
+  private static void longSparseArray() {
+    var values = new android.util.LongSparseArray<Object>(0);
+    Object a = new String("value"), b = new String("value");
+    long key = (1L << 40) + 5;
+    values.append(Long.MAX_VALUE, b);
+    values.append(Long.MIN_VALUE, a);
+    values.put(5L, b);
+    values.append(key, a);
+    values.put(key, null);
+    check(values.size() == 4 && values.keyAt(0) == Long.MIN_VALUE && values.keyAt(3) == Long.MAX_VALUE
+        && values.get(5L) == b && values.get(key, a) == null && values.get(key + 1, a) == a,
+        "LongSparseArray keeps full-width keys and distinguishes missing and null");
+    check(values.indexOfValue(b) == 1 && values.indexOfValue(new String("value")) == -1
+        && values.indexOfKey(key - 1) == ~2, "LongSparseArray uses identity lookup and sorted insertion points");
+    values.removeAt(1);
+    var copy = values.clone();
+    values.removeAt(2);
+    check(values.size() == 2 && values.valueAt(1) == b && copy.size() == 3 && copy.keyAt(1) == key,
+        "LongSparseArray clone owns pending deletions and shares values");
+    copy.setValueAt(1, b);
+    copy.remove(Long.MAX_VALUE);
+    copy.delete(Long.MIN_VALUE);
+    check(copy.size() == 1 && copy.get(key) == b && values.size() == 2, "LongSparseArray indexed writes and key removal");
+    copy.clear();
+    copy.put(-1, copy);
+    check(copy.toString().equals("{-1=(this Map)}"), "LongSparseArray formats self references");
+  }
+
+  private static void parcelSparseArrays() {
+    var objects = new android.util.SparseArray<Object>();
+    var flags = new android.util.SparseBooleanArray();
+    byte[] bytes = {1, 2};
+    var state = new android.os.Bundle();
+    state.putInt("count", 3);
+    objects.put(7, null); objects.put(-9, bytes); objects.put(3, state);
+    flags.put(7, false); flags.put(-9, true);
+    Parcel p = Parcel.obtain();
+    p.writeSparseArray(objects);
+    p.writeSparseBooleanArray(flags);
+    p.writeSparseArray(null);
+    p.writeSparseBooleanArray(null);
+    p.writeInt(42);
+    bytes[0] = 9;
+    objects.clear(); flags.clear(); state.clear();
+    for (int i = 0; i < 2; ++i) {
+      p.setDataPosition(0);
+      var items = p.readSparseArray(null);
+      var enabled = p.readSparseBooleanArray();
+      check(items.size() == 3 && items.keyAt(0) == -9 && items.get(7, "missing") == null
+          && ((byte[]) items.get(-9))[0] == 1 && ((android.os.Bundle) items.get(3)).getInt("count") == 3,
+          "Parcel preserves sparse keys, nulls and independent snapshots");
+      check(enabled.size() == 2 && enabled.keyAt(0) == -9 && enabled.get(-9) && !enabled.get(7, true)
+          && p.readSparseArray(null) == null && p.readSparseBooleanArray() == null && p.readInt() == 42
+          && p.dataAvail() == 0, "Parcel reads sparse booleans and null maps without disturbing following slots");
+      ((byte[]) items.get(-9))[0] = 4;
+      ((android.os.Bundle) items.get(3)).clear();
+      items.clear(); enabled.clear();
+    }
+    p.recycle();
+  }
+
+  private static void parcelArrays() {
+    Parcel parcel = Parcel.obtain();
+    parcel.writeBoolean(true);
+    parcel.writeByte((byte) -4);
+    parcel.writeInt(-1);
+    parcel.writeInt(257);
+    byte[] source = {1, 2, 3, 4};
+    parcel.writeByteArray(source, 1, 2);
+    source[1] = 0;
+    int[] ints = {3, Integer.MIN_VALUE};
+    parcel.writeIntArray(ints);
+    ints[0] = 0;
+    parcel.writeBooleanArray(new boolean[]{false, true});
+    parcel.writeCharArray(new char[]{'猫', 0});
+    parcel.writeLongArray(new long[]{Long.MIN_VALUE});
+    parcel.writeFloatArray(new float[]{Float.NaN, -0f});
+    parcel.writeDoubleArray(new double[]{Double.POSITIVE_INFINITY});
+    parcel.writeStringArray(new String[]{"abc", null});
+    parcel.writeIntArray(null);
+    parcel.writeIntArray(new int[0]);
+    parcel.writeByteArray(null, 1, 2);
+    int end = parcel.dataPosition();
+    for (int[] bounds : new int[][]{{-1, 1}, {1, -1}, {4, 1}, {Integer.MAX_VALUE, 2}, {1, Integer.MAX_VALUE}}) {
+      try {
+        parcel.writeByteArray(source, bounds[0], bounds[1]);
+        throw new AssertionError("accepted invalid byte slice");
+      } catch (ArrayIndexOutOfBoundsException expected) {
+        check(parcel.dataPosition() == end, "invalid byte slice leaves parcel unchanged");
+      }
+    }
+    parcel.setDataPosition(0);
+    check(parcel.readInt() == 1 && parcel.readInt() == -4 && parcel.readBoolean() && parcel.readByte() == 1,
+        "parcel booleans and signed bytes use integer slots");
+    byte[] bytes = new byte[2];
+    parcel.readByteArray(bytes);
+    int saved = parcel.dataPosition();
+    int[] copy = parcel.createIntArray();
+    check(Arrays.equals(bytes, new byte[]{2, 3}) && Arrays.equals(copy, new int[]{3, Integer.MIN_VALUE}),
+        "parcel owns snapshots of byte slices and primitive arrays");
+    copy[0] = 99;
+    parcel.setDataPosition(saved);
+    try {
+      parcel.readIntArray(new int[1]);
+      throw new AssertionError("accepted wrong buffer length");
+    } catch (RuntimeException expected) {
+      check("bad array lengths".equals(expected.getMessage()), "parcel rejects wrong destination length");
+    }
+    parcel.setDataPosition(saved);
+    parcel.readIntArray(ints);
+    boolean[] flags = new boolean[2];
+    char[] chars = new char[2];
+    long[] longs = new long[1];
+    float[] floats = new float[2];
+    double[] doubles = new double[1];
+    String[] names = new String[2];
+    parcel.readBooleanArray(flags);
+    parcel.readCharArray(chars);
+    parcel.readLongArray(longs);
+    parcel.readFloatArray(floats);
+    parcel.readDoubleArray(doubles);
+    parcel.readStringArray(names);
+    check(ints[0] == 3 && !flags[0] && flags[1] && chars[0] == '猫' && chars[1] == 0 && longs[0] == Long.MIN_VALUE
+        && Arrays.equals(floats, new float[]{Float.NaN, -0f}) && doubles[0] == Double.POSITIVE_INFINITY
+        && Arrays.equals(names, new String[]{"abc", null}), "parcel reads into caller buffers without aliasing");
+    check(parcel.createIntArray() == null && parcel.createIntArray().length == 0
+        && parcel.createByteArray() == null && parcel.dataAvail() == 0, "parcel keeps empty and null arrays distinct");
+    parcel.recycle();
+  }
+
+  private static void xmlStreams() throws Exception {
+    check(android.util.Xml.findEncodingByName(null) == android.util.Xml.Encoding.UTF_8, "default XML encoding");
+    check(android.util.Xml.findEncodingByName("uTf-16") == android.util.Xml.Encoding.UTF_16, "XML encoding case");
+    try {
+      android.util.Xml.findEncodingByName("utf8");
+      throw new AssertionError("undocumented XML alias accepted");
+    } catch (java.io.UnsupportedEncodingException expected) {}
+
+    var events = new ArrayList<String>();
+    var text = new StringBuilder();
+    var handler = new org.xml.sax.helpers.DefaultHandler() {
+      @Override public void startElement(String uri, String local, String qName, org.xml.sax.Attributes attributes) {
+        events.add(uri + "/" + local + "/" + attributes.getValue("urn:p", "label"));
+      }
+      @Override public void characters(char[] chars, int start, int length) { text.append(chars, start, length); }
+      @Override public void endElement(String uri, String local, String qName) { events.add("/" + local); }
+    };
+    var out = new java.io.StringWriter();
+    var writer = android.util.Xml.newSerializer();
+    writer.setOutput(out);
+    writer.setPrefix("p", "urn:p");
+    writer.startTag("urn:p", "item").attribute("urn:p", "label", "café\t😀").attribute(null, "id", "0x13");
+    writer.text("@😀<&").cdsect("a]]>b😀");
+    writer.endTag("urn:p", "item").endDocument();
+    String xml = out.toString();
+    check(xml.contains("caf&#233;&#9;&#128512;") && xml.contains("@&#128512;&lt;&amp;"), "XML escaping");
+    android.util.Xml.parse(xml, handler);
+    check(events.equals(List.of("urn:p/item/café\t😀", "/item")) && text.toString().equals("@😀<&a]]>b😀"),
+        "namespaces, CDATA and supplementary text");
+    text.setLength(0);
+    android.util.Xml.parse(new java.io.StringReader("<r>x&amp;y</r>"), handler);
+    String latin = "<?xml version='1.0' encoding='UTF-8'?><r>é</r>";
+    android.util.Xml.parse(new java.io.ByteArrayInputStream(latin.getBytes(java.nio.charset.StandardCharsets.ISO_8859_1)),
+        android.util.Xml.Encoding.ISO_8859_1, handler);
+    check(text.toString().equals("x&yé"), "Reader and explicitly encoded XML bytes");
+    try {
+      android.util.Xml.parse("<a>\n</b>", handler);
+      throw new AssertionError("mismatched XML tags");
+    } catch (org.xml.sax.SAXParseException expected) {
+      check(expected.getLineNumber() == 2 && expected.getColumnNumber() > 0, "parse location");
+    }
+    try {
+      android.util.Xml.parse("<!DOCTYPE item><item/>", handler);
+      throw new AssertionError("doctype accepted");
+    } catch (org.xml.sax.SAXException expected) {}
+
+    var parser = android.util.Xml.newPullParser();
+    parser.setInput(new java.io.StringReader(xml));
+    var attrs = android.util.Xml.asAttributeSet(parser);
+    check(parser.nextTag() == 2 && "item".equals(parser.getName()) && "urn:p".equals(parser.getNamespace()),
+        "namespace-aware pull parser");
+    check(attrs.getAttributeCount() == 2 && "urn:p".equals(attrs.getAttributeNamespace(0))
+        && "café\t😀".equals(attrs.getAttributeValue("urn:p", "label"))
+        && attrs.getIdAttributeResourceValue(-1) == 19, "pull attribute view");
+    check(parser.nextText().equals("@😀<&a]]>b😀"), "pull parser round trip");
+    parser.setInput(new java.io.StringReader("<a mask='#ffffffff' flag='TRUE'><b flag='0' size='1.5' /></a>"));
+    parser.nextTag();
+    check(attrs.getAttributeUnsignedIntValue(0, 0) == -1 && attrs.getAttributeBooleanValue(null, "flag", false),
+        "unsigned and boolean attributes");
+    parser.nextTag();
+    check(!attrs.getAttributeBooleanValue(0, true) && attrs.getAttributeFloatValue(null, "size", 0) == 1.5f,
+        "attribute view follows the parser");
+
+    var stream = new java.io.ByteArrayOutputStream();
+    writer.setOutput(stream, "UTF-8");
+    writer.startDocument(null, true);
+    writer.startTag(null, "r").text("é".repeat(9000));
+    check(stream.size() > 0, "long text streams before the end of the document");
+    writer.endTag(null, "r").endDocument();
+    text.setLength(0);
+    android.util.Xml.parse(new java.io.ByteArrayInputStream(stream.toByteArray()), android.util.Xml.Encoding.UTF_8, handler);
+    check(text.toString().equals("é".repeat(9000)), "UTF-8 across output buffer boundaries");
+    var second = new java.io.StringWriter();
+    writer.setOutput(second);
+    writer.startDocument(null, null);
+    writer.startTag(null, "b").endTag(null, "b").endDocument();
+    check(second.toString().equals("<?xml version='1.0' ?><b />"), "reset encoding and document state");
+
+    for (String bad : List.of("\001", "\ud800", "\udc00", "\uffff")) {
+      writer.setOutput(new java.io.StringWriter());
+      try {
+        writer.startTag(null, "r").text(bad);
+        throw new AssertionError("invalid XML text");
+      } catch (IllegalArgumentException expected) {}
+    }
+  }
+
   public static void main(String[] args) throws Exception {
     if (args.length == 1 && args[0].equals("--host-quit")) {
       hostQuitFixture();
@@ -2623,6 +3433,38 @@ public final class FrameworkTest {
         "menu termination is on and quit diagnostics are off in the default fixture");
     check(AppMain.quitProgress() == 0 && AppMain.quitNativeCount() == 0,
         "default lifecycle has no menu termination admission state before a quit");
+    // Noclip VR's Firebase Auth resolves the class even on the portable path.
+    check(Class.forName("libcore.io.Memory") == libcore.io.Memory.class, "Firebase Memory class literal");
+    byte[] memory = new byte[10];
+    var little = java.nio.ByteOrder.LITTLE_ENDIAN;
+    var big = java.nio.ByteOrder.BIG_ENDIAN;
+    libcore.io.Memory.pokeLong(memory, 1, 0x0123456789abcdefL, little);
+    check(libcore.io.Memory.peekLong(memory, 1, big) == 0xefcdab8967452301L, "unaligned long byte order");
+    libcore.io.Memory.pokeInt(memory, 2, 0x10203040, big);
+    check(libcore.io.Memory.peekInt(memory, 2, little) == 0x40302010, "int byte order");
+    libcore.io.Memory.pokeShort(memory, 8, (short) 0x80ff, little);
+    check(libcore.io.Memory.peekShort(memory, 8, big) == (short) 0xff80, "signed short at array end");
+    try {
+      libcore.io.Memory.pokeLong(memory, 3, 0L, little);
+      check(false, "reject memory access past array end");
+    } catch (IndexOutOfBoundsException expected) {}
+    // Protobuf in Tink (EOS, Unreal Engine games) requires the raw-address overloads once the class exists.
+    var unsafeField = sun.misc.Unsafe.class.getDeclaredField("theUnsafe");
+    unsafeField.setAccessible(true);
+    var unsafe = (sun.misc.Unsafe) unsafeField.get(null);
+    long address = unsafe.allocateMemory(8);
+    try {
+      libcore.io.Memory.pokeLong(address, 0x0123456789abcdefL, true);
+      check(libcore.io.Memory.peekLong(address, false) == 0xefcdab8967452301L, "raw long swap");
+      libcore.io.Memory.pokeInt(address, 0x10203040, false);
+      check(libcore.io.Memory.peekInt(address, true) == 0x40302010, "raw int swap");
+      libcore.io.Memory.pokeByteArray(address, new byte[]{1, 2, 3, 4}, 1, 3);
+      byte[] raw = new byte[4];
+      libcore.io.Memory.peekByteArray(address, raw, 0, 3);
+      check(java.util.Arrays.equals(raw, new byte[]{2, 3, 4, 0}), "raw byte array copy");
+    } finally {
+      unsafe.freeMemory(address);
+    }
     questTlsClient();
     legacyApacheHttp();
     jsonStreams();
@@ -2704,6 +3546,7 @@ public final class FrameworkTest {
     dateFormatAndContrast();
     sdkExtensions();
     horizonOsVersion();
+    typedIntentExtras();
     intentMatching();
     manifestResolutionRegressions();
     lenientUris();
@@ -3113,6 +3956,17 @@ public final class FrameworkTest {
     // software keys, grant flags per requested permission, and the game's own class list.
     check(!((android.app.KeyguardManager) packaged.getSystemService(android.content.Context.KEYGUARD_SERVICE)).isDeviceSecure()
         && packaged.getSystemService(android.app.KeyguardManager.class) != null, "a game sees no lock screen credential");
+    var appOps = packaged.getSystemService(android.app.AppOpsManager.class);
+    check(appOps != null && appOps == packaged.getSystemService("appops"), "Firebase Analytics app ops service");
+    appOps.checkPackage(android.os.Process.myUid(), packaged.getPackageName());
+    check(appOps.checkOpNoThrow("android:camera", android.os.Process.myUid(), packaged.getPackageName())
+        == android.app.AppOpsManager.MODE_DEFAULT, "app ops defers to permission checks");
+    check(appOps.noteOpNoThrow("android:camera", -1, packaged.getPackageName())
+        == android.app.AppOpsManager.MODE_ERRORED, "app ops rejects a foreign uid");
+    try {
+      appOps.checkPackage(android.os.Process.myUid(), "com.example.absent");
+      check(false, "app ops rejects a foreign package");
+    } catch (SecurityException expected) {}
     check(((android.app.usage.UsageStatsManager) packaged.getSystemService(android.content.Context.USAGE_STATS_SERVICE))
         .queryUsageStats(0, 0, Long.MAX_VALUE).isEmpty(), "usage stats need an access a game never has");
     check(((android.view.accessibility.AccessibilityManager) packaged.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE))
@@ -3510,6 +4364,9 @@ public final class FrameworkTest {
     Bundle copy = new Bundle(b);
     b.putInt("count", 8);
     check(copy.getInt("count") == 4, "Bundle map copied");
+    parcelArrays();
+    parcelSparseArrays();
+    longSparseArray();
     Parcel p = Parcel.obtain();
     p.writeBundle(copy);
     p.writeLong(0x1122334455667788L);
@@ -3756,6 +4613,28 @@ public final class FrameworkTest {
     check(clicks.equals(List.of(-1)), "dialog button delivers selected identifier");
     var root = new android.widget.FrameLayout(context);
     var childView = new android.view.View(context);
+    var clip = android.content.ClipData.newPlainText("label", "text");
+    var drop = DragEvent.obtain(DragEvent.ACTION_DROP, 3, 7, childView, clip.getDescription(), clip, false);
+    check(drop.getAction() == DragEvent.ACTION_DROP && drop.getX() == 3 && drop.getY() == 7
+        && drop.getLocalState() == childView && drop.getClipDescription() == clip.getDescription()
+        && drop.getClipData() == clip && !drop.getResult(), "drag event preserves the drop payload");
+    var targetView = new android.view.View(context) {
+      int fallbackCalls;
+      @Override public boolean onDragEvent(DragEvent event) {
+        fallbackCalls++;
+        return event == drop;
+      }
+    };
+    targetView.setOnDragListener((view, event) -> view == targetView && event == drop);
+    check(targetView.dispatchDragEvent(drop) && targetView.fallbackCalls == 0, "drag listener consumes the drop");
+    targetView.setEnabled(false);
+    check(targetView.dispatchDragEvent(drop) && targetView.fallbackCalls == 1, "disabled view skips drag listener");
+    targetView.setEnabled(true);
+    targetView.setOnDragListener((view, event) -> false);
+    check(targetView.dispatchDragEvent(drop) && targetView.fallbackCalls == 2, "unhandled drag reaches the view");
+    targetView.setOnDragListener(null);
+    check(targetView.dispatchDragEvent(drop) && targetView.fallbackCalls == 3, "cleared listener leaves drag to view");
+    check(!childView.dispatchDragEvent(drop), "default view declines drags");
     var hierarchyEvents = new ArrayList<String>();
     root.setOnHierarchyChangeListener(new android.view.ViewGroup.OnHierarchyChangeListener() {
       public void onChildViewAdded(android.view.View parent, android.view.View child) {
@@ -4043,6 +4922,7 @@ public final class FrameworkTest {
     check(parser.nextTag() == 2 && parser.getAttributeValue(null, "a").equals("3"),
         "XMLPull attributes");
     check(parser.nextText().equals("hello & world"), "XMLPull text");
+    xmlStreams();
     for (int size = 0; size < 32; size++) {
       boolean rejected = false;
       try {
@@ -4074,6 +4954,34 @@ public final class FrameworkTest {
     check(com.google.android.play.core.tasks.OnCompleteListener.class
         .getMethod("onComplete", com.google.android.play.core.tasks.Task.class).getReturnType() == void.class,
         "legacy Play Core completion callback uses its own Task ABI");
+    // Metulas loads a RecognitionListener during MainActivity.onCreate.
+    class SpeechListener implements android.speech.RecognitionListener {
+      final List<Integer> errors = new ArrayList<>();
+      public void onReadyForSpeech(Bundle params) {}
+      public void onBeginningOfSpeech() {}
+      public void onRmsChanged(float rmsdB) {}
+      public void onBufferReceived(byte[] buffer) {}
+      public void onEndOfSpeech() {}
+      public void onError(int error) {
+        check(Looper.myLooper() == Looper.getMainLooper(), "speech errors use the main Looper");
+        errors.add(error);
+      }
+      public void onResults(Bundle results) {}
+      public void onPartialResults(Bundle results) {}
+      public void onEvent(int type, Bundle params) {}
+    }
+    var speechContext = new android.content.Context();
+    check(!SpeechRecognizer.isRecognitionAvailable(speechContext)
+        && !SpeechRecognizer.isOnDeviceRecognitionAvailable(speechContext), "no speech service installed");
+    var speechListener = new SpeechListener();
+    var recognizer = SpeechRecognizer.createSpeechRecognizer(speechContext);
+    recognizer.setRecognitionListener(speechListener);
+    recognizer.startListening(new android.content.Intent("android.speech.action.RECOGNIZE_SPEECH"));
+    check(speechListener.errors.isEmpty(), "speech error is asynchronous");
+    var disposed = SpeechRecognizer.createSpeechRecognizer(speechContext, null);
+    disposed.setRecognitionListener(speechListener);
+    disposed.startListening(new android.content.Intent());
+    disposed.destroy();
     var taskEvents = new ArrayList<String>();
     var remainingTasks = new java.util.concurrent.atomic.AtomicInteger(3);
     Runnable completeTask = () -> { if (remainingTasks.decrementAndGet() == 0) Looper.getMainLooper().quitSafely(); };
@@ -4109,6 +5017,11 @@ public final class FrameworkTest {
     check(broadcasts.isEmpty(), "broadcasts are delivered asynchronously");
     new Handler(Looper.getMainLooper()).postDelayed(() -> { throw new AssertionError("AsyncTask callback timeout"); }, 3000);
     Looper.loop();
+    check(speechListener.errors.equals(List.of(SpeechRecognizer.ERROR_CLIENT)),
+        "only the live recognizer reports the missing service");
+    recognizer.stopListening();
+    recognizer.cancel();
+    recognizer.destroy();
     check(broadcasts.equals(List.of("test.BROADCAST")), "only matching receivers get the broadcast");
     check(initialLayouts.get() == 1, "initial global layout delivered once for an attachment");
     check(initialLateChild.getMeasuredWidth() == 120 && initialLateChild.getMeasuredHeight() == 80,
@@ -4169,8 +5082,9 @@ public final class FrameworkTest {
           if (method.getName().equals("bindClass")) return null;
           throw new UnsupportedOperationException(method.getName());
         });
+    var accountCache = obbRoot.resolve("game/.venture-cache/users/local");
     RuntimeEnvironment.configure(new String[]{"test.game", obbRoot.resolve("base.apk").toString(),
-        obbRoot.resolve("data").toString(), obbRoot.resolve("cache").toString(), obbView.toString(),
+        obbRoot.resolve("data").toString(), accountCache.resolve("cache").toString(), obbView.toString(),
         obbRoot.resolve("lib").toString(), "32", obbRoot.resolve("app.jar").toString()}, obbHost);
     // This fixture's base.apk is not a zip, so the loader serves no APK Java resources.
     check(providerWarnings.remove("APK Java resources are unavailable (ZipException)"),
@@ -4192,10 +5106,47 @@ public final class FrameworkTest {
     // AOSP ContextImpl: code_cache is a sibling of cache in the data directory;
     // handleBindApplication names the EGL blob cache inside it.
     var codeCache = obbContext.getCodeCacheDir();
-    check(codeCache.equals(obbRoot.resolve("data").resolve("code_cache").toFile().getAbsoluteFile())
+    check(codeCache.equals(accountCache.resolve("code_cache").toFile().getAbsoluteFile())
         && codeCache.isDirectory()
         && RuntimeEnvironment.toGuestPath(codeCache.toString()).equals("/data/user/0/test.game/code_cache"),
-        "code cache directory is data/code_cache");
+        "code cache stays with the game under the account's cache root");
+    check(obbContext.getCacheDir().toPath().equals(accountCache.resolve("cache"))
+        && obbContext.getFilesDir().toPath().equals(obbRoot.resolve("data/files"))
+        && !Files.exists(obbRoot.resolve("data/cache")) && !Files.exists(obbRoot.resolve("data/code_cache")),
+        "cache directories are separate from save data");
+    for (String alias : List.of("/data/user/0/test.game", "/data/data/test.game")) {
+      check(RuntimeEnvironment.toHostPath(alias + "/code_cache").equals(codeCache.getPath())
+          && RuntimeEnvironment.toHostPath(alias + "/cache").equals(obbContext.getCacheDir().getPath())
+          && RuntimeEnvironment.toHostPath(alias + "/cache/../files").equals(obbContext.getFilesDir().getPath()),
+          "Android data and cache mounts agree for " + alias);
+    }
+    var sharedCache = obbContext.getExternalCacheDir();
+    check(GuestFiles.join(obbContext.getDataDir(), "cache").equals(obbContext.getCacheDir().getPath())
+        && GuestFiles.join(obbContext.getFilesDir(), "../code_cache").equals(codeCache.getPath())
+        && GuestFiles.join(obbContext.getCacheDir(), "../files").equals(obbContext.getFilesDir().getPath())
+        && GuestFiles.join("/data/data/test.game", "cache").equals(obbContext.getCacheDir().getPath())
+        && GuestFiles.join(Environment.getExternalStorageDirectory(), "Android/data/test.game/cache")
+            .equals(sharedCache.getPath())
+        && GuestFiles.join(obbContext.getExternalFilesDir(null), "il2cpp")
+            .equals(obbContext.getExternalFilesDir("il2cpp").getPath())
+        && GuestFiles.host(obbContext.getDataDir() + "/cache").equals(obbContext.getCacheDir().getPath())
+        && GuestFiles.join(obbContext.getDataDir(), "cacheable").equals(new java.io.File(obbContext.getDataDir(), "cacheable").getPath()),
+        "paths assembled from host-backed Android directories follow the same cache mounts");
+    check(obbContext.getExternalCacheDirs()[0].equals(sharedCache)
+        && sharedCache.toPath().equals(accountCache.resolve("external-data/cache"))
+        && Environment.MEDIA_MOUNTED.equals(Environment.getExternalStorageState(sharedCache)),
+        "external cache is mounted in the game's account cache");
+    for (String storage : List.of("/sdcard", "/storage/emulated/0", "/storage/self/primary", "/mnt/sdcard")) {
+      String shared = storage + "/Android/data/test.game";
+      check(RuntimeEnvironment.toHostPath(shared + "/cache").equals(sharedCache.getPath())
+          && RuntimeEnvironment.toHostPath(shared + "/files").equals(obbContext.getExternalFilesDir(null).getPath())
+          && RuntimeEnvironment.toHostPath(shared + "/files/il2cpp").equals(obbContext.getExternalFilesDir("il2cpp").getPath()),
+          "Android external cache and persistent files agree for " + storage);
+    }
+    check(obbContext.getExternalFilesDir("il2cpp").toPath().equals(accountCache.resolve("external-data/files/il2cpp"))
+        && RuntimeEnvironment.toGuestPath(obbContext.getExternalFilesDir("il2cpp").getPath())
+            .equals("/storage/emulated/0/Android/data/test.game/files/il2cpp"),
+        "Unity's extracted metadata stays with the game");
     android.app.ActivityThread.ventureAttach();
     var jvmTmpdir = System.getProperty("java.io.tmpdir");
     android.app.ActivityThread.currentActivityThread().ventureBindApplication(obbContext);
@@ -4207,6 +5158,8 @@ public final class FrameworkTest {
         "binding the application points TMPDIR and java.io.tmpdir at the cache directory");
     System.setProperty("java.io.tmpdir", jvmTmpdir);
     censusWidgets(obbContext);
+    viewAnimationListener();
+    viewAnimations();
     valueAnimators();
     sharedElementTransitions();
     cursors();
@@ -4309,6 +5262,40 @@ public final class FrameworkTest {
         "absent entries and directories are no resources");
     var services = java.util.ServiceLoader.load(Runnable.class, resourceLoader).stream().toList();
     check(services.size() == 1 && services.get(0).type() == ServiceRunnable.class, "ServiceLoader finds APK service files");
+    check(android.text.TextUtils.join("|", new Object[]{"", "", 1, null, ""}).equals("||1|null|")
+        && android.text.TextUtils.join("|", List.of("", "x", "")).equals("|x|")
+        && android.text.TextUtils.join(new StringBuilder("|"), new Object[]{"", "x"}).equals("|x")
+        && android.text.TextUtils.join(null, List.of("", "x")).equals("nullx")
+        && android.text.TextUtils.join("|", List.of()).isEmpty() && android.text.TextUtils.join("|", new Object[0]).isEmpty(),
+        "TextUtils joins delimiters between tokens even when earlier tokens are empty");
+    CharSequence sequence = new CharSequence() {
+      public int length() { return 3; }
+      public char charAt(int i) { return "abc".charAt(i); }
+      public CharSequence subSequence(int start, int end) { return "abc".subSequence(start, end); }
+      public String toString() { throw new AssertionError("unexpected materialization"); }
+    };
+    check(android.text.TextUtils.equals(sequence, "abc") && android.text.TextUtils.equals(new StringBuilder("abc"), sequence)
+        && android.text.TextUtils.equals(new StringBuilder("abc"), new StringBuilder("abc猫").deleteCharAt(3))
+        && !android.text.TextUtils.equals(sequence, "abb") && !android.text.TextUtils.equals(sequence, null),
+        "TextUtils compares mutable and custom sequences directly");
+    char[] targetChars = "----".toCharArray();
+    android.text.TextUtils.getChars(sequence, 1, 3, targetChars, 1);
+    check(new String(targetChars).equals("-bc-") && android.text.TextUtils.substring(sequence, 0, 2).equals("ab")
+        && android.text.TextUtils.substring(new StringBuilder("a猫b"), 1, 2).equals("猫"),
+        "TextUtils copies the requested character range without materializing the source");
+    check(android.text.TextUtils.indexOf("ababa", "aba", 1, 5) == 2 && android.text.TextUtils.indexOf("ababa", "aba", 1, 4) == -1
+        && android.text.TextUtils.indexOf("ababa", "", 7, 3) == 7 && android.text.TextUtils.indexOf("ababa", 'b', 2, 3) == -1
+        && android.text.TextUtils.indexOf(sequence, "bc", 1, 3) == 1, "TextUtils honors exclusive ends and empty needles");
+    check(android.text.TextUtils.isDigitsOnly("") && android.text.TextUtils.isDigitsOnly(new StringBuilder("٣𝟙"))
+        && !android.text.TextUtils.isDigitsOnly("1.0"), "digit checks accept non-BMP digits and empty sequences");
+    check(android.text.TextUtils.isGraphic("🐈") && !android.text.TextUtils.isGraphic("\u0001 \u2028\u200d")
+        && !android.text.TextUtils.isGraphic('\ud800'), "graphic checks distinguish code points from isolated surrogates");
+    check(android.text.TextUtils.htmlEncode("猫<&'\">").equals("猫&lt;&amp;&#39;&quot;&gt;"),
+        "TextUtils escapes five HTML characters and preserves ordinary Unicode");
+    var separatorPattern = java.util.regex.Pattern.compile(":");
+    check(android.text.TextUtils.split("", separatorPattern).length == 0
+        && Arrays.equals(android.text.TextUtils.split("a::", separatorPattern), new String[]{"a", "", ""}),
+        "pattern splitting preserves trailing empty strings and handles empty input");
     // Unity's AppUI GameActivity reads the locale's layout direction in onCreate (UG).
     check(android.text.TextUtils.getLayoutDirectionFromLocale(java.util.Locale.US) == android.util.LayoutDirection.LTR,
         "English lays out left to right");
@@ -4416,8 +5403,7 @@ public final class FrameworkTest {
     // DEX the app has at run time (Swappy's classes from the Android Game SDK)
     // goes through the host converter; the converted JAR serves its classes.
     byte[] dex = "dex\n035\0fixture".getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
-    Files.createDirectories(obbRoot.resolve("cache"));
-    Files.write(obbRoot.resolve("cache/ags1.dex"), dex);
+    Files.write(accountCache.resolve("cache/ags1.dex"), dex);
     dexResult[0] = lifecycleJar.toString();
     try (var loader = new dalvik.system.DexClassLoader("/data/user/0/test.game/cache/ags1.dex",
         null, null, FrameworkTest.class.getClassLoader())) {
@@ -4657,6 +5643,8 @@ public final class FrameworkTest {
     check(RuntimeEnvironment.toGuestPath(Environment.getRootDirectory().toString()).equals("/system"),
         "Environment.getRootDirectory projects the Android system partition");
     check(RuntimeEnvironment.toGuestPath(Environment.getDownloadCacheDirectory().toString()).equals("/data/cache")
+        && Environment.getDownloadCacheDirectory().toPath().equals(accountCache.resolve("volumes/data/cache"))
+        && RuntimeEnvironment.toHostPath("/data/cache").equals(Environment.getDownloadCacheDirectory().getPath())
         && Environment.getDownloadCacheDirectory().isDirectory(),
         "Environment.getDownloadCacheDirectory is the data partition's existing cache directory");
     var depth = new android.graphics.PixelFormat();

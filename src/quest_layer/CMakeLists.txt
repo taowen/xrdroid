@@ -5,48 +5,18 @@
 # (docs/design/native-headsets.md, section 5.4).
 include(${PROJECT_SOURCE_DIR}/cmake/OpenXRSdk.cmake)
 
-# The extensions the layer answers when the runtime lacks them, name:version.
-# One list for the code (generated extensions.inc) and the manifests, whose
-# instance_extensions the loader checks an application's request against.
-set(VENTURE_QUEST_LAYER_EXTENSIONS
-  XR_KHR_android_thread_settings:6
-  XR_EXT_performance_settings:4
-  XR_META_performance_metrics:2
-  XR_META_recommended_layer_resolution:1
-  XR_META_boundary_visibility:1
-  XR_FB_touch_controller_pro:1
-  XR_META_touch_controller_plus:1
-  XR_FB_display_refresh_rate:1
-  XR_FB_color_space:3
-  XR_FB_swapchain_update_state:3
-  XR_FB_foveation:1
-  XR_FB_foveation_configuration:1
-  XR_META_headset_id:2
-  XR_META_spatial_entity_discovery:1
-  XR_KHR_locate_spaces:1)
-if(ANDROID)
-  list(APPEND VENTURE_QUEST_LAYER_EXTENSIONS XR_FB_hand_tracking_aim:2 XR_FB_hand_tracking_mesh:3)
-endif()
-set(venture_quest_layer_name XR_APILAYER_VENTURE_quest_compat)
+include(${PROJECT_SOURCE_DIR}/cmake/QuestLayerExtensions.cmake)
 
-set(venture_quest_layer_code "")
-set(venture_quest_layer_json "")
-foreach(entry IN LISTS VENTURE_QUEST_LAYER_EXTENSIONS)
-  string(REPLACE ":" ";" parts "${entry}")
-  list(GET parts 0 name)
-  list(GET parts 1 version)
-  string(APPEND venture_quest_layer_code "{\"${name}\", ${version}},\n")
-  if(venture_quest_layer_json)
-    string(APPEND venture_quest_layer_json ",")
-  endif()
-  string(APPEND venture_quest_layer_json "\n      {\"name\": \"${name}\", \"extension_version\": \"${version}\"}")
-endforeach()
-file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/quest_layer/extensions.inc"
-  CONTENT "// Generated from VENTURE_QUEST_LAYER_EXTENSIONS (src/quest_layer/CMakeLists.txt).\n${venture_quest_layer_code}")
-
-add_library(venture_quest_layer_core STATIC layer.cpp records.cpp frame_timing.cpp
+add_library(venture_quest_layer_core STATIC layer.cpp anchors.cpp scene.cpp records.cpp frame_timing.cpp
+  hands.cpp hand_actions.cpp
+  ${PROJECT_SOURCE_DIR}/src/runtime/xr/hands.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/core/device_identity.cpp)
-target_include_directories(venture_quest_layer_core PRIVATE ${PROJECT_SOURCE_DIR}/src/runtime)
+if(ANDROID)
+  # Our PC runtime has an android/looper.h, too. Use the NDK for angle includes.
+  target_compile_options(venture_quest_layer_core PRIVATE -iquote ${PROJECT_SOURCE_DIR}/src/runtime)
+else()
+  target_include_directories(venture_quest_layer_core PRIVATE ${PROJECT_SOURCE_DIR}/src/runtime)
+endif()
 target_include_directories(venture_quest_layer_core PUBLIC ${PROJECT_SOURCE_DIR}/src
   PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(venture_quest_layer_core PUBLIC
@@ -58,18 +28,9 @@ if(TARGET Vulkan::Headers)
   target_link_libraries(venture_quest_layer_core PRIVATE Vulkan::Headers)
 endif()
 if(ANDROID)
-  target_sources(venture_quest_layer_core PRIVATE android_window.cpp android_overlay.cpp unity_pause_bridge.cpp pico_hand_pinch.cpp
-    ${PROJECT_SOURCE_DIR}/src/runtime/xr/hands.cpp
+  target_sources(venture_quest_layer_core PRIVATE android_overlay.cpp unity_pause_bridge.cpp
     ${PROJECT_SOURCE_DIR}/src/runtime/xr/stats_panel.cpp)
-  target_link_libraries(venture_quest_layer_core PUBLIC log EGL GLESv3 vulkan)
-  option(VENTURE_ANDROID_INPUT_DEBUG "Enable ADB right controller diagnostics (development only)" OFF)
-  if(VENTURE_ANDROID_INPUT_DEBUG)
-    target_sources(venture_quest_layer_core PRIVATE input_debug.cpp)
-    target_compile_definitions(venture_quest_layer_core PRIVATE VENTURE_ANDROID_INPUT_DEBUG)
-    if(TARGET venture_launcher_core)
-      target_compile_definitions(venture_launcher_core PRIVATE VENTURE_ANDROID_INPUT_DEBUG)
-    endif()
-  endif()
+  target_link_libraries(venture_quest_layer_core PUBLIC android log EGL GLESv3 vulkan)
   option(VENTURE_TEST_XR_FALLBACKS "Exercise Android OpenXR fallbacks on capable hardware (test builds only)" OFF)
   if(VENTURE_TEST_XR_FALLBACKS)
     target_compile_definitions(venture_quest_layer_core PRIVATE VENTURE_TEST_XR_FALLBACKS)

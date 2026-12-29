@@ -1,12 +1,15 @@
 #include "common/library/import.h"
 
 #include "common/android/archive.h"
+#include "common/game_cache.h"
 #include "common/log.h"
 
 #include <algorithm>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <set>
+#include <unordered_map>
 
 namespace venture::import {
 namespace {
@@ -23,15 +26,21 @@ void read_file(const fs::path &path, const SourceFile &file, std::uint64_t offse
   std::ifstream in(path, std::ios::binary);
   if (!in) throw std::runtime_error("Could not read " + file.name + " from the import folder.");
   in.seekg(std::streamoff(offset));
-  std::vector<std::uint8_t> buffer(1 << 20);
+  // Size small reads to the file plus one byte so the final read still
+  // sees EOF. Keep the existing 1 MiB chunks for large files.
+  constexpr std::size_t max_block = 1 << 20;
+  const auto capacity = file.size < max_block ? static_cast<std::size_t>(file.size) + 1 : max_block;
+  // The sink only sees the bytes counted by gcount(), all supplied by read().
+  auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
   std::uint64_t total = offset;
   while (in) {
     if (stop.stop_requested()) throw std::runtime_error("Transfer paused.");
-    in.read(reinterpret_cast<char *>(buffer.data()), std::streamsize(buffer.size()));
+    in.read(reinterpret_cast<char *>(buffer.get()), std::streamsize(capacity));
     const auto n = std::size_t(in.gcount());
     if (!n) break;
     total += n;
-    sink({buffer.data(), n});
+    if (total > file.size) break;  // A formerly small file may have grown.
+    sink({buffer.get(), n});
   }
   if (in.bad() || total != file.size)
     throw std::runtime_error(file.name + " changed or could not be read while importing.");
@@ -72,17 +81,6 @@ protected:
   void read_from(const SourceFile &file, std::uint64_t offset,
                  const std::function<void(std::span<const std::uint8_t>)> &sink,
                  std::stop_token stop) const override {
-    if (auto read = documents_->reader(file.location)) {
-      std::vector<std::uint8_t> buffer(1 << 20);
-      while (offset < file.size) {
-        if (stop.stop_requested()) throw std::runtime_error("Transfer paused.");
-        auto n = read(offset, buffer.data(), std::min<std::uint64_t>(buffer.size(), file.size - offset));
-        if (!n) throw std::runtime_error("Incomplete document: " + file.name);
-        sink({buffer.data(), n});
-        offset += n;
-      }
-      return;
-    }
     const auto path = documents_->open(file.location);
     if (!path) throw std::runtime_error("Could not open " + file.name + ". Pick the game's files again.");
     read_file(*path, file, offset, sink, stop);
@@ -205,8 +203,9 @@ std::uint64_t Source::save_bytes() const {
 
 namespace {
 // Every app in a ZIP archive read at `file`.
-void open_archive(std::vector<std::unique_ptr<Source>> &out, std::shared_ptr<android::Archive> archive, const std::string &picked,
+void open_archive(std::vector<std::unique_ptr<Source>> &out, const fs::path &file, const std::string &picked,
                   const std::string &shown, std::shared_ptr<const void> keep, std::stop_token stop) {
+  auto archive = std::make_shared<android::Archive>(file);
   std::vector<std::pair<std::string, std::uint64_t>> listing;
   for (auto &e : archive->entries()) listing.emplace_back(e.name, e.size);
   for (auto &e : archive->entries()) {
@@ -247,14 +246,12 @@ std::vector<std::unique_ptr<Source>> open_documents(std::shared_ptr<const Docume
   // One ZIP picked: its apps.
   if (listing.files.size() == 1 && !is_apk(paths::from_utf8(listing.files.front().path)) && listing.root.empty()) {
     const auto &zip = listing.files.front();
-    if (auto read = documents->reader(zip.uri)) {
-      auto archive = std::make_shared<android::Archive>(paths::from_utf8(zip.path), zip.size, std::move(read));
-      open_archive(out, archive, picks, zip.path, {}, stop);
-    } else {
-      const auto path = documents->open(zip.uri);
-      if (!path) throw std::runtime_error("Could not open " + zip.path + ".");
-      open_archive(out, std::make_shared<android::Archive>(*path), picks, zip.path, path, stop);
-    }
+    const auto path = documents->open(zip.uri);
+    if (!path) throw std::runtime_error("Could not open " + zip.path + ".");
+    if (!android::is_archive(*path))
+      throw std::runtime_error("Choose an APK with its expansion files, a folder, or a ZIP archive holding an APK "
+                               "and its data folder.");
+    open_archive(out, *path, picks, zip.path, path, stop);
     if (out.empty()) throw std::runtime_error("No Android app (APK) was found in this archive.");
     return out;
   }
@@ -271,15 +268,10 @@ std::vector<std::unique_ptr<Source>> open_documents(std::shared_ptr<const Docume
     if (split_apk(name)) continue;
     android::Manifest manifest;
     try {
-      if (auto read = documents->reader(uris.at(relative))) {
-        manifest = android::read_apk(android::Archive(paths::from_utf8(relative), size, std::move(read)));
-      } else {
-        const auto path = documents->open(uris.at(relative));
-        if (!path) throw std::runtime_error("it could not be opened");
-        manifest = android::read_apk(*path);
-      }
+      const auto path = documents->open(uris.at(relative));
+      if (!path) throw std::runtime_error("it could not be opened");
+      manifest = android::read_apk(*path);
     } catch (const std::exception &error) {
-      if (listing.files.size() == 1) throw;
       log::warn("import", "Skipped {}: {}", name, error.what());
       continue;
     }
@@ -311,7 +303,7 @@ std::vector<std::unique_ptr<Source>> open_local(const fs::path &picked, std::sto
   if (fs::is_regular_file(picked, ec) && !is_apk(picked)) {
     if (!android::is_archive(picked))
       throw std::runtime_error("Choose an APK, a folder, or a ZIP archive holding an APK and its data folder.");
-    open_archive(out, std::make_shared<android::Archive>(picked), paths::utf8(picked), paths::utf8(picked), {}, stop);
+    open_archive(out, picked, paths::utf8(picked), paths::utf8(picked), {}, stop);
   } else if (fs::is_regular_file(picked, ec) || fs::is_directory(picked, ec)) {
     const bool file = fs::is_regular_file(picked, ec);
     const auto root = file ? picked.parent_path() : picked;
@@ -324,8 +316,10 @@ std::vector<std::unique_ptr<Source>> open_local(const fs::path &picked, std::sto
       if (listing.size() >= kScanLimit) break;
       if (it.depth() >= 3) it.disable_recursion_pending();
       std::error_code entry_ec;
-      // A Venture install's .obb holds links to its own files, not more of them.
-      if (it->is_directory(entry_ec) && it->path().filename() == ".obb") it.disable_recursion_pending();
+      // Skip the install's own OBB aliases and runtime-generated files.
+      if (it->is_directory(entry_ec) &&
+          (it->path().filename() == ".obb" || it->path().filename() == game_cache::name))
+        it.disable_recursion_pending();
       if (!it->is_regular_file(entry_ec)) continue;
       auto relative = paths::utf8(it->path().lexically_relative(root));
       std::ranges::replace(relative, '\\', '/');
@@ -411,17 +405,44 @@ std::unique_ptr<Source> reopen(std::string_view spec, std::string_view package, 
 
 Plan plan(const meta::Plan &catalog, const Source &source) {
   Plan out{catalog, {}};
-  std::set<std::string> catalog_names, used;
-  for (auto &f : catalog.files) catalog_names.insert(lower(f.name));
-  auto local = [&](const meta::File &f) -> const SourceFile * {
-    if (f.kind == "apk") return &source.apk;
-    for (auto &d : source.data)
-      if (lower(d.name) == lower(f.name) && d.size == f.size) return &d;
-    return nullptr;
-  };
-  for (auto &f : out.plan.files) {
-    const auto *from = local(f);
-    if (from) used.insert(lower(from->name));
+  // A catalog can describe just the APK in a folder with thousands of
+  // extras. Only index names it claims, including the picked APK's name.
+  using Sizes = std::map<std::uint64_t, const SourceFile *>;
+  std::unordered_map<std::string, Sizes> claimed;
+  std::vector<const Sizes *> requested;
+  if (!source.data.empty()) {
+    claimed.reserve(catalog.files.size());
+    requested.reserve(catalog.files.size());
+  }
+  std::size_t required = 0;
+  for (const auto &f : catalog.files) {
+    if (f.base()) ++required;
+    if (source.data.empty()) continue;
+    // Keep a link per catalog entry so its name only needs folding once.
+    // References into an unordered_map survive rehashing.
+    requested.push_back(&claimed[lower(f.name)]);
+    if (f.kind == "apk") claimed.try_emplace(lower(source.apk.name));
+  }
+  std::vector<const SourceFile *> extras;
+  for (const auto &d : source.data) {
+    auto it = claimed.find(lower(d.name));
+    if (it == claimed.end())
+      extras.push_back(&d);
+    else
+      it->second.try_emplace(d.size, &d);  // First source at this size wins.
+  }
+  // Most optional catalog entries may be absent. Allow space for the
+  // required steps and local files, bounded by the full plan size.
+  out.steps.reserve(std::min(required + source.data.size(), catalog.files.size() + extras.size()));
+  for (std::size_t i = 0; i < out.plan.files.size(); ++i) {
+    auto &f = out.plan.files[i];
+    const SourceFile *from = nullptr;
+    if (f.kind == "apk") {
+      from = &source.apk;
+    } else if (!requested.empty()) {
+      const auto &sizes = *requested[i];
+      if (auto it = sizes.find(f.size); it != sizes.end()) from = it->second;
+    }
     // The source's APK, possibly a modified build, is the one installed.
     if (f.kind == "apk" && f.size != from->size) {
       f.size = from->size;
@@ -431,12 +452,14 @@ Plan plan(const meta::Plan &catalog, const Source &source) {
     // add-ons) only when the source brings them.
     if (f.base() || (from && f.kind != "apk")) out.steps.push_back({f, from});
   }
-  for (auto &d : source.data) {
-    if (used.contains(lower(d.name)) || catalog_names.contains(lower(d.name))) continue;
-    meta::File extra{{}, d.name, {}, "asset", d.size};
+  // A size mismatch still claims the name. Append only unlisted files,
+  // in source order, after all catalog steps.
+  out.plan.files.reserve(catalog.files.size() + extras.size());
+  for (const auto *d : extras) {
+    meta::File extra{{}, d->name, {}, "asset", d->size};
     extra.required = false;
     out.plan.files.push_back(extra);
-    out.steps.push_back({extra, &d});
+    out.steps.push_back({extra, d});
   }
   return out;
 }
@@ -449,14 +472,23 @@ Plan local_plan(const Source &source, std::string app_id) {
   p.version_code = std::to_string(source.manifest.version_code);
   p.version = source.manifest.version_name.empty() ? p.version_code : source.manifest.version_name;
   p.local = true;
+  p.files.reserve(source.data.size() + 1);
+  out.steps.reserve(source.data.size() + 1);
   p.files.push_back({{}, p.package + ".apk", {}, "apk", source.apk.size});
-  for (auto &d : source.data)
-    if (lower(d.name) != lower(p.files.front().name))
-      p.files.push_back({{}, d.name, {}, meta::expansion_name(d.name, p.package) ? "obb" : "asset", d.size});
   out.steps.push_back({p.files.front(), &source.apk});
+  const auto apk_name = lower(p.files.front().name);
+  // Unlike a catalog match, a local step uses exact spelling. Preserve
+  // source order if a provider supplies more than one file with that name.
+  std::unordered_map<std::string_view, std::vector<const SourceFile *>> matches;
+  matches.reserve(source.data.size());
+  for (const auto &d : source.data) {
+    if (lower(d.name) == apk_name) continue;
+    matches[d.name].push_back(&d);
+    p.files.push_back({{}, d.name, {}, meta::expansion_name(d.name, p.package) ? "obb" : "asset", d.size});
+  }
   for (std::size_t i = 1; i < p.files.size(); ++i)
-    for (auto &d : source.data)
-      if (d.name == p.files[i].name) out.steps.push_back({p.files[i], &d});
+    for (const auto *from : matches.at(p.files[i].name))
+      out.steps.push_back({p.files[i], from});
   return out;
 }
 

@@ -7,6 +7,7 @@
  */
 
 #include "dynarmic/backend/x64/block_of_code.h"
+#include "dynarmic/backend/x64/shared_code.h"
 
 #ifdef _WIN32
 #    define WIN32_LEAN_AND_MEAN
@@ -30,6 +31,9 @@
 #include <atomic>
 #include <cerrno>
 #include <exception>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
 #include <stdexcept>
 #include <array>
 #include <cstring>
@@ -46,7 +50,7 @@
 
 namespace Dynarmic::Backend::X64 {
 
-const Xbyak::Reg64 BlockOfCode::ABI_JIT_PTR = HostLocToReg64(Dynarmic::Backend::X64::ABI_JIT_PTR);
+const Xbyak::Reg64 BlockOfCode::ABI_JIT_REG = HostLocToReg64(Dynarmic::Backend::X64::ABI_JIT_PTR);
 #ifdef _WIN32
 const Xbyak::Reg64 BlockOfCode::ABI_RETURN = HostLocToReg64(Dynarmic::Backend::X64::ABI_RETURN);
 const Xbyak::Reg64 BlockOfCode::ABI_PARAM1 = HostLocToReg64(Dynarmic::Backend::X64::ABI_PARAM1);
@@ -69,7 +73,7 @@ const std::array<Xbyak::Reg64, ABI_PARAM_COUNT> BlockOfCode::ABI_PARAMS = {Block
 namespace {
 
 constexpr size_t CONSTANT_POOL_SIZE = 2 * 1024 * 1024;
-constexpr size_t PRELUDE_COMMIT_SIZE = 1024 * 1024;
+constexpr size_t COMMIT_GRANULE = 16 * 1024;
 
 #ifdef __linux__
 #    ifndef MADV_POPULATE_WRITE
@@ -279,9 +283,6 @@ static const HostFeature features = []() {
     return f;
 #endif
 }();
-HostFeature GetHostFeatures() {
-    return features;
-}
 
 #ifdef __APPLE__
 bool IsUnderRosetta() {
@@ -298,6 +299,20 @@ bool IsUnderRosetta() {
 
 }  // anonymous namespace
 
+HostFeature GetHostFeatures(u32 disabled) noexcept {
+    HostFeature available = features & ~static_cast<HostFeature>(disabled);
+    // A diagnostic mask can only remove features. Do not let a derived
+    // flag select instructions whose prerequisite was disabled.
+    if ((available & HostFeature::AVX) != HostFeature::AVX)
+        available &= ~(HostFeature::AVX2 | HostFeature::FMA | HostFeature::F16C | HostFeature::AVX512F);
+    if ((available & HostFeature::AVX512F) != HostFeature::AVX512F)
+        available &= ~(HostFeature::AVX512CD | HostFeature::AVX512VL | HostFeature::AVX512BW | HostFeature::AVX512DQ
+                       | HostFeature::AVX512BITALG | HostFeature::AVX512VBMI);
+    if ((available & HostFeature::BMI2) != HostFeature::BMI2)
+        available &= ~HostFeature::FastBMI2;
+    return available;
+}
+
 BlockOfCode::BlockOfCode(RunCodeCallbacks cb, JitStateInfo jsi, size_t total_code_size, std::function<void(BlockOfCode&)> rcp, size_t a64_register_cache_offset, u32 disabled_host_features, bool cold_region)
     : Xbyak::CodeGenerator(total_code_size
 #ifdef DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT
@@ -306,9 +321,10 @@ BlockOfCode::BlockOfCode(RunCodeCallbacks cb, JitStateInfo jsi, size_t total_cod
         , nullptr //Allow RWE
 #endif
         , &s_allocator)
+    , ABI_JIT_PTR(ABI_JIT_REG - jsi.state_bias)
     , jsi(jsi)
     , a64_register_cache_offset(a64_register_cache_offset)
-    , disabled_host_features(disabled_host_features)
+    , host_features(GetHostFeatures(disabled_host_features))
     , cb(std::move(cb))
     , constant_pool(*this, CONSTANT_POOL_SIZE)
 {
@@ -327,18 +343,17 @@ BlockOfCode::BlockOfCode(RunCodeCallbacks cb, JitStateInfo jsi, size_t total_cod
         cold_size = cold_committed = cold_flush_begin = cold_begin;
     }
     EnableWriting();
-    EnsureMemoryCommitted(PRELUDE_COMMIT_SIZE);
+#ifdef VENTURE_DUAL_MAPPED_CODE
+    refill_ = [](Xbyak::CodeArray& array) {
+        static_cast<BlockOfCode&>(array).EnsureMemoryCommitted(1);
+    };
+#endif
+    EnsureMemoryCommitted(COMMIT_GRANULE);
     GenRunCode(rcp);
 }
 
 bool BlockOfCode::HasHostFeature(HostFeature feature) const noexcept {
-    HostFeature available = GetHostFeatures() & ~static_cast<HostFeature>(disabled_host_features);
-    // Venture: a diagnostic mask that removes AVX also removes everything encoded with VEX/EVEX on it.
-    if ((available & HostFeature::AVX) != HostFeature::AVX)
-        available &= ~(HostFeature::AVX2 | HostFeature::FMA | HostFeature::F16C | HostFeature::AVX512F | HostFeature::AVX512CD
-                       | HostFeature::AVX512VL | HostFeature::AVX512BW | HostFeature::AVX512DQ | HostFeature::AVX512BITALG
-                       | HostFeature::AVX512VBMI);
-    return (available & feature) == feature;
+    return (host_features & feature) == feature;
 }
 
 // These registers are never allocated to IR values or dispatcher temporaries.
@@ -455,6 +470,7 @@ void BlockOfCode::ClearCache() {
         reset_native_unwind(static_cast<const u8*>(code_begin) - getCode());
     // A block whose emission threw may have left the cold region current.
     in_cold = false;
+    UpdateWriteLimit();
     SetCodePtr(code_begin);
     if (cold_begin)
         cold_size = cold_flush_begin = cold_begin;
@@ -500,21 +516,152 @@ namespace {
 std::atomic<int> failing_commits{0};
 }  // namespace
 
+struct SharedCode::Storage {
+    std::mutex mutex;
+    Stats stats;
+    static_assert(std::atomic<std::uintptr_t>::is_always_lock_free);
+    std::atomic<std::uintptr_t> base{0};
+    struct Body {
+        u64 descriptor;
+        u32 offset;
+        u32 size;
+    };
+    std::vector<Body> ranges;  // Append order is also host address order.
+    std::unordered_map<u64, size_t> index;
+#ifdef VENTURE_DUAL_MAPPED_CODE
+    CustomXbyakAllocator allocator;
+    u8* exec = nullptr;
+    ~Storage() {
+        if (exec)
+            allocator.free(exec);
+    }
+#endif
+};
+
+SharedCode::SharedCode() : storage(std::make_unique<Storage>()) {}
+SharedCode::~SharedCode() = default;
+
+SharedCode::Stats SharedCode::GetStats() const {
+    std::lock_guard lock(storage->mutex);
+    return storage->stats;
+}
+
+bool SharedCode::Contains(std::uintptr_t address) const noexcept {
+    const auto base = storage->base.load(std::memory_order_relaxed);
+    return base && address - base < capacity;
+}
+
+u64 SharedCode::Resolve(std::uintptr_t address) const {
+    auto& s = *storage;
+    std::unique_lock lock(s.mutex, std::try_to_lock);
+    if (!lock.owns_lock())
+        return 0;
+    const auto offset = address - s.base.load(std::memory_order_relaxed);
+    auto it = std::upper_bound(s.ranges.begin(), s.ranges.end(), offset,
+                               [](auto pos, const Storage::Body& range) { return pos < range.offset; });
+    if (it == s.ranges.begin())
+        return 0;
+    --it;
+    return offset - it->offset < it->size ? it->descriptor : 0;
+}
+
+const void* SharedCode::Intern([[maybe_unused]] u64 descriptor, [[maybe_unused]] std::span<const u8> body) noexcept {
+#ifdef VENTURE_DUAL_MAPPED_CODE
+    if (body.size() < min_body || body.size() > max_body)
+        return nullptr;
+    try {
+        auto& s = *storage;
+        // Installation on the rendering or audio thread must not queue
+        // behind another JIT or wait while it commits executable memory.
+        std::unique_lock lock(s.mutex, std::try_to_lock);
+        if (!lock.owns_lock())
+            return nullptr;
+        constexpr u8 entry[]{0xf3, 0x0f, 0x1e, 0xfa};  // ENDBR64 for the indirect call
+        if (const auto found = s.index.find(descriptor); found != s.index.end()) {
+            const auto& range = s.ranges[found->second];
+            const auto* start = s.exec + range.offset;
+            // A descriptor may have been retranslated. Reuse only identical
+            // bytes. A changed block stays private, leaving live callers alone.
+            if (range.size != sizeof(entry) + body.size() + 1 ||
+                std::memcmp(start + sizeof(entry), body.data(), body.size()) != 0)
+                return nullptr;
+            ++s.stats.reuses;
+            s.stats.reused_bytes += body.size();
+            return start;
+        }
+        const size_t first = (s.stats.used + 15) & ~size_t(15);
+        const size_t end = first + sizeof(entry) + body.size() + 1;
+        if (end > capacity)
+            return nullptr;
+        if (!s.exec) {
+            s.exec = s.allocator.alloc(capacity);
+            s.base.store(reinterpret_cast<std::uintptr_t>(s.exec), std::memory_order_relaxed);
+        }
+        auto* writable = s.allocator.getWritable(s.exec);
+        if (end > s.stats.committed) {
+            const size_t next = (end + COMMIT_GRANULE - 1) & ~(COMMIT_GRANULE - 1);
+            auto* begin = writable + s.stats.committed;
+            const size_t bytes = next - s.stats.committed;
+#    ifdef _WIN32
+            if (!VirtualAlloc(begin, bytes, MEM_COMMIT, PAGE_READWRITE))
+                return nullptr;
+#    else
+            if (!PopulateWritable(begin, bytes))
+                return nullptr;
+#    endif
+            s.stats.committed = next;
+        }
+        std::memcpy(writable + first, entry, sizeof(entry));
+        std::memcpy(writable + first + sizeof(entry), body.data(), body.size());
+        writable[end - 1] = 0xc3;  // RET to this CPU's private terminal
+#    ifdef _WIN32
+        if (!FlushInstructionCache(GetCurrentProcess(), s.exec + first, end - first))
+            return nullptr;
+#    else
+        __builtin___clear_cache(reinterpret_cast<char*>(s.exec + first), reinterpret_cast<char*>(s.exec + end));
+#    endif
+        s.ranges.push_back({descriptor, u32(first), u32(end - first)});
+        try {
+            s.index.emplace(descriptor, s.ranges.size() - 1);
+        } catch (...) {
+            s.ranges.pop_back();
+            throw;
+        }
+        s.stats.used = end;
+        ++s.stats.bodies;
+        return s.exec + first;
+    } catch (...) {
+        // The caller still owns the original, complete portable block.
+    }
+#endif
+    return nullptr;
+}
+
+void BlockOfCode::UpdateWriteLimit() {
+#ifdef VENTURE_DUAL_MAPPED_CODE
+    writeLimit_ = in_arena ? arena_committed : in_cold ? cold_committed : committed_size;
+#endif
+}
+
 void BlockOfCode::EnsureMemoryCommitted() {
 #ifdef VENTURE_DUAL_MAPPED_CODE
-    // GetBlock's 1 MiB reserve bounds an individual emitter, not a whole block.
-    // Refill between IR operations, terminal emission and deferred callbacks.
-    // Also used while the fallback prelude is being generated, before
-    // PreludeComplete makes SpaceRemaining available.
+    // Reserve ahead of each IR instruction, terminal and deferred handler.
+    // Xbyak also checks the limit within an emitter. Direct copies request
+    // their full span before writing. The 1 MiB cache-clear threshold is
+    // independent of the amount we commit.
     const size_t end = RegionEnd();
-    EnsureMemoryCommitted(size_ <= end ? std::min<size_t>(1024 * 1024, end - size_) : 0);
+    EnsureMemoryCommitted(size_ <= end ? std::min(COMMIT_GRANULE, end - size_) : 0);
 #endif
 }
 
 void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
 #ifdef VENTURE_DUAL_MAPPED_CODE
-    if (in_arena)
-        return;  // BeginThunkArena committed this thunk's pages.
+    if (in_arena) {
+        // A single thunk must fit the pages reserved by BeginThunkArena.
+        if (size_ > arena_committed || codesize > arena_committed - size_)
+            throw Xbyak::Error(Xbyak::ERR_CODE_IS_TOO_BIG);
+        return;
+    }
     if (failing_commits.load(std::memory_order_relaxed) > 0 && failing_commits.fetch_sub(1) > 0) {
         failed_commit_size = codesize;  // as if the OS refused this window's pages
         throw Xbyak::Error(Xbyak::ERR_CANT_ALLOC);
@@ -529,11 +676,12 @@ void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
 #    ifndef DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT
 #        error Venture requires DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT
 #    endif
-        const size_t proposed = std::min<size_t>(end, (needed + 4095) & ~size_t{4095});
+        const size_t proposed = std::min(end, (needed + COMMIT_GRANULE - 1) & ~(COMMIT_GRANULE - 1));
         // Skip the reserved constant-pool hole; its pages commit as constants are added.
         const size_t begin = std::max(committed, size_ & ~size_t{4095});
         CommitCodeSpace(getCode() + begin, proposed - begin);
         committed = proposed;
+        UpdateWriteLimit();
     }
 #endif
 }
@@ -589,8 +737,22 @@ void BlockOfCode::ForceReturnFromRunCode(bool mxcsr_already_exited) {
     jmp(return_from_run_code[index]);
 }
 
+void BlockOfCode::LoadJitStatePointer(const Xbyak::Reg64& dest) {
+    if (jsi.state_bias)
+        lea(dest, ptr[ABI_JIT_PTR]);
+    else
+        mov(dest, ABI_JIT_REG);
+}
+
 void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
     Xbyak::Label return_to_caller, return_to_caller_mxcsr_already_exited;
+    const auto initialize_state = [&] {
+        if (jsi.state_bias)
+            lea(ABI_JIT_REG, ptr[ABI_PARAM1 + jsi.state_bias]);
+        else
+            mov(ABI_JIT_REG, ABI_PARAM1);
+        ReloadA64RegisterCache();
+    };
 
     align();
     run_code = getCurr<RunCodeFuncType>();
@@ -601,8 +763,7 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
     //    that the stack is appropriately aligned for CALLs.
     ABI_PushCalleeSaveRegistersAndAdjustStack(*this, sizeof(StackLayout), &run_prologue);
 
-    mov(ABI_JIT_PTR, ABI_PARAM1);
-    ReloadA64RegisterCache();
+    initialize_state();
     mov(r8, ABI_PARAM2);
 
     if (cb.enable_cycle_counting) {
@@ -628,8 +789,7 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
 
     ABI_PushCalleeSaveRegistersAndAdjustStack(*this, sizeof(StackLayout));
 
-    mov(ABI_JIT_PTR, ABI_PARAM1);
-    ReloadA64RegisterCache();
+    initialize_state();
 
     if (cb.enable_cycle_counting) {
         mov(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_to_run)], 1);
@@ -645,6 +805,16 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
     SwitchMxcsrOnEntry();
     jmp(ABI_PARAM2);
 
+    // Both dispatcher entries have guest MXCSR active by the time they
+    // look up a block. Translation can call a code reader that requests
+    // a stop or invalidation. Return through the normal guest FP exit.
+    const auto lookup_and_jump = [&] {
+        cb.LookupBlock.EmitCall(*this);
+        cmp(dword[ABI_JIT_PTR + jsi.offsetof_halt_reason], 0);
+        jne(return_to_caller, T_NEAR);
+        jmp(ABI_RETURN);
+    };
+
     // Dispatcher loop
 
     align();
@@ -656,8 +826,7 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
         cmp(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], 0);
         jng(return_to_caller, T_NEAR);
     }
-    cb.LookupBlock.EmitCall(*this);
-    jmp(ABI_RETURN);
+    lookup_and_jump();
 
     align();
     return_from_run_code[MXCSR_ALREADY_EXITED] = getCurr<const void*>();
@@ -669,8 +838,7 @@ void BlockOfCode::GenRunCode(std::function<void(BlockOfCode&)> rcp) {
         jng(return_to_caller_mxcsr_already_exited, T_NEAR);
     }
     SwitchMxcsrOnEntry();
-    cb.LookupBlock.EmitCall(*this);
-    jmp(ABI_RETURN);
+    lookup_and_jump();
 
     align();
     return_from_run_code[FORCE_RETURN] = getCurr<const void*>();
@@ -851,11 +1019,19 @@ void BlockOfCode::ReserveThunkArena(size_t size) {
     arena_end = arena_begin + size;
     // The rest of the prelude (terminal handlers) continues above the hole; the
     // first compile commits more on the JIT's own thread.
-    EnsureMemoryCommitted(std::min<size_t>(64 * 1024, RegionEnd() - size_));
+    EnsureMemoryCommitted(std::min(COMMIT_GRANULE, RegionEnd() - size_));
 }
 
 void BlockOfCode::BeginThunkArena() {
     ASSERT(prelude_complete && arena_end && !in_arena);
+    // Commit before switching regions so a refusal leaves the active
+    // insertion point and relocation observer intact.
+    // One thunk is well under 4 KiB; commit a page beyond the insertion point.
+    const size_t want = std::min(arena_end, ((arena_size + 4096) + 4095) & ~size_t{4095});
+    if (arena_committed < want) {
+        CommitCodeSpace(getCode() + arena_committed, want - arena_committed);
+        arena_committed = want;
+    }
     arena_saved_size = size_;
     arena_saved_cold = in_cold;
     // Thunks may register unwind frames, which the cold region never has.
@@ -866,12 +1042,7 @@ void BlockOfCode::BeginThunkArena() {
     arena_saved_observer = relocObserver_;
     relocObserver_ = nullptr;
     setSize(arena_size);
-    // One thunk is well under 4 KiB; commit a page beyond the insertion point.
-    const size_t want = std::min(arena_end, ((arena_size + 4096) + 4095) & ~size_t{4095});
-    if (arena_committed < want) {
-        CommitCodeSpace(getCode() + arena_committed, want - arena_committed);
-        arena_committed = want;
-    }
+    UpdateWriteLimit();
 }
 
 void BlockOfCode::EndThunkArena() {
@@ -887,6 +1058,7 @@ void BlockOfCode::EndThunkArena() {
     relocObserver_ = arena_saved_observer;
     arena_saved_observer = nullptr;
     in_cold = arena_saved_cold;
+    UpdateWriteLimit();
     setSize(arena_saved_size);
 }
 
@@ -894,6 +1066,7 @@ void BlockOfCode::SwitchToColdCode() {
     ASSERT(cold_begin && !in_cold);
     hot_size = size_;
     in_cold = true;
+    UpdateWriteLimit();
     setSize(cold_size);
 }
 
@@ -901,6 +1074,7 @@ void BlockOfCode::SwitchToHotCode() {
     ASSERT(in_cold);
     cold_size = size_;
     in_cold = false;
+    UpdateWriteLimit();
     setSize(hot_size);
 }
 

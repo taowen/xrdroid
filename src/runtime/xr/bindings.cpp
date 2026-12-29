@@ -9,6 +9,7 @@
 #include <utility>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -26,6 +27,8 @@ struct Controls {
   // A Gear VR era app's (controls::gear_vr): its Gear VR controls by controller,
   // else its Quest ones as the Gear VR controller (VENTURE_GEAR_VR_CONTROLS).
   std::map<std::string, std::shared_ptr<const controls::Resolved>, std::less<>> gear_vr;
+  std::shared_ptr<const controls::Resolved> sense_touch, sense_touch_gear;
+  PendingControls pending{}, pending_gear{};
   // By host profile, the controller whose player controls apply there: the host
   // profile, or the controller the host's evidence names (evident_profile).
   // Kept once known, so every binding of an instance follows one controller.
@@ -49,7 +52,19 @@ Controls& current() {
       const auto* quest = it == config.end() ? nullptr : &it->second;
       controls.resolved.emplace(std::string(p.path), std::make_shared<const controls::Resolved>(controls::resolve(p, quest)));
       const auto own = gear.find(p.path);
-      controls.gear_vr.emplace(std::string(p.path), std::make_shared<const controls::Resolved>(controls::gear_vr(controls::resolve(p, own == gear.end() ? quest : &own->second))));
+      const auto* gear_choice = own == gear.end() ? quest : &own->second;
+      controls.gear_vr.emplace(std::string(p.path), std::make_shared<const controls::Resolved>(controls::gear_vr(controls::resolve(p, gear_choice))));
+      if (p.path == controls::kSenseProfilePath) {
+        controls.sense_touch = std::make_shared<const controls::Resolved>(controls::sense_as_touch(quest));
+        controls.sense_touch_gear = std::make_shared<const controls::Resolved>(controls::gear_vr(controls::sense_as_touch(gear_choice)));
+      }
+    }
+    for (std::size_t i = 0; i < touch_variants.size(); ++i) {
+      const auto path = touch_variants[i];
+      const bool sense = path == controls::kSenseProfilePath;
+      controls.pending[i] = config.contains(path) ? (sense ? controls.sense_touch : controls.resolved.find(path)->second) : nullptr;
+      controls.pending_gear[i] = gear.contains(path) || config.contains(path)
+          ? (sense ? controls.sense_touch_gear : controls.gear_vr.find(path)->second) : nullptr;
     }
     if (!config.empty()) log::info("xr", "Player controls for {} controller(s)", config.size());
   }
@@ -113,10 +128,75 @@ std::shared_ptr<const controls::Resolved> resolved_controls(std::string_view pro
       if (key != profile) log::info("xr", "Player controls of {} apply on {} (render model {})", key, profile, model);
     }
   }
+  if (profile == controls::kTouchProfilePath && key == controls::kSenseProfilePath)
+    return gear_vr_controls ? c.sense_touch_gear : c.sense_touch;
   const auto& map = gear_vr_controls ? c.gear_vr : c.resolved;
   const auto it = map.find(key);
   if (it == map.end()) return nullptr;
   return it->second;
+}
+PendingControls pending_touch_controls() {
+  resolved_controls(controls::kTouchProfilePath);
+  std::lock_guard lock(controls_mutex);
+  auto& c = current();
+  // A previously seen ordinary Touch can be replaced during the session.
+  // If a specific model already supplied the base bindings, keep those.
+  const auto known = c.evident.find(controls::kTouchProfilePath);
+  if (known != c.evident.end() && known->second != controls::kTouchProfilePath) return {};
+  return gear_vr_controls ? c.pending_gear : c.pending;
+}
+std::size_t touch_variant(int hand) {
+  const auto profile = controls::evident_profile(controls::kTouchProfilePath, controller_models()[hand]);
+  return std::ranges::find(touch_variants, profile) - touch_variants.begin();
+}
+void LateBindings::refresh(int hand, bool touch) {
+  const auto variant = touch && std::ranges::any_of(pending, [](const auto& p) { return bool(p); })
+      ? touch_variant(hand) : no_variant;
+  active[hand] = variant != no_variant && pending[variant] ? variant : no_variant;
+}
+std::shared_ptr<const controls::Resolved> LateBindings::mapping(std::string_view profile, int hand) const {
+  if (active[hand] != no_variant) return pending[active[hand]];
+  // A mixed pair can share one host profile. Once alternatives are prepared,
+  // do not let the first named model supply tuning for the other hand.
+  if (profile == controls::kTouchProfilePath && std::ranges::any_of(pending, [](const auto& p) { return bool(p); })) {
+    std::lock_guard lock(controls_mutex);
+    auto& c = current();
+    return (gear_vr_controls ? c.gear_vr : c.resolved).find(profile)->second;
+  }
+  return resolved_controls(profile);
+}
+void LateBindings::suggest(XrInstance instance, XrActionSet set, const XrPath* hands, XrAction action, const char* name,
+                            XrActionType type, int hand, std::string_view guest, std::size_t variant,
+                            const std::vector<std::string>& touch, std::vector<XrActionSuggestedBinding>& bindings) {
+  const auto& profile = *controls::find_profile(controls::kTouchProfilePath);
+  const auto paths = controls::host_bindings(guest, profile, *pending[variant], host_dpad());
+  if (paths == touch) return;
+  auto& other = alternatives[variant][action][hand];
+  if (!other) {
+    XrActionCreateInfo ci{XR_TYPE_ACTION_CREATE_INFO};
+    std::snprintf(ci.actionName, sizeof(ci.actionName), "alt%zu_%d_%s", variant, hand, name);
+    std::snprintf(ci.localizedActionName, sizeof(ci.localizedActionName), "Alternate %zu %s %s", variant, hand ? "right" : "left", name);
+    ci.actionType = type;
+    ci.countSubactionPaths = 1;
+    ci.subactionPaths = hands + hand;
+    if (XR_FAILED(::xrCreateAction(set, &ci, &other))) {
+      other = {};
+      log::warn("xr", "Unable to prepare controller binding for {}", name);
+      return;
+    }
+  }
+  for (const auto& path : paths) {
+    XrPath input{};
+    if (XR_SUCCEEDED(::xrStringToPath(instance, path.c_str(), &input))) bindings.push_back({other, input});
+  }
+}
+XrAction LateBindings::select(XrAction action, int hand) const {
+  if (active[hand] != no_variant) {
+    const auto& choices = alternatives[active[hand]];
+    const auto it = choices.find(action);
+    if (it != choices.end() && it->second[hand]) return it->second[hand];
+  }
+  return action;
 }
 std::vector<std::string> touch_bindings(std::string_view path, std::string_view profile) {
   if (profile == "/interaction_profiles/khr/simple_controller") {
@@ -219,6 +299,17 @@ XrResult suggest_translated(XrInstance instance, XrPath profile, std::vector<XrA
     log::warn("xr", "Host refused bindings for {} ({}); retrying with fewer inputs", name, step + 1);
   }
   return result;
+}
+
+std::optional<std::int64_t> sense_options_hold(std::string_view right_profile) {
+  if (right_profile != controls::kTouchProfilePath || controls::evident_profile(right_profile, controller_models()[1]) != controls::kSenseProfilePath) return {};
+  // Check the original choice, before Touch validation drops Options. A
+  // two-button chord must never fire from Options alone.
+  const auto sense = resolved_controls(controls::kSenseProfilePath);
+  if (!sense || sense->menu.sources.size() != 1 || sense->menu.sources[0].size() != 1 ||
+      sense->menu.sources[0][0] != "/user/hand/right/input/options_mndx/click")
+    return {};
+  return sense->menu.hold_ns;
 }
 
 void override_controller_models(std::optional<std::array<std::string, 2>> models) {

@@ -5,19 +5,6 @@
 # (cmake/AndroidSdk.cmake, tools/android/build_apk.py); no Gradle.
 include(${PROJECT_SOURCE_DIR}/cmake/AndroidSdk.cmake)
 
-# DexMaker generates an Application subclass in memory, never an executable file.
-function(guest_jar variable coord digest)
-  get_filename_component(name "${coord}" NAME)
-  set(jar "${CMAKE_CURRENT_BINARY_DIR}/jars/${name}.jar")
-  file(DOWNLOAD "https://repo.maven.apache.org/maven2/${coord}.jar" "${jar}"
-       EXPECTED_HASH SHA256=${digest} TLS_VERIFY ON TIMEOUT 90)
-  set(${variable} "${jar}" PARENT_SCOPE)
-endfunction()
-guest_jar(dexmaker com/linkedin/dexmaker/dexmaker/2.28.3/dexmaker-2.28.3
-  7ed7862122ecff00f9c582a61a83397f549f92f347825eca8bb7ad94aef7e92d)
-guest_jar(dalvik_dx com/jakewharton/android/repackaged/dalvik-dx/9.0.0_r3/dalvik-dx-9.0.0_r3
-  b29c1c21e52ed6238cd3fed39d880a17ecf2360118604548cea8821be6801e1c)
-
 file(GLOB_RECURSE venture_app_java CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/java/*.java
   ${CMAKE_CURRENT_SOURCE_DIR}/shared/*.java)
 # Classes the APK adds to the games it installs (assets/game/classes.dex):
@@ -88,7 +75,7 @@ foreach(name ${venture_a32_libraries})
 endforeach()
 # The 32-bit test game (tools/android/headset_play_test.py), a few KiB.
 set(venture_a32_test_game)
-foreach(name testgame vrapi ovrplatformloader)
+foreach(name testgame vrapi ovrplatformloader openxr_loader)
   list(APPEND venture_a32_test_game ${venture_a32_dir}/test_game/lib/lib${name}.so)
 endforeach()
 set(venture_a32_cache
@@ -117,7 +104,7 @@ ExternalProject_Add(venture_game_libraries_a32
   CMAKE_CACHE_ARGS ${venture_a32_cache}
   BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target venture_platform_loader venture_vrapi venture_vrintegration
     venture_platform_alias venture_openxr_loader venture_quest_layer venture_gles ${venture_audit_target}
-    venture_test_game venture_test_game_vrapi venture_test_game_ovrplatformloader
+    venture_test_game venture_test_game_vrapi venture_test_game_ovrplatformloader venture_test_game_openxr_loader
   INSTALL_COMMAND ""
   BUILD_ALWAYS ON
   BUILD_BYPRODUCTS ${venture_a32_outputs} ${venture_a32_test_game}
@@ -132,26 +119,6 @@ list(APPEND venture_a32_assets
   --asset licenses/gnu-runtime/COPYING3=${venture_legacy_notices}/COPYING3
   --asset game/lib/armeabi-v7a/platform_alias.so=${venture_a32_dir}/bin/libventure_platform_alias.so)
 
-# The guest games link libc++_shared.so (Unity/NDK default).  The host APK
-# bundles the NDK's copy next to libventure.so, the same way the original
-# Sanbuff APK ships libc++_shared.so in jniLibs, so the guest linker namespace
-# resolves it from the host native library directory.
-if(CMAKE_HOST_WIN32)
-  set(_venture_ndk_host_tag windows-x86_64)
-else()
-  set(_venture_ndk_host_tag linux-x86_64)
-endif()
-if(VENTURE_ANDROID_ABI STREQUAL "armeabi-v7a")
-  set(_venture_ndk_triple arm-linux-androideabi)
-else()
-  set(_venture_ndk_triple aarch64-linux-android)
-endif()
-set(venture_libcxx_shared
-  "${VENTURE_ANDROID_NDK}/toolchains/llvm/prebuilt/${_venture_ndk_host_tag}/sysroot/usr/lib/${_venture_ndk_triple}/libc++_shared.so")
-if(NOT EXISTS "${venture_libcxx_shared}")
-  message(FATAL_ERROR "Missing NDK libc++_shared.so: ${venture_libcxx_shared}")
-endif()
-
 set(venture_apk ${CMAKE_BINARY_DIR}/apk/venture-${PROJECT_VERSION}-android-arm64.apk)
 add_custom_command(OUTPUT ${venture_apk}
   COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
@@ -164,9 +131,6 @@ add_custom_command(OUTPUT ${venture_apk}
     --java ${CMAKE_CURRENT_SOURCE_DIR}/java
     --java ${CMAKE_CURRENT_SOURCE_DIR}/shared
     --java ${venture_sdl_java}
-    --jar-classes ${dexmaker}=com/android/dx/
-    --jar-classes ${dalvik_dx}=com/android/
-    --asset licenses/dexmaker-dx/LICENSE=${PROJECT_SOURCE_DIR}/LICENSES/Apache-2.0.txt
     --jar-classes ${VENTURE_ANDROID_BUILD_TOOLS}/lib/apksigner.jar=com/android/apksig/
     --asset-dex game/classes.dex=${CMAKE_CURRENT_SOURCE_DIR}/game,${CMAKE_CURRENT_SOURCE_DIR}/shared
     ${venture_game_meta_sourcepath}
@@ -175,14 +139,11 @@ add_custom_command(OUTPUT ${venture_apk}
     --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_vrapi>=$<TARGET_FILE:venture_vrapi>
     --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_vrintegration>=$<TARGET_FILE:venture_vrintegration>
     --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_gles>=$<TARGET_FILE:venture_gles>
+    --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_horizon_audio>=$<TARGET_FILE:venture_horizon_audio>
     --asset game/platform_alias.so=$<TARGET_FILE:venture_platform_alias>
-    --asset game/lib/arm64-v8a/libxr_frida_stub.so=$<TARGET_FILE:venture_frida_stub>
     ${venture_a32_assets}
     --strip ${CMAKE_STRIP}
     --lib $<TARGET_FILE:venture>
-    --lib $<TARGET_FILE:xrdroid_native>
-    --lib $<TARGET_FILE:xrdroid_vhost>
-    --lib ${venture_libcxx_shared}
     # Keep the 2D launcher free of VR entry libraries (#264). The headset
     # check loads the same page-aligned asset that ARM64 games receive.
     --stored-asset game/lib/arm64-v8a/libopenxr_loader.so=$<TARGET_FILE:venture_openxr_loader>
@@ -193,14 +154,12 @@ add_custom_command(OUTPUT ${venture_apk}
     --version ${PROJECT_VERSION}
     --work ${CMAKE_CURRENT_BINARY_DIR}/apk-work
     --out ${venture_apk}
-  DEPENDS venture xrdroid_native xrdroid_vhost venture_quest_layer venture_platform_loader venture_vrapi venture_vrintegration venture_openxr_loader
-    venture_gles venture_frida_stub
+  DEPENDS venture venture_quest_layer venture_platform_loader venture_vrapi venture_vrintegration venture_openxr_loader
+    venture_gles venture_horizon_audio
     ${venture_audit_target} ${venture_audit_java}
     venture_platform_alias venture_game_libraries_a32 ${venture_a32_outputs} ${CMAKE_CURRENT_SOURCE_DIR}/AndroidManifest.xml
-    ${dexmaker} ${dalvik_dx} ${venture_app_java} ${venture_app_res} ${venture_sdl_java_files} ${venture_game_java} ${venture_game_meta_java}
-    ${PROJECT_SOURCE_DIR}/src/runtime/android/core/slot_limits.h
+    ${venture_app_java} ${venture_app_res} ${venture_sdl_java_files} ${venture_game_java} ${venture_game_meta_java}
     ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py ${PROJECT_SOURCE_DIR}/src/launcher/assets/venture.svg
-    ${venture_libcxx_shared}
   COMMENT "Packaging the Venture APK"
   VERBATIM)
 add_custom_target(venture_apk ALL DEPENDS ${venture_apk})
@@ -214,11 +173,15 @@ set(venture_test_game_apks)
 foreach(abi arm64-v8a armeabi-v7a)
   if(abi STREQUAL "arm64-v8a")
     set(suffix a64)
+    # Exercise a legacy manifest on the emulator. The adapted game's
+    # signature must verify from its minimum SDK through the current SDK.
+    set(TEST_GAME_MIN_SDK 23)
     set(libs --lib $<TARGET_FILE:venture_test_game> --lib $<TARGET_FILE:venture_test_game_vrapi>
-      --lib $<TARGET_FILE:venture_test_game_ovrplatformloader>)
-    set(depends venture_test_game venture_test_game_vrapi venture_test_game_ovrplatformloader)
+      --lib $<TARGET_FILE:venture_test_game_ovrplatformloader> --lib $<TARGET_FILE:venture_test_game_openxr_loader>)
+    set(depends venture_test_game venture_test_game_vrapi venture_test_game_ovrplatformloader venture_test_game_openxr_loader)
   else()
     set(suffix a32)
+    set(TEST_GAME_MIN_SDK 29)
     set(libs)
     foreach(lib ${venture_a32_test_game})
       list(APPEND libs --lib ${lib})
@@ -238,7 +201,7 @@ foreach(abi arm64-v8a armeabi-v7a)
       --res ${venture_test_game_dir}/res
       --abi ${abi} ${libs}
       --strip ${CMAKE_STRIP}
-      --min-sdk 29 --target-sdk 32 --version 1.0
+      --min-sdk ${TEST_GAME_MIN_SDK} --target-sdk 32 --version 1.0
       --work ${venture_test_game_dir}/${abi}/work
       --out ${apk}
     DEPENDS ${depends} ${PROJECT_SOURCE_DIR}/tests/android/test_game/AndroidManifest.xml

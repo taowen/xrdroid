@@ -29,6 +29,98 @@ class ConversionTest(unittest.TestCase):
 
 
 
+    def test_large_method_with_wide_argument_fits_small_heap(self):
+        # Each result is read twice, so aggregation cannot inline the chain.
+        # Stock dex2jar exhausts this heap in SimpleLiveAnalyze.merge.
+        self.check_large_method(3000, "64m", "return offset - x + rounds;", """
+    if (test.run(offset, 1) != offset - 3000) throw new AssertionError();""")
+
+    def test_large_method_loop_and_handler(self):
+        self.check_large_method(1100, "256m", """
+    try {
+      for (int i = 0; i < rounds; i++) {
+        if (i == 1) throw new IllegalArgumentException();
+        x = next(x, x);
+      }
+    } catch (IllegalArgumentException e) { return offset + x; }
+    return offset - x;""", """
+    if (test.run(offset, 1) != offset - 1102 || test.run(offset, 3) != offset + 1102)
+      throw new AssertionError();""")
+
+    def check_large_method(self, count, heap, body, check):
+        with tempfile.TemporaryDirectory(prefix="java-large-", dir=ROOT / "build") as temp:
+            root = Path(temp)
+            source = root / "Large.java"
+            chain = "    x = next(x, x);\n" * count
+            source.write_text(f"""public class Large {{
+  int bias = 1;
+  static int next(int a, int b) {{ return a == b ? a + 1 : -1; }}
+  long run(long offset, int rounds) {{
+    int x = bias;
+{chain}
+    {body}
+  }}
+  public static void main(String[] args) {{
+    Large test = new Large();
+    long offset = 1L << 40;
+    {check}
+  }}
+}}""", encoding="utf-8")
+            subprocess.run([java_tool("javac"), "-Xlint:-options", "--release", "8", str(source)], check=True)
+            with zipfile.ZipFile(root / "input.jar", "w") as jar:
+                jar.write(root / "Large.class", "Large.class")
+            libs = str(DEPS / "dex2jar/lib/*")
+            subprocess.run([java_tool("java"), "-cp", libs, "com.android.dx.command.Main", "--dex",
+                            "--output=classes.dex", "input.jar"], cwd=root, check=True)
+            cp = os.pathsep.join([java_path(build_tools()), java_path(DEPS / "asm/asm.jar"), libs])
+            log = subprocess.check_output([java_tool("java"), "-Xmx" + heap, "-cp", cp, "com.venture.dex.Convert",
+                                           "classes.dex", "output.jar", "errors.tsv"], cwd=root, timeout=60)
+            self.assertIn(b"linear scan registers: LLarge;->run", log)
+            self.assertEqual((root / "errors.tsv").read_text(), "")
+            subprocess.run([java_tool("java"), "-Xverify:all", "-cp", "output.jar", "Large"],
+                           cwd=root, check=True)
+
+    def test_array_handlers_and_lock_cleanup(self):
+        with tempfile.TemporaryDirectory(prefix="array-handlers-", dir=ROOT / "build") as temp:
+            root = Path(temp)
+            classes = root / "classes"
+            cases = ("ArrayHandlers", "ArrayLoops", "ValueConstants")
+            sources = [java_path(ROOT / f"tests/java/{name}.java") for name in cases]
+            tools = build_tools()
+
+            def run(*args):
+                subprocess.run(args, cwd=root, check=True, timeout=60, env=java_environment())
+
+            run(java_tool("javac"), "-Xlint:-options", "--release", "8", "-d", java_path(classes), *sources)
+            for name in cases:
+                run(java_tool("java"), "-Xverify:all", "-cp", java_path(classes), name)
+            for flags in ([], ["--no-optimize"]):
+                with self.subTest(flags=flags):
+                    dex = root / "classes.dex"
+                    run(java_tool("java"), "-cp", java_path(DEPS / "dex2jar/lib/*"), "com.android.dx.command.Main",
+                        "--dex", "--min-sdk-version=26", *flags, "--output=" + java_path(dex), java_path(classes))
+                    apk = root / "fixture.apk"
+                    with zipfile.ZipFile(apk, "w") as archive:
+                        archive.write(dex, "classes.dex")
+                    dest, report = convert(apk, "com.venture.arrayhandlers", root / "cache", tool_dir=tools)
+                    self.assertTrue(report["ready"], report["failures"])
+                    self.assertTrue(report["identity"]["translation"]["expressions"])
+                    self.assertTrue(report["identity"]["translation"]["constants"])
+                    for name in cases:
+                        run(java_tool("java"), "-Xverify:all", "-cp", java_path(dest / "app.jar"), name)
+                    cached, _ = convert(apk, "com.venture.arrayhandlers", root / "cache", tool_dir=tools)
+                    self.assertEqual(cached, dest)
+
+    def test_archive_output_format_order_and_failed_publication(self):
+        with tempfile.TemporaryDirectory(prefix="jar-output-", dir=ROOT / "build") as temp:
+            src = ROOT / "tools/dex/rewriter"
+            sources = [src / name for name in ("ApkCache.java", "DexSurface.java", "ConvertOutput.java")]
+            sources.append(ROOT / "tests/java/ConvertOutputTest.java")
+            subprocess.run([java_tool("javac"), "--release", "21", "-encoding", "UTF-8", "-d", java_path(temp),
+                            *map(java_path, sources)], check=True, env=java_environment())
+            subprocess.run([java_tool("java"), "-cp", java_path(temp), "com.venture.dex.ConvertOutputTest",
+                            java_path(Path(temp) / "output")], check=True, env=java_environment())
+
     def test_multidex_keeps_cross_dex_linkage_and_native_declarations(self):
         with tempfile.TemporaryDirectory(prefix="java-multidex-", dir=ROOT / "build") as temp:
             root = Path(temp)
@@ -60,7 +152,12 @@ class ConversionTest(unittest.TestCase):
                              (dexsha, len(classes), len(natives)))
             self.assertEqual(report["jar_classes"], 2)
             self.assertEqual(report["jar_natives"], 1)
-            self.assertEqual((Path(report["translation_report"]).parent / "conversion.log").read_text().count("phases parse="), 2)
+            raw = Path(report["translation_report"]).parent
+            self.assertEqual((raw / "conversion.log").read_text().count("phases parse="), 2)
+            self.assertEqual(sorted(p.name for p in raw.glob("*.errors.tsv")), ["classes.dex.errors.tsv", "classes2.dex.errors.tsv"])
+            self.assertEqual(list(raw.glob("*.jar")), [raw / "app.jar"])
+            with zipfile.ZipFile(raw / "app.jar") as archive:
+                self.assertEqual(archive.namelist(), ["First.class", "Second.class"])
             subprocess.run([java_tool("java"), "-Xverify:all", "-cp", java_path(dest / "app.jar"), "First"], check=True)
 
     def test_conversion_verification_rewrites_behavior_and_cache(self):
@@ -81,12 +178,29 @@ interface DefaultMethod { default int value() { return 41; } }
     try { if (input == 0) throw new IllegalArgumentException(); return array[input] + value(); }
     catch (IllegalArgumentException e) { return 7; }
   }
+  // Kotlin's step-2 iteration over alternating header names and values (#251).
+  static int pairs(int last, String... headers) {
+    int i = 0;
+    if (i > last) return 0;
+    do {
+      if (headers[i].isEmpty() || headers[i + 1].isEmpty()) throw new AssertionError();
+      if (i == last) return i / 2 + 1;
+      i += 2;
+    } while (true);
+  }
+  static int compare(int n) {
+    int zero = 0;
+    return (zero < n ? 1 : 0) | (zero <= n ? 2 : 0) | (zero > n ? 4 : 0) | (zero >= n ? 8 : 0);
+  }
   public static void loads(String path) {
     System.loadLibrary(path); System.load(path);
     Runtime.getRuntime().loadLibrary(path); Runtime.getRuntime().load(path);
   }
   public static Object reflect(Method method, Object target, Object[] args) throws Exception { return method.invoke(target,args); }
   public static void main(String[] args) throws Exception {
+    if (pairs(-1) != 0 || pairs(0, "a", "b") != 1 || pairs(2, "a", "b", "c", "d") != 2)
+      throw new AssertionError("header pairs");
+    if (compare(-1) != 12 || compare(0) != 10 || compare(1) != 3) throw new AssertionError("zero comparison");
     ConversionFixture fixture = new ConversionFixture();
     if (fixture.arithmetic(0)!=7 || fixture.arithmetic(1)!=45 || fixture.value()!=41) throw new AssertionError("behavior mismatch");
     if (!ConversionFixture.class.getAnnotation(Mark.class).value().equals("retained")) throw new AssertionError("annotation lost");

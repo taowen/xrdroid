@@ -280,34 +280,42 @@ bool PairedMinMaxOperationSTS(TranslatorVisitor& v, bool Q, Imm<2> size, Vec Vm,
     return true;
 }
 
-bool FPPairedMinMax(TranslatorVisitor& v, bool Q, bool sz, Vec Vm, Vec Vn, Vec Vd, IR::U32U64 (IREmitter::*fn)(const IR::U32U64&, const IR::U32U64&)) {
+bool FPPairedMinMax(TranslatorVisitor& v, bool Q, bool sz, Vec Vm, Vec Vn, Vec Vd, MinMaxOperationSTS operation, bool numeric) {
     if (sz && !Q) {
         return v.ReservedValue();
     }
 
     const size_t esize = sz ? 64 : 32;
     const size_t datasize = Q ? 128 : 64;
-    const size_t elements = datasize / esize;
-    const size_t boundary = elements / 2;
+    // The 2S form consumes only lanes 0 and 1. Keeping its source as Q
+    // lets a preceding vector load feed both shuffles without a D copy.
+    const auto n = v.V(128, Vn);
+    const auto m = v.V(128, Vm);
+    const bool is_max = operation == MinMaxOperationSTS::Max;
 
-    const IR::U128 operand1 = v.V(datasize, Vn);
-    const IR::U128 operand2 = v.V(datasize, Vm);
-    IR::U128 result = v.ir.ZeroVector();
+    // Two scalar numeric comparisons are cheaper than a packed NaN selection
+    // for 2S. Use the vector path with FZ to track flushed inputs in FPSR.
+    if (!Q && numeric && !v.ir.current_location->FPCR().FZ()) {
+        const auto pair = [&](const IR::U128& src) {
+            const IR::U32U64 a = v.ir.VectorGetElement(32, src, 0);
+            const IR::U32U64 b = v.ir.VectorGetElement(32, src, 1);
+            return is_max ? v.ir.FPMaxNumeric(a, b) : v.ir.FPMinNumeric(a, b);
+        };
+        const auto lo = v.ir.VectorSetElement(32, v.ir.ZeroVector(), 0, pair(n));
+        v.V(64, Vd, v.ir.VectorSetElement(32, lo, 1, pair(m)));
+        return true;
+    }
 
-    const auto operation = [&](IR::U128 operand, size_t result_start_index) {
-        for (size_t i = 0; i < elements; i += 2, result_start_index++) {
-            const IR::UAny elem1 = v.ir.VectorGetElement(esize, operand, i);
-            const IR::UAny elem2 = v.ir.VectorGetElement(esize, operand, i + 1);
-            const IR::UAny result_elem = (v.ir.*fn)(elem1, elem2);
-
-            result = v.ir.VectorSetElement(esize, result, result_start_index, result_elem);
-        }
-    };
-
-    operation(operand1, 0);
-    operation(operand2, boundary);
-
-    v.V(datasize, Vd, result);
+    // Put the first element of each pair on the left for NaN priority.
+    // In 2S the high half repeats the same comparisons with reversed inputs.
+    // It introduces no new exceptions and the D write discards those lanes.
+    const auto even = Q ? v.ir.VectorDeinterleaveEven(esize, n, m) : v.ir.VectorInterleaveLower(32, n, m);
+    const auto odd = Q ? v.ir.VectorDeinterleaveOdd(esize, n, m) : v.ir.VectorRotateWholeVectorRight(even, 64);
+    if (numeric) {
+        v.V(datasize, Vd, is_max ? v.ir.FPVectorMaxNumeric(esize, even, odd) : v.ir.FPVectorMinNumeric(esize, even, odd));
+    } else {
+        v.V(datasize, Vd, is_max ? v.ir.FPVectorMax(esize, even, odd) : v.ir.FPVectorMin(esize, even, odd));
+    }
     return true;
 }
 
@@ -752,9 +760,7 @@ bool TranslatorVisitor::AND_asimd(bool Q, Vec Vm, Vec Vn, Vec Vd) {
     const size_t datasize = Q ? 128 : 64;
 
     const auto operand1 = V(datasize, Vn);
-    const auto operand2 = V(datasize, Vm);
-    const auto result = ir.VectorAnd(operand1, operand2);
-
+    const auto result = Vm == Vn ? operand1 : ir.VectorAnd(operand1, V(datasize, Vm));
     V(datasize, Vd, result);
     return true;
 }
@@ -762,6 +768,10 @@ bool TranslatorVisitor::AND_asimd(bool Q, Vec Vm, Vec Vn, Vec Vd) {
 bool TranslatorVisitor::BIC_asimd_reg(bool Q, Vec Vm, Vec Vn, Vec Vd) {
     const size_t datasize = Q ? 128 : 64;
 
+    if (Vm == Vn) {
+        ir.SetQ(Vd, ir.ZeroVector());
+        return true;
+    }
     const IR::U128 operand1 = V(datasize, Vn);
     const IR::U128 operand2 = V(datasize, Vm);
 
@@ -1000,10 +1010,9 @@ bool TranslatorVisitor::FRSQRTS_4(bool Q, bool sz, Vec Vm, Vec Vn, Vec Vd) {
 bool TranslatorVisitor::ORR_asimd_reg(bool Q, Vec Vm, Vec Vn, Vec Vd) {
     const size_t datasize = Q ? 128 : 64;
 
+    // MOV (vector) is ORR with the same source twice. V still clears the high half for .8B.
     const auto operand1 = V(datasize, Vn);
-    const auto operand2 = V(datasize, Vm);
-    const auto result = ir.VectorOr(operand1, operand2);
-
+    const auto result = Vm == Vn ? operand1 : ir.VectorOr(operand1, V(datasize, Vm));
     V(datasize, Vd, result);
     return true;
 }
@@ -1095,6 +1104,10 @@ bool TranslatorVisitor::MLS_vec(bool Q, Imm<2> size, Vec Vm, Vec Vn, Vec Vd) {
 bool TranslatorVisitor::EOR_asimd(bool Q, Vec Vm, Vec Vn, Vec Vd) {
     const size_t datasize = Q ? 128 : 64;
 
+    if (Vm == Vn) {
+        ir.SetQ(Vd, ir.ZeroVector());
+        return true;
+    }
     const auto operand1 = V(datasize, Vn);
     const auto operand2 = V(datasize, Vm);
     const auto result = ir.VectorEor(operand1, operand2);
@@ -1112,11 +1125,11 @@ bool TranslatorVisitor::FMAXNM_2(bool Q, bool sz, Vec Vm, Vec Vn, Vec Vd) {
 }
 
 bool TranslatorVisitor::FMAXNMP_vec_2(bool Q, bool sz, Vec Vm, Vec Vn, Vec Vd) {
-    return FPPairedMinMax(*this, Q, sz, Vm, Vn, Vd, &IREmitter::FPMaxNumeric);
+    return FPPairedMinMax(*this, Q, sz, Vm, Vn, Vd, MinMaxOperationSTS::Max, true);
 }
 
 bool TranslatorVisitor::FMAXP_vec_2(bool Q, bool sz, Vec Vm, Vec Vn, Vec Vd) {
-    return FPPairedMinMax(*this, Q, sz, Vm, Vn, Vd, &IREmitter::FPMax);
+    return FPPairedMinMax(*this, Q, sz, Vm, Vn, Vd, MinMaxOperationSTS::Max, false);
 }
 
 bool TranslatorVisitor::FMIN_2(bool Q, bool sz, Vec Vm, Vec Vn, Vec Vd) {
@@ -1128,11 +1141,11 @@ bool TranslatorVisitor::FMINNM_2(bool Q, bool sz, Vec Vm, Vec Vn, Vec Vd) {
 }
 
 bool TranslatorVisitor::FMINNMP_vec_2(bool Q, bool sz, Vec Vm, Vec Vn, Vec Vd) {
-    return FPPairedMinMax(*this, Q, sz, Vm, Vn, Vd, &IREmitter::FPMinNumeric);
+    return FPPairedMinMax(*this, Q, sz, Vm, Vn, Vd, MinMaxOperationSTS::Min, true);
 }
 
 bool TranslatorVisitor::FMINP_vec_2(bool Q, bool sz, Vec Vm, Vec Vn, Vec Vd) {
-    return FPPairedMinMax(*this, Q, sz, Vm, Vn, Vd, &IREmitter::FPMin);
+    return FPPairedMinMax(*this, Q, sz, Vm, Vn, Vd, MinMaxOperationSTS::Min, false);
 }
 
 bool TranslatorVisitor::FADDP_vec_2(bool Q, bool sz, Vec Vm, Vec Vn, Vec Vd) {
@@ -1204,10 +1217,10 @@ bool TranslatorVisitor::FDIV_2(bool Q, bool sz, Vec Vm, Vec Vn, Vec Vd) {
 bool TranslatorVisitor::BIF(bool Q, Vec Vm, Vec Vn, Vec Vd) {
     const size_t datasize = Q ? 128 : 64;
 
-    const auto operand1 = V(datasize, Vd);
-    const auto operand4 = V(datasize, Vn);
-    const auto operand3 = ir.VectorNot(V(datasize, Vm));
-    const auto result = ir.VectorEor(operand1, ir.VectorAnd(ir.VectorEor(operand1, operand4), operand3));
+    const auto mask = V(datasize, Vm);
+    const auto on_set = V(datasize, Vd);
+    const auto on_clear = V(datasize, Vn);
+    const auto result = ir.VectorBitwiseSelect(mask, on_set, on_clear);
 
     V(datasize, Vd, result);
     return true;
@@ -1216,10 +1229,10 @@ bool TranslatorVisitor::BIF(bool Q, Vec Vm, Vec Vn, Vec Vd) {
 bool TranslatorVisitor::BIT(bool Q, Vec Vm, Vec Vn, Vec Vd) {
     const size_t datasize = Q ? 128 : 64;
 
-    const auto operand1 = V(datasize, Vd);
-    const auto operand4 = V(datasize, Vn);
-    const auto operand3 = V(datasize, Vm);
-    const auto result = ir.VectorEor(operand1, ir.VectorAnd(ir.VectorEor(operand1, operand4), operand3));
+    const auto mask = V(datasize, Vm);
+    const auto on_set = V(datasize, Vn);
+    const auto on_clear = V(datasize, Vd);
+    const auto result = ir.VectorBitwiseSelect(mask, on_set, on_clear);
 
     V(datasize, Vd, result);
     return true;
@@ -1228,10 +1241,10 @@ bool TranslatorVisitor::BIT(bool Q, Vec Vm, Vec Vn, Vec Vd) {
 bool TranslatorVisitor::BSL(bool Q, Vec Vm, Vec Vn, Vec Vd) {
     const size_t datasize = Q ? 128 : 64;
 
-    const auto operand4 = V(datasize, Vn);
-    const auto operand1 = V(datasize, Vm);
-    const auto operand3 = V(datasize, Vd);
-    const auto result = ir.VectorEor(operand1, ir.VectorAnd(ir.VectorEor(operand1, operand4), operand3));
+    const auto mask = V(datasize, Vd);
+    const auto on_set = V(datasize, Vn);
+    const auto on_clear = V(datasize, Vm);
+    const auto result = ir.VectorBitwiseSelect(mask, on_set, on_clear);
 
     V(datasize, Vd, result);
     return true;

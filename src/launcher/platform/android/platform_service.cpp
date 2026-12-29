@@ -11,7 +11,6 @@
 #include <mutex>
 
 #include "common/android/headset_games.h"
-#include "common/android/manifest.h"
 #include "common/json.h"
 #include "common/log.h"
 #include "common/paths.h"
@@ -61,25 +60,24 @@ Json answer(const android::HeadsetGame& game, const Json& request) {
     }
     broker = served.broker;
   }
-  return broker->handle(request);
+  auto reply = broker->handle(request);
+  // Keep just the result code. The full packet contains private account data.
+  if (str(request, "op") == "entitlement")
+    log::info("platform", "{} entitlement result {}", game.package, reply.at("error").get<int>());
+  else if (str(request, "op") == "credentials") {
+    const int code = reply.value("error", reply.value("identityError", 0));
+    if (code) log::warn("platform", "{} platform identity error {}", game.package, code);
+  }
+  return reply;
 }
 }  // namespace
 
-// This route serves local imports only. Never consult the system game
-// registrations, even when the package is installed in both libraries.
-extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_PlatformService_privateRequest(
-    JNIEnv* env, jclass, jstring package, jstring request) {
-  try {
-    const auto name = android::utf8(env, package);
-    if (!paths::safe_package(name)) return nullptr;
-    const auto apk = android::app().data.parent_path() / "xrdroid" / name / "base.apk";
-    const auto manifest = android::read_apk(apk);
-    if (manifest.package != name) return nullptr;
-    const auto query = parse_json(android::utf8(env, request));
-    if (str(query, "op").starts_with("asset.")) return nullptr;
-    const android::HeadsetGame local{name, {}, {}, manifest.version_code, manifest.version_name, "local"};
-    return android::java_string(env, answer(local, query).dump());
-  } catch (const std::exception&) { return nullptr; }
+// A game's version and account key can stay the same across sign-outs,
+// renewed sessions and transient errors. Start each launch like desktop does,
+// with a fresh broker that reads the current credentials and calls Meta.
+void venture::launcher::headset::reset_platform_session(const std::string& package) {
+  std::lock_guard lock(g_mutex);
+  g_served.erase(package);
 }
 
 extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_Native_platformRequest(JNIEnv* env, jclass,

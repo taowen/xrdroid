@@ -5,6 +5,7 @@
 #include "launcher/core.h"
 #include "launcher/drives.h"
 #include "launcher/updater.h"
+#include "launcher/shortcut_update.h"
 #include "launcher/ui/chrome.h"
 #include <imgui.h>
 #include <atomic>
@@ -43,6 +44,7 @@ public:
   explicit App(Options options);
   ~App() override;
   int run();
+  update::Restart restart_after_update;
 
 private:
   void wake() override;
@@ -75,9 +77,10 @@ private:
   int version_choice_ = 0;
   bool import_steam_ = true, import_remember_ = false;
   std::string direct_app_;
+  ShortcutUpdate shortcut_update_;
   bool direct_started_ = false;
   std::string backdrop_; // game whose ambient art tints the game page
-  std::string search_, settings_games_, settings_adb_;
+  std::string search_, settings_games_, settings_cache_, settings_adb_;
   // Settings > Runtime color key: the hex field's text, and Custom chosen
   // although the color matches a preset.
   std::string settings_key_hex_;
@@ -174,7 +177,7 @@ private:
   std::string smoke_hovered_;  // --smoke-view library-hover: the card drawn hovered
   // Display settings rows, for Settings (global) or a game's Settings tab;
   // a change is saved at once.
-  void draw_display_rows(library::DisplaySettings& display, bool per_game, const char* id);
+  void draw_display_card(library::DisplaySettings& display, bool per_game, float width);
   bool display_restart_note_ = false;  // a Display setting changed while a game runs
   // A game's texture compression rows (its Settings tab, beside Settings > Runtime's).
   void draw_game_runtime_rows(const std::string& id);
@@ -223,6 +226,10 @@ private:
   // Settings > VR runtime: the installed OpenXR runtimes, re-read every few seconds.
   std::vector<openxr_layers::Runtime> xr_runtimes_;
   double xr_runtimes_checked_ = -10;
+#ifdef __ANDROID__
+  std::vector<android::native_host::LayerProvider> layer_providers_;
+  double layers_checked_ = -10;
+#endif
   void draw_device_rows(const meta::Game* game, bool gear);
   void draw_game_settings(const meta::Game& g, float width);
   void draw_game_changelog(const meta::Game& g, float width);
@@ -266,18 +273,20 @@ private:
     fs::path file;
     std::string url, error;  // the upload's link or why it failed; neither while uploading
     bool copied = false;
+    std::string export_message;
   };
   std::optional<SharedReport> report_;
   // The headset check's text while its dialog is open (Android).
   std::optional<std::string> headset_check_;
   bool headset_check_copied_ = false;
   void draw_headset_check();
-  // A newer published release than this build, offered once per version.
+  // Keep the available release after dismissal so the sidebar can reopen it.
   struct Update {
     std::string version, url;
     // "Update now" downloads `file` (checked against `sums`) where the method allows it.
     update::Method method = update::Method::page;
     std::optional<update::Asset> file, sums;
+    bool show_dialog = true;
     bool downloading = false;
     // An older release Android would refuse over this APK: offered by its page.
     bool android_downgrade = false;
@@ -305,7 +314,7 @@ private:
   std::string save_import_target_;
   std::string share_target_;
   void draw_share_folder();
-  enum class LocationUse { saves, share, games, adb, mods };
+  enum class LocationUse { saves, share, games, cache, adb, mods };
   struct LocationPick {
     std::string id;
     fs::path path;
@@ -313,6 +322,7 @@ private:
   };
   std::vector<LocationPick> location_picks_;
   void choose_location(const std::string &app_id, LocationUse use, const std::string &initial = {});
+  void set_cache_location(const fs::path &path);
   void set_mod_location(const std::string &app_id, const fs::path &path);
   // Mods: a dropped file goes to its game's mods (add_mod_file), else to the
   // import page; "Add mods" on a game's Mods tab picks files for that game.

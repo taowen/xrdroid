@@ -74,6 +74,7 @@ VkResult allocator_for(VkDevice device, std::shared_ptr<Allocator>& out) {
   info.device = device;
   info.preferredLargeHeapBlockSize = 32 * 1024 * 1024;
   info.vulkanApiVersion = std::min(device_api_version(device), VK_API_VERSION_1_1);
+  if (texture_buffer_address(device)) info.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
   info.pVulkanFunctions = &functions;
   VmaDeviceMemoryCallbacks callbacks{block_allocated, block_freed, nullptr};
   info.pDeviceMemoryCallbacks = &callbacks;
@@ -125,21 +126,30 @@ struct BufferAllocation {
 }
 
 VkResult bind_private_buffer(VkDevice device, VkBuffer buffer, std::uint32_t memory_type, bool mapped,
-                             PrivateBufferMemory& out) {
+                             VkDeviceSize alignment, PrivateBufferMemory& out) {
   auto allocation = std::make_shared<BufferAllocation>();
   auto result = allocator_for(device, allocation->owner);
   if (result != VK_SUCCESS) return result;
   VmaAllocationCreateInfo info{};
   // The caller chose the type (device-local, spill or a mappable cached type).
   info.memoryTypeBits = 1u << memory_type;
+  info.minAlignment = alignment;
   if (mapped) info.flags = VMA_ALLOCATION_CREATE_MAPPED_BIT;
   VmaAllocationInfo placed{};
   VkMemoryRequirements requirements{};
   reinterpret_cast<PFN_vkGetBufferMemoryRequirements>(raw_device_proc(device, "vkGetBufferMemoryRequirements"))(
       device, buffer, &requirements);
+  const auto allocate = [&] {
+    return vmaAllocateMemoryForBuffer(allocation->owner->handle, buffer, &info, &allocation->handle, &placed);
+  };
   result = allocate_with_relief(device, mapped ? "texture staging buffer" : "texture scratch buffer", requirements,
                                 memory_type, [&] {
-    return vmaAllocateMemoryForBuffer(allocation->owner->handle, buffer, &info, &allocation->handle, &placed);
+    // Block alignment is an optimization. A tight heap can still use the
+    // driver's native alignment and the descriptor fallback in decode_mip.
+    const auto r = allocate();
+    if (!out_of_memory_result(r) || info.minAlignment <= requirements.alignment) return r;
+    info.minAlignment = 0;
+    return allocate();
   });
   if (result != VK_SUCCESS) return result;
   if (placed.memoryType != memory_type) return VK_ERROR_OUT_OF_DEVICE_MEMORY;  // the allocation is freed with `allocation`

@@ -9,12 +9,14 @@
 #include <string_view>
 #include <vector>
 #include "core/guest.h"
+#include "core/memory_pressure.h"
 namespace Dynarmic { struct CompileTiming; }
 
 namespace venture {
-// Default-off descriptor hints, one file per guest thread name. A named thread's
-// earlier blocks are loaded off-thread and installed from the portable block cache
-// while the thread waits. Never contains host code or guest data.
+// Descriptor hints, one file per guest thread name. A named thread's
+// earlier block locations load off-thread. A64 can install portable blocks
+// and A32 can translate live code while the guest thread waits. Hints
+// never contain host code or guest data.
 class JitBlockList {
  public:
   JitBlockList() = default;
@@ -23,12 +25,20 @@ class JitBlockList {
   JitBlockList(const JitBlockList&) = delete;
   JitBlockList& operator=(const JitBlockList&) = delete;
   static bool enabled();
+  // Idle launcher only, after the installed libraries are mapped. Resolve early
+  // A64 blocks across thread histories against the current executable images.
+  static std::vector<std::uint64_t> refresh_hints(std::size_t budget, const std::function<bool()>& stop);
   // Owner thread: the name selects the hint file; its hints load on the background worker.
-  void name(std::string_view thread_name, bool a32) noexcept;
+  // Returns whether the history has a persistence target.
+  bool name(std::string_view thread_name, bool a32) noexcept;
   void record(std::uint64_t descriptor) noexcept;
   // The next loaded hint, oldest first; false until the load completes and once exhausted.
   bool next_hint(std::uint64_t& descriptor) noexcept;
-  bool hints_pending() const noexcept { return queued_next_ < queued_.size() || (loading_ && loading_->ready.load(std::memory_order_acquire)); }
+  // Leave both fresh and partially installed lists intact until memory recovers.
+  bool hints_ready(memory_pressure::Level pressure) const noexcept {
+    return pressure == memory_pressure::Level::normal &&
+           (queued_next_ < queued_.size() || (loading_ && loading_->ready.load(std::memory_order_acquire)));
+  }
   std::size_t pending_hint_count() const noexcept {
     return queued_.size() - queued_next_ + (loading_ && loading_->ready.load(std::memory_order_acquire) ? loading_->descriptors.size() : 0);
   }

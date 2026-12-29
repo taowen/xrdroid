@@ -1,19 +1,12 @@
-// Compute shader to perform ASTC decoding.
-//
-// Usage:
-// #include "AstcDecompressor.glsl"
-//
-// main() {
-//   uvec4 astcBlock = ... // read an ASTC block
-//   astcDecoderInitialize(astcBlock, blockSize);
-//   uvec2 posInBlock = uvec2(0, 0);  // which texel we want to decode in the block
-//   uvec4 texel = astcDecodeTexel(pos);
-// }
+// Each workgroup handles one ASTC block. All lanes initialize
+// the same block and call prepareAstcBlock(srgb). Synchronize the group
+// with barrier() before calling astcDecodeTexel for each covered texel.
 //
 ////////////////////////////////////////////////////////////////////////////////////////////////////
 //
 // Please refer for the ASTC spec for all the details:
 // https://www.khronos.org/registry/OpenGL/extensions/KHR/KHR_texture_compression_astc_hdr.txt
+// HDR endpoint modes and void extents are ported from Arm astcenc.
 //
 //
 // Quick reminder of an ASTC block layout
@@ -30,25 +23,10 @@
 //    7. partition count     2 bits (11-12)
 //    8. block mode         11 bits ( 0-10)
 //
-// Optimization ideas
-// ------------------
-//
-//   1. Use a uniform buffer instead of static arrays to load the tables in AstcLookupTables.glsl
-//   2. Investigate using SSBO or sampled image instead of storage image for the input.
-//   3. Make decodeTrit() / decodeQuint() return a pair of values, since we always need at least 2
-//   4. Look into which queue we use to run the shader, some GPUs may have a separate compute queue.
-//   5. Use a `shared` variable to share the block data and common block config, once we change the
-//      local group size to match the block size.
-//
-// Missing features
-// ----------------
-//
-//   1. Make sure we cover all the cases where we should return the error color? See section C.2.24
-//      Illegal Encodings for the full list.
-//   2. Add support for 3D slices.
-//   3. HDR endpoint modes and void extents are ported from Arm astcenc.
-
-#include "astc_lookup_tables.glsl"
+// Keep decoding in integer operations. Dynamically indexed constant
+// arrays can generate global loads or per-invocation array copies, even
+// for the small HDR mode tables. Only the grid and partitions below
+// need storage shared by the workgroup.
 
 const uvec4 kErrorColor = uvec4(65535, 0, 65535, 65535);  // beautiful magenta, as per the spec
 
@@ -147,13 +125,18 @@ void astcDecoderInitialize(uvec4 blockData, uvec2 blockSize_, bool hdr) {
         }
     }
 
-    if (any(greaterThan(weightGridSize, blockSize))) {
+    // R=0,1 are reserved.
+    if (r < 2u || any(greaterThan(weightGridSize, blockSize))) {
         decodeError = true;
         return;
     }
 
-    // weigths
-    weightEncoding = kWeightEncodings[h << 3 | r];
+    // Table C.2.7. The high range adds two plain bits per weight,
+    // except R=2 which switches to a quint and one bit.
+    if (r == 2u) weightEncoding = uvec3(0, h, 1);
+    else if (r == 3u || r == 6u) weightEncoding = uvec3(1, 0, 2u * h + uint(r == 6u));
+    else if (r == 5u) weightEncoding = uvec3(0, 1, 2u * h);
+    else weightEncoding = uvec3(0, 0, 2u * h + (r == 4u ? 2u : 3u));
     numWeights = (weightGridSize.x * weightGridSize.y) << int(dualPlane);
     weightDataSize = getEncodingSize(numWeights, weightEncoding);
     if (weightDataSize < 24 || weightDataSize > 96 || numWeights > 64) {
@@ -162,9 +145,7 @@ void astcDecoderInitialize(uvec4 blockData, uvec2 blockSize_, bool hdr) {
     }
 
     numPartitions = bitfieldExtract(astcBlock[3], 11, 2) + 1;
-    if (numPartitions > 1) {
-        partitionSeed = bitfieldExtract(astcBlock[3], 13, 10);
-    }
+    partitionSeed = bitfieldExtract(astcBlock[3], 13, 10);
 
     if (dualPlane && numPartitions == 4) {
         decodeError = true;
@@ -177,20 +158,15 @@ void astcDecoderInitialize(uvec4 blockData, uvec2 blockSize_, bool hdr) {
 // numBits: number of bits to extract. (0-32). If numBits is 0, this returns 0.
 // Result is undefined if offset >= 128 or offset + numBits > 128
 uint extractBits(uvec4 data, uint offset, uint numBits) {
-    if (numBits == 0) return 0;
-
-    const uint i = 3 - offset / 32;
-    const uint j = 3 - (offset + numBits - 1) / 32;
-    const uint start = offset & 31;
-    if (i == j) {
-        // All the bits to extract are located on the same component of the vector
-        return bitfieldExtract(data[i], int(start), int(numBits));
-    } else {
-        uint numLowBits = 32 - start;
-        uint lowBits = bitfieldExtract(data[i], int(start), int(numLowBits));
-        uint highBits = bitfieldExtract(data[j], 0, int(numBits - numLowBits));
-        return (highBits << numLowBits) | lowBits;
-    }
+    // In increasing bit order the words are w, z, y, x. Select the pair
+    // containing the field without indexing a vector per lane. After x the
+    // second word is immaterial because the field ends inside the block.
+    uvec2 pair = offset >= 64u ? data.yx : data.wz;
+    pair = (offset & 32u) == 0u ? pair : uvec2(pair.y, data.y);
+    uint start = offset & 31u;
+    // Split the left shift so an aligned field never shifts by 32.
+    uint word = (pair.x >> start) | ((pair.y << (31u - start)) << 1u);
+    return bitfieldExtract(word, 0, int(numBits));
 }
 
 // Returns the CEM, a number between 0 and 15 that determines how the endpoints are encoded.
@@ -233,8 +209,6 @@ uint decodeCEM(uint partitionIndex, out uint startOfExtraCem, out uint totalEndp
                 bitfieldExtract(fullCem, int(2 * partitionIndex + numPartitions), 2);
             const uint cValues = bitfieldExtract(fullCem, 0, int(numPartitions));
 
-            // TODO(gregschlom): investigate whether a couple of small lookup tables would be more
-            // efficient here.
             totalEndpoints = 2 * (cemSelector * numPartitions + bitCount(cValues));
             baseEndpointIndex = 2 * (cemSelector * partitionIndex +
                                      bitCount(bitfieldExtract(cValues, 0, int(partitionIndex))));
@@ -252,9 +226,8 @@ uint decodeCEM(uint partitionIndex, out uint startOfExtraCem, out uint totalEndp
 uint decodeTrit(uvec4 data, uint offset, uint numBits, uint i) {
     const int inumBits = int(numBits);
 
-    // In the largest encoding possible (1 trit + 6 bits), the block is 38 bits long (5 * 6 + 8).
-    // Since this wouldn't fit in 32 bits, we extract the low bits for the trit index 0 separately,
-    // this way we only need at most 4 * 6 + 8 = 32 bits, which fits perfectly.
+    // A group can span 38 bits. Skip the first binary field so all
+    // interleaved trit bits fit in a single word (4 * 6 + 8 = 32).
     const uint block = extractBits(data, offset + numBits, 4 * numBits + 8);
 
     // Extract the 8 bits that encode the pack of 5 trits
@@ -265,17 +238,22 @@ uint decodeTrit(uvec4 data, uint offset, uint numBits, uint i) {
                              bitfieldExtract(block, 3 * inumBits + 5, 2) << 5 |
                              bitfieldExtract(block, 4 * inumBits + 7, 1) << 7;
 
-    // Extract the LSB
-    uint lowBits;
-    if (i == 0) {
-        lowBits = extractBits(data, offset, numBits);
-    } else {
-        const int j = int(i) - 1;
-        const ivec4 deltas = {2, 4, 5, 7};
-        lowBits = bitfieldExtract(block, j * inumBits + deltas[j], inumBits);
-    }
+    // The binary fields start after 0, 2, 4, 5, 7 interleaved trit bits.
+    const uint binaryOffset = i * (numBits + 2u) - (i >= 3u ? 1u : 0u);
+    const uint lowBits = extractBits(data, offset + binaryOffset, numBits);
 
-    const uint decoded = kTritEncodings[packedTrits];
+    // C.2.12: the escape pattern encodes two high trits of 2 and
+    // moves the upper three bits into the low trit group.
+    const bool escape = (packedTrits & 28u) == 28u;
+    const uint low = escape ? (packedTrits & 3u) | ((packedTrits >> 3u) & 28u) : packedTrits & 31u;
+    const uint high = packedTrits >> 5u;
+    const uint pair = escape ? 10u : (high & 3u) == 3u ? 8u + (high >> 2u) : high;
+    // The low three trits are already two-bit fields unless one of
+    // the first two fields is 11. Both escapes set the third trit to 2.
+    uint triplet = low;
+    if ((low & 3u) == 3u) triplet = (2u << 4u) | ((low & 16u) >> 2u) | min((low >> 2u) & 3u, 2u);
+    else if ((low & 12u) == 12u) triplet = (2u << 4u) | (2u << 2u) | (low & 3u);
+    const uint decoded = triplet | (pair << 6u);
     return bitfieldExtract(decoded, 2 * int(i), 2) << numBits | lowBits;
 }
 
@@ -296,54 +274,75 @@ uint decodeQuint(uvec4 data, uint offset, uint numBits, uint i) {
                               bitfieldExtract(block, 2 * inumBits + 3, 2) << 3 |
                               bitfieldExtract(block, 3 * inumBits + 5, 2) << 5;
 
-    // Extract the LSB
-    const ivec3 deltas = {0, 3, 5};
-    const uint lowBits = bitfieldExtract(block, int(i) * inumBits + deltas[i], inumBits);
+    // The binary fields start after 0, 3, 5 interleaved quint bits.
+    const uint lowBits = bitfieldExtract(block, int(i) * (inumBits + 2) + int(i != 0u), inumBits);
 
-    const uint decoded = kQuintEncodings[packedQuints];
+    // C.2.12: codes 5-7 signal a quint of 4. Pack the result
+    // into three 3-bit fields for the extraction below. The all-4
+    // pattern is 292 = (4 << 6) | (4 << 3) | 4.
+    const uint code = packedQuints & 7u;
+    const uint mid = (packedQuints >> 3u) & 3u;
+    const uint high = packedQuints >> 5u;
+    uint decoded = (high << 6u) | (mid << 3u) | code;
+    if (code == 5u) decoded = (high << 6u) | (4u << 3u) | mid;
+    if (code >= 6u) {
+        if (high == 0u) decoded = code == 7u ? 292u : (mid << 6u) | (4u << 3u) | 4u;
+        else if (high == 1u) decoded = (4u << 6u) | (code == 7u ? (4u << 3u) | mid : (mid << 3u) | 4u);
+        else decoded = (4u << 6u) | (mid << 3u) | ((3u - high) << 1u) | (code & 1u);
+    }
     return bitfieldExtract(decoded, 3 * int(i), 3) << numBits | lowBits;
 }
 
-uint decode1Weight(uvec4 weightData, uvec3 encoding, uint numWeights, uint index) {
-    if (index >= numWeights) return 0;
-
-    uint numBits = encoding.z;
-
-    if (encoding.x == 1) {
-        // 1 trit
-        uint offset = (index / 5) * (5 * numBits + 8);
-        uint w = decodeTrit(weightData, offset, numBits, index % 5);
-        return kUnquantTritWeightMap[3 * ((1 << numBits) - 1) + w];
-    } else if (encoding.y == 1) {
-        // 1 quint
-        uint offset = (index / 3) * (3 * numBits + 7);
-        uint w = decodeQuint(weightData, offset, numBits, index % 3);
-        return kUnquantQuintWeightMap[5 * ((1 << numBits) - 1) + w];
-    } else {
-        // only bits, no trits or quints. We can have between 1 and 6 bits.
-        uint offset = index * numBits;
-        uint w = extractBits(weightData, offset, numBits);
-
-        // The first number in the table is the multiplication factor: 63 / (2^numBits - 1)
-        // The second number is a shift factor to adjust when the previous result isn't an integer.
-        const uvec2 kUnquantTable[] = {{63, 8}, {21, 8}, {9, 8}, {4, 2}, {2, 4}, {1, 8}};
-        const uvec2 unquant = kUnquantTable[numBits - 1];
-        w = w * unquant.x | w >> unquant.y;
-        if (w > 32) w += 1;
-        return w;
-    }
+// Bit-only sequences replicate the most significant bits until full.
+uint replicateBits(uint value, uint bits, uint width) {
+    value <<= width - bits;
+    value |= value >> bits;
+    value |= value >> (2u * bits);
+    if (bits == 1u) value |= value >> 4u;
+    return value;
 }
 
-uint interpolateWeights(uvec4 weightData, uvec3 encoding, uint numWeights, uint index,
-                        uint gridWidth, uint stride, uint offset, uvec2 fractionalPart) {
-    uvec4 weightIndices = stride * (uvec4(index) + uvec4(0, 1, gridWidth, gridWidth + 1)) + offset;
+uint decode1Weight(uvec4 weightData, uvec3 encoding, uint index) {
+    uint bits = encoding.z;
+    uint w;
+    if (encoding.x == 0u && encoding.y == 0u) {
+        w = replicateBits(extractBits(weightData, index * bits, bits), bits, 6u);
+    } else {
+        // ASTC weight unquantization. The binary expansion and digit
+        // factors follow the Khronos Data Format v1.4 spec, section 23.16.
+        uint expand, factor;
+        if (encoding.x != 0u) {
+            uint offset = (index / 5u) * (5u * bits + 8u);
+            w = decodeTrit(weightData, offset, bits, index % 5u);
+            if (bits == 0u) return w * 32u;
+            expand = bits == 2u ? 69u : 33u;
+            factor = bits == 1u ? 50u : bits == 2u ? 23u : 11u;
+        } else {
+            uint offset = (index / 3u) * (3u * bits + 7u);
+            w = decodeQuint(weightData, offset, bits, index % 3u);
+            if (bits == 0u) return w * 16u;
+            expand = 66u;
+            factor = bits == 1u ? 28u : 13u;
+        }
+        uint binary = (w & ((1u << bits) - 1u)) >> 1u;
+        uint value = (binary * expand + (w >> bits) * factor) >> 2u;
+        w = (w & 1u) == 0u ? value : 63u - value;
+    }
+    return w > 32u ? w + 1u : w;
+}
 
-    // TODO(gregschlom): Optimization idea: instead of always decoding 4 weights, we could decode
-    // just what we need depending on whether fractionalPart.x and fractionalPart.y are 0
-    uvec4 weights = uvec4(decode1Weight(weightData, encoding, numWeights, weightIndices[0]),
-                          decode1Weight(weightData, encoding, numWeights, weightIndices[1]),
-                          decode1Weight(weightData, encoding, numWeights, weightIndices[2]),
-                          decode1Weight(weightData, encoding, numWeights, weightIndices[3]));
+// One workgroup owns one ASTC block. The grid has at most 64 weights
+// including both planes. Boundary interpolation can refer to a neighbour
+// outside the grid with zero coefficient.
+shared uint grid[64];
+uint gridWeight(uint index) {
+    return index < numWeights ? grid[index] : 0u;
+}
+
+uint interpolateWeights(uint index, uint gridWidth, uint stride, uint offset, uvec2 fractionalPart) {
+    uvec4 indices = stride * (uvec4(index) + uvec4(0, 1, gridWidth, gridWidth + 1)) + offset;
+    uvec4 weights = uvec4(gridWeight(indices.x), gridWeight(indices.y),
+                          gridWeight(indices.z), gridWeight(indices.w));
 
     uint w11 = (fractionalPart.x * fractionalPart.y + 8) >> 4;
     uvec4 factors = uvec4(16 - fractionalPart.x - fractionalPart.y + w11,  // w00
@@ -354,11 +353,9 @@ uint interpolateWeights(uvec4 weightData, uvec3 encoding, uint numWeights, uint 
     return uint(dot(weights, factors) + 8) >> 4;  // this is what the spec calls "effective weight"
 }
 
-uvec2 decodeWeights(uvec4 weightData, const uvec2 posInBlock) {
+uvec2 decodeWeights(const uvec2 posInBlock) {
     // Refer to "C.2.18  Weight Infill to interpolate between 4 grid points"
 
-    // TODO(gregschlom): The spec says: "since the block dimensions are constrained, these are
-    // easily looked up in a table." - Is it worth doing?
     uvec2 scaleFactor = (1024 + blockSize / 2) / (blockSize - 1);
 
     uvec2 homogeneousCoords = posInBlock * scaleFactor;
@@ -370,10 +367,10 @@ uvec2 decodeWeights(uvec4 weightData, const uvec2 posInBlock) {
     uint v0 = integralPart.y * gridWidth + integralPart.x;
 
     uvec2 weights = uvec2(0);
-    weights.x = interpolateWeights(weightData, weightEncoding, numWeights, v0, gridWidth,
+    weights.x = interpolateWeights(v0, gridWidth,
                                    1 << int(dualPlane), 0, fractionalPart);
     if (dualPlane) {
-        weights.y = interpolateWeights(weightData, weightEncoding, numWeights, v0, gridWidth, 2, 1,
+        weights.y = interpolateWeights(v0, gridWidth, 2, 1,
                                        fractionalPart);
     }
     return weights;
@@ -444,18 +441,17 @@ uint selectPartition(uint seed, uvec2 pos, uint numPartitions) {
     }
 }
 
-uvec3 getEndpointEncoding(uint availableEndpointBits, uint numEndpoints, out uint actualSize) {
-    // This implements the algorithm described in section "C.2.22  Data Size Determination"
-    // TODO(gregschlom): This could be implemented with a lookup table instead. Or we could use a
-    // binary search but not sure if worth it due to the extra cost of branching.
-    for (uint i = 0; i < kColorEncodings.length(); ++i) {
-        uvec3 encoding = kColorEncodings[i];
-        actualSize = getEncodingSize(numEndpoints, encoding);
-        if (actualSize <= availableEndpointBits) {
-            return encoding;
-        }
-    }
-    return uvec3(0);  // this should never happen
+// C.2.22. For b whole bits per endpoint, try the largest range first.
+// A trit plus (b - 1) bits costs b + 3/5, a quint plus (b - 2) costs
+// b + 1/3, otherwise use plain bits. The caller checks the six-level
+// minimum, so even a two-bit budget always has room for the trit.
+uvec3 getEndpointEncoding(uint budget, uint count) {
+    uint bits = budget / count;
+    if (bits >= 8u) return uvec3(0, 0, 8);
+    uint remainder = budget - bits * count;
+    if (5u * remainder >= 3u * count) return uvec3(1, 0, bits - 1u);
+    if (3u * remainder >= count) return uvec3(0, 1, bits - 2u);
+    return uvec3(0, 0, bits);
 }
 
 ivec4 blueContract(ivec4 v) { return ivec4((v.r + v.b) >> 1, (v.g + v.b) >> 1, v.ba); }
@@ -584,8 +580,7 @@ void hdrRgboUnpack(int v0, int v1, int v2, int v3, out uvec4 ep0, out uvec4 ep1)
     if ((ohcomp & 0x02) != 0) red |= bit6 << 9;
     if ((ohcomp & 0x01) != 0) red |= bit3 << 10;
     if ((ohcomp & 0x02) != 0) red |= bit5 << 10;
-    const int shamts[6] = int[6](1, 1, 2, 3, 4, 5);
-    int shamt = shamts[mode];
+    int shamt = max(1, mode);
     red <<= shamt;
     green <<= shamt;
     blue <<= shamt;
@@ -614,8 +609,7 @@ void hdrRgbUnpack(int v0, int v1, int v2, int v3, int v4, int v5, out uvec4 ep0,
     }
     int a = v0 | ((v1 & 0x40) << 2);
     int b0 = v2 & 0x3f, b1 = v3 & 0x3f, c = v1 & 0x3f, d0 = v4 & 0x7f, d1 = v5 & 0x7f;
-    const int dbitsTable[8] = int[8](7, 6, 7, 6, 5, 6, 5, 6);
-    int dbits = dbitsTable[modeval];
+    int dbits = (modeval & 1) != 0 ? 6 : (modeval < 4 ? 7 : 5);
     int bit0 = (v2 >> 6) & 1, bit1 = (v3 >> 6) & 1, bit2 = (v4 >> 6) & 1;
     int bit3 = (v5 >> 6) & 1, bit4 = (v4 >> 5) & 1, bit5 = (v5 >> 5) & 1;
     int ohmod = 1 << modeval;
@@ -758,6 +752,18 @@ uint lnsToHalf(uint value) {
     return min(((value >> 11u) << 10u) | (mt >> 3u), 0x7bffu);
 }
 
+// ASTC color unquantization. The low bit selects the complement.
+// For each bit count, scale.x represents the binary expansion factor
+// in quarters and scale.y is the digit multiplier. Keep two fractional
+// bits until the final division by four. These coefficients reproduce
+// all 378 trit and 310 quint entries of the original color tables.
+uint unquantColor(uint ep, uint numBits, uvec2 scale) {
+    uint digit = ep >> numBits;
+    uint binary = (ep & ((1u << numBits) - 1u)) >> 1u;
+    uint value = (binary * scale.x + digit * scale.y * 4u) >> 4u;
+    return (ep & 1u) == 0u ? value : 255u - value;
+}
+
 uint decode1Endpoint(uvec4 data, uint startOffset, uint index, uvec3 encoding) {
     uint numBits = encoding.z;
 
@@ -765,22 +771,24 @@ uint decode1Endpoint(uvec4 data, uint startOffset, uint index, uvec3 encoding) {
         // 1 trit
         uint offset = (index / 5) * (5 * numBits + 8) + startOffset;
         uint ep = decodeTrit(data, offset, numBits, index % 5);
-        return kUnquantTritColorMap[3 * ((1 << numBits) - 1) + ep];
+        uvec2 scale = numBits == 1u ? uvec2(0, 204) :
+                      numBits == 2u ? uvec2(1112, 93) :
+                      numBits == 3u ? uvec2(528, 44) :
+                      numBits == 4u ? uvec2(260, 22) :
+                      numBits == 5u ? uvec2(129, 11) : uvec2(64, 5);
+        return unquantColor(ep, numBits, scale);
     } else if (encoding.y == 1) {
         // 1 quint
         uint offset = (index / 3) * (3 * numBits + 7) + startOffset;
         uint ep = decodeQuint(data, offset, numBits, index % 3);
-        return kUnquantQuintColorMap[5 * ((1 << numBits) - 1) + ep];
+        uvec2 scale = numBits == 1u ? uvec2(0, 113) :
+                      numBits == 2u ? uvec2(1072, 54) :
+                      numBits == 3u ? uvec2(520, 26) :
+                      numBits == 4u ? uvec2(258, 13) : uvec2(128, 6);
+        return unquantColor(ep, numBits, scale);
     } else {
-        // only bits, no trits or quints. We can have between 1 and 8 bits.
-        uint offset = index * numBits + startOffset;
-        uint w = extractBits(data, offset, numBits);
-        // The first number in the table is the multiplication factor. 255 / (2^numBits - 1)
-        // The second number is a shift factor to adjust when the previous result isn't an integer.
-        const uvec2 kUnquantTable[] = {{255, 8}, {85, 8}, {36, 1}, {17, 8},
-                                       {8, 2},   {4, 4},  {2, 6},  {1, 8}};
-        const uvec2 unquant = kUnquantTable[numBits - 1];
-        return w * unquant.x | w >> unquant.y;
+        uint w = extractBits(data, index * numBits + startOffset, numBits);
+        return replicateBits(w, numBits, 8u);
     }
 }
 
@@ -791,9 +799,94 @@ uvec4 buildBitmask(uint bits) {
     return mix(mask, uvec4(0xffffffffu), greaterThanEqual(uvec4(bits), uvec4(128, 96, 64, 32)));
 }
 
+struct Endpoints {
+    uvec4 low;
+    uvec4 high;
+    bvec4 lns;
+    uint secondChannel;
+    bool valid;
+};
+shared Endpoints partitions[4];
+
+Endpoints decodePartition(uint partitionIndex, bool srgb) {
+    const Endpoints invalid = Endpoints(uvec4(0), uvec4(0), bvec4(false), 0u, false);
+    uint startOfExtraCem = 0;
+    uint totalEndpoints = 0;
+    uint baseEndpointIndex = 0;
+    uint cem = decodeCEM(partitionIndex, startOfExtraCem, totalEndpoints, baseEndpointIndex);
+
+    const bool hdrEndpoints = cem == 2u || cem == 3u || cem == 7u || cem == 11u || cem == 14u || cem == 15u;
+    if (hdrEndpoints && !astcHdr) {
+        return invalid; // HDR endpoints in an LDR image are the error color.
+    }
+
+    // Per spec, we must return the error color if we require more than 18 color endpoints
+    if (totalEndpoints > 18) {
+        return invalid;
+    }
+
+    const uint endpointsStart = (numPartitions == 1) ? 17 : 29;
+    const uint endpointsEnd = startOfExtraCem - 2u * uint(dualPlane);
+    // Fewer than six levels (one trit plus one bit) is illegal.
+    if (endpointsEnd < endpointsStart + getEncodingSize(totalEndpoints, uvec3(1, 0, 1))) return invalid;
+    const uvec3 endpointEncoding = getEndpointEncoding(endpointsEnd - endpointsStart, totalEndpoints);
+    uint actualEndpointBits = getEncodingSize(totalEndpoints, endpointEncoding);
+
+    // Number of endpoints pairs in this partition. (Between 1 and 4)
+    // This is the n field from "Table C.2.17 - Color Endpoint Modes" divided by two
+    const uint numEndpointPairs = (cem >> 2) + 1;
+
+    // Each endpoint is eight bits. Accumulate the even and odd bytes
+    // separately so a variable pair count needs no indexed vector stores.
+    uint even = 0u, odd = 0u;
+    uvec4 epData = astcBlock & buildBitmask(endpointsStart + actualEndpointBits);
+    for (uint i = 0u; i < numEndpointPairs; ++i) {
+        uint epIdx = 2u * i + baseEndpointIndex;
+        even |= decode1Endpoint(epData, endpointsStart, epIdx, endpointEncoding) << (8u * i);
+        odd |= decode1Endpoint(epData, endpointsStart, epIdx + 1u, endpointEncoding) << (8u * i);
+    }
+    const uvec4 shifts = uvec4(0, 8, 16, 24);
+    ivec4 vA = ivec4((uvec4(even) >> shifts) & 255u);
+    ivec4 vB = ivec4((uvec4(odd) >> shifts) & 255u);
+
+    uvec4 ep0, ep1;
+    bvec4 lns = bvec4(false);
+    if (hdrEndpoints) decodeHdrEndpoints(vA, vB, cem, ep0, ep1, lns);
+    else decodeEndpoints(vA, vB, cem, ep0, ep1);
+
+    // Khronos Data Format ASTC Weight Application: interpolate expanded 16-bit
+    // endpoints. sRGB uses (endpoint << 8) | 0x80, then takes the high byte.
+    // Linear uses bit replication and decodes UNORM16 to FP16 (handled by caller).
+    // HDR endpoints are already 16-bit LNS values.
+    const uvec4 scale = mix(uvec4(257u), uvec4(1u), lns);
+    ep0 = srgb ? ((ep0 << 8) | 0x80u) : ep0 * scale;
+    ep1 = srgb ? ((ep1 << 8) | 0x80u) : ep1 * scale;
+    uint channel = dualPlane ? extractBits(astcBlock, endpointsEnd, 2) : 0u;
+    return Endpoints(ep0, ep1, lns, channel, true);
+}
+
+void prepareAstcBlock(bool srgb) {
+    if (decodeError || voidExtent) return;
+    uint lane = gl_LocalInvocationIndex;
+#ifdef TEXTURE_GROUP_32
+    // A block can contain 64 weights even when only 32 lanes decode it.
+    // Partition assignment below always starts at the original lane.
+    for (; lane < numWeights; lane += gl_WorkGroupSize.x) {
+#else
+    if (lane < numWeights) {
+#endif
+        uvec4 data = bitfieldReverse(astcBlock.wzyx) & buildBitmask(weightDataSize);
+        grid[lane] = decode1Weight(data, weightEncoding, lane);
+    }
+#ifdef TEXTURE_GROUP_32
+    lane = gl_LocalInvocationIndex;
+#endif
+    if (lane < numPartitions) partitions[lane] = decodePartition(lane, srgb);
+}
+
 // Main function to decode the texel at a given position in the block. LDR
 // profile: 16-bit values. HDR profile: FP16 bits, all-ones NaN for errors.
-uvec4 astcDecodeTexel(const uvec2 posInBlock, bool srgb) {
+uvec4 astcDecodeTexel(const uvec2 posInBlock) {
     const uvec4 errorColor = astcHdr ? uvec4(0xffffu) : kErrorColor;
     if (decodeError) {
         return errorColor;
@@ -811,70 +904,17 @@ uvec4 astcDecodeTexel(const uvec2 posInBlock, bool srgb) {
         return !astcHdr || (astcBlock[3] & 0x200u) != 0u ? color : unorm16ToHalf4(color);
     }
 
-    const uvec4 weightData = bitfieldReverse(astcBlock.wzyx) & buildBitmask(weightDataSize);
-    const uvec2 weights = decodeWeights(weightData, posInBlock);
-
-    const uint partitionIndex = selectPartition(partitionSeed, posInBlock, numPartitions);
-
-    uint startOfExtraCem = 0;
-    uint totalEndpoints = 0;
-    uint baseEndpointIndex = 0;
-    uint cem = decodeCEM(partitionIndex, startOfExtraCem, totalEndpoints, baseEndpointIndex);
-
-    const bool hdrEndpoints = cem == 2u || cem == 3u || cem == 7u || cem == 11u || cem == 14u || cem == 15u;
-    if (hdrEndpoints && !astcHdr) {
-        return kErrorColor; // HDR endpoints in an LDR image are the error color.
-    }
-
-    // Per spec, we must return the error color if we require more than 18 color endpoints
-    if (totalEndpoints > 18) {
-        return errorColor;
-    }
-
-    const uint endpointsStart = (numPartitions == 1) ? 17 : 29;
-    const uint endpointsEnd = -2 * int(dualPlane) + startOfExtraCem;
-    const uint availableEndpointBits = endpointsEnd - endpointsStart;
-    // TODO(gregschlom): Do we need this: if (availableEndpointBits >= 128) return kErrorColor;
-
-    uint actualEndpointBits;
-    const uvec3 endpointEncoding =
-        getEndpointEncoding(availableEndpointBits, totalEndpoints, actualEndpointBits);
-    if (all(equal(endpointEncoding, uvec3(0))) || availableEndpointBits > 128u) return errorColor;
-    // TODO(gregschlom): Do we need this: if (endpointEncoding == uvec3(0)) return kErrorColor;
-
-    // Number of endpoints pairs in this partition. (Between 1 and 4)
-    // This is the n field from "Table C.2.17 - Color Endpoint Modes" divided by two
-    const uint numEndpointPairs = (cem >> 2) + 1;
-
-    ivec4 vA = ivec4(0);  // holds what the spec calls v0, v2, v4 and v6
-    ivec4 vB = ivec4(0);  // holds what the spec calls v1, v3, v5 and v7
-
-    uvec4 epData = astcBlock & buildBitmask(endpointsStart + actualEndpointBits);
-
-    for (uint i = 0; i < numEndpointPairs; ++i) {
-        const uint epIdx = 2 * i + baseEndpointIndex;
-        vA[i] = int(decode1Endpoint(epData, endpointsStart, epIdx, endpointEncoding));
-        vB[i] = int(decode1Endpoint(epData, endpointsStart, epIdx + 1, endpointEncoding));
-    }
-
-    uvec4 ep0, ep1;
-    bvec4 lns = bvec4(false);
-    if (hdrEndpoints) decodeHdrEndpoints(vA, vB, cem, ep0, ep1, lns);
-    else decodeEndpoints(vA, vB, cem, ep0, ep1);
-
-    uvec4 weightsPerChannel = uvec4(weights[0]);
+    uint index = selectPartition(partitionSeed, posInBlock, numPartitions);
+    Endpoints part = partitions[index];
+    if (!part.valid) return errorColor;
+    uvec2 weights = decodeWeights(posInBlock);
+    uvec4 weightsPerChannel = uvec4(weights.x);
     if (dualPlane) {
-        uint ccs = extractBits(astcBlock, endpointsEnd, 2);
-        weightsPerChannel[ccs] = weights[1];
+        bvec4 second = equal(uvec4(part.secondChannel), uvec4(0, 1, 2, 3));
+        weightsPerChannel = mix(weightsPerChannel, uvec4(weights.y), second);
     }
-
-    // Khronos Data Format ASTC Weight Application: interpolate expanded 16-bit
-    // endpoints. sRGB uses (endpoint << 8) | 0x80, then takes the high byte.
-    // Linear uses bit replication and decodes UNORM16 to FP16 (handled by caller).
-    // HDR endpoints are already 16-bit LNS values.
-    const uvec4 scale = mix(uvec4(257u), uvec4(1u), lns);
-    ep0 = srgb ? ((ep0 << 8) | 0x80u) : ep0 * scale;
-    ep1 = srgb ? ((ep1 << 8) | 0x80u) : ep1 * scale;
+    uvec4 ep0 = part.low, ep1 = part.high;
+    bvec4 lns = part.lns;
     const uvec4 color = (ep0 * (64u - weightsPerChannel) + ep1 * weightsPerChannel + 32u) >> 6;
     if (!astcHdr) return color;
     return uvec4(lns.x ? lnsToHalf(color.x) : unorm16ToHalf(color.x),

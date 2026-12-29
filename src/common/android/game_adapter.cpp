@@ -3,10 +3,16 @@
 #include "common/android/archive.h"
 #include "common/android/dex.h"
 #include "common/android/elf.h"
+#include "common/android/pico_hands.h"
+#include "common/android/pico_scene.h"
+#include "common/android/pico_surface.h"
 #include "common/digest.h"
+#include "common/json.h"
+#include "common/log.h"
 
 #include <algorithm>
 #include <fstream>
+#include <optional>
 #include <set>
 #include <stdexcept>
 
@@ -17,11 +23,6 @@ constexpr std::uint64_t kDexLimit = 512ull << 20;
 
 [[noreturn]] void fail(const std::string& what) { throw std::runtime_error(what); }
 
-bool is_dex(std::string_view name) {
-  if (!name.starts_with("classes") || !name.ends_with(".dex")) return false;
-  const auto middle = name.substr(7, name.size() - 11);
-  return std::ranges::all_of(middle, [](char c) { return c >= '0' && c <= '9'; });
-}
 }  // namespace
 
 std::string next_dex_name(std::span<const std::string> entries) {
@@ -78,6 +79,10 @@ ApkEdit adapt_game(const fs::path& game, const native_host::Plan& plan, const fs
                     quest_layer = a64 ? "assets/quest_layer/libventure_quest_layer.so" : ours + "libventure_quest_layer.so";
 
   ApkEdit edit;
+  if (plan.horizon_audio_fallback && a64) {
+    const std::string audio(native_host::kHorizonAudio);
+    if (!source.find(lib + audio)) edit.files[lib + audio] = file(ours + audio);
+  }
   std::vector<std::uint8_t> alias;
   auto add_alias = [&](const std::string& name) {
     if (alias.empty()) alias = bytes(alias_asset);
@@ -105,10 +110,28 @@ ApkEdit adapt_game(const fs::path& game, const native_host::Plan& plan, const fs
   if (plan.supplies_xr_loader()) edit.files[lib + "libventure_gles.so"] = file(ours + "libventure_gles.so");
   if (plan.quest_layer) {
     edit.files[lib + "libventure_quest_layer.so"] = file(quest_layer);
-    edit.bytes["assets/openxr/1/api_layers/implicit.d/venture_quest_layer.json"] =
-        bytes("assets/quest_layer/venture_quest_layer.json");
+    auto manifest = bytes("assets/quest_layer/venture_quest_layer.json");
+    const auto planned = [&](std::string_view name) {
+      return std::ranges::find(plan.layer_extensions, name) != plan.layer_extensions.end();
+    };
+    if (plan.pico_scene || planned(pico_surface::extension) ||
+        std::ranges::any_of(pico_hands::extensions, [&](auto e) { return planned(e.name); })) {
+      auto json = parse_json(std::string_view(reinterpret_cast<const char*>(manifest.data()), manifest.size()));
+      auto& list = json.at("api_layer").at("instance_extensions");
+      const auto append = [&](const auto& extensions) {
+        for (const auto& extension : extensions)
+          if (planned(extension.name))
+            list.push_back({{"name", extension.name}, {"extension_version", std::to_string(extension.version)}});
+      };
+      append(pico_scene::extensions);
+      append(pico_hands::extensions);
+      if (planned(pico_surface::extension))
+        list.push_back({{"name", pico_surface::extension}, {"extension_version", std::to_string(pico_surface::version)}});
+      const auto encoded = json.dump();
+      manifest.assign(encoded.begin(), encoded.end());
+    }
+    edit.bytes["assets/openxr/1/api_layers/implicit.d/venture_quest_layer.json"] = std::move(manifest);
   }
-
   // This ARM64 glow bridge takes a second, unbalanced AHardwareBuffer reference
   // in SendHardwareBufferToNative. Java already owns the frame until the release
   // callback. Only change this exact build in the adapted APK, never the source.
@@ -120,6 +143,40 @@ ApkEdit adapt_game(const fs::path& game, const native_host::Plan& plan, const fs
         constexpr std::uint8_t nop[] = {0x1f, 0x20, 0x03, 0xd5};
         std::copy_n(nop, sizeof(nop), data.data() + 0x1f034);
         edit.bytes[entry->name] = std::move(data);
+      }
+    }
+  }
+  // The implicit layers installed apps offer: each manifest as its provider
+  // ships it, and the library it names from the provider's slice for this ABI.
+  // Nothing replaces what the game or another layer already has.
+  for (const auto& provider : plan.layer_providers) {
+    std::optional<Archive> offered;
+    try {
+      offered.emplace(provider.apk);
+    } catch (const std::exception& e) {
+      log::warn("headset", "Skipped the OpenXR layers of {}: {}", provider.package, e.what());
+      continue;
+    }
+    for (const auto& entry : offered->entries()) {
+      // The folder's own manifests, as the loader lists them (not its subfolders').
+      const auto& name = entry.name;
+      if (!name.starts_with(native_host::kImplicitLayers) || !name.ends_with(".json") ||
+          name.find('/', native_host::kImplicitLayers.size()) != std::string::npos)
+        continue;
+      try {
+        auto manifest = offered->read(entry, 1 << 20);
+        const auto json = parse_json(std::string_view(reinterpret_cast<const char*>(manifest.data()), manifest.size()));
+        const auto library = str(field(json, "api_layer"), "library_path");
+        // A bare file name, which the loader opens from the game's own libraries.
+        if (library.empty() || library.find('/') != std::string::npos) continue;
+        const auto* so = offered->find(lib + library);
+        if (!so || source.find(lib + library) || source.find(name) || edit.files.contains(lib + library) ||
+            edit.bytes.contains(lib + library) || edit.bytes.contains(name))
+          continue;
+        edit.bytes[lib + library] = offered->read(*so, 64 << 20);
+        edit.bytes[name] = std::move(manifest);
+      } catch (const std::exception& e) {
+        log::warn("headset", "Skipped the OpenXR layer {} of {}: {}", name, provider.package, e.what());
       }
     }
   }
@@ -152,7 +209,7 @@ ApkEdit adapt_game(const fs::path& game, const native_host::Plan& plan, const fs
   std::set<std::string> defined;
   for (const auto& entry : source.entries()) {
     names.push_back(entry.name);
-    if (is_dex(entry.name))
+    if (dex::is_entry(entry.name))
       for (auto& c : dex::classes(source.read(entry, kDexLimit))) defined.insert(std::move(c));
   }
   auto add_dex = [&](std::vector<std::uint8_t> data) {

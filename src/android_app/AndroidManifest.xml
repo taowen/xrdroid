@@ -13,13 +13,11 @@
     <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <uses-feature android:name="android.hardware.usb.host" android:required="false" />
 
-    <permission android:name="com.xrdroid.venture.permission.PRIVATE_BROADCAST" android:protectionLevel="signature" />
-    <uses-permission android:name="com.xrdroid.venture.permission.PRIVATE_BROADCAST" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <!-- Adapted games are installed through the system PackageInstaller; the
          user confirms each install. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
@@ -36,16 +34,12 @@
          apps share, and the plan checks which games are installed. -->
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
     <!-- The headset check asks the OpenXR runtime for its version and
          extensions through the Khronos loader, which finds the runtime
          through its broker. -->
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR" />
     <uses-permission android:name="org.khronos.openxr.permission.OPENXR_SYSTEM" />
     <queries>
-        <intent>
-            <action android:name="android.content.pm.action.REQUEST_PERMISSIONS" />
-        </intent>
         <intent>
             <action android:name="android.intent.action.OPEN_DOCUMENT" />
             <data android:mimeType="*/*" />
@@ -58,16 +52,18 @@
             <action android:name="android.intent.action.OPEN_DOCUMENT_TREE" />
         </intent>
         <provider android:authorities="org.khronos.openxr.runtime_broker;org.khronos.openxr.system_runtime_broker" />
+        <!-- Apps that offer OpenXR API layers to the games Venture adapts
+             (native_host::LayerProvider). -->
+        <intent>
+            <action android:name="org.khronos.openxr.OpenXRApiLayerService" />
+        </intent>
     </queries>
 
     <application
-        android:name="com.sanbuff.virtual.VApp"
-        android:process=":venture"
-        android:largeHeap="true"
-        android:appComponentFactory="com.xrdroid.venture.XrComponentFactory"
         android:label="@string/app_name"
         android:icon="@drawable/ic_launcher"
         android:allowBackup="false"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:requestLegacyExternalStorage="true"
         android:extractNativeLibs="false"
         android:hardwareAccelerated="true"
@@ -80,125 +76,6 @@
              (https://developer.android.com/develop/xr/openxr/get-started).
              Other headsets have no such library, so it is not required. -->
         <uses-native-library android:name="libopenxr.google.so" android:required="false" />
-
-        <activity android:name="com.vdesk.DeviceProfileEditActivity" android:exported="false"
-            android:label="设备档案" android:screenOrientation="userLandscape">
-            <layout android:defaultWidth="1024dp" android:defaultHeight="640dp"/>
-        </activity>
-
-        <activity android:name=".XrLibraryActivity" android:label="XRDroid"
-            android:icon="@drawable/ic_xrdroid" android:exported="true" android:launchMode="singleTask"
-            android:taskAffinity="com.xrdroid.venture.library" android:process=":library"
-            android:screenOrientation="userLandscape">
-            <layout android:defaultWidth="1024dp" android:defaultHeight="640dp"/>
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN"/>
-                <category android:name="android.intent.category.LAUNCHER"/>
-            </intent-filter>
-        </activity>
-
-        <!-- ADB-driven debug entry (no UI). Logs under the XrDebug tag. -->
-        <activity android:name=".XrDebugActivity" android:exported="true"
-            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
-        <receiver android:name=".XrDebugReceiver" android:exported="true">
-            <intent-filter>
-                <action android:name="com.xrdroid.venture.DEBUG" />
-            </intent-filter>
-        </receiver>
-
-
-
-        <!-- Original Sanbuff component pool slots kept for component /
-             process-role parity (:stub1, :actstubN, :rcvstubN, :svcstubN). -->
-        <activity android:name=".XrImmersiveActivity" android:exported="false"
-            android:process=":actstub1" android:taskAffinity="com.xrdroid.venture.game"
-            android:screenOrientation="landscape" android:resizeableActivity="false"
-            android:configChanges="orientation|screenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode|density|smallestScreenSize"
-            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen">
-            <meta-data android:name="pvr.app.type" android:value="vr" />
-            <meta-data android:name="android.window.PROPERTY_XR_ACTIVITY_START_MODE"
-                android:value="XR_ACTIVITY_START_MODE_FULL_SPACE_UNMANAGED" />
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="com.picovr.intent.category.VR" />
-                <category android:name="org.khronos.openxr.intent.category.IMMERSIVE_HMD" />
-            </intent-filter>
-        </activity>
-        <activity android:name="com.sanbuff.stub.StubActivity" android:exported="true" android:process=":stub1" android:taskAffinity="com.xrdroid.venture.stub" android:configChanges="fontScale|locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density" android:theme="@style/GuestLaunch.Dialog" />
-        <service android:name="com.sanbuff.stub.StubService" android:exported="false" android:process=":stub1" />
-        <activity android:name="com.sanbuff.stub.StubActivityAct1" android:exported="true" android:process=":actstub1" android:taskAffinity="com.xrdroid.venture.stub.act1" android:configChanges="fontScale|locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density" android:theme="@style/GuestLaunch" />
-        <service android:name="com.sanbuff.stub.StubService$Panel1" android:exported="false" android:process=":actstub1" android:foregroundServiceType="dataSync|mediaProjection" />
-        <service android:name="com.sanbuff.stub.StubService$Panel2" android:exported="false" android:process=":actstub2" android:foregroundServiceType="dataSync|mediaProjection" />
-        <service android:name="com.sanbuff.stub.StubService$Panel3" android:exported="false" android:process=":actstub3" android:foregroundServiceType="dataSync|mediaProjection" />
-        <service android:name="com.sanbuff.stub.StubService$Panel4" android:exported="false" android:process=":actstub4" android:foregroundServiceType="dataSync|mediaProjection" />
-        <service android:name="com.sanbuff.stub.StubService$Panel5" android:exported="false" android:process=":actstub5" android:foregroundServiceType="dataSync|mediaProjection" />
-        <service android:name="com.sanbuff.stub.StubService$Panel6" android:exported="false" android:process=":actstub6" android:foregroundServiceType="dataSync|mediaProjection" />
-        <service android:name="com.sanbuff.stub.StubService$Panel7" android:exported="false" android:process=":actstub7" android:foregroundServiceType="dataSync|mediaProjection" />
-        <service android:name="com.sanbuff.stub.StubService$Panel8" android:exported="false" android:process=":actstub8" android:foregroundServiceType="dataSync|mediaProjection" />
-        <service android:name="com.sanbuff.stub.StubService$Panel9" android:exported="false" android:process=":actstub9" android:foregroundServiceType="dataSync|mediaProjection" />
-        <service android:name="com.sanbuff.stub.StubService$Panel10" android:exported="false" android:process=":actstub10" android:foregroundServiceType="dataSync|mediaProjection" />
-        <service android:name="com.sanbuff.stub.StubServiceSvc1" android:exported="false" android:process=":svcstub1" android:foregroundServiceType="dataSync|mediaProjection" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverSvc1" android:exported="true" android:process=":svcstub1" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverBase$Panel1" android:exported="false" android:process=":actstub1" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverBase$Panel2" android:exported="false" android:process=":actstub2" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverBase$Panel3" android:exported="false" android:process=":actstub3" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverBase$Panel4" android:exported="false" android:process=":actstub4" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverBase$Panel5" android:exported="false" android:process=":actstub5" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverBase$Panel6" android:exported="false" android:process=":actstub6" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverBase$Panel7" android:exported="false" android:process=":actstub7" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverBase$Panel8" android:exported="false" android:process=":actstub8" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverBase$Panel9" android:exported="false" android:process=":actstub9" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverBase$Panel10" android:exported="false" android:process=":actstub10" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverRcv1" android:exported="true" android:process=":rcvstub1" />
-        <activity android:name="com.sanbuff.stub.StubActivityAct2" android:exported="true" android:process=":actstub2" android:taskAffinity="com.xrdroid.venture.stub.act2" android:configChanges="fontScale|locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density" android:theme="@style/GuestLaunch" />
-        <service android:name="com.sanbuff.stub.StubServiceSvc2" android:exported="false" android:process=":svcstub2" android:foregroundServiceType="dataSync|mediaProjection" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverSvc2" android:exported="true" android:process=":svcstub2" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverRcv2" android:exported="true" android:process=":rcvstub2" />
-        <activity android:name="com.sanbuff.stub.StubActivityAct3" android:exported="true" android:process=":actstub3" android:taskAffinity="com.xrdroid.venture.stub.act3" android:configChanges="fontScale|locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density" android:theme="@style/GuestLaunch" />
-        <service android:name="com.sanbuff.stub.StubServiceSvc3" android:exported="false" android:process=":svcstub3" android:foregroundServiceType="dataSync|mediaProjection" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverSvc3" android:exported="true" android:process=":svcstub3" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverRcv3" android:exported="true" android:process=":rcvstub3" />
-        <activity android:name="com.sanbuff.stub.StubActivityAct4" android:exported="true" android:process=":actstub4" android:taskAffinity="com.xrdroid.venture.stub.act4" android:configChanges="fontScale|locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density" android:theme="@style/GuestLaunch" />
-        <service android:name="com.sanbuff.stub.StubServiceSvc4" android:exported="false" android:process=":svcstub4" android:foregroundServiceType="dataSync|mediaProjection" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverSvc4" android:exported="true" android:process=":svcstub4" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverRcv4" android:exported="true" android:process=":rcvstub4" />
-        <activity android:name="com.sanbuff.stub.StubActivityAct5" android:exported="true" android:process=":actstub5" android:taskAffinity="com.xrdroid.venture.stub.act5" android:configChanges="fontScale|locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density" android:theme="@style/GuestLaunch" />
-        <service android:name="com.sanbuff.stub.StubServiceSvc5" android:exported="false" android:process=":svcstub5" android:foregroundServiceType="dataSync|mediaProjection" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverSvc5" android:exported="true" android:process=":svcstub5" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverRcv5" android:exported="true" android:process=":rcvstub5" />
-        <activity android:name="com.sanbuff.stub.StubActivityAct6" android:exported="true" android:process=":actstub6" android:taskAffinity="com.xrdroid.venture.stub.act6" android:configChanges="fontScale|locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density" android:theme="@style/GuestLaunch" />
-        <service android:name="com.sanbuff.stub.StubServiceSvc6" android:exported="false" android:process=":svcstub6" android:foregroundServiceType="dataSync|mediaProjection" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverSvc6" android:exported="true" android:process=":svcstub6" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverRcv6" android:exported="true" android:process=":rcvstub6" />
-        <activity android:name="com.sanbuff.stub.StubActivityAct7" android:exported="true" android:process=":actstub7" android:taskAffinity="com.xrdroid.venture.stub.act7" android:configChanges="fontScale|locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density" android:theme="@style/GuestLaunch" />
-        <service android:name="com.sanbuff.stub.StubServiceSvc7" android:exported="false" android:process=":svcstub7" android:foregroundServiceType="dataSync|mediaProjection" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverSvc7" android:exported="true" android:process=":svcstub7" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverRcv7" android:exported="true" android:process=":rcvstub7" />
-        <activity android:name="com.sanbuff.stub.StubActivityAct8" android:exported="true" android:process=":actstub8" android:taskAffinity="com.xrdroid.venture.stub.act8" android:configChanges="fontScale|locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density" android:theme="@style/GuestLaunch" />
-        <service android:name="com.sanbuff.stub.StubServiceSvc8" android:exported="false" android:process=":svcstub8" android:foregroundServiceType="dataSync|mediaProjection" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverSvc8" android:exported="true" android:process=":svcstub8" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverRcv8" android:exported="true" android:process=":rcvstub8" />
-        <activity android:name="com.sanbuff.stub.StubActivityAct9" android:exported="true" android:process=":actstub9" android:taskAffinity="com.xrdroid.venture.stub.act9" android:configChanges="fontScale|locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density" android:theme="@style/GuestLaunch" />
-        <service android:name="com.sanbuff.stub.StubServiceSvc9" android:exported="false" android:process=":svcstub9" android:foregroundServiceType="dataSync|mediaProjection" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverSvc9" android:exported="true" android:process=":svcstub9" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverRcv9" android:exported="true" android:process=":rcvstub9" />
-        <activity android:name="com.sanbuff.stub.StubActivityAct10" android:exported="true" android:process=":actstub10" android:taskAffinity="com.xrdroid.venture.stub.act10" android:configChanges="fontScale|locale|keyboard|keyboardHidden|navigation|orientation|screenLayout|uiMode|screenSize|smallestScreenSize|density" android:theme="@style/GuestLaunch" />
-        <service android:name="com.sanbuff.stub.StubServiceSvc10" android:exported="false" android:process=":svcstub10" android:foregroundServiceType="dataSync|mediaProjection" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverSvc10" android:exported="true" android:process=":svcstub10" />
-        <receiver android:name="com.sanbuff.stub.StubReceiverRcv10" android:exported="true" android:process=":rcvstub10" />
-
-        <!-- Sanbuff-compatible WebView renderer stubs (onBind forwards to
-             NC_RENDERER_BIND, libnative case 16). -->
-        <service android:name="com.sanbuff.stub.WebViewRendererStub0" android:exported="false" android:process=":wvr0" />
-        <service android:name="com.sanbuff.stub.WebViewRendererStub1" android:exported="false" android:process=":wvr1" />
-        <service android:name="com.sanbuff.stub.WebViewRendererStub2" android:exported="false" android:process=":wvr2" />
-        <service android:name="com.sanbuff.stub.WebViewRendererStub3" android:exported="false" android:process=":wvr3" />
-
-        <service android:name=".XrInspector" android:exported="false"
-            android:isolatedProcess="true" android:process=":xr_inspector" />
-
-        <activity android:name=".MetaSignInActivity" android:exported="false"
-            android:windowSoftInputMode="adjustResize" />
 
         <!-- Every configuration change, assetsPaths included, reaches the activity
              (onConfigurationChanged) instead of recreating it. SDL cannot recreate
@@ -228,6 +105,13 @@
                 <data android:scheme="oculus-client" />
             </intent-filter>
         </activity>
+
+        <activity android:name=".PicoSignInActivity" android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <service android:name=".DownloadService" android:exported="false"
+            android:foregroundServiceType="dataSync" android:stopWithTask="true" />
 
         <!-- The Meta Platform broker for the games Venture installed. Exported
              so they can bind it; every call checks that the caller is one of

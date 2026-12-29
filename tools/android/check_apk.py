@@ -23,10 +23,10 @@ XR_LOADER = "assets/game/lib/arm64-v8a/libopenxr_loader.so"
 REQUIRED = {
     "AndroidManifest.xml": None,
     "classes.dex": None,
+    "res/xml/network_security_config.xml": None,
+    "res/raw/isrg_root_yr.pem": None,
     "resources.arsc": zipfile.ZIP_STORED,  # Android 11+ refuses a compressed table (targetSdk 30+)
     "lib/arm64-v8a/libventure.so": zipfile.ZIP_STORED,
-    "lib/arm64-v8a/libnative.so": zipfile.ZIP_STORED,
-    "lib/arm64-v8a/libvhost.so": zipfile.ZIP_STORED,
     # The Khronos loader: the headset check uses it, and games whose loader Venture supplies get it.
     XR_LOADER: zipfile.ZIP_STORED,
     "assets/quest_layer/libventure_quest_layer.so": None,
@@ -36,6 +36,7 @@ REQUIRED = {
     "assets/game/lib/arm64-v8a/libovrplatformloader.so": None,
     "assets/game/lib/arm64-v8a/libvrapi.so": None,
     "assets/game/lib/arm64-v8a/libventure_gles.so": None,
+    "assets/game/lib/arm64-v8a/libhzos.meta.so": None,
     "assets/game/lib/arm64-v8a/libvrintegrationloader.so": None,
     "assets/game/platform_alias.so": None,
     "assets/game/meta/com.oculus.os.dex": None,

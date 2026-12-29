@@ -4,19 +4,17 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
-#include <map>
 #include <vector>
 
 namespace venture::android::dex {
-enum class ComponentKind { application, activity, receiver, service };
-using ComponentTypes = std::map<std::string, ComponentKind>;
+// The root-level classes.dex and classesN.dex files loaded by ART, excluding assets.
+inline bool is_entry(std::string_view name) {
+  return name.starts_with("classes") && name.ends_with(".dex") &&
+         name.substr(7, name.size() - 11).find_first_not_of("0123456789") == std::string_view::npos;
+}
 
-// Make declared components subclassable in a disposable ART image. The caller
-// must update DEX header checksums if the return value is nonzero.
-std::size_t allow_component_subclasses(std::span<std::uint8_t> bytes,
-                                        const ComponentTypes& descriptors,
-                                        const ComponentTypes& hierarchy);
 // Type descriptors of the defined classes ("Lcom/example/Main;"). Throws for
 // bytes that are not a dex file.
 std::vector<std::string> classes(std::span<const std::uint8_t> dex);

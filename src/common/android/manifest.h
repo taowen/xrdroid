@@ -1,7 +1,6 @@
 #pragma once
 #include "common/paths.h"
 #include <cstdint>
-#include <functional>
 #include <span>
 #include <string>
 #include <vector>
@@ -21,11 +20,8 @@ struct Manifest {
   struct LaunchFilter {
     bool alias = false;  // on an <activity-alias>, which some shells do not start
     std::vector<std::string> categories;
-    std::string target;      // android:targetActivity on an alias
     std::string activity;    // its activity's android:name, as written
     bool immersive = false;  // that activity has an immersive (VR) category in any filter, or names a native library
-    std::int32_t priority = 0;
-    bool exported = true;  // Legacy default for a component with filters.
   };
   std::vector<LaunchFilter> launch_filters;
   // <application> meta-data com.samsung.android.vr.application.mode is vr_only.
@@ -37,8 +33,6 @@ struct Manifest {
 // AOSP ResourceTypes.h binary XML; throws for malformed input or a manifest
 // without a package.
 Manifest parse_manifest(std::span<const std::uint8_t> xml);
-class Archive;
-Manifest read_apk(const Archive &archive);
 Manifest read_apk(const fs::path &apk);
 // Whether the activity a headset launches is a 2D panel rather than immersive:
 // the first MAIN filter with INFO, then LAUNCHER, then Quest's VR category picks
@@ -46,6 +40,10 @@ Manifest read_apk(const fs::path &apk);
 // a NativeActivity (or names its native library, android.app.lib_name) or the
 // application is vr_only (the runtime's own rule, core/device_identity.h).
 bool launches_2d(const Manifest &m);
+// SDL games with an app-owned AppCompat front end can redirect from their
+// immersive entry point to a panel before opening their own XR session.
+enum class ViewMode { none, embedded, sdl_menu };
+ViewMode view_mode(const fs::path &apk, std::string_view package);
 // Whether the app's code draws Android views, so even an immersive app needs
 // AOSP's View stack (layoutlib, docs/design/layoutlib.md): it bundles Jetpack
 // Compose UI, or classes in its own package (the manifest package's first two
@@ -53,10 +51,10 @@ bool launches_2d(const Manifest &m);
 // or an android.widget class, as 4XVR's
 // menus extend LinearLayout and render into VR textures. Engine games define
 // their views in the engine's packages, if at all.
-bool uses_android_views(const fs::path &apk, std::string_view package);
-// The Android inspector uses framework resource selection for enabled flags.
-using EnabledResolver = std::function<bool(std::uint32_t)>;
-Manifest read_apk(std::span<const std::uint8_t> apk, const EnabledResolver &enabled = {});
+inline bool uses_android_views(const fs::path &apk, std::string_view package) {
+  return view_mode(apk, package) != ViewMode::none;
+}
+Manifest read_apk(std::span<const std::uint8_t> apk);  // an APK in memory
 // resources.arsc lookups as Android resolves them for an en-US device. Both
 // follow references and return an empty string for missing or odd entries.
 std::string resource_string(std::span<const std::uint8_t> arsc, std::uint32_t id);

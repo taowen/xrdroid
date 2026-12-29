@@ -18,6 +18,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.StatFs;
 import android.provider.Settings;
 
 import com.android.apksig.ApkSigner;
@@ -44,6 +45,7 @@ import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -73,8 +75,12 @@ final class Installer {
             new ApkSigner.Builder(Collections.singletonList(signer))
                     .setInputApk(new File(unsigned))
                     .setOutputApk(new File(signed))
-                    .setMinSdkVersion(minSdk)
-                    .setV1SigningEnabled(false)
+                    // Keep the APK verifiable over its declared SDK range.
+                    // API 23 and earlier need a JAR signature as well as
+                    // the modern signing block. The game key uses SHA-256
+                    // or better, supported for JAR signatures from API 18.
+                    .setMinSdkVersion(Math.max(minSdk, 18))
+                    .setV1SigningEnabled(minSdk < 24)
                     .setV2SigningEnabled(true)
                     .setV3SigningEnabled(true)
                     .setAlignmentPreserved(true)
@@ -87,40 +93,30 @@ final class Installer {
         }
     }
 
-    /** The installed version code of a package, or -1 when it is not installed. */
-    static long installedVersion(String packageName) {
+    /** The installed version code and signer from one PackageManager lookup, or null if absent. */
+    static String installedGame(String packageName) throws org.json.JSONException {
         try {
-            PackageInfo info = Native.appContext.getPackageManager().getPackageInfo(packageName, 0);
-            return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+            PackageInfo info = Native.appContext.getPackageManager()
+                    .getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES);
+            return new JSONObject().put("version", info.getLongVersionCode())
+                    .put("signedByVenture", GameKey.signs(info)).toString();
         } catch (PackageManager.NameNotFoundException e) {
-            return -1;
+            return null;
         }
     }
 
-    /** Whether the installed package is signed with the user's game key. */
-    static boolean signedByUs(String packageName) {
-        return GameKey.signs(Native.appContext.getPackageManager(), packageName);
-    }
+    private static final String UNVERIFIED_GAME =
+            "Venture could not verify the installed game's signing key. Press Play again to recheck it.";
 
     /**
      * Installs (or updates over, keeping its data) `apk` for `packageName`. The
      * system asks the user to confirm; this waits for the answer.
      */
-    static synchronized String install(String apk, String packageName) {
+    static String install(String apk, String packageName) {
         Context context = Native.appContext;
         PackageManager packages = context.getPackageManager();
         if (!packages.canRequestPackageInstalls()) return askInstallPermission(context);
         PackageInstaller installer = packages.getPackageInstaller();
-        // A result receiver belongs to this process. A previous process can
-        // leave a sealed install waiting forever for its confirmation UI.
-        for (PackageInstaller.SessionInfo old : installer.getMySessions()) {
-            if (!packageName.equals(old.getAppPackageName()) || !old.isSealed()) continue;
-            try {
-                installer.abandonSession(old.getSessionId());
-            } catch (SecurityException | IllegalStateException ignored) {
-                // Already finalized by the system.
-            }
-        }
         PackageInstaller.SessionParams params =
                 new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
         params.setAppPackageName(packageName);
@@ -136,7 +132,7 @@ final class Installer {
         }
         final String action = context.getPackageName() + ".INSTALL_RESULT." + sessions.incrementAndGet();
         final CountDownLatch done = new CountDownLatch(1);
-        final java.util.concurrent.atomic.AtomicBoolean asked = new java.util.concurrent.atomic.AtomicBoolean();
+        final AtomicBoolean asked = new AtomicBoolean(false);
         final int[] status = {PackageInstaller.STATUS_FAILURE};
         final String[] message = {null};
         BroadcastReceiver receiver = new BroadcastReceiver() {
@@ -225,13 +221,20 @@ final class Installer {
         }
         switch (status[0]) {
             case PackageInstaller.STATUS_SUCCESS:
+                // Verify the same identity the Platform broker will require
+                // before recording an install, copying OBBs or starting it.
+                // A launcher update uses the release key, not the game key.
+                if (!packageName.equals(context.getPackageName()) && !GameKey.signs(packages, packageName))
+                    return "Android installed the game, but Venture could not verify this headset's game signing key. "
+                            + "The game was not started.";
                 return null;
             case PackageInstaller.STATUS_FAILURE_ABORTED:
                 return "The install was cancelled.";
             case PackageInstaller.STATUS_FAILURE_CONFLICT:
-                // Another copy of the game, signed by someone else, is installed:
-                // only uninstalling it (and its saves) makes room.
-                return "Another copy of this game is installed. Uninstall it first; its saves on this headset go with it.";
+                // Android also reports conflicts for shared permissions or providers.
+                // Removing the game can destroy saves without resolving the conflict.
+                return "Android reported a conflict with an installed app. The update was not applied. "
+                        + "Keep your installed copy and its saves.";
             case PackageInstaller.STATUS_FAILURE_STORAGE:
                 return "There is not enough space on the headset to install this game.";
             case PackageInstaller.STATUS_FAILURE_INCOMPATIBLE:
@@ -304,6 +307,7 @@ final class Installer {
      * into Android/obb/<package>, where the game reads them, replacing older copies.
      */
     static String copyObbs(String packageName, String[] files, String subdir) {
+        if (!GameKey.signs(Native.appContext.getPackageManager(), packageName)) return UNVERIFIED_GAME;
         String access = obbAccess();
         if (access != null) return access;
         File root = obbFolder(packageName);
@@ -317,21 +321,45 @@ final class Installer {
         return copyFiles(folder, files);
     }
 
-    static String copyFiles(File folder, String[] files) {
+    static String prepareFolder(File folder) {
         if (!folder.isDirectory() && !folder.mkdirs())
             return "Venture cannot write the game's expansion files to " + folder + " although Android gave it "
                     + "access. Restart Venture and press Play again; if this stays, send a debug report.";
+        return null;
+    }
+
+    static String checkSpace(File folder, ExpansionCopy plan) {
+        // Query this game's directory. A scoped storage grant need not cover
+        // its parent, and File.getUsableSpace also returns zero on errors.
+        try {
+            return plan.checkSpace(new StatFs(folder.getAbsolutePath()).getAvailableBytes());
+        } catch (IllegalArgumentException | SecurityException ignored) {
+            return null;  // Unknown free space. Let the copy report any error.
+        }
+    }
+
+    static String copyFiles(File folder, String[] files) {
+        String error = prepareFolder(folder);
+        if (error != null) return error;
+        ExpansionCopy plan = new ExpansionCopy(folder, files, 0);
+        if (plan.pending.isEmpty()) return null;
+        String shortage = checkSpace(folder, plan);
+        if (shortage != null) return shortage;
         byte[] buffer = new byte[1 << 20];
-        for (String path : files) {
-            File source = new File(path);
+        for (File source : plan.pending) {
             File target = new File(folder, source.getName());
-            if (!source.getName().equals("venture-settings.json") && target.isFile() && target.length() == source.length()
-                    && target.lastModified() >= source.lastModified()) continue;
             File partial = new File(folder, source.getName() + ".part");
             try (InputStream in = new FileInputStream(source); OutputStream out = new FileOutputStream(partial)) {
                 for (int n; (n = in.read(buffer)) > 0; ) out.write(buffer, 0, n);
             } catch (IOException e) {
                 partial.delete();
+                // Another download can consume space after the initial check.
+                if (e.getCause() instanceof android.system.ErrnoException
+                        && ((android.system.ErrnoException) e.getCause()).errno == android.system.OsConstants.ENOSPC) {
+                    shortage = checkSpace(folder, new ExpansionCopy(folder, files, 0));
+                    return shortage != null ? shortage : "The headset ran out of space while copying expansion files. "
+                            + "Free space and press Play again.";
+                }
                 return "Could not copy " + source.getName() + " to " + folder + ": " + e.getMessage();
             }
             // Files directly under Android/obb/<package> acquire the game
@@ -353,6 +381,7 @@ final class Installer {
 
     /** Removes a file Venture put in Android/obb/<package> (a deleted asset file). */
     static String removeObb(String packageName, String name) {
+        if (!GameKey.signs(Native.appContext.getPackageManager(), packageName)) return UNVERIFIED_GAME;
         File target = new File(obbFolder(packageName), name);
         if (!target.getParentFile().equals(obbFolder(packageName))) return "Not a file of this game.";
         return !target.exists() || target.delete() ? null : "Could not remove " + target + ".";
@@ -362,6 +391,9 @@ final class Installer {
     static String launch(String packageName, boolean onTestDisplay) {
         PackageManager packages = Native.appContext.getPackageManager();
         try {
+            // A large expansion copy can take minutes. Recheck the installed
+            // package before handing it the launch intent.
+            if (!GameKey.signs(packages, packageName)) return UNVERIFIED_GAME;
             // A single APK may also have a 2D launcher. Prefer an explicit
             // immersive activity and keep every lookup scoped to the game.
             Intent intent = null;
@@ -444,6 +476,10 @@ final class Installer {
         }
     }
 
+    static boolean permissionGranted(String packageName, String name) {
+        return Native.appContext.getPackageManager().checkPermission(name, packageName) == PackageManager.PERMISSION_GRANTED;
+    }
+
     /**
      * Of `names` (one per line), the permissions the installed `packageName`
      * declares and has not been granted, one per line: what the game asks when it
@@ -458,13 +494,43 @@ final class Installer {
             if (info.requestedPermissions != null) java.util.Collections.addAll(declared, info.requestedPermissions);
             for (String name : names.split("\n")) {
                 if (name.isEmpty() || !declared.contains(name)) continue;
-                if (packages.checkPermission(name, packageName) != PackageManager.PERMISSION_GRANTED)
+                if (!permissionGranted(packageName, name))
                     out.append(name).append('\n');
             }
         } catch (PackageManager.NameNotFoundException ignored) {
             // Not installed: nothing to ask.
         }
         return out.toString();
+    }
+
+    /**
+     * The installed apps that offer OpenXR API layers to the games Venture adapts
+     * (native_host::LayerProvider), as a JSON array: each package with a service
+     * for the action Khronos reserves for API layers and their components, its
+     * version, when it was last installed or updated, and its APK. Asked each
+     * time a game is adapted: a provider updated while Venture runs has moved to
+     * another APK path.
+     */
+    static String layerProviders() {
+        PackageManager packages = Native.appContext.getPackageManager();
+        JSONArray providers = new JSONArray();
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        Intent offer = new Intent("org.khronos.openxr.OpenXRApiLayerService");
+        for (ResolveInfo service : packages.queryIntentServices(offer, 0)) {
+            if (service.serviceInfo == null || !seen.add(service.serviceInfo.packageName)) continue;
+            try {
+                PackageInfo info = packages.getPackageInfo(service.serviceInfo.packageName, 0);
+                JSONObject provider = new JSONObject();
+                provider.put("package", info.packageName);
+                provider.put("version", info.versionName == null ? "" : info.versionName);
+                provider.put("updated", info.lastUpdateTime);
+                provider.put("apk", info.applicationInfo.sourceDir);
+                providers.put(provider);
+            } catch (PackageManager.NameNotFoundException | org.json.JSONException ignored) {
+                // Uninstalled while it was asked.
+            }
+        }
+        return providers.toString();
     }
 
     /**
@@ -522,7 +588,8 @@ final class Installer {
     private static boolean standard(String category) {
         return category.equals(Intent.CATEGORY_LAUNCHER) || category.equals(Intent.CATEGORY_DEFAULT)
                 || category.equals(Intent.CATEGORY_INFO) || category.equals(Intent.CATEGORY_LEANBACK_LAUNCHER)
-                || category.equals(Intent.CATEGORY_HOME);
+                || category.equals(Intent.CATEGORY_HOME) || category.equals(Intent.CATEGORY_BROWSABLE)
+                || category.startsWith("com.android.settings.");
     }
 
     /**

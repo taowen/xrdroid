@@ -1,6 +1,7 @@
 #pragma once
 #include "hle/vrapi/vrapi.h"
 #include "xr/math.h"
+#include "xr/bindings.h"
 #include "xr/session.h"
 #include "xr/xr_images.h"
 #include <deque>
@@ -16,7 +17,8 @@ struct HostChain {
   XrSwapchain handle{};
   std::vector<XrSwapchainImageVulkanKHR> images;
   bool sampler_current = false;
-  VkFormat format{};  // host image format; differs from the ring's when the host lacks it
+  bool encoded_srgb = false;
+  VkFormat format{};  // actual host image format after negotiation
   std::uint32_t width = 0, height = 0;  // host image size; smaller than the ring's for a scaled eye
 };
 struct Ring {
@@ -28,16 +30,18 @@ struct Ring {
   // An application texture whose format no host image takes (RGB565: Easter Rising): its slot
   // keeps the ring's own RGBA8 texture, which each frame takes a converting blit of it. 0: none.
   std::vector<std::uint32_t> converted;
-  // Four host chains per slot: one per displayed row order (XrImages
-  // bottom_up), and the same again sampled by drawn layers (drawn_layers.h).
-  // Each is created when first used.
+  // Host images are created on first use. The same slot may be submitted
+  // with different row orders, sampling requirements or color encodings.
   std::vector<HostChain> host;
   // Size of the displayed (unsampled) host chains, chosen at the ring's first
   // displayed use: smaller than the ring for an eye past the reported eye size
   // (presentation_size in swapchains.cpp). Zero until then.
   VkExtent2D present{};
-  static std::size_t host_chain(int slot, bool bottom_up, bool sampled = false) {
-    return std::size_t(slot) * 4 + (bottom_up ? 1 : 0) + (sampled ? 2 : 0);
+  static constexpr std::size_t sampled = 2, encoded = 4, chains_per_slot = 8;
+  std::size_t host_chain(int slot, bool bottom_up, bool sample = false, bool inhibit_srgb = false) const {
+    const bool encoded_bytes = inhibit_srgb && desc.srgb_format() != desc.vk_format;
+    return std::size_t(slot) * chains_per_slot + (bottom_up ? 1 : 0) +
+           (sample ? sampled : 0) + (encoded_bytes ? encoded : 0);
   }
   // VrApi does not document initial sampler values. Use linear/edge sampling
   // for a fresh compositor texture, transparent border and no anisotropy.
@@ -45,17 +49,29 @@ struct Ring {
       TextureWrap::clamp_edge, TextureWrap::clamp_edge, {0, 0, 0, 0}, 1};
 };
 struct Input {
+  LateBindings late;
   XrActionSet set{};
   XrPath hands[2]{};
   XrSpace grip[2]{}, aim[2]{};
-  XrAction grip_action{}, aim_action{}, trigger{}, squeeze{}, stick{}, a{}, b{}, click{}, menu{},
-      haptic{};
-  XrAction touch_trigger{}, touch_stick{}, touch_a{}, touch_b{}, touch_rest{};
+  // VrApi owns the handles and reads them only with the two hand paths.
+  // The VrApi state mutex protects each raw host state through its input sync.
+  template<class T> struct Action {
+    XrAction handle{};
+    std::uint64_t sampled[2]{};
+    T value[2]{};
+    operator XrAction() const { return handle; }
+  };
+  std::uint64_t snapshot = 0;
+  Action<XrActionStatePose> grip_action;
+  XrAction aim_action{}, haptic{};
+  Action<XrActionStateFloat> trigger, squeeze;
+  Action<XrActionStateVector2f> stick, pad;
+  Action<XrActionStateBoolean> a, b, click, menu, touch_trigger, touch_stick, touch_a, touch_b, touch_rest;
   // The player's buttons for the stick's directions (controls::push_stick).
-  XrAction stick_up{}, stick_down{}, stick_left{}, stick_right{};
-  XrAction other_stick_up{}, other_stick_down{}, other_stick_left{}, other_stick_right{};
+  Action<XrActionStateBoolean> stick_up, stick_down, stick_left, stick_right;
+  Action<XrActionStateBoolean> other_stick_up, other_stick_down, other_stick_left, other_stick_right;
   // Without XR_EXT_dpad_binding: the pad and its press, split into halves here.
-  XrAction pad{}, pad_press{};
+  Action<XrActionStateBoolean> pad_press;
   // Each hand's host profile (its offset and halves), refreshed when the host
   // reports a change; the grip and aim spaces carry that controller's offset.
   XrPath profiles[2]{};
@@ -69,6 +85,7 @@ struct State {
   std::recursive_mutex mutex;
   bool initialized = false;
   Init init{};
+  bool srgb_front_buffer = false;
   Mobile *mobile{};
   std::uintptr_t generation = 0x51500000;
   XrSpace local{}, stage{}, view{}, app{};
@@ -130,8 +147,8 @@ void complete_frame(); // Both API/session locks held; successful end or empty d
 void wake_frame_waiters();
 XrResult initialize_input();
 void destroy_input();
+void forget_haptic_level(int hand);
 void cancel_haptics();
-void clear_haptic_buffer(int hand);
 std::uint64_t expired_haptic_buffers();
 XrResult sync_input();
 XrTime time_from_seconds(double);

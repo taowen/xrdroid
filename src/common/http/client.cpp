@@ -1,6 +1,7 @@
 #include "common/http/client.h"
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <cstdlib>
 #include <curl/curl.h>
 #include <format>
@@ -211,16 +212,18 @@ void check(const android::Result &result, std::stop_token stop) {
   case android::Failure::none:
     return;
   case android::Failure::timeout:
-    throw std::runtime_error("Connection timed out. Check your connection and retry.");
+    throw NetworkInterrupted("Connection timed out. Check your connection and retry.");
   case android::Failure::tls:
     throw std::runtime_error(std::format(
         "The secure connection could not be verified ({}). This system's certificate store may be out of date.",
         result.message));
   case android::Failure::write:
     throw std::runtime_error("Network transfer failed (the response was refused). Check your connection and retry.");
-  default:
-    throw std::runtime_error(std::format(
+  case android::Failure::network:
+    throw NetworkInterrupted(std::format(
         "Network transfer failed ({}). Check your connection and retry.", result.message));
+  case android::Failure::stopped:
+    return; // handled above
   }
 }
 // Request headers as libcurl sends them, plus the caller's.
@@ -236,20 +239,26 @@ android::Request android_request(std::string_view url, const Fields &extra_heade
   return request;
 }
 #else
-void check(CURLcode code, std::stop_token stop) {
+void check(CURL *h, CURLcode code, std::stop_token stop) {
   if (stop.stop_requested())
     throw std::runtime_error("Transfer paused. Resume when ready.");
   if (code == CURLE_OPERATION_TIMEDOUT)
-    throw std::runtime_error(
+    throw NetworkInterrupted(
         "Connection timed out. Check your connection and retry.");
   // A connection that works but cannot be verified is not the user's network.
   if (code == CURLE_PEER_FAILED_VERIFICATION || code == CURLE_SSL_CACERT_BADFILE)
     throw std::runtime_error(std::format(
         "The secure connection could not be verified ({}). This system's certificate store may be out of date.",
         curl_easy_strerror(code)));
-  if (code != CURLE_OK)
-    throw std::runtime_error(std::format(
-        "Network transfer failed ({}). Check your connection and retry.", curl_easy_strerror(code)));
+  if (code == CURLE_OK)
+    return;
+  const auto message = std::format(
+      "Network transfer failed ({}). Check your connection and retry.", curl_easy_strerror(code));
+  long os_error = 0;
+  curl_easy_getinfo(h, CURLINFO_OS_ERRNO, &os_error);
+  if (connection_lost(code, os_error))
+    throw NetworkInterrupted(message);
+  throw std::runtime_error(message);
 }
 #endif
 std::string redirect(std::string_view from, const Response &r,
@@ -304,7 +313,7 @@ size_t write_memory(char *b, size_t s, size_t c, void *p) {
   return n;
 }
 #ifdef __ANDROID__
-Response memory(std::string_view url, const Fields *fields, size_t limit,
+Response memory(std::string_view url, std::string *body, size_t limit,
                 std::stop_token stop, const Fields &extra_headers = {},
                 bool /*loopback: only http://127.0.0.1 is let through as plain HTTP*/ = false) {
   Fields sent;
@@ -315,14 +324,15 @@ Response memory(std::string_view url, const Fields *fields, size_t limit,
   sent.insert(sent.end(), extra_headers.begin(), extra_headers.end());
   auto request = android_request(url, sent);
   request.read_seconds = 40;
-  if (!extra_headers.empty() && !fields) {
+  if (!extra_headers.empty() && !body) {
     request.connect_seconds = 5;
     request.read_seconds = 15;
   }
-  if (fields) {
+  if (body) {
     request.method = "POST";
-    request.body = form(*fields);
-    request.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
+    request.body = std::move(*body);
+    if (!std::ranges::any_of(extra_headers, [](const auto &kv) { return lower(kv.first) == "content-type"; }))
+      request.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
   }
   Response r;
   MemorySink sink{&r.body, limit};
@@ -332,7 +342,7 @@ Response memory(std::string_view url, const Fields *fields, size_t limit,
   return r;
 }
 #else
-Response memory(std::string_view url, const Fields *fields, size_t limit,
+Response memory(std::string_view url, std::string *body, size_t limit,
                 std::stop_token stop, const Fields &extra_headers = {},
                 bool loopback = false) {
   auto h = handle(url, &stop);
@@ -343,7 +353,7 @@ Response memory(std::string_view url, const Fields *fields, size_t limit,
   Response r;
   MemorySink sink{&r.body, limit};
   curl_easy_setopt(h.get(), CURLOPT_TIMEOUT, 40L);
-  if (!extra_headers.empty() && !fields) {
+  if (!extra_headers.empty() && !body) {
     curl_easy_setopt(h.get(), CURLOPT_CONNECTTIMEOUT, 5L);
     curl_easy_setopt(h.get(), CURLOPT_TIMEOUT, 15L);
   }
@@ -351,13 +361,11 @@ Response memory(std::string_view url, const Fields *fields, size_t limit,
   curl_easy_setopt(h.get(), CURLOPT_HEADERDATA, &r);
   curl_easy_setopt(h.get(), CURLOPT_WRITEFUNCTION, write_memory);
   curl_easy_setopt(h.get(), CURLOPT_WRITEDATA, &sink);
-  std::string body;
   curl_slist *raw_headers = nullptr;
-  if (fields) {
-    body = form(*fields);
-    curl_easy_setopt(h.get(), CURLOPT_POSTFIELDS, body.c_str());
+  if (body) {
+    curl_easy_setopt(h.get(), CURLOPT_POSTFIELDS, body->c_str());
     curl_easy_setopt(h.get(), CURLOPT_POSTFIELDSIZE_LARGE,
-                     curl_off_t(body.size()));
+                     curl_off_t(body->size()));
   }
   const bool has_accept = std::ranges::any_of(extra_headers, [](const auto &kv) {
     return lower(kv.first) == "accept";
@@ -393,7 +401,7 @@ Response memory(std::string_view url, const Fields *fields, size_t limit,
   }
 #endif
   curl_easy_getinfo(h.get(), CURLINFO_RESPONSE_CODE, &r.status);
-  check(code, stop);
+  check(h.get(), code, stop);
   return r;
 }
 #endif
@@ -522,7 +530,10 @@ std::string with_delivery_token(std::string_view url, std::string_view token) {
 }
 Response post(std::string_view url, const Fields &fields, std::stop_token stop,
               const Fields &headers) {
-  return memory(url, &fields, 16 * 1024 * 1024, stop, headers);
+  return post_body(url, form(fields), stop, headers);
+}
+Response post_body(std::string_view url, std::string body, std::stop_token stop, const Fields &headers) {
+  return memory(url, &body, 16 * 1024 * 1024, stop, headers);
 }
 Response get_meta(std::string_view url, const Fields &headers,
                   std::stop_token stop) {
@@ -591,7 +602,7 @@ Response get_guest(std::string url, std::stop_token stop) {
 }
 Response post_guest(std::string url, std::stop_token stop) {
   if (!allowed_guest(url)) throw std::runtime_error("Refused a game HTTP URL.");
-  const Fields none;
+  std::string none;
   return memory(url, &none, 16 * 1024 * 1024, stop);
 }
 std::string get_public(std::string url, std::stop_token stop) {
@@ -619,8 +630,9 @@ Response post_loopback(uint16_t port, std::string_view path, const Fields &field
   if (!port || !path.starts_with('/') || path.starts_with("//") ||
       path.find_first_of("\r\n#") != path.npos)
     throw std::runtime_error("Invalid loopback test URL.");
+  auto body = form(fields);
   return memory("http://127.0.0.1:" + std::to_string(port) + std::string(path),
-                &fields, 4 * 1024 * 1024, stop, {}, true);
+                &body, 4 * 1024 * 1024, stop, {}, true);
 }
 std::string get_image(std::string url, std::stop_token stop) {
   for (int i = 0; i < 8; ++i) {
@@ -652,6 +664,8 @@ std::string refusal(long status, bool meta) {
   if (status == 404)
     return "Meta won't send this game to this account (HTTP 404), as with apps that came with the headset. "
            "Get it from the Meta Horizon Store on this account, or download it with an account that owns it.";
+  if (status == 429)
+    return "The file server is limiting requests (HTTP 429). Wait a while, then resume.";
   return "File server refused the transfer (HTTP " + std::to_string(status) +
          "). Sign in again, then resume.";
 }
@@ -736,9 +750,26 @@ RangeDecision check_range(long status, uint64_t offset, uint64_t expected,
     throw std::runtime_error("Inconsistent resume range. Retry the transfer.");
   return {offset, expected ? expected : total};
 }
+bool connection_lost(int code, long os_error) {
+#ifdef _WIN32
+  const bool broke_off = os_error == WSAECONNRESET || os_error == WSAECONNABORTED;
+#else
+  const bool broke_off = os_error == ECONNRESET || os_error == ECONNABORTED;
+#endif
+  return code == CURLE_COULDNT_RESOLVE_PROXY || code == CURLE_COULDNT_RESOLVE_HOST ||
+         code == CURLE_COULDNT_CONNECT || code == CURLE_SEND_ERROR || code == CURLE_RECV_ERROR ||
+         (code == CURLE_SSL_CONNECT_ERROR && broke_off);
+}
+bool rest_withheld(int code, long status, bool connected) {
+  return status == 206 || (code == CURLE_OPERATION_TIMEDOUT && !status && connected);
+}
 namespace {
 void fetch_file(std::string url, const fs::path &dest, uint64_t expected, std::stop_token stop,
                 const Progress &progress, bool (*allowed)(std::string_view), const char *outside);
+bool loopback(std::string_view url) {
+  const auto u = parse_url(url);
+  return u.scheme == "http" && u.host == "127.0.0.1";
+}
 }
 void download(std::string url, const fs::path &dest, uint64_t expected,
               std::stop_token stop, const Progress &progress) {
@@ -753,6 +784,11 @@ void download_release(std::string url, const fs::path &dest, uint64_t expected,
 void download_mod(std::string url, const fs::path &dest, std::stop_token stop) {
   fetch_file(std::move(url), dest, 0, stop, [](uint64_t, uint64_t) {}, allowed_mod_download,
              "The mod's download address is not a secure (https) link.");
+}
+void download_loopback(uint16_t port, std::string_view path, const fs::path &dest, uint64_t expected,
+                       std::stop_token stop, const Progress &progress) {
+  fetch_file("http://127.0.0.1:" + std::to_string(port) + std::string(path), dest, expected, stop, progress,
+             loopback, "Invalid loopback test URL.");
 }
 std::string get_release_text(std::string url, std::stop_token stop) {
   for (int i = 0; i < 8; ++i) {
@@ -770,6 +806,11 @@ std::string get_release_text(std::string url, std::stop_token stop) {
   throw std::runtime_error("Too many redirects. Try again later.");
 }
 namespace {
+[[noreturn]] void refuse(long status, bool meta) {
+  if (status == 401 || status == 429)
+    throw Refused(refusal(status, meta));
+  throw std::runtime_error(refusal(status, meta));
+}
 void fetch_file(std::string url, const fs::path &dest, uint64_t expected, std::stop_token stop,
                 const Progress &progress, bool (*allowed)(std::string_view), const char *outside) {
   fs::create_directories(dest.parent_path());
@@ -810,6 +851,7 @@ void fetch_file(std::string url, const fs::path &dest, uint64_t expected, std::s
       std::string error;
       const Progress *progress;
       bool meta;
+      bool refused = false;
     } sink{&r, part, {}, offset, expected, 0, 0, false, {}, &progress, allowed == allowed_delivery};
     auto write = +[](char *b, size_t s, size_t c, void *p) -> size_t {
           auto &out = *static_cast<Sink *>(p);
@@ -820,12 +862,12 @@ void fetch_file(std::string url, const fs::path &dest, uint64_t expected, std::s
             if (!out.opened) {
               auto &hdr = out.response->headers;
               if (out.response->status != 200 && out.response->status != 206)
-                throw std::runtime_error(refusal(out.response->status, out.meta));
+                refuse(out.response->status, out.meta);
               auto type = lower(hdr["content-type"]);
               if (type.find("text/html") != type.npos ||
                   type.find("application/json") != type.npos)
-                throw std::runtime_error("File server returned an error page. "
-                                         "Sign in again, then resume.");
+                throw Refused("File server returned an error page. "
+                              "Sign in again, then resume.");
               auto d = check_range(out.response->status, out.offset,
                                    out.expected, hdr["content-range"],
                                    number(Json(hdr["content-length"])));
@@ -848,6 +890,7 @@ void fetch_file(std::string url, const fs::path &dest, uint64_t expected, std::s
             return n;
           } catch (const std::exception &e) {
             out.error = e.what();
+            out.refused = dynamic_cast<const Refused *>(&e);
             return 0;
           }
         };
@@ -865,6 +908,8 @@ void fetch_file(std::string url, const fs::path &dest, uint64_t expected, std::s
     sink.out.close();
     if (result.status)
       r.status = result.status;
+    if (sink.refused)
+      throw Refused(sink.error);
     if (!sink.error.empty())
       throw std::runtime_error(sink.error);
     // Android may report a broken download as an unexpected end of stream.
@@ -892,6 +937,10 @@ void fetch_file(std::string url, const fs::path &dest, uint64_t expected, std::s
     }
 #else
     auto h = handle(url, &stop);
+    if (allowed == loopback) {
+      curl_easy_setopt(h.get(), CURLOPT_PROTOCOLS_STR, "http");
+      curl_easy_setopt(h.get(), CURLOPT_NOPROXY, "*");
+    }
     if (offset)
       curl_easy_setopt(h.get(), CURLOPT_RANGE,
                        (std::to_string(offset) + '-').c_str());
@@ -902,9 +951,22 @@ void fetch_file(std::string url, const fs::path &dest, uint64_t expected, std::s
     auto code = curl_easy_perform(h.get());
     sink.out.close();
     curl_easy_getinfo(h.get(), CURLINFO_RESPONSE_CODE, &r.status);
+    if (sink.refused)
+      throw Refused(sink.error);
     if (!sink.error.empty())
       throw std::runtime_error(sink.error);
-    check(code, stop);
+    try {
+      check(h.get(), code, stop);
+    } catch (const NetworkInterrupted &e) {
+      // A server that sends none of the rest of an APK may have lost that rest. The download manager
+      // confirms it and rebuilds the APK. The time tells that the connection was up, TLS included, not
+      // that the request got through.
+      curl_off_t connected = 0;
+      curl_easy_getinfo(h.get(), CURLINFO_PRETRANSFER_TIME_T, &connected);
+      if (offset && !sink.opened && rest_withheld(code, r.status, connected) && dest.extension() == ".apk")
+        throw std::runtime_error(e.what());
+      throw;
+    }
 #endif
     if (redirected(r.status)) {
       url = redirect(url, r, allowed);
@@ -912,7 +974,7 @@ void fetch_file(std::string url, const fs::path &dest, uint64_t expected, std::s
     }
     // A refusal with an empty body never reaches the write callback's check.
     if (r.status != 200 && r.status != 206)
-      throw std::runtime_error(refusal(r.status, sink.meta));
+      refuse(r.status, sink.meta);
     if (!sink.opened || !sink.done || (sink.total && sink.done != sink.total) ||
         sink.out.fail())
       throw std::runtime_error(

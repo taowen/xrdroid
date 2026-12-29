@@ -6,8 +6,10 @@
 // the text is made here, host independent, so it is tested on x64.
 #pragma once
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/android/native_host.h"
@@ -45,7 +47,12 @@ struct GameFacts {
   std::int64_t installed_version = -1;  // on the headset; -1: not installed
   bool signed_by_venture = false;
   bool adapted_current = false;  // installed from this version and this Venture
+  std::optional<bool> spatial_permission;
 };
+
+// Empty for a new install or an update signed with the headset's game key.
+// A missing Venture key is an unverified installation, not a new one.
+std::string_view install_conflict(std::int64_t installed_version, bool signed_by_venture);
 
 std::string describe_host(const android::native_host::HostProfile& host, const HostFacts& facts);
 
@@ -63,4 +70,6 @@ struct LinuxFacts {
 std::string describe_linux(const LinuxFacts& facts);
 // The game's plan on this host (native_host::plan), and its install state.
 std::string describe_game(const GameFacts& game, const android::native_host::HostProfile& host);
+// Only fixed markers since the most recent launch settings were placed.
+std::string describe_activity(const std::filesystem::path& obb);
 }  // namespace venture::launcher::headset

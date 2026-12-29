@@ -93,8 +93,8 @@ class AngleImages final : public XrImages {
     return first;
   }
   static PFNGLCOPYIMAGESUBDATAPROC copy_image() {
-    auto copy = reinterpret_cast<PFNGLCOPYIMAGESUBDATAPROC>(gfx::angle_proc("glCopyImageSubDataEXT"));
-    return copy ? copy : reinterpret_cast<PFNGLCOPYIMAGESUBDATAPROC>(gfx::angle_proc("glCopyImageSubData"));
+    auto copy = gfx::angle_function<PFNGLCOPYIMAGESUBDATAPROC, "glCopyImageSubDataEXT">();
+    return copy ? copy : gfx::angle_function<PFNGLCOPYIMAGESUBDATAPROC, "glCopyImageSubData">();
   }
   // EXT_external_objects layout of a Vulkan layout, for glAcquireTexturesANGLE.
   static GLenum gl_layout(VkImageLayout layout) {
@@ -597,10 +597,7 @@ public:
     // producer's sync in the current context before the GPU-side image copy.
     auto sync_result = wait_producer_sync(fence);
     if (XR_FAILED(sync_result)) return sync_result;
-    auto copy =
-        reinterpret_cast<PFNGLCOPYIMAGESUBDATAPROC>(gfx::angle_proc("glCopyImageSubDataEXT"));
-    if (!copy)
-      copy = gfx::angle_function<PFNGLCOPYIMAGESUBDATAPROC>("glCopyImageSubData");
+    auto copy = copy_image();
     if (!copy)
       return XR_ERROR_FEATURE_UNSUPPORTED;
     std::string diagnostic;
@@ -619,7 +616,9 @@ public:
       desc.height = d.height;
       desc.layers = staged_images(d);
       desc.mip_count = d.host_mip_count ? d.host_mip_count : d.mip_count;
-      desc.format = d.vk_format;
+      // GL copy_image between RGBA8 and SRGB8_ALPHA8 preserves the bytes.
+      // A later flip or scaled blit will then sample them in the right space.
+      desc.format = d.copy_format();
       desc.images = std::span(&image, 1);
       desc.external_subresources = staged_images(d) > 1 || d.mip_count > 1;
       if (d.face_count == 6) desc.source_target = GL_TEXTURE_CUBE_MAP;
@@ -628,7 +627,7 @@ public:
         desc.target_height = d.host_height;
       }
       const char* direct = venture::environment::getenv("VENTURE_XR_DIRECT_TEXTURES");
-      const bool eligible = direct && std::string_view(direct) == "1" && !d.scaled() &&
+      const bool eligible = direct && std::string_view(direct) == "1" && !d.scaled() && desc.format == d.vk_format &&
           d.layers == 1 && d.mip_count == 1 && d.samples == 1 && d.face_count == 1 &&
           owned.contains(Key{current.get(), name});
       if (eligible) {

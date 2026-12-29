@@ -1,9 +1,8 @@
 #pragma once
 // The OpenXR extensions a Quest game can enable that Venture answers itself,
 // whatever the host runtime supports. The PC runtime advertises them to the
-// game (hle/openxr/state.cpp capabilities()); a native host plan
-// (common/android/native_host.h) compares them with a headset's own runtime to
-// decide which ones Venture must still supply there. One list, so both agree.
+// game (hle/openxr/state.cpp capabilities()). On Android the implicit Quest
+// layer supplies a subset. Only translated A32 calls need these ABI restrictions.
 #include <array>
 #include <cstdint>
 #include <string_view>
@@ -70,8 +69,6 @@ inline constexpr std::array kExtensions{
     Extension{"XR_FB_spatial_entity_container", 2, Kind::emulated, Isa::a64},
     Extension{"XR_FB_scene", 4, Kind::emulated, Isa::a64},
     Extension{"XR_FB_scene_capture", 1, Kind::emulated, Isa::a64},
-    Extension{"XR_FB_hand_tracking_aim", 2, Kind::emulated, Isa::a64},
-    Extension{"XR_FB_hand_tracking_mesh", 3, Kind::emulated, Isa::a64},
     Extension{"XR_META_spatial_entity_discovery", 1, Kind::emulated, Isa::a64},
     // The room's global mesh: its box, floor, walls and ceiling.
     Extension{"XR_META_spatial_entity_mesh", 1, Kind::emulated, Isa::a64},

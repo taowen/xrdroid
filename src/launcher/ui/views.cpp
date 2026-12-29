@@ -1,7 +1,4 @@
 #include "launcher/app.h"
-#ifdef __ANDROID__
-#include "launcher/platform/android/xr_library.h"
-#endif
 #include "launcher/document_picker.h"
 #include "common/library/import.h"
 #include "launcher/assets/controller_art.h"
@@ -292,6 +289,25 @@ void setting_row(std::string_view title_text, std::string_view /*description*/, 
   g_row_end = ImGui::GetCursorPosY();
 }
 
+// A secondary field with a variable width (for example the color picker).
+template <class Control>
+void detail_row(std::string_view title, std::string_view, float width, float height, Control control) {
+  const float space = ImGui::GetContentRegionAvail().x - width - s(14);
+  const auto label = ellipsize(fonts().regular, kSmall, title, std::max(0.f, space));
+  setting_row("", "", width, height, [&] {
+    const auto p = ImGui::GetCursorScreenPos();
+    draw_text(ImGui::GetWindowDrawList(), fonts().regular, kSmall,
+              {p.x - s(14) - measure(fonts().regular, kSmall, label).x, text_y(fonts().regular, kSmall, p.y, height)},
+              color::text2, label);
+    control();
+  });
+}
+
+struct SettingField {
+  std::string_view caption;
+  std::function<void()> draw;
+};
+
 // Store descriptions, parsed once per text.
 void description(std::string_view raw, float width) {
   static std::unordered_map<std::string, std::vector<Block>> parsed;
@@ -430,20 +446,20 @@ void App::request_art(std::string_view id) {
   // package as the cache key. The library has already resolved these links.
   if (library_grid_.revision == library_revision_) {
     if (const auto* tile = library_grid_.find(id)) {
-      textures_->request(tile->game, !options_.offline, tile->store_id);
+      textures_->request(tile->game, artwork_directory(id), !options_.offline, tile->store_id);
       return;
     }
   }
   // Downloads, imports and pinned versions can refer to an unlisted app.
   const auto store = store_id_of(id);
   if (const auto* listing = game(id)) {
-    textures_->request(*listing, !options_.offline, store);
+    textures_->request(*listing, artwork_directory(id), !options_.offline, store);
   } else {
     meta::Game entry;
     entry.id = id;
     if (!store.empty() && store != id)
       if (const auto* linked = game(store)) entry.image = linked->image;
-    textures_->request(entry, !options_.offline, store);
+    textures_->request(entry, artwork_directory(id), !options_.offline, store);
   }
 }
 
@@ -527,6 +543,13 @@ void App::draw() {
   ImGui::PopStyleVar();
   // Keep zero spacing between the integrated titlebar, sidebar, and content panes.
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, {0, 0});
+
+  if (options_.launch_requested) {
+    draw_update();
+    ImGui::PopStyleVar();
+    ImGui::End();
+    return;
+  }
 
   // The on-device smoke tour only visits pages. An installed title is
   // required for the three game tabs. No preferences are edited.
@@ -703,7 +726,7 @@ void App::draw() {
   draw_cancel_download();
   draw_report();
   draw_headset_check();
-  check_os_sdk();
+  if (!options_.launch_requested) check_os_sdk();
 #ifndef __ANDROID__
   // The headset fork is signed separately and cannot install upstream APKs.
   draw_experimental_switch();
@@ -975,24 +998,17 @@ void App::draw_sidebar(const std::vector<download::Job>& jobs) {
     gap(6);
   }
 
-  auto active = std::ranges::count_if(jobs, [](auto& j) {
-    return j.state == download::State::downloading || j.state == download::State::queued ||
-           j.state == download::State::checking;
-  });
+  auto active = std::ranges::count_if(jobs, &download::Job::active);
 
   struct Nav {
     const char* label;
     char32_t glyph;
     int page;
   };
-  [[maybe_unused]] constexpr int open_xrdroid = -1;
   // i18n: Sidebar pages.
   const Nav nav[] = {{tr("Library"), icons::library, 0},
                      {tr("Downloads"), icons::download, 1},
                      {tr("Import"), icons::package, 4},
-#ifdef __ANDROID__
-                     {"XRDroid", icons::game, open_xrdroid},
-#endif
                      {tr("Controls"), icons::game, 5},
                      {tr("Settings"), icons::settings, 2}};
   const float icon_offset = s(21);  // fixed center x so icons stay dead-still while collapsing
@@ -1002,12 +1018,7 @@ void App::draw_sidebar(const std::vector<download::Job>& jobs) {
     ImVec2 p = ImGui::GetCursorScreenPos();
     float w = ImGui::GetContentRegionAvail().x, h = s(40);
     if (ImGui::InvisibleButton("##nav", {w, h})) {
-#ifdef __ANDROID__
-      if (item.page == open_xrdroid)
-        action([] { xr_library::open_library(); });
-      else
-#endif
-        page_ = item.page;
+      page_ = item.page;
       if (item.page == 0) selected_.clear();
     }
     bool hovered = ImGui::IsItemHovered();
@@ -1069,47 +1080,59 @@ void App::draw_sidebar(const std::vector<download::Job>& jobs) {
     ImGui::PopID();
   }
 
-  // Account pinned to the bottom; above it, past a hairline rule, Donate.
+  // Keep Donate and the account pinned when an update appears.
   const float block_h = s(56), row_h = s(40);
-  // The account row ends at the window's bottom edge: nothing below it.
-  const float block_bottom = win_h;
+  const float rows_h = update_ ? 2 * row_h : row_h;
   const float bottom_y =
-      std::max(ImGui::GetCursorPosY() + s(16), std::round(block_bottom - block_h - s(4) - row_h - s(10)));
-  {
-    ImGui::SetCursorPosY(bottom_y);
-    ImVec2 r = ImGui::GetCursorScreenPos();
-    hline(dl, std::round(r.x + s(6)), std::round(r.x + ImGui::GetContentRegionAvail().x - s(6)), std::round(r.y));
-    ImGui::SetCursorPosY(bottom_y + s(10));
+      std::max(ImGui::GetCursorPosY() + s(16), std::round(win_h - block_h - s(4) - rows_h - s(10)));
+  ImGui::SetCursorPosY(bottom_y);
+  const ImVec2 rule = ImGui::GetCursorScreenPos();
+  hline(dl, std::round(rule.x + s(6)), std::round(rule.x + ImGui::GetContentRegionAvail().x - s(6)),
+        std::round(rule.y));
+  auto footer_row = [&](float y, bool is_update) {
+    ImGui::SetCursorPosY(y);
     ImVec2 p = ImGui::GetCursorScreenPos();
     float w = ImGui::GetContentRegionAvail().x, h = row_h;
-    if (ImGui::InvisibleButton("##donate", {w, h})) action([] { open_url(kDonate); });
+    // i18n: Actions at the bottom of the sidebar.
+    const char* label = is_update ? tr("Update available") : tr("Donate");
+    if (ImGui::InvisibleButton(is_update ? "##update-available" : "##donate", {w, h})) {
+      if (is_update)
+        update_->show_dialog = true;
+      else
+        action([] { open_url(kDonate); });
+    }
+    const ImGuiID row_id = ImGui::GetItemID();
     bool hovered = ImGui::IsItemHovered();
     if (hovered) {
       ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
       // i18n: Tooltip of the Donate row at the bottom of the sidebar.
-      tooltip(tr("Donate on Ko-fi"), TooltipSide::right);
+      tooltip(is_update ? label : tr("Donate on Ko-fi"), TooltipSide::right);
     }
-    float t = anim(ImGui::GetID("donate-hover"), hovered ? 1.f : 0.f, 22);
+    float t = anim(row_id, hovered ? 1.f : 0.f, 22);
     if (t > 0.01f) dl->AddRectFilled(p, {p.x + w, p.y + h}, color::alpha(color::surface, t), h * 0.5f);
-    ImU32 fg = color::mix(color::text2, color::text, t);
-    float m = std::round(s(17));
-    // On the avatar's centre below, a pixel left of it at 100%: the outlined
-    // heart reads right of centre beside the filled avatar at its true centre.
-    ImVec2 c{p.x + icon_offset - s(1), std::round(p.y + h * 0.5f)};
-    if (SDL_Texture* mark = heart(int(m), true))
-      draw_image(dl, ImTextureID(reinterpret_cast<uintptr_t>(mark)), {c.x - m * 0.5f, c.y - m * 0.5f},
-                 {c.x + m * 0.5f, c.y + m * 0.5f}, {0, 0}, {1, 1}, color::mix(fg, kDonateHeart, t));
+    ImU32 fg = color::mix(is_update ? color::accent_text : color::text2, color::text, t);
+    ImVec2 c{p.x + icon_offset, std::round(p.y + h * 0.5f)};
+    if (is_update) {
+      draw_glyph(dl, icons::update, kBody + 1, c, fg);
+    } else {
+      float m = std::round(s(17));
+      // The outlined heart reads right of centre beside the filled avatar.
+      c.x -= s(1);
+      if (SDL_Texture* mark = heart(int(m), true))
+        draw_image(dl, ImTextureID(reinterpret_cast<uintptr_t>(mark)), {c.x - m * 0.5f, c.y - m * 0.5f},
+                   {c.x + m * 0.5f, c.y + m * 0.5f}, {0, 0}, {1, 1}, color::mix(fg, kDonateHeart, t));
+    }
     if (text_alpha > 0.02f) {
-      // i18n: Row at the bottom of the sidebar that opens the Ko-fi donation page.
-      const char* label = tr("Donate");
       const float tx = std::round(p.x + s(46));
       const float avail_text = std::max(0.f, p.x + w - tx - s(10));
       if (avail_text > s(8))
         draw_text(dl, fonts().semibold, kBody, {tx, text_y(fonts().semibold, kBody, p.y, h)},
                   color::alpha(fg, text_alpha), ellipsize(fonts().semibold, kBody, label, avail_text));
     }
-  }
-  ImGui::SetCursorPosY(bottom_y + s(10) + row_h + s(4));
+  };
+  if (update_) footer_row(bottom_y + s(10), true);
+  footer_row(bottom_y + s(10) + rows_h - row_h, false);
+  ImGui::SetCursorPosY(bottom_y + s(10) + rows_h + s(4));
   {
     ImVec2 p = ImGui::GetCursorScreenPos();
     float w = ImGui::GetContentRegionAvail().x, h = block_h;
@@ -1241,13 +1264,12 @@ void App::draw_library(const std::vector<download::Job>& jobs) {
   const float pad_x = ImGui::GetStyle().WindowPadding.x;
   const float stable_content_w = std::max(s(200), ImGui::GetWindowWidth() - pad_x * 2);
   const float stable_grid_w = std::max(s(200), stable_content_w - ImGui::GetStyle().ScrollbarSize);
-  const float sort_w =
-      measure(fonts().semibold, kSmall + 1, std::string(tr("Sort by: ")) + tr("Recently played")).x + s(52);
   if (!all.empty() || !search_.empty() || hidden_count) {
     // At the end of the filter chips' row, aligned dead-flush with the rightmost
     // card edge (using explicit current-frame width to prevent resize lag).
     // i18n: Library sort orders, after "Sort by: ".
     const char* sorts[] = {tr("Name"), tr("Recently played")};
+    const float sort_w = dropdown_width(tr("Sort by: "), sorts, 2);
     float content_w = stable_grid_w;
     float title_w = measure(fonts().semibold, kDisplay, tr("Library")).x + s(warning_.empty() ? 24 : 54);
     const bool can_refresh = refreshing_ || (session_ && !options_.offline);
@@ -1284,17 +1306,13 @@ void App::draw_library(const std::vector<download::Job>& jobs) {
 
   // Filter chips; "Updates" appears when installed unpinned games have newer builds.
   size_t updates_count = grid.updates;
-  const auto in_progress = [](const download::Job& job) {
-    return job.state == download::State::downloading || job.state == download::State::queued ||
-           job.state == download::State::checking;
-  };
   // Match base_job's first base install per library id. Exclude active
   // downloads by walking the queue, even when every game has an update.
   std::unordered_map<std::string, const download::Job*> base_jobs;
   for (const auto& job : jobs) {
     if (!job.sku.empty() || !job.asset_id.empty()) continue;
     const auto id = job.pinned ? meta::version_id(job.app_id, job.binary_id) : job.app_id;
-    if (!base_jobs.try_emplace(id, &job).second || !in_progress(job)) continue;
+    if (!base_jobs.try_emplace(id, &job).second || !job.active()) continue;
     const auto* tile = grid.find(id);
     if (tile && tile->newer && !tile->pinned && (!tile->hidden || settings_.show_hidden)) --updates_count;
   }
@@ -1522,7 +1540,7 @@ void App::draw_library(const std::vector<download::Job>& jobs) {
     bool running = running_.contains(g.id) && running_[g.id].process.active();
     auto found = base_jobs.find(g.id);
     const auto* job = found == base_jobs.end() ? nullptr : found->second;
-    bool downloading = job && in_progress(*job);
+    bool downloading = job && job->active();
     // An installed game with a newer build: a prominent pill badge in the top-right
     // corner that updates it, plus Update in the right-click menu. Pinned games show
     // a quiet lock mark instead of nagging with update prompts.
@@ -1745,7 +1763,7 @@ void App::draw_library(const std::vector<download::Job>& jobs) {
 // transferred size and speed under it. Paused progress is drawn muted.
 void App::download_progress(const download::Job& job, float width) {
   using download::State;
-  bool active = job.state == State::queued || job.state == State::checking || job.state == State::downloading;
+  bool active = job.active();
   bool measured = job.total && job.state != State::queued && job.state != State::checking;
   float frac = job.total ? float(double(job.done) / double(job.total)) : 0.f;
   float shown = anim(ImGui::GetID(("progress-" + job.app_id).c_str()), frac, 6.f);
@@ -1818,8 +1836,7 @@ void App::draw_game_page(const std::vector<download::Job>& jobs) {
   // --smoke-view running shows a running game's page for screenshots.
   bool running = (running_.contains(g.id) && running_[g.id].process.active()) || options_.smoke_view == "running";
   auto job = download::base_job(jobs, g.id);
-  bool downloading = job && (job->state == download::State::downloading || job->state == download::State::queued ||
-                             job->state == download::State::checking);
+  bool downloading = job && job->active();
 
   ImDrawList* dl = ImGui::GetWindowDrawList();
   ImVec2 origin = ImGui::GetWindowPos();
@@ -2929,19 +2946,16 @@ void App::draw_owner(const meta::Game& g, bool installed, float w) {
     float t = anim(ImGui::GetID("hover"), hovered ? 1.f : 0.f, 18);
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(p, {p.x + w, p.y + h}, color::mix(color::surface_hi, color::surface_top, t), h * 0.5f);
-    // Avatar at the left end, inset as far from the edge as from the top;
-    // the name follows it and the picker's chevron sits at the right end.
     const float inset = std::round(h * 0.5f - r);
-    const float chev_w = chev ? s(18) : 0;
-    float x = p.x + inset;
-    avatar(dl, {x + r, p.y + h * 0.5f}, r, a, false, kLabel);
-    x += r * 2 + s(8);
-    const auto shown = ellipsize(sf, kSmall, name, p.x + w - x - chev_w - s(14));
-    draw_text(dl, sf, kSmall, {x, text_y(sf, kSmall, p.y, h)}, color::text, shown);
+    avatar(dl, {p.x + inset + r, p.y + h * 0.5f}, r, a, false, kLabel);
+    const float left = inset + 2 * r + s(8);
+    const auto shown = ellipsize(sf, kSmall, name, w - left - (pick ? left : s(14)));
+    const float x = p.x + (pick ? (w - measure(sf, kSmall, shown).x) * 0.5f : left);
+    draw_text(dl, sf, kSmall, {std::round(x), text_y(sf, kSmall, p.y, h)}, color::text, shown);
     if (chev) draw_glyph(dl, icons::chevron_down, kLabel, {p.x + w - s(18), p.y + h * 0.5f}, color::text2);
   });
   if (clicked) ImGui::OpenPopup("owner-picker");
-  place_menu(p, h, int(owners.size()) * s(52) + s(12));
+  place_menu({p.x + w, p.y}, h, int(owners.size()) * s(52) + s(12));
   if (begin_menu("owner-picker")) {
     for (const auto& k : owners) {
       const AccountView* o = account(k);
@@ -3197,8 +3211,7 @@ void App::draw_downloads(const std::vector<download::Job>& jobs) {
     std::string title = j.asset_name.empty() ? j.name : j.name + "  \xC2\xB7  " + j.asset_name;
     draw_text(dl, fonts().semibold, kBody, {x, text_y(fonts().semibold, kBody, mid - s(18))}, color::text,
               ellipsize(fonts().semibold, kBody, title, right - x - s(170)));
-    bool active = j.state == download::State::queued || j.state == download::State::checking ||
-                  j.state == download::State::downloading;
+    bool active = j.active();
     float fraction = j.total ? float(double(j.done) / double(j.total)) : 0.f;
     std::string state = j.importing && j.state == download::State::downloading ? tr("Importing") : state_label(j.state);
     if (j.state == download::State::downloading && j.total) state += std::format("  \xC2\xB7  {:.0f}%", fraction * 100);
@@ -3250,12 +3263,30 @@ void App::draw_downloads(const std::vector<download::Job>& jobs) {
 }
 
 // ---------------------------------------------------------------------------
+enum class DisplayPage { overview, resolution, dynamic, foveation, rate, mirror };
+
+// The current ImGui ID scope keeps navigation separate for each game.
+static DisplayPage display_page(std::string_view view) {
+  using enum DisplayPage;
+  DisplayPage initial = overview;
+  if (view == "display-menu" || view == "game-settings-menu") initial = resolution;
+  if (view.ends_with("-dynamic-resolution")) initial = dynamic;
+  if (view.starts_with("display-foveation")) initial = foveation;
+  if (view == "display-rates") initial = rate;
+  if (view.starts_with("display-mirror")) initial = mirror;
+  return DisplayPage(ImGui::GetStateStorage()->GetInt(ImGui::GetID("display-page"), int(initial)));
+}
+
 // Changes apply as they are made; text fields save when editing ends.
 void App::draw_settings() {
   page_title(tr("Settings"));
   title_gap();
   // Settings use the page's full width.
   float w = ImGui::GetContentRegionAvail().x;
+  if (shows(Feature::display) && display_page(options_.smoke_view) != DisplayPage::overview) {
+    draw_display_card(settings_.display, false, w);
+    return;
+  }
   const float field_w = std::min(s(380), w * 0.48f);
   auto input = [&](const char* id, std::string* value, const char* hint, LocationUse use) {
     return [=, this] {
@@ -3297,6 +3328,32 @@ void App::draw_settings() {
                 s(38), input("##games", &settings_games_, "", LocationUse::games));
     divider();
   }
+  if (shows(Feature::game_cache)) {
+    setting_row(tr("Game cache folder"), "", field_w, s(38), [&] {
+      const bool custom = !settings_.cache.empty();
+      const auto field = location_field("##game-cache", tr("With each game"), &settings_cache_,
+                                        field_w - (custom ? s(44) : 0));
+      if (custom) {
+        ImGui::SameLine(0, s(6));
+        if (icon_button("reset-game-cache", icons::cancel, tr("Store caches with each game"), 38)) {
+          action([&] { set_cache_location({}); });
+          return;
+        }
+      }
+      if (field.committed) {
+        const auto requested = std::exchange(settings_cache_, paths::utf8(settings_.cache));
+        action([&] { set_cache_location(paths::from_utf8(requested)); });
+      }
+      if (field.browse)
+        choose_location({}, LocationUse::cache, settings_cache_.empty()
+            ? paths::utf8(paths::launch_program().parent_path()) : settings_cache_);
+    }, [&] {
+      icon_button("game-cache-help", icons::info,
+                  tr("Leave empty to store caches with each game, or choose one folder for all games. Changing this setting leaves previous caches in place."),
+                  kHelpIcon);
+    });
+    divider();
+  }
   if (shows(Feature::adb_location)) {
     setting_row(tr("Android platform-tools (adb)"),
                 "Used to import games from a headset. Leave empty to find adb automatically.", field_w, s(38),
@@ -3309,8 +3366,7 @@ void App::draw_settings() {
                   if (toggle("steam", &settings_.add_games_to_steam)) action([&] { save_settings(); });
                 });
     if (settings_.add_games_to_steam) {
-      divider();
-      setting_row(tr("Add new games to Steam"), "On by default. Each game's menu can add or remove it later.", s(44),
+      detail_row(tr("Add new games to Steam"), "On by default. Each game's menu can add or remove it later.", s(44),
                   s(24), [&] {
                     if (toggle("steam-new", &settings_.steam_add_new)) action([&] { save_settings(); });
                   });
@@ -3382,11 +3438,7 @@ void App::draw_settings() {
   // --smoke-view display* scrolls the Display card into view for screenshots.
   if (shows(Feature::display)) {
     if (options_.smoke_view.starts_with("display")) ImGui::SetScrollHereY(0.0f);
-    heading(tr("Display"));
-    begin_card("display", w, {22, 2});
-    draw_display_rows(settings_.display, false, "global");
-    ImGui::Dummy({0, 0});  // the last row keeps its bottom padding
-    end_card();
+    draw_display_card(settings_.display, false, w);
     gap(20);
   }
 
@@ -3399,6 +3451,37 @@ void App::draw_settings() {
   ImGui::Dummy({0, 0});  // the last row keeps its bottom padding
   end_card();
   gap(20);
+
+#ifdef __ANDROID__
+  if (const double now = wall_time(); now - layers_checked_ >= 5) {
+    layers_checked_ = now;
+    action([&] { layer_providers_ = headset::available_layers(); });
+  }
+  if (!layer_providers_.empty()) {
+    heading(tr("OpenXR layers from installed apps"));
+    begin_card("openxr-providers", w, {22, 14});
+    text(fonts().regular, kBody, color::text2,
+         tr("Only enable apps you trust. Their code runs inside compatible games. Changes apply the next time you play "
+            "through Venture. Enable an app again after it updates."));
+    for (const auto& provider : layer_providers_) {
+      divider();
+      ImGui::PushID(provider.package.c_str());
+      const auto key = provider.key();
+      bool enabled = settings_.approved_openxr_layers.contains(key);
+      setting_row(provider.package + " " + provider.version, "", s(44), s(24), [&] {
+        if (toggle("enabled", &enabled)) action([&] {
+          if (enabled) settings_.approved_openxr_layers.insert(key);
+          else settings_.approved_openxr_layers.erase(key);
+          save_settings();
+        });
+      });
+      ImGui::PopID();
+    }
+    ImGui::Dummy({0, 0});
+    end_card();
+    gap(20);
+  }
+#endif
 
   // Game language is available even when the OS chooses the XR runtime.
   {
@@ -3486,7 +3569,6 @@ void App::draw_settings() {
         action([] { open_url("https://github.com/Villagers654/Venture/wiki/Mixed-Reality"); });
     });
     if (settings_.passthrough && settings_.color_key) {
-      divider();
       // The common defaults of keying tools, magenta first (rare in games).
       // i18n: Key colors for passthrough by color key.
       const char* names[] = {tr("Magenta"), tr("Green"), tr("Blue"), tr("Black"), tr("Custom")};
@@ -3502,7 +3584,7 @@ void App::draw_settings() {
       const bool custom = preset == 4;
       const float sw = s(38), hw = s(120), gapw = s(10);
       const float cw = sw + gapw + (custom ? hw + gapw : 0) + dw;
-      setting_row(tr("Key color"), "", cw, s(38), [&] {
+      detail_row(tr("Key color"), "", cw, s(38), [&] {
         const auto rgb = environment::parse_color_key(settings_.key_color).value_or(std::array<std::uint8_t, 3>{255, 0, 255});
         const ImVec2 at = ImGui::GetCursorScreenPos();
         auto* draw = ImGui::GetWindowDrawList();
@@ -3586,14 +3668,13 @@ void App::draw_settings() {
     });
   }
   if (shows(Feature::texture_compression) && settings_.texture_compression == 1) {
-    divider();
     static const char* shares[] = {"25%", "50%", "75%", "90%"};
     static constexpr int percents[] = {25, 50, 75, 90};
     int choice = int(std::ranges::find(percents, settings_.texture_compression_threshold) - std::begin(percents));
     if (choice == 4) choice = 1;
     float dw = s(180);
     // i18n: Settings row: GPU memory in use before new textures are compressed.
-    setting_row(tr("Compression threshold"),
+    detail_row(tr("Compression threshold"),
                 "GPU memory in use before new textures are compressed. Lower leaves room for larger games.", dw,
                 s(38), [&] {
       if (dropdown("texture-threshold", "", shares, 4, &choice, dw))
@@ -3619,6 +3700,7 @@ void App::draw_settings() {
   }
 
 #ifndef __ANDROID__
+  // Venture's own updates, everywhere: the channel applies to the APK too.
   if (options_.smoke_view.starts_with("settings-updates")) ImGui::SetScrollHereY(0.0f);
   // i18n: Settings section: checking for new Venture versions and which kind it offers.
   heading(tr("Updates"));
@@ -3627,6 +3709,12 @@ void App::draw_settings() {
   setting_row(tr("Check for updates"), "Venture tells you when a new version is out.", s(44), s(24), [&] {
     if (toggle("updates", &settings_.check_updates)) action([&] { save_settings(); });
   });
+  if (shows(Feature::steam) && !venture::environment::getenv("FLATPAK_ID")) {
+    divider();
+    setting_row(tr("Show Venture updates when launching from shortcuts"), "", s(44), s(24), [&] {
+      if (toggle("shortcut-updates", &settings_.shortcut_updates)) action([&] { save_settings(); });
+    });
+  }
   divider();
   {
     // i18n: Update channels (Settings > Updates > Update channel): Stable offers full releases only, Experimental pre-releases too.
@@ -3877,8 +3965,54 @@ const library::HostDisplay* App::host_display() {
   return host_display_ ? &*host_display_ : nullptr;
 }
 
-void App::draw_display_rows(library::DisplaySettings& d, bool per_game, const char* id) {
-  ImGui::PushID(id);
+static void restart_note();
+
+void App::draw_display_card(library::DisplaySettings& d, bool per_game, float width) {
+  using enum DisplayPage;
+  const char* titles[] = {tr("Display"), tr("Resolution per eye"), tr("Dynamic resolution"),
+                          tr("Foveated rendering"), tr("Frame rate"), tr("Desktop mirror")};
+  const float top = ImGui::GetCursorPosY();
+  const auto key = ImGui::GetID("display-page");
+  auto* storage = ImGui::GetStateStorage();
+  const auto page = display_page(options_.smoke_view);
+  const auto scroll_key = ImGui::GetID("display-return-scroll");
+  if (page != overview) {
+    // ImGui can dismiss the dropdown in NewFrame, before this handler runs.
+    // Let that Escape press close only the dropdown.
+    const auto popup_key = ImGui::GetID("display-popup-frame");
+    const bool popup = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+    if (popup) storage->SetInt(popup_key, ImGui::GetFrameCount());
+    const bool back = storage->GetInt(popup_key, -2) < ImGui::GetFrameCount() - 1 &&
+                      ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    // Align the back button with the heading as on the Library detail page.
+    const auto header = ImGui::GetCursorPos();
+    const float bw = button_width(tr("Display"), icons::chevron_left) - s(16);
+    const float label_base = baseline(fonts().semibold, kBody, text_y(fonts().semibold, kBody, 0, s(34)));
+    const float title_base = baseline(fonts().semibold, kHeading, 0);
+    ImGui::SetCursorPos({header.x - s(12), header.y + std::round(title_base - label_base)});
+    if (button(tr("Display"), icons::chevron_left, Tone::ghost, {bw, s(34)}) || back)
+      storage->SetInt(key, int(overview));
+    ImGui::SetCursorPos({header.x + bw, header.y});
+  }
+  heading(titles[int(page)]);
+  begin_card(per_game ? "game-display" : "display", width, {22, 2});
+  auto link = [&](DisplayPage target, std::string_view value) {
+    const auto row = ImGui::GetCursorScreenPos();
+    const ImVec2 bounds{ImGui::GetContentRegionAvail().x, s(kControlH + 2 * kSettingPad)};
+    const ImVec2 size{s(kControlW), s(kControlH)};
+    setting_row(titles[int(target)], "", size.x, size.y, [&] {
+      if (submenu_button(titles[int(target)], value, size, row, bounds)) storage->SetInt(key, int(target));
+    });
+  };
+  auto fields = [&](std::initializer_list<SettingField> rows) {
+    bool first = true;
+    for (const auto& row : rows) {
+      if (row.caption.empty()) continue;
+      if (!first) divider();
+      setting_row(row.caption, "", s(kControlW), s(kControlH), row.draw);
+      first = false;
+    }
+  };
   const float dw = s(kControlW);
   const auto* host = host_display();
   // A game's dropdowns lead with "Use global setting" (an empty choice).
@@ -3910,137 +4044,193 @@ void App::draw_display_rows(library::DisplaySettings& d, bool per_game, const ch
   // --smoke-view display-menu / game-settings-menu / display-rates opens a list once.
   static bool smoke_menu = options_.smoke_view == "display-menu" || options_.smoke_view == "game-settings-menu";
   static bool smoke_rates = options_.smoke_view == "display-rates";
-  setting_row(tr("Resolution per eye"), "", dw, s(38), [&] {
-    if (std::exchange(smoke_menu, false)) {
-      ImGui::PushID("resolution");
-      ImGui::OpenPopup("##menu");
-      ImGui::PopID();
-    }
-    int choice = index(res_ids, d.resolution);
-    if (dropdown("resolution", "", res_items.data(), int(res_items.size()), &choice, dw)) {
-      d.resolution = res_ids[choice];
-      if (std::ranges::find(library::resolution_percents, d.percent) == std::end(library::resolution_percents))
-        d.percent = library::DisplaySettings{}.percent;
-      // A new custom size starts at the runtime's size, or Quest 3's.
-      if (d.resolution == "custom" && !d.width) {
-        d.width = host ? host->width : library::headset_presets[0].width;
-        d.height = host ? host->height : library::headset_presets[0].height;
-      }
-      changed = true;
-    }
-  });
-  if (d.resolution == "percent") {
-    divider();
-    std::vector<std::string> names;
-    for (int p : library::resolution_percents) names.push_back(std::format("{}%", p));
-    const auto items = pointers(names);
-    int choice = int(std::ranges::find(library::resolution_percents, d.percent) - std::begin(library::resolution_percents));
-    if (choice >= int(items.size())) choice = 0;
-    // The size this gives on the runtime of the last game launch, in gray left of the percent.
-    std::string result;
-    if (host) {
-      const auto [w, h] = library::percent_size(*host, library::resolution_percents[choice]);
-      result = std::format("{} x {}", w, h);
-    }
-    const float rw = result.empty() ? 0 : measure(fonts().regular, kSmall + 1, result).x + s(16);
-    setting_row(tr("Percent of runtime size"), "", dw + rw, s(38), [&] {
-      const ImVec2 p = ImGui::GetCursorScreenPos();
-      if (!result.empty())
-        draw_text(ImGui::GetWindowDrawList(), fonts().regular, kSmall + 1,
-                  {std::round(p.x), p.y + text_y(fonts().regular, kSmall + 1, 0, s(38))}, color::text3, result);
-      ImGui::SetCursorScreenPos({p.x + rw, p.y});
-      if (dropdown("percent", "", items.data(), int(items.size()), &choice, dw)) {
-        d.percent = library::resolution_percents[choice];
-        changed = true;
-      }
-    });
-  }
-  if (d.resolution == "custom") {
-    divider();
-    const float fw = (dw - s(28)) * 0.5f;
-    setting_row(tr("Size per eye"), "", dw, s(38), [&] {
-      changed |= number_field("##width", &d.width, library::min_custom_side, library::max_custom_side, fw);
-      ImGui::SameLine(0, 0);
-      ImVec2 p = ImGui::GetCursorScreenPos();
-      const ImVec2 xs = measure(fonts().regular, kBody, "x");
-      draw_text(ImGui::GetWindowDrawList(), fonts().regular, kBody,
-                {std::round(p.x + (s(28) - xs.x) * 0.5f), text_y(fonts().regular, kBody, p.y, s(38))},
-                color::text2, "x");
-      ImGui::Dummy({s(28), s(38)});
-      ImGui::SameLine(0, 0);
-      changed |= number_field("##height", &d.height, library::min_custom_side, library::max_custom_side, fw);
-    });
-  }
-  divider();
-  // Games that multiply the eye size they are told (most Unity and Unreal
-  // titles do on a Quest) are asked for less, so they render at the
-  // resolution above. --smoke-view display-match opens its list once.
-  static bool smoke_match = options_.smoke_view == "display-match";
-  // i18n: Settings row: make games render at the resolution above although they scale it up themselves.
-  setting_row(tr("Match game resolution"), "", dw, s(38), [&] {
-    if (std::exchange(smoke_match, false)) {
-      ImGui::PushID("match-resolution");
-      ImGui::OpenPopup("##menu");
-      ImGui::PopID();
-    }
-    std::vector<std::string> ids{"auto", "off"};
-    // i18n: Choices for "Match game resolution".
-    std::vector<std::string> names{tr("Automatic"), tr("Off")};
-    if (per_game) {
-      ids.insert(ids.begin(), "");
-      names.insert(names.begin(), tr("Use global setting"));
-    }
-    const auto items = pointers(names);
-    int choice = index(ids, d.match_resolution);
-    if (dropdown("match-resolution", "", items.data(), int(items.size()), &choice, dw)) {
-      d.match_resolution = ids[choice];
-      changed = true;
-    }
-  }, [&] {
-    // i18n: Tooltip of "Match game resolution".
-    icon_button("match-resolution-help", icons::info,
-                tr("Many Quest games render larger than asked. Automatic learns by how much and asks for less, "
-                   "saving GPU time."),
-                kHelpIcon);
-  });
-  divider();
-  if (shows(Feature::graphics_interception)) {
-    // Sharper textures at a distance (runtime gfx/anisotropy.h), 16x by default.
-    // --smoke-view display-anisotropy opens its list once.
-    static bool smoke_anisotropy = options_.smoke_view == "display-anisotropy";
-    // i18n: Settings row: texture filtering that keeps textures sharp at a distance.
-    setting_row(tr("Anisotropic filtering"), "", dw, s(38), [&] {
-      if (std::exchange(smoke_anisotropy, false)) {
-        ImGui::PushID("anisotropy");
+  if (page == resolution) {
+    setting_row(tr("Resolution per eye"), "", dw, s(38), [&] {
+      if (std::exchange(smoke_menu, false)) {
+        ImGui::PushID("resolution");
         ImGui::OpenPopup("##menu");
         ImGui::PopID();
       }
-      std::vector<std::string> ids{"off", "2", "4", "8", "16"};
-      // i18n: Choice for "Anisotropic filtering": the game's own filtering.
-      std::vector<std::string> names{tr("Off"), "2x", "4x", "8x", "16x"};
+      int choice = index(res_ids, d.resolution);
+      if (dropdown("resolution", "", res_items.data(), int(res_items.size()), &choice, dw)) {
+        d.resolution = res_ids[choice];
+        if (std::ranges::find(library::resolution_percents, d.percent) == std::end(library::resolution_percents))
+          d.percent = library::DisplaySettings{}.percent;
+        // A new custom size starts at the runtime's size, or Quest 3's.
+        if (d.resolution == "custom" && !d.width) {
+          d.width = host ? host->width : library::headset_presets[0].width;
+          d.height = host ? host->height : library::headset_presets[0].height;
+        }
+        changed = true;
+      }
+    });
+    if (d.resolution == "percent") {
+      std::vector<std::string> names;
+      for (int p : library::resolution_percents) names.push_back(std::format("{}%", p));
+      const auto items = pointers(names);
+      int choice = int(std::ranges::find(library::resolution_percents, d.percent) - std::begin(library::resolution_percents));
+      if (choice >= int(items.size())) choice = 0;
+      // The size this gives on the runtime of the last game launch, in gray left of the percent.
+      std::string result;
+      if (host) {
+        const auto [w, h] = library::percent_size(*host, library::resolution_percents[choice]);
+        result = std::format("{} x {}", w, h);
+      }
+      const float rw = result.empty() ? 0 : measure(fonts().regular, kSmall + 1, result).x + s(16);
+      divider();
+      setting_row(tr("Percent of runtime size"), "", dw + rw, s(38), [&] {
+        const ImVec2 p = ImGui::GetCursorScreenPos();
+        if (!result.empty())
+          draw_text(ImGui::GetWindowDrawList(), fonts().regular, kSmall + 1,
+                    {std::round(p.x), p.y + text_y(fonts().regular, kSmall + 1, 0, s(38))}, color::text3, result);
+        ImGui::SetCursorScreenPos({p.x + rw, p.y});
+        if (dropdown("percent", "", items.data(), int(items.size()), &choice, dw)) {
+          d.percent = library::resolution_percents[choice];
+          changed = true;
+        }
+      });
+    }
+    if (d.resolution == "custom") {
+      const float fw = (dw - s(28)) * 0.5f;
+      divider();
+      setting_row(tr("Size per eye"), "", dw, s(38), [&] {
+        changed |= number_field("##width", &d.width, library::min_custom_side, library::max_custom_side, fw);
+        ImGui::SameLine(0, 0);
+        ImVec2 p = ImGui::GetCursorScreenPos();
+        const ImVec2 xs = measure(fonts().regular, kBody, "x");
+        draw_text(ImGui::GetWindowDrawList(), fonts().regular, kBody,
+                  {std::round(p.x + (s(28) - xs.x) * 0.5f), text_y(fonts().regular, kBody, p.y, s(38))},
+                  color::text2, "x");
+        ImGui::Dummy({s(28), s(38)});
+        ImGui::SameLine(0, 0);
+        changed |= number_field("##height", &d.height, library::min_custom_side, library::max_custom_side, fw);
+      });
+    }
+  }
+  if (page == overview) {
+    link(resolution, res_names[index(res_ids, d.resolution)]);
+    divider();
+    // Games that multiply the eye size they are told (most Unity and Unreal
+    // titles do on a Quest) are asked for less, so they render at the
+    // resolution above. --smoke-view display-match opens its list once.
+    static bool smoke_match = options_.smoke_view == "display-match";
+    // i18n: Settings row: make games render at the resolution above although they scale it up themselves.
+    setting_row(tr("Match game resolution"), "", dw, s(38), [&] {
+      if (std::exchange(smoke_match, false)) {
+        ImGui::PushID("match-resolution");
+        ImGui::OpenPopup("##menu");
+        ImGui::PopID();
+      }
+      std::vector<std::string> ids{"auto", "off"};
+      // i18n: Choices for "Match game resolution".
+      std::vector<std::string> names{tr("Automatic"), tr("Off")};
       if (per_game) {
         ids.insert(ids.begin(), "");
         names.insert(names.begin(), tr("Use global setting"));
       }
       const auto items = pointers(names);
-      int choice = index(ids, d.anisotropy);
-      if (dropdown("anisotropy", "", items.data(), int(items.size()), &choice, dw)) {
-        d.anisotropy = ids[choice];
+      int choice = index(ids, d.match_resolution);
+      if (dropdown("match-resolution", "", items.data(), int(items.size()), &choice, dw)) {
+        d.match_resolution = ids[choice];
         changed = true;
       }
+    }, [&] {
+      // i18n: Tooltip of "Match game resolution".
+      icon_button("match-resolution-help", icons::info,
+                  tr("Many Quest games render larger than asked. Automatic learns by how much and asks for less, "
+                     "saving GPU time."),
+                  kHelpIcon);
     });
     divider();
+  }
+  if (shows(Feature::graphics_interception)) {
+    static bool smoke_dynamic = options_.smoke_view == "display-dynamic-resolution" ||
+                                options_.smoke_view == "game-settings-dynamic-resolution";
+    const bool custom_dynamic = d.dynamic_resolution == "custom";
+    if (page == overview || page == dynamic) {
+      std::vector<std::string> ids{"auto", "custom", "off"};
+      std::vector<std::string> names{tr("Automatic"), tr("Custom"), tr("Off")};
+      if (per_game) {
+        ids.insert(ids.begin(), "");
+        names.insert(names.begin(), tr("Use global setting"));
+      }
+      if (page == overview) link(dynamic, names[index(ids, d.dynamic_resolution)]);
+      if (page == dynamic) fields({
+          {tr("Mode"), [&] {
+            if (std::exchange(smoke_dynamic, false)) {
+              ImGui::PushID("dynamic-resolution");
+              ImGui::OpenPopup("##menu");
+              ImGui::PopID();
+            }
+            const auto items = pointers(names);
+            int choice = index(ids, d.dynamic_resolution);
+            if (dropdown("dynamic-resolution", "", items.data(), int(items.size()), &choice, dw)) {
+              if (d.dynamic_resolution.empty() && ids[choice] == "custom" && settings_.display.dynamic_resolution == "custom")
+                d.dynamic_custom = settings_.display.dynamic_custom;
+              d.dynamic_resolution = ids[choice];
+              if (d.dynamic_resolution.empty()) d.dynamic_custom = {};
+              changed = true;
+            }
+          }},
+          {custom_dynamic ? tr("Minimum scale") : "", [&] {
+            auto& tuning = d.dynamic_custom;
+            std::vector<std::string> names;
+            for (int p = DynamicResolution::lowest; p <= DynamicResolution::highest; p += DynamicResolution::step)
+              names.push_back(std::format("{}%", p));
+            const auto items = pointers(names);
+            int choice = (tuning.minimum - DynamicResolution::lowest) / DynamicResolution::step;
+            if (dropdown("dynamic-minimum", "", items.data(), int(items.size()), &choice, dw)) {
+              tuning.minimum = DynamicResolution::lowest + choice * DynamicResolution::step;
+              changed = true;
+            }
+          }},
+          {custom_dynamic ? tr("Response speed") : "", [&] {
+            auto& tuning = d.dynamic_custom;
+            static const std::vector<std::string> ids{"slow", "normal", "fast"};
+            const char* names[]{tr("Slow"), tr("Normal"), tr("Fast")};
+            int choice = index(ids, tuning.speed());
+            if (dropdown("dynamic-response", "", names, int(ids.size()), &choice, dw)) {
+              tuning.set_speed(ids[choice]);
+              changed = true;
+            }
+          }},
+      });
+    }
+    if (page == overview) {
+      divider();
+      // Sharper textures at a distance (runtime gfx/anisotropy.h), 16x by default.
+      // --smoke-view display-anisotropy opens its list once.
+      static bool smoke_anisotropy = options_.smoke_view == "display-anisotropy";
+      // i18n: Settings row: texture filtering that keeps textures sharp at a distance.
+      setting_row(tr("Anisotropic filtering"), "", dw, s(38), [&] {
+        if (std::exchange(smoke_anisotropy, false)) {
+          ImGui::PushID("anisotropy");
+          ImGui::OpenPopup("##menu");
+          ImGui::PopID();
+        }
+        std::vector<std::string> ids{"off", "2", "4", "8", "16"};
+        // i18n: Choice for "Anisotropic filtering": the game's own filtering.
+        std::vector<std::string> names{tr("Off"), "2x", "4x", "8x", "16x"};
+        if (per_game) {
+          ids.insert(ids.begin(), "");
+          names.insert(names.begin(), tr("Use global setting"));
+        }
+        const auto items = pointers(names);
+        int choice = index(ids, d.anisotropy);
+        if (dropdown("anisotropy", "", items.data(), int(items.size()), &choice, dw)) {
+          d.anisotropy = ids[choice];
+          changed = true;
+        }
+      });
+      divider();
+    }
     // Foveated rendering (runtime gfx/foveation.h): Dynamic follows the gaze on
     // a headset with eye tracking and is off otherwise; Fixed centres on the
     // lens. --smoke-view display-foveation opens its list once.
     static bool smoke_foveation = options_.smoke_view == "display-foveation";
     // i18n: Settings row: render the edges of the view at lower resolution.
-    setting_row(tr("Foveated rendering"), "", dw, s(38), [&] {
-      if (std::exchange(smoke_foveation, false)) {
-        ImGui::PushID("foveation");
-        ImGui::OpenPopup("##menu");
-        ImGui::PopID();
-      }
+    const std::string& fov_mode = per_game && d.foveation.empty() ? settings_.display.foveation : d.foveation;
+    if (page == overview || page == foveation) {
       std::vector<std::string> ids{"dynamic", "fixed", "off"};
       // i18n: Choices for "Foveated rendering".
       std::vector<std::string> names{tr("Dynamic"), tr("Fixed"), tr("Off")};
@@ -4048,74 +4238,71 @@ void App::draw_display_rows(library::DisplaySettings& d, bool per_game, const ch
         ids.insert(ids.begin(), "");
         names.insert(names.begin(), tr("Use global setting"));
       }
-      const auto items = pointers(names);
-      int choice = index(ids, d.foveation);
-      if (dropdown("foveation", "", items.data(), int(items.size()), &choice, dw)) {
-        d.foveation = ids[choice];
-        changed = true;
-      }
-    });
-    divider();
-    // How strongly the chosen mode foveates (runtime VENTURE_FOVEATION_FIXED_LEVEL
-    // and _DYNAMIC_LEVEL): Fixed and Dynamic keep their own strength, so the row
-    // edits the one the mode in effect uses (a game following the global mode
-    // edits that mode's). --smoke-view display-foveation-strength opens its list once.
-    const std::string& fov_mode = per_game && d.foveation.empty() ? settings_.display.foveation : d.foveation;
-    if (fov_mode != "off") {
-      std::string& level = fov_mode == "fixed" ? d.foveation_fixed_level : d.foveation_dynamic_level;
-      static bool smoke_strength = options_.smoke_view == "display-foveation-strength";
-      // i18n: Settings row under "Foveated rendering": how much resolution the edges of the view lose.
-      setting_row(tr("Foveation strength"), "", dw, s(38), [&] {
-        if (std::exchange(smoke_strength, false)) {
-          ImGui::PushID("foveation-level");
+      if (page == overview) link(foveation, names[index(ids, d.foveation)]);
+      if (page == foveation) fields({
+          {tr("Mode"), [&] {
+            if (std::exchange(smoke_foveation, false)) {
+              ImGui::PushID("foveation");
+              ImGui::OpenPopup("##menu");
+              ImGui::PopID();
+            }
+            const auto items = pointers(names);
+            int choice = index(ids, d.foveation);
+            if (dropdown("foveation", "", items.data(), int(items.size()), &choice, dw)) {
+              d.foveation = ids[choice];
+              changed = true;
+            }
+          }},
+          {fov_mode != "off" ? tr("Strength") : "", [&] {
+            std::string& level = fov_mode == "fixed" ? d.foveation_fixed_level : d.foveation_dynamic_level;
+            static bool smoke_strength = options_.smoke_view == "display-foveation-strength";
+            if (std::exchange(smoke_strength, false)) {
+              ImGui::PushID("foveation-level");
+              ImGui::OpenPopup("##menu");
+              ImGui::PopID();
+            }
+            std::vector<std::string> ids{"low", "medium", "high"};
+            // i18n: Choices for "Foveation strength".
+            std::vector<std::string> names{tr("Low"), tr("Medium"), tr("High")};
+            if (per_game) {
+              ids.insert(ids.begin(), "");
+              names.insert(names.begin(), tr("Use global setting"));
+            }
+            const auto items = pointers(names);
+            int choice = index(ids, level);
+            if (dropdown("foveation-level", "", items.data(), int(items.size()), &choice, dw)) {
+              level = ids[choice];
+              changed = true;
+            }
+          }},
+      });
+    }
+    if (page == overview) divider();
+  }
+  if (page == overview) link(rate, hz_names[index(hz_ids, d.rate)]);
+  if (page == rate) fields({
+      {tr("Mode"), [&] {
+        if (std::exchange(smoke_rates, false)) {
+          ImGui::PushID("rate");
           ImGui::OpenPopup("##menu");
           ImGui::PopID();
         }
-        std::vector<std::string> ids{"low", "medium", "high"};
-        // i18n: Choices for "Foveation strength".
-        std::vector<std::string> names{tr("Low"), tr("Medium"), tr("High")};
-        if (per_game) {
-          ids.insert(ids.begin(), "");
-          names.insert(names.begin(), tr("Use global setting"));
-        }
-        const auto items = pointers(names);
-        int choice = index(ids, level);
-        if (dropdown("foveation-level", "", items.data(), int(items.size()), &choice, dw)) {
-          level = ids[choice];
+        int choice = index(hz_ids, d.rate);
+        if (dropdown("rate", "", hz_items.data(), int(hz_items.size()), &choice, dw, dim.get())) {
+          d.rate = hz_ids[choice];
           changed = true;
         }
-      });
-      divider();
-    }
-  }
-  setting_row(tr("Frame rate"), "", dw, s(38), [&] {
-    if (std::exchange(smoke_rates, false)) {
-      ImGui::PushID("rate");
-      ImGui::OpenPopup("##menu");
-      ImGui::PopID();
-    }
-    int choice = index(hz_ids, d.rate);
-    if (dropdown("rate", "", hz_items.data(), int(hz_items.size()), &choice, dw, dim.get())) {
-      d.rate = hz_ids[choice];
-      changed = true;
-    }
+      }},
+      {d.rate == "custom" ? tr("Custom frame rate") : "", [&] {
+        changed |= number_field("##custom-rate", &d.custom_rate, library::min_custom_rate, library::max_custom_rate, dw, "Hz");
+      }},
   });
-  if (d.rate == "custom") {
-    divider();
-    setting_row(tr("Custom frame rate"), "", dw, s(38), [&] {
-      changed |= number_field("##custom-rate", &d.custom_rate, library::min_custom_rate, library::max_custom_rate, dw, "Hz");
-    });
-  }
   if (shows(Feature::desktop_mirror)) {
-    divider();
+    if (page == overview) divider();
     // --smoke-view display-mirror opens the mirror list once.
     static bool smoke_mirror = options_.smoke_view == "display-mirror";
-    setting_row(tr("Desktop mirror"), "", dw, s(38), [&] {
-      if (std::exchange(smoke_mirror, false)) {
-        ImGui::PushID("mirror");
-        ImGui::OpenPopup("##menu");
-        ImGui::PopID();
-      }
+    const bool mirror_on = library::mirror_environment(per_game && d.mirror.empty() ? settings_.display : d) != "off";
+    if (page == overview || page == mirror) {
       // i18n: Choices for "Desktop mirror": the eye's picture cropped to the window, or the whole eye.
       std::vector<std::string> ids{"cropped", "full", "off"}, names{tr("Cropped"), tr("Whole eye"), tr("Off")};
       if (per_game) {
@@ -4126,149 +4313,154 @@ void App::draw_display_rows(library::DisplaySettings& d, bool per_game, const ch
         ids.insert(ids.begin(), "auto");
         names.insert(names.begin(), tr("Automatic"));
       }
-      const auto items = pointers(names);
-      int choice = index(ids, d.mirror);
-      if (dropdown("mirror", "", items.data(), int(items.size()), &choice, dw)) {
-        d.mirror = ids[choice];
-        changed = true;
-      }
-    });
-    // The eye row, while the mirror (this game's, or the global one it follows) is on.
-    // --smoke-view display-mirror-eye opens its list once.
-    static bool smoke_eye = options_.smoke_view == "display-mirror-eye";
-    if (library::mirror_environment(per_game && d.mirror.empty() ? settings_.display : d) != "off") {
+      if (page == overview) link(mirror, names[index(ids, d.mirror)]);
+      if (page == mirror) fields({
+          {tr("Mode"), [&] {
+            if (std::exchange(smoke_mirror, false)) {
+              ImGui::PushID("mirror");
+              ImGui::OpenPopup("##menu");
+              ImGui::PopID();
+            }
+            const auto items = pointers(names);
+            int choice = index(ids, d.mirror);
+            if (dropdown("mirror", "", items.data(), int(items.size()), &choice, dw)) {
+              d.mirror = ids[choice];
+              changed = true;
+            }
+          }},
+          {mirror_on ? tr("Eye") : "", [&] {
+            static bool smoke_eye = options_.smoke_view == "display-mirror-eye";
+            if (std::exchange(smoke_eye, false)) {
+              ImGui::PushID("mirror-eye");
+              ImGui::OpenPopup("##menu");
+              ImGui::PopID();
+            }
+            // i18n: Choices for "Mirror eye".
+            std::vector<std::string> ids{"left", "right"}, names{trc("eye", "Left"), trc("eye", "Right")};
+            if (per_game) {
+              ids.insert(ids.begin(), "");
+              names.insert(names.begin(), tr("Use global setting"));
+            }
+            const auto items = pointers(names);
+            int choice = index(ids, d.mirror_eye);
+            if (dropdown("mirror-eye", "", items.data(), int(items.size()), &choice, dw)) {
+              d.mirror_eye = ids[choice];
+              changed = true;
+            }
+          }},
+          {mirror_on ? tr("Fullscreen") : "", [&] {
+            // i18n: Choices for "Mirror fullscreen".
+            std::vector<std::string> ids{"off", "on"}, names{tr("Off (F11 switches)"), tr("On (F11 switches)")};
+            if (per_game) {
+              ids.insert(ids.begin(), "");
+              names.insert(names.begin(), tr("Use global setting"));
+            }
+            const auto items = pointers(names);
+            int choice = index(ids, d.mirror_fullscreen);
+            if (dropdown("mirror-fullscreen", "", items.data(), int(items.size()), &choice, dw)) {
+              d.mirror_fullscreen = ids[choice];
+              changed = true;
+            }
+          }},
+      });
+    }
+  }
+  if (page == overview) {
+    if (shows(Feature::audio_mirror)) {
       divider();
-      setting_row(tr("Mirror eye"), "", dw, s(38), [&] {
-        if (std::exchange(smoke_eye, false)) {
-          ImGui::PushID("mirror-eye");
+      // The game's sound also on the PC's own output, beside the headset (off by
+      // default). --smoke-view display-pc-audio opens its list once.
+      static bool smoke_pc_audio = options_.smoke_view == "display-pc-audio";
+      // i18n: Settings row: also play the game's sound on the PC's speakers or headphones.
+      setting_row(tr("Audio on PC too"), "", dw, s(38), [&] {
+        if (std::exchange(smoke_pc_audio, false)) {
+          ImGui::PushID("pc-audio");
           ImGui::OpenPopup("##menu");
           ImGui::PopID();
         }
-        // i18n: Choices for "Mirror eye".
-        std::vector<std::string> ids{"left", "right"}, names{trc("eye", "Left"), trc("eye", "Right")};
+        std::vector<std::string> ids{"off", "on"};
+        // i18n: Choices for "Audio on PC too".
+        std::vector<std::string> names{tr("Off"), tr("On")};
         if (per_game) {
           ids.insert(ids.begin(), "");
           names.insert(names.begin(), tr("Use global setting"));
         }
         const auto items = pointers(names);
-        int choice = index(ids, d.mirror_eye);
-        if (dropdown("mirror-eye", "", items.data(), int(items.size()), &choice, dw)) {
-          d.mirror_eye = ids[choice];
+        int choice = index(ids, d.pc_audio);
+        if (dropdown("pc-audio", "", items.data(), int(items.size()), &choice, dw)) {
+          d.pc_audio = ids[choice];
           changed = true;
         }
       });
+    }
+    if (shows(Feature::microphone_routing) && !per_game) {
       divider();
-      // i18n: Settings row: the desktop mirror opens fullscreen (F11 switches while playing).
-      setting_row(tr("Mirror fullscreen"), "", dw, s(38), [&] {
-        // i18n: Choices for "Mirror fullscreen".
-        std::vector<std::string> ids{"off", "on"}, names{tr("Off (F11 switches)"), tr("On (F11 switches)")};
+      // The input device games record from: the system default unless chosen
+      // (VENTURE_MICROPHONE). Recording devices are listed through SDL, whose
+      // names match the runtime's audio backend; a chosen device that is gone
+      // stays listed so the choice is visible.
+      static std::vector<std::string> inputs;
+      static double listed_at = -10;
+      if (ImGui::GetTime() - listed_at > 2) {
+        listed_at = ImGui::GetTime();
+        inputs.clear();
+        if (SDL_WasInit(SDL_INIT_AUDIO) || SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+          int count = 0;
+          if (SDL_AudioDeviceID* devices = SDL_GetAudioRecordingDevices(&count)) {
+            for (int i = 0; i < count; ++i)
+              if (const char* name = SDL_GetAudioDeviceName(devices[i]); name && *name) inputs.emplace_back(name);
+            SDL_free(devices);
+          }
+        }
+      }
+      // i18n: Settings row: the microphone games use.
+      setting_row(tr("Microphone"), "", dw, s(38), [&] {
+        // i18n: Choices for "Microphone": the PC's default input, and the headset's own microphone.
+        std::vector<std::string> ids{"default", "headset"}, names{tr("System default"), tr("Headset")};
+        for (const auto& name : inputs)
+          if (name != "default" && name != "headset") {
+            ids.push_back(name);
+            names.push_back(name);
+          }
+        if (std::find(ids.begin(), ids.end(), d.microphone) == ids.end()) {
+          ids.push_back(d.microphone);
+          names.push_back(d.microphone);
+        }
+        const auto items = pointers(names);
+        int choice = index(ids, d.microphone);
+        if (dropdown("microphone", "", items.data(), int(items.size()), &choice, dw)) {
+          d.microphone = ids[choice];
+          changed = true;
+        }
+      });
+    }
+    if (shows(Feature::performance_overlay)) {
+      divider();
+      // The in-headset performance overlay (src/runtime/xr/stats_overlay.h), off by
+      // default. --smoke-view display-overlay opens its list once.
+      static bool smoke_overlay = options_.smoke_view == "display-overlay";
+      // i18n: Settings row: show the frame rate, frame times and the game's CPU, GPU and memory use in the headset while playing.
+      setting_row(tr("Performance overlay"), "", dw, s(38), [&] {
+        if (std::exchange(smoke_overlay, false)) {
+          ImGui::PushID("overlay");
+          ImGui::OpenPopup("##menu");
+          ImGui::PopID();
+        }
+        std::vector<std::string> ids{"off", "on"};
+        // i18n: Choices for "Performance overlay".
+        std::vector<std::string> names{tr("Off"), tr("On")};
         if (per_game) {
           ids.insert(ids.begin(), "");
           names.insert(names.begin(), tr("Use global setting"));
         }
         const auto items = pointers(names);
-        int choice = index(ids, d.mirror_fullscreen);
-        if (dropdown("mirror-fullscreen", "", items.data(), int(items.size()), &choice, dw)) {
-          d.mirror_fullscreen = ids[choice];
+        int choice = index(ids, d.overlay);
+        if (dropdown("overlay", "", items.data(), int(items.size()), &choice, dw)) {
+          d.overlay = ids[choice];
           changed = true;
         }
       });
     }
-  }
-  if (shows(Feature::audio_mirror)) {
-    divider();
-    // The game's sound also on the PC's own output, beside the headset (off by
-    // default). --smoke-view display-pc-audio opens its list once.
-    static bool smoke_pc_audio = options_.smoke_view == "display-pc-audio";
-    // i18n: Settings row: also play the game's sound on the PC's speakers or headphones.
-    setting_row(tr("Audio on PC too"), "", dw, s(38), [&] {
-      if (std::exchange(smoke_pc_audio, false)) {
-        ImGui::PushID("pc-audio");
-        ImGui::OpenPopup("##menu");
-        ImGui::PopID();
-      }
-      std::vector<std::string> ids{"off", "on"};
-      // i18n: Choices for "Audio on PC too".
-      std::vector<std::string> names{tr("Off"), tr("On")};
-      if (per_game) {
-        ids.insert(ids.begin(), "");
-        names.insert(names.begin(), tr("Use global setting"));
-      }
-      const auto items = pointers(names);
-      int choice = index(ids, d.pc_audio);
-      if (dropdown("pc-audio", "", items.data(), int(items.size()), &choice, dw)) {
-        d.pc_audio = ids[choice];
-        changed = true;
-      }
-    });
-  }
-  if (shows(Feature::microphone_routing) && !per_game) {
-    divider();
-    // The input device games record from: the system default unless chosen
-    // (VENTURE_MICROPHONE). Recording devices are listed through SDL, whose
-    // names match the runtime's audio backend; a chosen device that is gone
-    // stays listed so the choice is visible.
-    static std::vector<std::string> inputs;
-    static double listed_at = -10;
-    if (ImGui::GetTime() - listed_at > 2) {
-      listed_at = ImGui::GetTime();
-      inputs.clear();
-      if (SDL_WasInit(SDL_INIT_AUDIO) || SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-        int count = 0;
-        if (SDL_AudioDeviceID* devices = SDL_GetAudioRecordingDevices(&count)) {
-          for (int i = 0; i < count; ++i)
-            if (const char* name = SDL_GetAudioDeviceName(devices[i]); name && *name) inputs.emplace_back(name);
-          SDL_free(devices);
-        }
-      }
-    }
-    // i18n: Settings row: the microphone games use.
-    setting_row(tr("Microphone"), "", dw, s(38), [&] {
-      // i18n: Choices for "Microphone": the PC's default input, and the headset's own microphone.
-      std::vector<std::string> ids{"default", "headset"}, names{tr("System default"), tr("Headset")};
-      for (const auto& name : inputs)
-        if (name != "default" && name != "headset") {
-          ids.push_back(name);
-          names.push_back(name);
-        }
-      if (std::find(ids.begin(), ids.end(), d.microphone) == ids.end()) {
-        ids.push_back(d.microphone);
-        names.push_back(d.microphone);
-      }
-      const auto items = pointers(names);
-      int choice = index(ids, d.microphone);
-      if (dropdown("microphone", "", items.data(), int(items.size()), &choice, dw)) {
-        d.microphone = ids[choice];
-        changed = true;
-      }
-    });
-  }
-  if (shows(Feature::performance_overlay)) {
-    divider();
-    // The in-headset performance overlay (src/runtime/xr/stats_overlay.h), off by
-    // default. --smoke-view display-overlay opens its list once.
-    static bool smoke_overlay = options_.smoke_view == "display-overlay";
-    // i18n: Settings row: show the frame rate, frame times and the game's CPU, GPU and memory use in the headset while playing.
-    setting_row(tr("Performance overlay"), "", dw, s(38), [&] {
-      if (std::exchange(smoke_overlay, false)) {
-        ImGui::PushID("overlay");
-        ImGui::OpenPopup("##menu");
-        ImGui::PopID();
-      }
-      std::vector<std::string> ids{"off", "on"};
-      // i18n: Choices for "Performance overlay".
-      std::vector<std::string> names{tr("Off"), tr("On")};
-      if (per_game) {
-        ids.insert(ids.begin(), "");
-        names.insert(names.begin(), tr("Use global setting"));
-      }
-      const auto items = pointers(names);
-      int choice = index(ids, d.overlay);
-      if (dropdown("overlay", "", items.data(), int(items.size()), &choice, dw)) {
-        d.overlay = ids[choice];
-        changed = true;
-      }
-    });
   }
   // A game that is running keeps the settings it started with; after a change
   // the card says so until no game runs. --smoke-view display-restart shows it.
@@ -4276,25 +4468,38 @@ void App::draw_display_rows(library::DisplaySettings& d, bool per_game, const ch
   for (const auto& [game, run] : running_) playing |= run.process.active();
   if (changed && playing) display_restart_note_ = true;
   if (!playing) display_restart_note_ = false;
-  if (display_restart_note_ || options_.smoke_view == "display-restart") {
-    divider();
-    ImGui::Dummy({0, s(10)});
-    text(fonts().regular, kBody, color::text2, tr("Restart the game to apply these changes."), false);
-    ImGui::Dummy({0, s(2)});
+  if (display_restart_note_ || options_.smoke_view == "display-restart") restart_note();
+  ImGui::Dummy({0, 0});
+  end_card();
+  if (page == overview) {
+    if (display_page(options_.smoke_view) != overview) {
+      storage->SetFloat(scroll_key, ImGui::GetScrollY());
+      ImGui::SetScrollY(per_game ? std::min(ImGui::GetScrollY(), std::max(0.f, top - s(16))) : 0.f);
+    } else if (const float saved = storage->GetFloat(scroll_key, -1.f); saved >= 0.f) {
+      // Wait for the full list to be laid out before restoring its scroll range.
+      ImGui::SetScrollY(saved);
+      storage->SetFloat(scroll_key, -1.f);
+    }
   }
-  ImGui::PopID();
   if (changed) action([this] { save_settings(); });
+}
+
+static void restart_note() {
+  divider();
+  ImGui::Dummy({0, s(10)});
+  text(fonts().regular, kBody, color::text2, tr("Restart the game to apply these changes."), false);
+  ImGui::Dummy({0, s(2)});
 }
 
 void App::draw_game_settings(const meta::Game& g, float width) {
   // A game without its own entry shows "Use global setting"; an entry back at
   // that is dropped when settings are saved.
   auto it = settings_.game_display.try_emplace(g.id, library::game_display_defaults()).first;
-  heading(tr("Display"));
-  begin_card("game-display", width, {22, 2});
-  draw_display_rows(it->second, true, "game");
-  ImGui::Dummy({0, 0});  // the last row keeps its bottom padding
-  end_card();
+  ImGui::PushID(g.id.c_str());
+  const bool submenu = display_page(options_.smoke_view) != DisplayPage::overview;
+  draw_display_card(it->second, true, width);
+  ImGui::PopID();
+  if (submenu) return;
   gap(20);
   if (shows(Feature::texture_compression)) {
     heading(tr("Runtime"));
@@ -4448,53 +4653,55 @@ void App::draw_game_advanced(const std::string& id, float width) {
 
 void App::draw_game_runtime_rows(const std::string& id) {
   ImGui::PushID("game-runtime");
-  // Looked up by id: saving drops an entry back at "Use global setting".
-  auto entry = [this, id]() -> library::DisplaySettings& {
-    return settings_.game_display.try_emplace(id, library::game_display_defaults()).first->second;
-  };
-  auto& d = entry();
   const float dw = s(kControlW);
-  bool changed = false;
-  // The global row's choices after "Use global setting" (an empty choice).
-  std::vector<std::string> ids{""};
-  ids.insert(ids.end(), std::begin(library::texture_compression_modes), std::end(library::texture_compression_modes));
+  // The first choice inherits the global setting. Build the dropdown from
+  // the same mode order as the global row, without allocating each frame.
+  constexpr auto& ids = library::texture_compression_modes;
   const char* modes[] = {tr("Use global setting"), tr("Always"), tr("Automatic"), tr("Off")};
+  static_assert(std::size(modes) == std::size(ids) + 1);
+  int choice = 0, threshold = 0;
+  if (auto it = settings_.game_display.find(id); it != settings_.game_display.end()) {
+    const auto& game = it->second;
+    auto mode = std::ranges::find(ids, game.texture_compression);
+    if (mode != std::end(ids)) choice = 1 + int(mode - std::begin(ids));
+    threshold = game.texture_compression_threshold;
+  }
+  const int previous = choice;
   setting_row(tr("Compress textures"), "", dw, s(38), [&] {
-    int choice = int(std::ranges::find(ids, d.texture_compression) - ids.begin()) % int(ids.size());
-    if (dropdown("textures", "", modes, int(std::size(modes)), &choice, dw)) {
-      auto apply = [this, entry, next = ids[choice]] {
-        auto& game = entry();
-        game.texture_compression = next;
-        // A threshold belongs to the game's own Automatic only.
-        if (next != "auto") game.texture_compression_threshold = 0;
-        save_settings();
-      };
-      // A change that takes the game's effective setting down from Always asks first.
-      auto effective = [&](const std::string& mode) {
-        return mode.empty() ? library::texture_compression_environment(settings_.texture_compression, 0, nullptr).first
-                            : mode;
-      };
-      if (settings_.texture_compression_warns(effective(d.texture_compression), effective(ids[choice])))
-        texture_warning_ = apply;
-      else action(apply);
-    }
+    dropdown("textures", "", modes, int(std::size(modes)), &choice, dw);
   });
-  // The game's own Automatic takes its own threshold or follows the global one.
-  if (d.texture_compression == "auto") {
-    divider();
+  bool changed = choice != previous;
+  if (!changed && choice && std::string_view(ids[choice - 1]) == "auto") {
     static constexpr int percents[] = {0, 25, 50, 75, 90};
     const char* shares[] = {tr("Use global setting"), "25%", "50%", "75%", "90%"};
-    int choice = int(std::ranges::find(percents, d.texture_compression_threshold) - std::begin(percents));
-    if (choice == int(std::size(percents))) choice = 0;
-    setting_row(tr("Compression threshold"), "", dw, s(38), [&] {
-      if (dropdown("texture-threshold", "", shares, int(std::size(shares)), &choice, dw)) {
-        d.texture_compression_threshold = percents[choice];
+    int selected = int(std::ranges::find(percents, threshold) - std::begin(percents));
+    if (selected == int(std::size(percents))) selected = 0;
+    detail_row(tr("Compression threshold"), "", dw, s(38), [&] {
+      if (dropdown("texture-threshold", "", shares, int(std::size(shares)), &selected, dw)) {
+        threshold = percents[selected];
         changed = true;
       }
     });
   }
+  if (auto run = running_.find(id); run != running_.end() && !display_restart_note_
+      && run->second.process.active() && run->second.texture_compression != settings_.texture_compression_for(id))
+    restart_note();
   ImGui::PopID();
-  if (changed) action([this] { save_settings(); });
+  if (!changed) return;
+
+  // Saving replaces settings_. Finish reading the rows first, then look up
+  // the game again when the change is accepted, possibly in a later frame.
+  const char* next = choice ? ids[choice - 1] : "";
+  auto apply = [this, id, next, threshold] {
+    auto& game = settings_.game_display.try_emplace(id, library::game_display_defaults()).first->second;
+    game.texture_compression = next;
+    game.texture_compression_threshold = game.texture_compression == "auto" ? threshold : 0;
+    save_settings();
+  };
+  const auto global = library::texture_compression_environment(settings_.texture_compression, 0, nullptr).first;
+  if (settings_.texture_compression_warns(previous ? ids[previous - 1] : global, choice ? next : global))
+    texture_warning_ = apply;
+  else action(apply);
 }
 
 // Signing in from any browser: Meta's link to open there. Its Continue button
@@ -4597,6 +4804,7 @@ void App::draw_account() {
       x -= s(36);
       ImGui::SetCursorScreenPos({x, cy - s(18)});
       if (icon_button("more", icons::more, nullptr, 36)) ImGui::OpenPopup("account-menu");
+      place_menu({x + s(36), cy - s(18)}, s(36), menu_height(4));
       if (begin_menu("account-menu")) {
         if (active && menu_item(tr("Refresh library"), icons::refresh, false, !refreshing_ && !options_.offline)) refresh();
         if (usable && !a.primary && accounts_.size() > 1 && menu_item(tr("Open at startup"), icons::star))
@@ -4745,8 +4953,7 @@ void App::draw_import_items(ImportScan& scan, bool device, float width) {
     auto match = import_match(item);
     if (!match.importable) item.selected = false;
     ready += item.selected;
-    if (item.selected && (!match.game || !installed_package(item.package)))
-      ready_bytes += item.bytes;
+    if (item.selected && !installed_package(item.package)) ready_bytes += item.bytes;
     if (!search::matches(scan.search, match.game ? match.game->name : item.label) &&
         !search::matches(scan.search, item.package))
       continue;
@@ -4918,24 +5125,6 @@ void App::draw_import() {
   heading(host_.runtime ? tr("From this computer")
                         // i18n: Import page section where games run as the headset's own apps: files on the headset.
                         : tr("From files on this headset"));
-#ifdef __ANDROID__
-  if (!import_local_.busy) {
-    auto destination = [&](const char* label, bool private_library) {
-      if (filter_chip(label, import_xrdroid_ == private_library) && import_xrdroid_ != private_library) {
-        import_xrdroid_ = private_library;
-        for (auto& item : import_local_.items) item.selected = import_match(item).importable;
-      }
-    };
-    destination("System", false);
-    ImGui::SameLine(0, s(10));
-    destination("XRDroid", true);
-    gap(8);
-    text(fonts().regular, kSmall, color::text2, import_xrdroid_
-        ? "Private library. Open XRDroid to launch imported games without a system install."
-        : "Venture library. Install on the headset when you press Play.");
-    gap(12);
-  }
-#endif
   begin_card("import-local", w, {22, 18});
   {
     float inner = ImGui::GetContentRegionAvail().x;
@@ -4951,13 +5140,11 @@ void App::draw_import() {
               {std::round(at.x), text_y(fonts().regular, kBody, at.y, s(kControlH))}, color::text, label);
     float after = start.y;
     ImGui::SetCursorPos({start.x + inner - fw - aw - (folders ? s(10) : 0), start.y});
-    ImGui::BeginDisabled(import_local_.busy);
     if (folders) {
       if (button(tr("Choose folder"), icons::folder, Tone::secondary, {fw, s(kControlH)})) choose_import(true);
       ImGui::SameLine(0, s(10));
     }
     if (button(files_label, icons::package, Tone::secondary, {aw, s(kControlH)})) choose_import(false);
-    ImGui::EndDisabled();
     const bool listing = import_local_.busy || !import_local_.error.empty() || !import_local_.items.empty();
     ImGui::SetCursorPosY(std::max(after, start.y + s(kControlH)) + (listing ? s(12) : 0));
     ImGui::Dummy({inner, 0});
@@ -4976,7 +5163,7 @@ void App::draw_import() {
       ImGui::PopTextWrapPos();
       gap(6);
     }
-    if (!import_local_.busy) draw_import_items(import_local_, false, inner);
+    draw_import_items(import_local_, false, inner);
   }
   end_card();
   gap(20);
@@ -5060,9 +5247,6 @@ void App::draw_import() {
 }
 
 void App::request_import(bool device) {
-#ifdef __ANDROID__
-  if (!device && import_xrdroid_) return import_private();
-#endif
   const bool steam = settings_.add_games_to_steam && (steam_sync_allowed_ || options_.smoke_view == "import-ask");
   import_choices_.clear();  // free space changes between imports
   // Drives and folders to pick from, where the host lets games go elsewhere (host_features.h).
@@ -5149,7 +5333,7 @@ void App::draw_import_ask() {
       const float dw = w - s(130);
       divider();
       setting_row(tr("Install to"), "", dw, s(38), [&] {
-        dialog_dropdown("import-to", items.data(), int(items.size()), &import_choice_, dw);
+        location_dropdown("import-to", items.data(), int(items.size()), &import_choice_, dw);
       });
       if (!fits)
         text(fonts().regular, kSmall, color::danger,
@@ -5296,7 +5480,7 @@ void App::draw_install_ask() {
             version_choice_ = live == list.end() ? 0 : int(live - list.begin());
           }
           version_choice_ = std::clamp(version_choice_, 0, int(items.size()) - 1);
-          dialog_dropdown("version", items.data(), int(items.size()), &version_choice_, dw);
+          dropdown("version", "", items.data(), int(items.size()), &version_choice_, dw);
         } else if (auto e = builds_error_.find(id); e != builds_error_.end()) {
           text(fonts().regular, kSmall, color::danger, e->second, false);
         } else {
@@ -5330,7 +5514,7 @@ void App::draw_install_ask() {
       divider();
       setting_row(tr("Install to"), "", dw,
                   s(38), [&] {
-                    dialog_dropdown("install-to", items.data(), int(items.size()), &install_choice_, dw);
+                    location_dropdown("install-to", items.data(), int(items.size()), &install_choice_, dw);
                   });
       if (!fits) text(fonts().regular, kSmall, color::danger, trf("Not enough space: the game needs {0}.", bytes(size)), false);
     }
@@ -5539,6 +5723,24 @@ void App::draw_texture_warning() {
   }
 }
 
+// The command wraps for display only. Copy the original shell quoting and spaces.
+static void flatpak_command_panel(const std::string& command) {
+  // Break at argument boundaries, outside the quoted folder (which can itself contain spaces).
+  std::string preview = command;
+  for (auto pos : {command.rfind(' '), command.find(" --filesystem=")})
+    if (pos != std::string::npos) preview.replace(pos, 1, " \\\n  ");
+  const auto p = ImGui::GetCursorScreenPos();
+  const float pad = s(16), copy_size = s(44), wrap = g_dialog_w - pad - copy_size;
+  const float height = 2 * pad + measure(fonts().mono, kSmall, preview, wrap).y;
+  auto* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(p, {p.x + g_dialog_w, p.y + height}, color::bg, s(10));
+  draw_text(dl, fonts().mono, kSmall, {p.x + pad, p.y + pad}, color::text, preview, wrap);
+  ImGui::SetCursorScreenPos({p.x + g_dialog_w - copy_size, p.y + (height - copy_size) * 0.5f});
+  copy_button("##copy-command", command, tr("Copy command"), copy_size);
+  ImGui::SetCursorScreenPos(p);
+  ImGui::Dummy({g_dialog_w, height});
+}
+
 void App::draw_flatpak_steamvr() {
   static bool checked = false;
   if (!checked) {
@@ -5548,28 +5750,24 @@ void App::draw_flatpak_steamvr() {
     flatpak_steamvr_folder_ = state.hidden_folder;
   }
   if (flatpak_steamvr_warning_ && !ImGui::IsPopupOpen("SteamVR and Flatpak")) ImGui::OpenPopup("SteamVR and Flatpak");
-  if (begin_dialog("SteamVR and Flatpak", 520)) {
+  if (begin_dialog("SteamVR and Flatpak", flatpak_steamvr_folder_.empty() ? 520 : 640)) {
     const bool named = !flatpak_steamvr_folder_.empty();
     const std::string command = named ? environment::flatpak_override_command(flatpak_steamvr_folder_) : "";
     // i18n: Shown at start in the Linux Flatpak when SteamVR is the active OpenXR runtime but its folder (for
     // example a Steam library on another drive) is outside the Flatpak's permissions.
     dialog_text(tr("Flatpak can’t access SteamVR"),
-                named ? trf("To access {0}, run this command and restart Venture.",
-                            flatpak_steamvr_folder_) +
-                            "\n\n" + command
+                named ? tr("Run this command in a terminal to allow read-only access, then restart Venture.")
                       : tr("Use the AppImage, tarball or your distribution's package to access SteamVR."),
                 dialog_icon::warning());
-    // i18n: Button in the SteamVR and Flatpak dialog: copies the flatpak override command.
-    int clicked = named ? dialog_footer({{tr("Copy command")}, {tr("OK"), Tone::primary}}) - 1
-                        : dialog_footer({{tr("OK"), Tone::primary}});
-    if (clicked == -1 && named) {  // Copy command: the dialog stays open
-      ImGui::SetClipboardText(command.c_str());
-      clicked = -2;
+    if (named) {
+      dialog_space(16);
+      path_display("steamvr-path", flatpak_steamvr_folder_, g_dialog_w);
+      dialog_space(12);
+      flatpak_command_panel(command);
     }
-    if (clicked < 0 && (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter) ||
-                        ImGui::IsKeyPressed(ImGuiKey_Escape)))
-      clicked = 0;
-    if (clicked >= 0) {
+    const int clicked = dialog_footer({{tr("OK"), named ? Tone::secondary : Tone::primary}});
+    if (clicked >= 0 || ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+        (!ImGui::IsAnyItemFocused() && (ImGui::IsKeyPressed(ImGuiKey_Enter) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter)))) {
       flatpak_steamvr_warning_ = false;
       ImGui::CloseCurrentPopup();
     }
@@ -5639,7 +5837,7 @@ void App::draw_save_backups() {
       ImGui::OpenPopup("##menu");
       ImGui::PopID();
     }
-    if (!dropdown("backup-frequency", "", choices, 4, &index, width, nullptr, true)) return;
+    if (!dropdown("backup-frequency", "", choices, 4, &index, width)) return;
     action([&] {
       auto next = settings_;
       if (index) next.save_backup_days[name] = days[index];
@@ -5715,9 +5913,12 @@ void App::draw_share_folder() {
   const bool shared = current != settings_.shared_folders.end();
   std::string message = tr("The app can read, change and delete files in this folder and its subfolders. "
                            "Look for the folder under removable storage the next time you launch the app.");
-  if (shared) message += "\n\n" + current->second;
   dialog_text(g ? trf("Share a PC folder with {0}", g->name) : std::string(tr("Share PC folder")),
               message, dialog_icon::info(icons::folder));
+  if (shared) {
+    dialog_space(16);
+    path_display("shared-path", current->second, g_dialog_w);
+  }
   bool stop = false;
   const int clicked = dialog_footer({{tr("Cancel")}, {shared ? tr("Change folder") : tr("Choose folder"),
                                                      Tone::primary, true, icons::folder}}, [&](float h) {
@@ -5862,22 +6063,29 @@ void App::draw_cancel_download() {
   }
 }
 
-// Once per start: Flatpak updates itself, and offline or direct launches ask no one.
+// Once per start: Flatpak updates itself, and offline launches ask no one.
 void App::check_update() {
   if (update_checked_ || !worker_) return;
   update_checked_ = true;
   // The files a zip copy's last update replaced, once per start.
   static bool cleaned = false;
-  if (!std::exchange(cleaned, true) && update::method() == update::Method::folder)
+  if ((!options_.launch_requested || options_.after_update) && !std::exchange(cleaned, true) &&
+      update::method() == update::Method::folder)
     worker_->submit([](std::stop_token) -> Worker::Completion {
       update::finish_folder_update(paths::executable().parent_path());
       return [] {};
     });
-  if (!settings_.check_updates || options_.offline || options_.launch_requested ||
-      venture::environment::getenv("FLATPAK_ID"))
-    return;
+  if (!settings_.check_updates || options_.offline || venture::environment::getenv("FLATPAK_ID")) return;
+  // Keep the release lookup independent of the install scan and game startup.
+  Worker* lookup = worker_.get();
+  if (options_.launch_requested) {
+    if (options_.after_update || !settings_.shortcut_updates || !shows(Feature::steam)) return;
+    update_worker_ = std::make_unique<Worker>([this] { wake(); });
+    lookup = update_worker_.get();
+    shortcut_update_.check(SDL_GetTicks());
+  }
   const auto channel = settings_.experimental_updates ? update::Channel::experimental : update::Channel::stable;
-  worker_->submit([this, channel](std::stop_token stop) -> Worker::Completion {
+  lookup->submit([this, channel](std::stop_token stop) -> Worker::Completion {
     std::string tag, url;
     Json release;
     try {
@@ -5911,12 +6119,15 @@ void App::check_update() {
       // or on a pre-release build the latest stable one even when older.
       // A check started before the channel changed is dropped.
       if (channel != (settings_.experimental_updates ? update::Channel::experimental : update::Channel::stable) ||
-          !update::offered(tag, version_, channel) || version == settings_.dismissed_update ||
-          !url.starts_with("https://github.com/Villagers654/Venture/releases/"))
+          !update::offered(tag, version_, channel) ||
+          !url.starts_with("https://github.com/Villagers654/Venture/releases/")) {
+        if (options_.launch_requested) shortcut_update_.checked(SDL_GetTicks(), false);
         return;
+      }
       log::info("launcher", "Venture {} is available on the {} channel", version,
                 channel == update::Channel::experimental ? "experimental" : "stable");
       update_ = Update{version, url};
+      update_->show_dialog = version != settings_.dismissed_update;
       update_->method = update::method();
       update_->file = update::pick(release, update_->method);
       update_->sums = update::sums(release);
@@ -5931,6 +6142,7 @@ void App::check_update() {
       // An older release's installer (Stable offered on a pre-release build) has no
       // unattended update mode: it shows its own pages.
       update_->unattended = update::newer_version(tag, version_);
+      if (options_.launch_requested) shortcut_update_.checked(SDL_GetTicks(), update_->show_dialog);
     };
   });
 }
@@ -5959,11 +6171,16 @@ void App::check_os_sdk() {
 // Downloads and checks the update off the UI thread; then starts it and quits.
 void App::start_update() {
   if (!update_ || update_->downloading || update_->method == update::Method::page) return;
-  for (const auto &[id, r] : running_)
-    if (!r.exit) {
-      update_->error = tr("Close your game first, then update.");
-      return;
-    }
+  // A game being prepared for launch has no entry in running_ yet.
+  if (!launch_pending_.empty() || std::ranges::any_of(running_, [](const auto &r) { return !r.second.exit; })) {
+    update_->error = tr("Close your game first, then update.");
+    return;
+  }
+  // Check the entire queue. A filtered snapshot can omit another account.
+  if (downloads_ && downloads_->busy()) {
+    update_->error = tr("Finish or pause downloads before updating Venture.");
+    return;
+  }
   if (!update_worker_) update_worker_ = std::make_unique<Worker>([this] { wake(); });
   update_->downloading = true;
   update_->error.clear();
@@ -5971,7 +6188,7 @@ void App::start_update() {
   update_->total->store(update_->file->size);
   update_worker_->submit([this, file = *update_->file, sums = *update_->sums, method = update_->method,
                           unattended = update_->unattended, done = update_->done, total = update_->total,
-                          folder = data_ / "updates"](std::stop_token stop) -> Worker::Completion {
+                          launch = options_.launch_package, folder = data_ / "updates"](std::stop_token stop) -> Worker::Completion {
     try {
       auto path = update::fetch(file, sums, folder, stop, [done, total](uint64_t d, uint64_t t) {
         done->store(d);
@@ -5979,23 +6196,24 @@ void App::start_update() {
       });
       if (method == update::Method::apk) {
         // Waits here for Android's confirmation; a completed install restarts Venture.
-        update::apply(method, path);
+        (void)update::apply(method, path);
         return [this] {
           if (update_) update_->downloading = false;
         };
       }
       if (method == update::Method::folder) {
         // Extracts and swaps the files here, off the UI thread; then the new launcher starts.
-        update::apply(method, path);
-        return [this, path] {
+        auto restart = update::apply(method, path, unattended, launch);
+        return [this, path, restart = std::move(restart)]() mutable {
+          restart_after_update = std::move(restart);
           log::info("launcher", "Updated Venture's files from {}; restarting", paths::utf8(path));
           exit_reason_ = "update";
           quit_ = true;
         };
       }
-      return [this, method, path, unattended] {
+      return [this, method, path, unattended, launch] {
         try {
-          update::apply(method, path, unattended);
+          restart_after_update = update::apply(method, path, unattended, launch);
           log::info("launcher", "Started the update from {}", paths::utf8(path));
           exit_reason_ = "update";
           quit_ = true;
@@ -6019,10 +6237,12 @@ void App::start_update() {
 }
 
 void App::draw_update() {
-  check_update();
-  if (update_worker_) update_worker_->drain();
+  if (!options_.launch_requested) {
+    check_update();
+    if (update_worker_) update_worker_->drain();
+  }
   // Waits for any other dialog, so it never stacks on one.
-  if (update_ && !ImGui::IsPopupOpen("Update available") &&
+  if (update_ && update_->show_dialog && !ImGui::IsPopupOpen("Update available") &&
       !ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel))
     ImGui::OpenPopup("Update available");
   if (begin_dialog("Update available", 460)) {
@@ -6035,7 +6255,9 @@ void App::draw_update() {
       // i18n: Title of the update dialog while the update downloads and installs; {0} is the new version.
       dialog_text(trf("Updating to Venture {0}", version),
                   // i18n: Message of the update dialog while the update downloads and installs.
-                  tr("Venture restarts after updating."),
+                  options_.launch_requested && (update_->method != update::Method::installer || update_->unattended)
+                      ? tr("Your game starts after the update.")
+                      : tr("Venture restarts after updating."),
                   dialog_icon::info(icons::update));
       if (total && done >= total)
         // i18n: Update progress once the download is complete and the files are being replaced.
@@ -6050,22 +6272,26 @@ void App::draw_update() {
       return;
     }
     std::string detail;
-    // i18n: Update dialog: {0} is the installed version. More text follows on the same line.
-    detail += trf("You're on {0}. ", version_);
-    if (update_ && update_->android_downgrade)
-      // i18n: Update dialog on a headset when Stable offers a release older than the installed pre-release.
-      detail += tr("Downgrading requires uninstalling Venture, which deletes its data.");
-    else if (!in_place)
-      detail += tr("Download from the release page.");
-    else if (update_->method == update::Method::installer && !update_->unattended)
-      detail += tr("Venture closes to update. Games and saves stay.");
-    else if (update_->method == update::Method::installer || update_->method == update::Method::folder)
-      // i18n: Update dialog on Windows: Update now downloads, installs and starts the new version.
-      detail += tr("Venture restarts after updating. Games and saves stay.");
-    else if (update_->method == update::Method::apk)
-      detail += tr("Confirm in Android to update and restart Venture.");
-    else
-      detail += tr("Venture replaces the AppImage and restarts.");
+    if (options_.launch_requested) {
+      detail = trf("Current version: {0}", version_);
+    } else {
+      // i18n: Update dialog: {0} is the installed version. More text follows on the same line.
+      detail += trf("You're on {0}. ", version_);
+      if (update_ && update_->android_downgrade)
+        // i18n: Update dialog on a headset when Stable offers a release older than the installed pre-release.
+        detail += tr("Downgrading requires uninstalling Venture, which deletes its data.");
+      else if (!in_place)
+        detail += tr("Download from the release page.");
+      else if (update_->method == update::Method::installer && !update_->unattended)
+        detail += tr("Venture closes to update. Games and saves stay.");
+      else if (update_->method == update::Method::installer || update_->method == update::Method::folder)
+        // i18n: Update dialog on Windows: Update now downloads, installs and starts the new version.
+        detail += tr("Venture restarts after updating. Games and saves stay.");
+      else if (update_->method == update::Method::apk)
+        detail += tr("Confirm in Android to update and restart Venture.");
+      else
+        detail += tr("Venture replaces the AppImage and restarts.");
+    }
     if (update::prerelease(version))
       // i18n: Update dialog when the offered version is a pre-release (experimental channel).
       detail += std::string("\n\n") + tr("Experimental release. May contain bugs.");
@@ -6077,27 +6303,67 @@ void App::draw_update() {
       text(fonts().regular, kSmall, color::danger, update_->error);
       ImGui::PopTextWrapPos();
     }
+    const bool shortcut = options_.launch_requested;
+    if (shortcut && shortcut_update_.counting_down()) {
+      const int seconds = shortcut_update_.seconds_left(SDL_GetTicks());
+      // i18n: A game launched from a shortcut starts automatically after the countdown.
+      dialog_progress(float(seconds) / ShortcutUpdate::countdown_seconds, false,
+                      trf("Game starts in {0} s.", seconds), "");
+    }
+    bool skip = !settings_.shortcut_updates;
+    bool skip_changed = false;
     bool news = false;
     const int clicked = dialog_footer(
-        {{tr("Not now")}, {in_place ? tr("Update now") : tr("Download"), Tone::primary, true,
-                           in_place ? icons::update : icons::download}},
+        {{shortcut ? tr("Play now") : tr("Not now")},
+         {in_place ? tr("Update now") : tr("Download"), Tone::primary, true, in_place ? icons::update : icons::download}},
         [&](float h) {
-          if (in_place)
+          if (shortcut) {
+            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (h - s(16)) * 0.5f);
+            skip_changed = checkbox("skip-shortcut-updates", tr("Don't ask again"), &skip, {}, true);
+          } else if (in_place)
             news = button((std::string(tr("What's new")) + "##update").c_str(), 0, Tone::secondary,
                           {button_width(tr("What's new")), h});
         });
+    if (skip_changed) {
+      try {
+        // Preserve changes made in a separate launcher window since startup.
+        auto latest = library::Settings::load(data_);
+        latest.shortcut_updates = !skip;
+        latest.save(data_);
+        settings_.shortcut_updates = !skip;
+      } catch (...) {
+        update_->error = exception_text();
+      }
+    }
     if (news) action([url = update_->url] { open_url(url); });
-    if (clicked == 0) {
-      settings_.dismissed_update = version;
-      action([&] { save_settings(); });
-      update_.reset();
+    const bool back = shortcut && (ImGui::IsKeyPressed(ImGuiKey_Escape) ||
+                                   ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight));
+    if (clicked == 0 || back) {
+      if (shortcut) {
+        shortcut_update_.play();
+      } else {
+        settings_.dismissed_update = version;
+        action([&] { save_settings(); });
+      }
+      update_->show_dialog = false;
       ImGui::CloseCurrentPopup();
-    } else if (clicked == 1 && in_place) {
-      start_update();
     } else if (clicked == 1) {
-      if (update_) action([url = update_->url] { open_url(url); });
-      update_.reset();
-      ImGui::CloseCurrentPopup();
+      if (shortcut) shortcut_update_.update();
+      if (in_place) {
+        start_update();
+      } else if (shortcut) {
+        try {
+          open_url(update_->url);
+          exit_reason_ = "update";
+          quit_ = true;
+        } catch (...) {
+          update_->error = exception_text();
+        }
+      } else {
+        action([url = update_->url] { open_url(url); });
+        update_->show_dialog = false;
+        ImGui::CloseCurrentPopup();
+      }
     }
     end_dialog();
   }
@@ -6228,10 +6494,21 @@ void App::draw_report() {
       ImGui::SetCursorScreenPos({p.x, p.y + h});
       ImGui::Dummy({g_dialog_w, 0});
     }
+#ifdef __ANDROID__
+    if (report_ && !report_->export_message.empty()) {
+      dialog_space(12);
+      text(fonts().regular, kSmall, color::text, report_->export_message);
+    }
+    const char* label = tr("Save copy");
+    const auto icon = icons::save;
+#else
+    const char* label = tr("Show file");
+    const auto icon = icons::folder;
+#endif
     bool show = false;
     const auto extra = [&](float h) {
-      show = button((std::string(tr("Show file")) + "##report").c_str(), icons::folder, Tone::secondary,
-                    {button_width(tr("Show file"), icons::folder), h});
+      show = button((std::string(label) + "##report").c_str(), icon, Tone::secondary,
+                    {button_width(label, icon), h});
     };
     int clicked = -1;
     if (uploading)
@@ -6240,7 +6517,26 @@ void App::draw_report() {
       clicked = dialog_footer({{tr("Done")}, {tr("Try again"), Tone::primary, true, icons::refresh}}, extra);
     else
       clicked = dialog_footer({{tr("Done")}}, extra);
+#ifdef __ANDROID__
+    // The original is app-private. Export only the requested report to the
+    // app's USB-visible directory, without a file manager or storage permission.
+    if (show && report_) {
+      const char* root = SDL_GetAndroidExternalStoragePath();
+      std::error_code ec;
+      if (root && *root) {
+        const auto folder = paths::from_utf8(root) / "reports";
+        fs::create_directories(folder, ec);
+        if (!ec && fs::copy_file(report_->file, folder / report_->file.filename(), fs::copy_options::overwrite_existing, ec))
+          report_->export_message = trf("Saved a copy in {0}.", paths::utf8(folder));
+        else
+          report_->export_message = tr("Could not save a copy of the report.");
+      } else {
+        report_->export_message = tr("External storage is unavailable.");
+      }
+    }
+#else
     if (show && report_) action([file = report_->file] { reveal_file(file); });
+#endif
     if (clicked == 0) {
       report_.reset();
       ImGui::CloseCurrentPopup();
@@ -6649,9 +6945,7 @@ void App::draw_controller_picker(ControlsEdit& e, float width, const controls::C
     return {{}, 0};
   };
   // The pill names the controller only; Connected and Last used show in the list.
-  const auto name = ellipsize(fonts().semibold, kSmall + 1, kProfiles[e.profile].name, width - s(56));
-  draw_text(dl, fonts().semibold, kSmall + 1, {std::round(p.x + s(16)), text_y(fonts().semibold, kSmall + 1, p.y, size.y)},
-            color::text, name);
+  dropdown_label(p, size, kProfiles[e.profile].name, color::text);
   draw_glyph(dl, open ? icons::chevron_up : icons::chevron_down, kLabel, {p.x + size.x - s(20), p.y + size.y * 0.5f},
              color::mix(color::text2, color::text, std::max(ht, ot)));
 
@@ -6832,8 +7126,9 @@ bool App::gear_vr_game(const meta::Game& g) {
   if (now < next) return gear;
   next = now + 2.0;
   std::string text;
-  if (std::error_code ec; fs::is_regular_file(app_facts_file(g.id), ec)) try {
-      text = paths::read(app_facts_file(g.id), 1 << 12);
+  const auto file = app_facts_file(g.id);
+  if (std::error_code ec; fs::is_regular_file(file, ec)) try {
+      text = paths::read(file, 1 << 12);
     } catch (const std::exception&) {
     }
   const Json facts = Json::parse(text, nullptr, false);
@@ -7564,17 +7859,13 @@ void App::draw_controls_editor(ControlsEdit& e, const ControlsEdit* base, float 
         const ImU32 bg = automatic ? color::alpha(color::positive, pill_hover || open ? 0.22f : 0.14f)
                                    : (pill_hover || open ? color::surface_top : color::surface_hi);
         dl->AddRectFilled(f, {f.x + dw_in, f.y + s(38)}, bg, s(19));
-        const auto shown = ellipsize(fonts().semibold, kSmall + 1, menu.label, dw_in - s(46));
-        const ImVec2 ls = measure(fonts().semibold, kSmall + 1, shown);
-        draw_text(dl, fonts().semibold, kSmall + 1,
-                  {std::round(f.x + std::max(s(15), (dw_in - ls.x) * 0.5f - s(6))),
-                   text_y(fonts().semibold, kSmall + 1, f.y, s(38))},
-                  automatic ? color::positive : mode == MenuMode::off ? color::text3 : color::text, shown);
+        dropdown_label(f, {dw_in, s(38)}, menu.label,
+                       automatic ? color::positive : mode == MenuMode::off ? color::text3 : color::text);
         draw_glyph(dl, icons::chevron_down, kLabel, {f.x + dw_in - s(20), f.y + s(19)},
                    automatic ? color::positive : color::text2);
         if (!locked) {
           // The list: Automatic, single buttons, hold, two buttons, off.
-          ImGui::SetNextWindowPos({f.x, f.y + s(44)});
+          ImGui::SetNextWindowPos({f.x + dw_in, f.y + s(44)}, ImGuiCond_Always, {1, 0});
           ImGui::SetNextWindowSize({std::max(dw_in, s(300)), 0});
           if (begin_menu("##menu-list")) {
             auto item = [&](const std::string& t, bool checked) {
@@ -7627,8 +7918,7 @@ void App::draw_controls_editor(ControlsEdit& e, const ControlsEdit* base, float 
           }
           // A popover under the Menu pill: the button (or the pair) and the hold
           // time, applied as they change; a click outside closes it.
-          // Under the pill, from its left edge into the gutter: the row labels stay visible.
-          ImGui::SetNextWindowPos({f.x, f.y + s(44)});
+          ImGui::SetNextWindowPos({f.x + dw_in, f.y + s(44)}, ImGuiCond_Always, {1, 0});
           ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, {s(14), s(12)});
           ImGui::PushStyleVar(ImGuiStyleVar_PopupRounding, s(12));
           ImGui::PushStyleVar(ImGuiStyleVar_PopupBorderSize, s(1));
@@ -7752,7 +8042,7 @@ void App::draw_controls_editor(ControlsEdit& e, const ControlsEdit* base, float 
                                              &e.toggles[size_t(q)]};
           const DropdownOption* option = q == int(Quest::grip) ? &grip_option
                                          : controls::can_toggle(Quest(q)) ? &toggle_option : nullptr;
-          if (dropdown("host", "", items.data(), int(items.size()), &pick, dw_in, nullptr, false, option)) {
+          if (dropdown("host", "", items.data(), int(items.size()), &pick, dw_in, nullptr, option)) {
             const int id = ids[size_t(pick)];
             if (id == kAdd) {
               // The next free input, its list opened for the player's pick.
@@ -7860,8 +8150,7 @@ void App::draw_controls_editor(ControlsEdit& e, const ControlsEdit* base, float 
         hidden += left;
         sections += left > 0;
       }
-      place_menu({hand ? b.x + bw : b.x, b.y}, bh, menu_height(hidden) + float(sections) * (s(4) + s(18)),
-                 hand ? 1.f : 0.f);
+      place_menu({b.x + bw, b.y}, bh, menu_height(hidden) + float(sections) * (s(4) + s(18)));
       if (begin_menu("##add-extra-list")) {
         for (const auto& g : groups) {
           bool header = false;

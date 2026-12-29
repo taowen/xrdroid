@@ -1,4 +1,5 @@
 #pragma once
+#include <array>
 #include <span>
 #include <vector>
 
@@ -24,14 +25,28 @@ struct TextureStorage {
   // the guest's VkImage; later planes are private companion images kept in the
   // guest image's layouts, or GENERAL for sparse companions.
   struct Plane {
-    VkFormat format{};                   // host image format
-    std::vector<VkFormat> view_formats;  // host view formats; non-empty = host image is mutable
-    std::vector<VkFormat> guest_views;   // compressed view formats this plane serves
-    VkFormat decode{};                   // compressed format whose decode rules fill it
+    VkFormat format{};    // host image and primary view
+    VkFormat guest{};     // compressed format served by that view
+    VkFormat decode{};    // compressed format whose decode rules fill the plane
     std::uint32_t texel_bytes{};
+    // ETC2 can share one mutable image between the two formats of its
+    // compatibility class. Other planes each serve just one format.
+    VkFormat alternate_guest{}, alternate_format{};
+    bool shared() const { return alternate_guest != VK_FORMAT_UNDEFINED; }
   };
-  std::vector<Plane> planes;
-  explicit operator bool() const { return !planes.empty(); }
+
+  // The supported compatibility classes contain at most two guest formats.
+  static constexpr std::size_t max_planes = 2;
+  TextureStorage() = default;
+  explicit TextureStorage(Plane first) : backing{first}, count(1) {}
+  TextureStorage(Plane first, Plane second) : backing{first, second}, count(2) {}
+  std::span<Plane> planes() { return std::span(backing).first(count); }
+  std::span<const Plane> planes() const { return std::span(backing).first(count); }
+  explicit operator bool() const { return count != 0; }
+
+ private:
+  std::array<Plane, max_planes> backing{};
+  std::size_t count{};
 };
 // Empty when the format is not decoded, or a view format is outside the class.
 // compressed: 8-bit planes (ASTC LDR, ETC2) are re-encoded as BC7, a quarter
@@ -70,12 +85,18 @@ SparseImageBindings sparse_image_bindings(const VkImageCreateInfo& image,
 struct DecodeRegion {
   TextureFormat format;
   std::uint32_t width{}, height{}, row_blocks{}, source_word{};
+  // Direct image output only. Buffer output starts at the beginning of scratch.
+  VkOffset2D image_offset{};
 };
+// Decode whole source blocks and, for BC7, whole destination blocks too.
+VkRect2D decode_window(TextureFormat format, bool bc7, VkExtent3D mip, VkOffset3D at, VkExtent3D changed);
 struct DecodeResources;
+// An optional BC7 output records both passes with the same descriptor set.
 std::shared_ptr<DecodeResources> record_decode(VkDevice device, VkCommandBuffer command, VkBuffer source,
                                                VkDeviceSize source_size, VkBuffer destination,
                                                VkDeviceSize destination_size, const DecodeRegion& region,
-                                               const fault_markers::Site& site = {});
+                                               const fault_markers::Site& site = {},
+                                               VkDescriptorBufferInfo encoded = {});
 // BC7 blocks of an RGBA8 image (tight 4-byte texels, as record_decode writes
 // them): ceil(width / 4) blocks per row, 16 bytes each.
 std::shared_ptr<DecodeResources> record_encode_bc7(VkDevice device, VkCommandBuffer command, VkBuffer source,

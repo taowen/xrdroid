@@ -730,6 +730,85 @@ TEST_CASE("an imported APK survives a catalog refresh and a resumed download") {
   library::refresh_catalog(directory.root, full);
   CHECK(apk_entry().size == 4);
 }
+namespace {
+// Installs the fixture's game, whose APK ("base") has arrived up to its half, without waiting between
+// the tries.
+struct ResumedApk {
+  Directory directory;
+  fs::path dir = paths::game_dir(directory.root, "com.example.dlc", "12");
+  std::atomic<int> build_lists{0};
+  std::vector<std::chrono::milliseconds> pauses;
+  download::Job job;
+  void run(std::function<void(const fs::path &, uint64_t, std::stop_token, const http::Progress &)> transfer) {
+    paths::atomic_write(dir / "com.example.dlc.apk.part", "ba");
+    download::Manager::Services services;
+    services.query = [&, full = queries()](std::string_view url, const http::Fields &fields) {
+      for (auto &[key, value] : fields)
+        if (key == "doc_id" && value == "2885322071572384") ++build_lists;
+      return full(url, fields);
+    };
+    services.transfer = [&](std::string, const fs::path &to, uint64_t size, std::stop_token stop,
+                            const http::Progress &progress) {
+      if (to.extension() == ".apk") transfer(to, size, stop, progress);
+      else paths::atomic_write(to, std::string(size, 'x'));
+    };
+    services.range = [](std::string, uint64_t offset, uint64_t length, std::stop_token) {
+      return std::string("ba").substr(offset, length);
+    };
+    services.pause = [&](std::chrono::milliseconds time, std::stop_token) { pauses.push_back(time); };
+    download::Manager manager(directory.root / "state", [] {}, services);
+    manager.set_account("0123456789ab");
+    manager.enqueue("123456", "Game", directory.root, "fixture");
+    wait_job(manager);
+    job = manager.snapshot()[0];
+  }
+};
+} // namespace
+
+TEST_CASE("a connection reset before any answer does not start the salvage of an APK") {
+  test::Server server;
+  ResumedApk apk;
+  const auto transfer = [&](const fs::path &to, uint64_t size, std::stop_token stop, const http::Progress &progress) {
+    http::download_loopback(server.port, "/apk", to, size, stop, progress);
+  };
+  SUBCASE("the connection comes back") {
+    for (int i = 0; i < 3; ++i) server.push_raw({}, true);
+    server.push_raw("HTTP/1.1 206 Test\r\nContent-Type: application/octet-stream\r\nContent-Length: 2\r\n"
+                    "Content-Range: bytes 2-3/4\r\nConnection: close\r\n\r\nse");
+    apk.run(transfer);
+    CHECK(apk.job.state == download::State::complete);
+    CHECK(paths::read(apk.dir / "com.example.dlc.apk") == "base");
+    CHECK(apk.pauses.size() == 3);
+  }
+  SUBCASE("it does not come back") {
+    for (int i = 0; i < 20; ++i) server.push_raw({}, true);
+    apk.run(transfer);
+    CHECK(apk.job.state == download::State::failed);
+    CHECK(apk.job.error.starts_with("Network transfer failed"));
+    CHECK(apk.pauses.size() == 12);
+    CHECK(paths::read(apk.dir / "com.example.dlc.apk.part") == "ba");
+  }
+  CHECK(apk.build_lists == 0);
+}
+
+TEST_CASE("the tries that confirm a truncated APK share the first one's waits for the network") {
+  ResumedApk apk;
+  int transfers = 0;
+  // The connection breaks five times in each of the three tries, then the server fails.
+  apk.run([&](auto...) {
+    if (++transfers % 6) throw http::NetworkInterrupted("Network transfer failed.");
+    throw std::runtime_error(http::refusal(500));
+  });
+  CHECK(apk.job.state == download::State::failed);
+  CHECK(apk.job.error == "Network transfer failed.");
+  CHECK(apk.build_lists == 0);
+  CHECK(transfers == 6 + 6 + 3);
+  // 4.5 minutes for the network, 3 and 10 seconds before the two tries that confirm it.
+  std::chrono::milliseconds waited{0};
+  for (auto pause : apk.pauses) waited += pause;
+  CHECK(waited == std::chrono::seconds(270 + 3 + 10));
+}
+
 // Meta fails the whole-library query (HTTP 500 every time) for accounts with
 // very many games; each app's listing still says whether the account owns it.
 TEST_CASE("ownership comes from the app's own listing when Meta cannot list the library") {
@@ -764,4 +843,77 @@ TEST_CASE("ownership comes from the app's own listing when Meta cannot list the 
   // A listing without an answer is not taken as either.
   meta::Store silent("fixture", {}, queries());
   CHECK_THROWS(silent.owned_listing("123456"));
+}
+
+// Some Gear VR era APKs end early on Meta's storage: every request past that point fails. A server
+// that refuses the transfer itself (HTTP 401, 429) or can't be reached is a different matter.
+TEST_CASE("an APK resume the file server refuses is not taken for one whose end Meta lost") {
+  const std::string cut = "File is incomplete.", offline = "Network transfer failed.", lost = "missing on Meta's side",
+                    page = "File server returned an error page. Sign in again, then resume.";
+  // The connection breaks first. Then the answers to the two resumes, and to the request between them for
+  // the part that did arrive: 206 sends what was asked for, 200 is a page, 0 means no connection.
+  struct Case {
+    int second, again, last;
+    std::string error;
+    int asked_again;
+  };
+  test::Server server;
+  for (const auto &[second, again, last, error, asked_again] : std::vector<Case>{
+           {500, 206, 500, lost, 1},
+           {416, 206, 416, lost, 1},
+           {403, 206, 403, lost, 1},
+           {500, 429, 500, http::refusal(429), 1},
+           {500, 401, 500, http::refusal(401), 1},
+           {403, 403, 403, http::refusal(403), 1},
+           {500, 0, 500, offline, 1},
+           {500, 0, 206, "", 1},
+           {500, 206, 429, http::refusal(429), 1},
+           {500, 206, 401, http::refusal(401), 1},
+           {500, 206, 200, page, 1},
+           {429, 206, 500, http::refusal(429), 0},
+           {429, 206, 206, "", 0},
+       }) {
+    INFO(second, " ", again, " ", last);
+    Directory directory;
+    const auto dir = paths::game_dir(directory.root, "com.example.dlc", "12");
+    paths::atomic_write(dir / "com.example.dlc.apk.part", "ba");
+    std::atomic<int> build_lists{0}, transfers{0}, ranges{0};
+    download::Manager::Services services;
+    services.query = [&, full = queries()](std::string_view url, const http::Fields &fields) {
+      for (auto &[key, value] : fields)
+        if (key == "doc_id" && value == "2885322071572384") ++build_lists;
+      return full(url, fields);
+    };
+    services.transfer = [&](std::string, const fs::path &to, uint64_t size, std::stop_token stop,
+                            const http::Progress &progress) {
+      if (to.extension() == ".apk") {
+        if (!transfers++) throw std::runtime_error(cut);
+        const int status = transfers == 2 ? second : last;
+        if (status != 206) {
+          // A refusal comes with a body or without one.
+          server.push(transfers == 2 || status == 200 ? "{}" : "", status);
+          return http::download_loopback(server.port, "/apk", to, size, stop, progress);
+        }
+      }
+      paths::atomic_write(to, std::string(size, 'x'));
+    };
+    services.range = [&](std::string, uint64_t offset, uint64_t length, std::stop_token) {
+      ++ranges;
+      if (!again) throw http::NetworkInterrupted(offline);
+      if (again != 206) throw std::runtime_error(http::refusal(again));
+      return std::string("ba").substr(offset, length);
+    };
+    services.pause = [](auto...) {};
+    download::Manager manager(directory.root / "state", [] {}, services);
+    manager.set_account("0123456789ab");
+    manager.enqueue("123456", "Game", directory.root, "fixture");
+    wait_job(manager);
+    const auto job = manager.snapshot()[0];
+    INFO(job.error);
+    CHECK(job.state == (error.empty() ? download::State::complete : download::State::failed));
+    CHECK((error == lost ? job.error.find(lost) != std::string::npos : job.error == error));
+    CHECK(build_lists == (error == lost ? 1 : 0));
+    CHECK(ranges == asked_again);
+    CHECK((error.empty() || paths::read(dir / "com.example.dlc.apk.part") == "ba"));
+  }
 }

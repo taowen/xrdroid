@@ -77,10 +77,10 @@ target_include_directories(venture SYSTEM PRIVATE ${stb_SOURCE_DIR} ${webp_SOURC
 if(WIN32)
   target_include_directories(venture_launcher_core PRIVATE platform/win32)
   target_link_libraries(venture_launcher_core PUBLIC ole32 user32 advapi32)
-  target_sources(venture PRIVATE platform/win32/window_style.cpp)
+  target_sources(venture PRIVATE platform/win32/window_style.cpp platform/win32/folder_dialog.cpp)
   target_include_directories(venture PRIVATE platform/win32)
   target_compile_options(venture PRIVATE -fms-extensions)
-  target_link_libraries(venture PRIVATE dwmapi)
+  target_link_libraries(venture PRIVATE dwmapi shell32 uuid)
   # The executable's icon (taskbar, Start menu, shortcuts) is rasterized from assets/venture.svg at build time.
   add_executable(venture-make-icon platform/win32/make_icon.cpp)
   set_target_properties(venture-make-icon PROPERTIES RUNTIME_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR})
@@ -94,38 +94,7 @@ if(WIN32)
   set_source_files_properties(${CMAKE_CURRENT_BINARY_DIR}/generated/launcher/launcher.rc PROPERTIES OBJECT_DEPENDS ${VENTURE_ICON})
   target_sources(venture PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated/launcher/launcher.rc ${VENTURE_ICON})
 elseif(ANDROID)
-  # Full Sanbuff 1.6 engine port (readable reconstruction of libnative.so):
-  # nativeExc dispatch, stub activity/service targeting, framework cache and
-  # its consumers, device profiles, capture parser, seccomp-BPF engine.
-  file(GLOB_RECURSE VENTURE_ENGINE_PORT_SOURCES CONFIGURE_DEPENDS
-    "${CMAKE_CURRENT_SOURCE_DIR}/platform/android/engine_port/*.cpp")
-  # Compile the shared implementation once. Each role links its own JNI
-  # dispatcher and private state. The SDL launcher contains neither engine.
-  set(engine_dir "${CMAKE_CURRENT_SOURCE_DIR}/platform/android/engine_port")
-  set(engine_role_sources "${engine_dir}/native_exc.cpp" "${engine_dir}/engine_hooks.cpp")
-  list(REMOVE_ITEM VENTURE_ENGINE_PORT_SOURCES ${engine_role_sources})
-  add_library(venture_engine_port STATIC ${VENTURE_ENGINE_PORT_SOURCES})
-  # Empty arm64 shared object packaged as a substitute for blocked guest
-  # Frida gadget libraries (see XrPrivateLibrary::prepare).
-  add_library(venture_frida_stub SHARED platform/android/xr_frida_stub.cpp)
-  set_target_properties(venture_frida_stub PROPERTIES OUTPUT_NAME xr_frida_stub)
-  target_link_options(venture_frida_stub PRIVATE -nostdlib -Wl,--build-id=none)
-  target_include_directories(venture_engine_port PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/platform/android/engine_port
-    ${PROJECT_SOURCE_DIR}/src)
-  target_link_libraries(venture_engine_port PUBLIC binder_ndk android z dl log nlohmann_json::nlohmann_json)
-  foreach(role IN ITEMS native vhost)
-    set(engine "xrdroid_${role}")
-    add_library(${engine} SHARED ${engine_role_sources})
-    set_target_properties(${engine} PROPERTIES OUTPUT_NAME "${role}")
-    target_include_directories(${engine} PRIVATE "${engine_dir}" "${PROJECT_SOURCE_DIR}/src")
-    target_link_libraries(${engine} PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,venture_engine_port>" venture_common)
-    set(exports "${engine_dir}/${role}.map")
-    target_link_options(${engine} PRIVATE -Wl,--no-undefined "-Wl,--version-script=${exports}")
-    set_property(TARGET ${engine} APPEND PROPERTY LINK_DEPENDS "${exports}")
-  endforeach()
-  target_compile_definitions(xrdroid_vhost PRIVATE XRDROID_VHOST=1)
-  target_sources(venture_launcher_core PRIVATE platform/android/headset_play.cpp platform/android/xr_library.cpp headset_identity.cpp
+  target_sources(venture_launcher_core PRIVATE platform/android/headset_play.cpp headset_identity.cpp
     ${PROJECT_SOURCE_DIR}/src/runtime/core/device_identity.cpp)
   target_include_directories(venture_launcher_core PRIVATE ${PROJECT_SOURCE_DIR}/src/runtime)
   if(VENTURE_TEST_XR_FALLBACKS AND VENTURE_TEST_FIXED_POSE)
@@ -139,11 +108,8 @@ elseif(ANDROID)
   # The headset check asks the OpenXR runtime through the app's Khronos loader (dlopen).
   target_link_libraries(venture_launcher_core PRIVATE OpenXR::headers)
   # platform_service.cpp holds only JNI entry points: in the library itself, so no archive drops it.
-  target_sources(venture PRIVATE platform/android/xr_inspection.cpp platform/android/window_style.cpp platform/android/platform_service.cpp
-    platform/android/documents.cpp platform/android/sign_in.cpp
-    ../runtime/android/core/session_manager.cpp
-    ../runtime/android/activity/task_manager.cpp
-    ../runtime/android/jni/runtime_bridge.cpp)
+  target_sources(venture PRIVATE platform/android/window_style.cpp platform/android/platform_service.cpp
+    platform/android/documents.cpp platform/android/sign_in.cpp)
 else()
   # The headset check is shown on Linux arm64 only (headset_check.h); built everywhere here.
   target_sources(venture_launcher_core PRIVATE platform/posix/headset_check.cpp)
