@@ -18,6 +18,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.StatFs;
 import android.provider.Settings;
 
@@ -154,6 +156,7 @@ final class Installer {
                 done.countDown();
             }
         };
+        final Handler main = new Handler(Looper.getMainLooper());
         // PICO may defer both PendingIntent broadcasts even while we are
         // foreground. The installer reports completion independently over Binder.
         PackageInstaller.SessionCallback completion = new PackageInstaller.SessionCallback() {
@@ -168,13 +171,13 @@ final class Installer {
                     done.countDown();
                 } else {
                     // Let the normal broadcast provide the specific failure first.
-                    new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
+                    main.postDelayed(new Runnable() {
                         @Override public void run() { done.countDown(); }
                     }, 1000);
                 }
             }
         };
-        installer.registerSessionCallback(completion, new android.os.Handler(android.os.Looper.getMainLooper()));
+        installer.registerSessionCallback(completion, main);
         IntentFilter filter = new IntentFilter(action);
         if (Build.VERSION.SDK_INT >= 33)
             context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED);
@@ -193,7 +196,8 @@ final class Installer {
             // Updating Venture itself: it opens again once the new version is in place (Updated).
             if (packageName.equals(context.getPackageName())) Updated.restartAfterInstall(context);
             session.commit(pending.getIntentSender());
-            if (!done.await(6, TimeUnit.SECONDS) && "Pico".equalsIgnoreCase(Build.MANUFACTURER)
+            boolean finished = done.await(6, TimeUnit.SECONDS);
+            if (!finished && SignInOrigin.isPico(Build.MANUFACTURER, Build.BRAND, Build.MODEL)
                     && installer.getSessionInfo(id) != null && asked.compareAndSet(false, true)) {
                 try {
                     Device.start(new Intent("android.content.pm.action.CONFIRM_INSTALL")
@@ -203,7 +207,7 @@ final class Installer {
                     asked.set(false);
                 }
             }
-            if (!done.await(CONFIRM_MINUTES, TimeUnit.MINUTES)) {
+            if (!finished && !done.await(CONFIRM_MINUTES, TimeUnit.MINUTES)) {
                 session.abandon();
                 return "The install was not confirmed.";
             }

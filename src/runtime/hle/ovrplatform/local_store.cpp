@@ -200,9 +200,8 @@ std::string read_file(const std::string& path, std::size_t limit) {
   return data;
 }
 
-// Every guest shared object currently mapped into this process, minus the
-// platform host, the OVR loader (a pure forwarding shim with no item names)
-// and the guest's instrumentation payload, which is not part of the title.
+// Every game shared object currently mapped into this process, minus system
+// libraries, Venture's own libraries, and the OVR loader forwarding shim.
 std::vector<std::string> guest_libraries() {
   std::vector<std::string> paths;
   std::string self_path;
@@ -234,8 +233,7 @@ std::vector<std::string> guest_libraries() {
     const auto slash = path.rfind('/');
     const std::string name =
         slash == std::string::npos ? path : path.substr(slash + 1);
-    if (name == "libovrplatformloader.so" || name.starts_with("libventure") ||
-        name.starts_with("libfrda") || name.starts_with("libscript"))
+    if (name == "libovrplatformloader.so" || name.starts_with("libventure"))
       continue;
     if (std::find(paths.begin(), paths.end(), path) == paths.end())
       paths.push_back(std::move(path));
@@ -317,11 +315,7 @@ class LocalStore {
     if (sku.empty()) return;
     std::lock_guard lock(mutex_);
     seed_locked();
-    for (auto it = owned_.begin(); it != owned_.end(); ++it)
-      if (*it == sku) {
-        owned_.erase(it);
-        return;
-      }
+    std::erase(owned_, sku);
   }
 
  private:
@@ -421,7 +415,7 @@ HandlerSpec store_handler(std::shared_ptr<LocalStore> store,
 
 void register_local_store_handlers(Session& session, const AppIdentity& app) {
   auto store = std::make_shared<LocalStore>(app);
-  // The sandbox viewer always owns the app it is running.
+  // Grant viewer entitlement locally while keeping Meta account identity.
   session.register_handler("ovr_Entitlement_GetIsViewerEntitled",
                            {[](Provider&, const RequestArgs& args,
                                std::stop_token) -> Result {

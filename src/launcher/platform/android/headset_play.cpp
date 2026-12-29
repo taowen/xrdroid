@@ -391,6 +391,13 @@ struct AssetRoute {
 };
 std::mutex g_routes_mutex;
 std::map<std::string, AssetRoute, std::less<>> g_routes;
+// Unity's OculusLoader checks the manufacturer before initializing OpenXR.
+// A generic Unity or OpenXR title need not use this loader.
+bool uses_unity_oculus_plugin(const android::Archive& archive) {
+  return archive.find("assets/bin/Data/UnitySubsystems/OculusXRPlugin/UnitySubsystemsManifest.json") &&
+         (archive.find("lib/arm64-v8a/libOculusXRPlugin.so") ||
+          archive.find("lib/armeabi-v7a/libOculusXRPlugin.so"));
+}
 }  // namespace
 
 void serve_assets(std::string package, fs::path install, std::function<Json(const Json&)> handler) {
@@ -478,12 +485,7 @@ void play(const library::Install& install, const std::string& account, const fs:
     // launch. A manually selected headset always takes precedence.
     try {
       android::Archive archive(apk);
-      // Unity's OculusLoader checks the manufacturer before initializing
-      // OpenXR. A generic Unity or OpenXR title need not use this loader.
-      if (identity.empty() &&
-          archive.find("assets/bin/Data/UnitySubsystems/OculusXRPlugin/UnitySubsystemsManifest.json") &&
-          (archive.find("lib/arm64-v8a/libOculusXRPlugin.so") ||
-           archive.find("lib/armeabi-v7a/libOculusXRPlugin.so"))) {
+      if (identity.empty() && uses_unity_oculus_plugin(archive)) {
         identity = "headset";
         log::info("headset", "Unity Oculus XR Plugin detected, using the selected headset profile");
       }

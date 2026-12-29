@@ -569,7 +569,10 @@ class FrameCrops {
     const bool flip = layout && layout->type == XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB;
     if (!cropped && !flip) return base;
     auto* result = copy(layer);
-    if (cropped) result->subImage = image;
+    if (cropped) {
+      result->subImage = image;
+      VENTURE_QUEST_RECORD_ONCE("shim: clipped an overlay rectangle to its swapchain");
+    }
     if (flip) {
       auto* converted = copy(layout);
       converted->flags ^= XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB;
@@ -609,7 +612,6 @@ class FrameCrops {
         if (result != base) {
           if (!layers) layers = copy(info->layers, info->layerCount);
           layers[i] = result;
-          VENTURE_QUEST_RECORD_ONCE("shim: clipped an overlay rectangle to its swapchain");
         }
         continue;
       }
@@ -1833,7 +1835,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   for (auto* item = static_cast<const XrBaseInStructure*>(info->next); item; item = item->next) {
     if (item->type == XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR) {
       if (auto* app_vm = static_cast<JavaVM*>(reinterpret_cast<const XrInstanceCreateInfoAndroidKHR*>(item)->applicationVM))
-        installUnityPauseBridge(app_vm);
+        install_unity_pause_bridge(app_vm);
       break;
     }
   }
