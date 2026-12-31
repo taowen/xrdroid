@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "quest_layer/records.h"
+#include "quest_layer/pico_log.h"
 #include <chrono>
 #include <cmath>
 #include <fstream>
@@ -35,6 +35,7 @@ inline void configure(const std::filesystem::path& folder) {
   if (folder.parent_path().filename() != "com.xrdroid.venture") return;
   session = std::to_string(getpid()) + "-" + std::to_string(Clock::now().time_since_epoch().count());
   command = folder / ("input-" + session + ".txt");
+  pico_log::write("input debug session " + session + " ready");
 }
 
 inline bool apply(XrInstance, const char* path, XrPath* out) {
@@ -47,7 +48,7 @@ inline bool apply(XrActionSet, const XrActionCreateInfo* info, XrAction* out) {
   std::lock_guard lock(mutex);
   names[*out] = info->actionName;
   types[*out] = info->actionType;
-  if (enabled) records::write("DEBUG input action " + names[*out] + " type=" + std::to_string(info->actionType));
+  if (enabled) pico_log::write("DEBUG input action " + names[*out] + " type=" + std::to_string(info->actionType));
   return false;
 }
 inline bool apply(XrAction action) {
@@ -87,7 +88,7 @@ inline void observe_tracking(XrSpace space, XrSpaceLocationFlags flags) {
   if (side == hands.end()) return;
   const unsigned bit = side->second == "left" ? 1 : 2;
   if (!(tracked_sides.fetch_or(bit, std::memory_order_relaxed) & bit))
-    records::write("input: " + side->second + " action space orientation and position valid and tracked");
+    pico_log::write("input: " + side->second + " action space orientation and position valid and tracked");
 }
 
 // Pair transitions on the same runtime action and subaction. Aggregate
@@ -117,7 +118,7 @@ inline void observe(XrResult result, XrSession owner, const XrActionStateGetInfo
   if (press.empty() || press.mapped() >= state->lastChangeTime) return;
   const unsigned bit = side->second == "left" ? 1 : 2;
   if (!(released_sides.fetch_or(bit, std::memory_order_relaxed) & bit))
-    records::write("input: " + side->second + " active boolean action pressed and released");
+    pico_log::write("input: " + side->second + " active boolean action pressed and released");
 }
 
 inline void observe(XrResult result, XrSpace space, XrSpace base, XrTime time, const XrSpaceLocation* out) {
@@ -135,13 +136,13 @@ inline void observe(XrResult result, XrSpace space, XrSpace base, XrTime time, c
   const unsigned category = !space ? 0 : it == spaces.end() ? 1 : 2;
   const unsigned bit = 1u << (kind * 3 + category);
   if (locate_failures.fetch_or(bit, std::memory_order_relaxed) & bit) return;
-  std::string line = "xrLocateSpace diagnostic " + records::result_name(result);
+  std::string line = "xrLocateSpace diagnostic " + pico_log::result_name(result);
   line += !space ? " space=null" : it == spaces.end() ? " space=unclassified" : " space=action";
   line += !base ? " base=null" : base == space ? " base=same" : " base=present";
   line += time > 0 ? " time=positive" : time == 0 ? " time=zero" : " time=negative";
   line += !out ? " output=null" : out->type == XR_TYPE_SPACE_LOCATION ? " output=location" : " output=unexpected";
   if (out) line += out->next ? " chain=present" : " chain=none";
-  records::write(line);
+  pico_log::write(line);
 }
 
 inline void observe(XrResult result, XrSession, const XrSpacesLocateInfo* info, const XrSpaceLocations* out) {
@@ -183,11 +184,11 @@ inline bool apply(XrSession, const XrActionsSyncInfo*) {
   }
   if (!name.empty() && now >= until) {
     release = changed = true;
-    records::write("DEBUG input release " + name + (reported ? "" : " (not queried)"));
+    pico_log::write("DEBUG input release " + name + (reported ? "" : " (not queried)"));
   }
   if (!pose_name.empty() && now >= pose_until) {
     pose_release = true;
-    records::write("DEBUG input release " + pose_name + (pose_reported ? "" : location_checked
+    pico_log::write("DEBUG input release " + pose_name + (pose_reported ? "" : location_checked
         ? " (orientation unavailable)" : pose_checked ? " (location not queried)" : " (not queried)"));
   }
   if (now < next_check || command.empty()) return false;
@@ -195,14 +196,14 @@ inline bool apply(XrSession, const XrActionsSyncInfo*) {
   char value[PROP_VALUE_MAX]{};
   __system_property_get("debug.xrdroid.input", value);
   if (session != value) {
-    if (enabled.exchange(false)) records::write("DEBUG input disabled");
+    if (enabled.exchange(false)) pico_log::write("DEBUG input disabled");
     return false;
   }
   if (!enabled.exchange(true)) {
     presses.clear();
-    records::write("DEBUG input enabled for " + session);
+    pico_log::write("DEBUG input enabled for " + session);
     for (const auto& [key, action] : names)
-      records::write("DEBUG input action " + action + " type=" + std::to_string(types.at(key)));
+      pico_log::write("DEBUG input action " + action + " type=" + std::to_string(types.at(key)));
   }
   std::ifstream in(command);
   if (!in) return false;
@@ -216,7 +217,7 @@ inline bool apply(XrSession, const XrActionsSyncInfo*) {
       (side != "left" && side != "right" && side != "any") ||
       ms < 30 || ms > 10000 || !std::isfinite(a) || !std::isfinite(b) ||
       std::abs(a) > 1 || std::abs(b) > 1) {
-    records::write("DEBUG input rejected invalid command");
+    pico_log::write("DEBUG input rejected invalid command");
     return false;
   }
   for (const auto& [key, value] : names) {
@@ -231,7 +232,7 @@ inline bool apply(XrSession, const XrActionsSyncInfo*) {
       pose_x = a;
       pose_y = b;
       pose_until = now + std::chrono::milliseconds(ms);
-      records::write("DEBUG input begin " + pose_name + " " + pose_hand +
+      pico_log::write("DEBUG input begin " + pose_name + " " + pose_hand +
                      (pose_controller ? " virtual controller" : ""));
     } else {
       name = action;
@@ -241,11 +242,11 @@ inline bool apply(XrSession, const XrActionsSyncInfo*) {
       until = now + std::chrono::milliseconds(ms);
       changed = true;
       release = reported = false;
-      records::write("DEBUG input begin " + name + " " + hand);
+      pico_log::write("DEBUG input begin " + name + " " + hand);
     }
     return false;
   }
-  records::write("DEBUG input rejected unknown action");
+  pico_log::write("DEBUG input rejected unknown action");
   return false;
 }
 
@@ -262,12 +263,12 @@ inline bool selected(XrAction action, XrPath path) { return match_slot(name, han
 inline bool pose_selected(XrAction action, XrPath path) { return match_slot(pose_name, pose_hand, action, path); }
 
 inline void report() {
-  if (!reported && !release) records::write("DEBUG input simulated " + name);
+  if (!reported && !release) pico_log::write("DEBUG input simulated " + name);
   reported = true;
 }
 
 inline void report_pose() {
-  if (!pose_reported && !pose_release) records::write("DEBUG input simulated " + pose_name);
+  if (!pose_reported && !pose_release) pico_log::write("DEBUG input simulated " + pose_name);
   pose_reported = true;
 }
 
@@ -276,7 +277,7 @@ inline bool apply(XrSession, const XrActionStateGetInfo* info, XrActionStatePose
   std::lock_guard lock(mutex);
   if (pose_release || !pose_selected(info->action, info->subactionPath)) return false;
   if (!pose_checked) {
-    records::write(out->isActive ? "DEBUG input pose action active" : "DEBUG input pose action inactive");
+    pico_log::write(out->isActive ? "DEBUG input pose action active" : "DEBUG input pose action inactive");
     pose_checked = true;
   }
   if (pose_controller) out->isActive = XR_TRUE;
@@ -307,7 +308,7 @@ bool adjust(XrSpace space, Location* out) {
   if (it == spaces.end() || !pose_selected(it->second.action, it->second.subactionPath)) return false;
   bool valid = out->locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
   if (!location_checked) {
-    records::write(valid ? "DEBUG input pose orientation valid" : "DEBUG input pose orientation unavailable");
+    pico_log::write(valid ? "DEBUG input pose orientation valid" : "DEBUG input pose orientation unavailable");
     location_checked = true;
   }
   if (!valid && !pose_controller) return false;
