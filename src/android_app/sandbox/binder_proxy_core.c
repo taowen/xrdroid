@@ -154,6 +154,9 @@ BP_HIDDEN int bp_init_jni(JNIEnv *env) {
     g_bp_jni.find_guest_act_info = (*env)->GetStaticMethodID(
         env, gp_local, "findGuestActivityInfo",
         "(Landroid/content/pm/PackageInfo;Ljava/lang/String;Ljava/lang/String;)Landroid/content/pm/ActivityInfo;");
+    g_bp_jni.find_guest_prov_info = (*env)->GetStaticMethodID(
+        env, gp_local, "findGuestProviderInfo",
+        "(Landroid/content/pm/PackageInfo;Ljava/lang/String;)Landroid/content/pm/ProviderInfo;");
 
     if ((*env)->ExceptionCheck(env) || !g_bp_jni.parcel_cls || !g_bp_jni.parcel_obtain ||
         !g_bp_jni.parcel_recycle || !g_bp_jni.parcel_data_pos || !g_bp_jni.parcel_set_data_pos ||
@@ -169,7 +172,7 @@ BP_HIDDEN int bp_init_jni(JNIEnv *env) {
         !g_bp_jni.versioned_pkg_get_name || !g_bp_jni.pkg_info_app_info ||
         !g_bp_jni.route_intent || !g_bp_jni.patch_host_pkg_info ||
         !g_bp_jni.patch_host_app_info || !g_bp_jni.patch_host_act_info ||
-        !g_bp_jni.find_guest_act_info) {
+        !g_bp_jni.find_guest_act_info || !g_bp_jni.find_guest_prov_info) {
         bp_log_clear_exc(env, "bp_init_jni members");
         goto fail;
     }

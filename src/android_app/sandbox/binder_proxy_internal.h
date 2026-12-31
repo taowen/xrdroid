@@ -52,6 +52,7 @@ typedef struct {
     jmethodID patch_host_app_info;
     jmethodID patch_host_act_info;
     jmethodID find_guest_act_info;
+    jmethodID find_guest_prov_info;
 } BpJniCache;
 
 extern BP_HIDDEN pthread_mutex_t g_bp_lock;

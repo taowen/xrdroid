@@ -6,6 +6,7 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
 import android.os.Bundle;
 import android.os.IBinder;
 import android.os.IInterface;
@@ -58,6 +59,16 @@ final class GuestPackageCompat {
             guestInfo.applicationInfo.nativeLibraryDir = libDir;
             guestInfo.applicationInfo.dataDir = dataDir;
             guestInfo.applicationInfo.uid = Process.myUid();
+            if (guestInfo.activities != null) {
+                for (ActivityInfo info : guestInfo.activities) {
+                    if (info != null) info.applicationInfo = guestInfo.applicationInfo;
+                }
+            }
+            if (guestInfo.providers != null) {
+                for (ProviderInfo info : guestInfo.providers) {
+                    if (info != null) info.applicationInfo = guestInfo.applicationInfo;
+                }
+            }
 
             Class<?> atCls = Class.forName("android.app.ActivityThread");
             Field sPmField = atCls.getDeclaredField("sPackageManager");
@@ -96,7 +107,8 @@ final class GuestPackageCompat {
                     + ", txAct=" + txCodes[GuestBinderProxy.PM_TX_GET_ACT]
                     + ", txInst=" + txCodes[GuestBinderProxy.PM_TX_GET_INSTALLER]
                     + ", txUid=" + txCodes[GuestBinderProxy.PM_TX_GET_UID]
-                    + ", txPerm=" + txCodes[GuestBinderProxy.PM_TX_CHECK_PERM] + ")");
+                    + ", txPerm=" + txCodes[GuestBinderProxy.PM_TX_CHECK_PERM]
+                    + ", txProv=" + txCodes[GuestBinderProxy.PM_TX_GET_PROVIDER] + ")");
             installAppOpsProxy(app, guestPkg, hostPkg);
         } catch (Throwable t) {
             Log.w(TAG, "GuestPackageCompat unavailable: " + t.getMessage());
@@ -190,6 +202,15 @@ final class GuestPackageCompat {
                 ? primaryActivity : clsName;
         for (ActivityInfo info : guest.activities) {
             if (info != null && wanted.equals(info.name)) return info;
+        }
+        return null;
+    }
+
+    // Invoked from native binder_proxy_pm.c for guest/host getProviderInfo.
+    static ProviderInfo findGuestProviderInfo(PackageInfo guest, String clsName) {
+        if (guest == null || guest.providers == null || clsName == null) return null;
+        for (ProviderInfo info : guest.providers) {
+            if (info != null && clsName.equals(info.name)) return info;
         }
         return null;
     }

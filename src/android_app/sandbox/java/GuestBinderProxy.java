@@ -25,6 +25,7 @@ final class GuestBinderProxy {
     static final int PM_TX_GET_INSTALLER = 4;
     static final int PM_TX_GET_UID = 5;
     static final int PM_TX_CHECK_PERM = 6;
+    static final int PM_TX_GET_PROVIDER = 7;
 
     static final int APPOPS_TX_CHECK_OP = 0;
     static final int APPOPS_TX_CHECK_OP_RAW = 1;
@@ -55,6 +56,7 @@ final class GuestBinderProxy {
             resolveTransactionCode(pmStub, "getInstallerPackageName"),
             txUid,
             resolveTransactionCode(pmStub, "checkPermission"),
+            resolveTransactionCode(pmStub, "getProviderInfo"),
         };
     }
 

@@ -9,6 +9,7 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.database.DatabaseErrorHandler;
 import android.database.sqlite.SQLiteDatabase;
 import android.os.Build;
@@ -29,16 +30,39 @@ import java.util.concurrent.Executor;
 final class GuestActivityContext extends ContextWrapper {
     private final GuestFactory.JavaGuest guest;
     private final XrStubContext storage;
+    private final boolean allowLegacyObbRead;
 
     GuestActivityContext(Context base, GuestFactory.JavaGuest guest) {
         super(base);
         this.guest = guest;
+        this.allowLegacyObbRead = Build.VERSION.SDK_INT >= 33 && guest != null
+                && guest.apk != null && new File(guest.apk.getParentFile(), "expansions").isFile();
         XrStubContext scoped = null;
         try {
             scoped = XrStubContext.forGame(base);
         } catch (RuntimeException ignored) {
         }
         this.storage = scoped;
+    }
+
+    private boolean isGrantedLegacyObbRead(String permission) {
+        return allowLegacyObbRead
+                && android.Manifest.permission.READ_EXTERNAL_STORAGE.equals(permission);
+    }
+
+    @Override public int checkSelfPermission(String permission) {
+        return isGrantedLegacyObbRead(permission)
+                ? PackageManager.PERMISSION_GRANTED : super.checkSelfPermission(permission);
+    }
+
+    @Override public int checkPermission(String permission, int pid, int uid) {
+        return isGrantedLegacyObbRead(permission)
+                ? PackageManager.PERMISSION_GRANTED : super.checkPermission(permission, pid, uid);
+    }
+
+    @Override public int checkCallingOrSelfPermission(String permission) {
+        return isGrantedLegacyObbRead(permission)
+                ? PackageManager.PERMISSION_GRANTED : super.checkCallingOrSelfPermission(permission);
     }
 
     @Override public File getDataDir() { return storage != null ? storage.getDataDir() : super.getDataDir(); }

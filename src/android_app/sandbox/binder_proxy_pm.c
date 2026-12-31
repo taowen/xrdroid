@@ -24,7 +24,8 @@ enum {
     PM_TX_GET_INSTALLER = 4,
     PM_TX_GET_UID = 5,
     PM_TX_CHECK_PERM = 6,
-    PM_TX_COUNT = 7,
+    PM_TX_GET_PROVIDER = 7,
+    PM_TX_COUNT = 8,
 };
 
 typedef enum {
@@ -50,6 +51,7 @@ typedef struct {
     int32_t tx_get_installer;
     int32_t tx_get_uid;
     int32_t tx_check_perm;
+    int32_t tx_get_provider;
 } PmProxyNode;
 
 static PmProxyNode *g_pm_node;
@@ -310,6 +312,23 @@ static binder_status_t pm_on_transact(AIBinder *binder, transaction_code_t code,
                 return rc;
             }
         }
+    } else if (scode > 0 && scode == node->tx_get_provider) {
+        jstring pkg = NULL, cls = NULL;
+        if (read_component_name(env, in, start_pos, &pkg, &cls)) {
+            if (bp_jstring_equals(env, pkg, node->guest_pkg)
+                    || bp_jstring_equals(env, pkg, node->host_pkg)) {
+                jobject prov = (*env)->CallStaticObjectMethod(
+                    env, g_bp_jni.guest_pm_compat_cls, g_bp_jni.find_guest_prov_info,
+                    node->guest_info, cls);
+                if (!(*env)->ExceptionCheck(env) && prov) {
+                    rc = bp_write_typed_reply(env, out, prov) ? STATUS_OK : STATUS_FAILED_TRANSACTION;
+                    (*env)->PopLocalFrame(env, NULL);
+                    bp_release_env(did_attach);
+                    return rc;
+                }
+                if ((*env)->ExceptionCheck(env)) bp_log_clear_exc(env, "pm findGuestProviderInfo");
+            }
+        }
     } else if (scode > 0 && scode == node->tx_get_installer) {
         jstring target = read_target_pkg(env, in, start_pos, 0);
         if (target && bp_jstring_equals(env, target, node->guest_pkg)) {
@@ -401,6 +420,7 @@ JNIEXPORT jobject JNICALL Java_com_xrdroid_sandbox_GuestBinderProxy_wrapPackageM
     node->tx_get_installer = codes[PM_TX_GET_INSTALLER];
     node->tx_get_uid = codes[PM_TX_GET_UID];
     node->tx_check_perm = codes[PM_TX_CHECK_PERM];
+    node->tx_get_provider = codes[PM_TX_GET_PROVIDER];
     bp_copy_jstring(env, guest_pkg, node->guest_pkg, sizeof(node->guest_pkg));
     bp_copy_jstring(env, host_pkg, node->host_pkg, sizeof(node->host_pkg));
     bp_copy_jstring(env, primary_activity, node->primary_activity, sizeof(node->primary_activity));

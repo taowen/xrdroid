@@ -108,6 +108,25 @@ public final class SandboxSession implements IBinder.DeathRecipient {
         return current = new SandboxSession(build, scope, now);
     }
 
+    public static synchronized boolean canReuse(String build, String scope) {
+        if (current == null) return true;
+        return valid(scope) && current.client != null && current.client.isBinderAlive()
+                && current.build.equals(build) && current.scope.equals(scope);
+    }
+
+    public static synchronized void reset() {
+        if (current == null) return;
+        SandboxSession old = current;
+        current = null;
+        if (old.client != null) {
+            try {
+                old.client.unlinkToDeath(old, 0);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        Log.i("XRdroid", "Sandbox session cleared pid=" + old.pid);
+    }
+
     public static synchronized void cancel(SandboxSession launch) {
         if (current == launch && launch.client == null) current = null;
     }

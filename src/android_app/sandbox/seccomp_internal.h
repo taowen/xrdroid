@@ -33,7 +33,7 @@
 #define SC_INTERNAL __attribute__((visibility("hidden")))
 #endif
 
-enum { MAX_READERS = 32, MAX_EXPANSIONS = 16, MAX_SAVE_MAPS = 16 };
+enum { MAX_READERS = 32, MAX_EXPANSIONS = 16, MAX_SAVE_MAPS = 24 };
 #define APK_TRAP 0x5852
 #define SIGSYS_BIT (1UL << (SIGSYS - 1))
 

@@ -14,6 +14,7 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.FeatureInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
+import android.content.pm.ProviderInfo;
 import android.content.pm.ServiceInfo;
 import android.os.Looper;
 import android.system.Os;
@@ -223,6 +224,15 @@ public final class PackagedGuestTest {
         guestAct.metaData.putString("android.app.lib_name", "guest_override");
         guestInfo.activities = new ActivityInfo[]{guestAct};
 
+        ProviderInfo guestProv = new ProviderInfo();
+        guestProv.packageName = pkg;
+        guestProv.name = "androidx.startup.InitializationProvider";
+        guestProv.authority = pkg + ".androidx-startup";
+        guestProv.applicationInfo = guestApp;
+        guestProv.metaData = new android.os.Bundle();
+        guestProv.metaData.putString("xrdroid.test.prov", "guest-prov");
+        guestInfo.providers = new ProviderInfo[]{guestProv};
+
         int[] txCodes = GuestBinderProxy.resolvePackageManagerTxCodes();
         for (int i = 0; i < txCodes.length; ++i) {
             check(txCodes[i] > 0, "unresolved PM tx code index " + i);
@@ -287,7 +297,25 @@ public final class PackagedGuestTest {
                 && denied == PackageManager.PERMISSION_DENIED,
                 "checkPermission mismatch: granted=" + granted + " denied=" + denied);
 
-        System.out.println("PASS native AIBinder IPackageManager$Stub$Proxy (pkg/app/act/installer/uid/perm)");
+        ProviderInfo gpProv = (ProviderInfo) invokeWithFlags(pmProxy, "getProviderInfo",
+                new ComponentName(pkg, "androidx.startup.InitializationProvider"),
+                PackageManager.GET_META_DATA, 0);
+        check(gpProv != null && gpProv.metaData != null
+                && "guest-prov".equals(gpProv.metaData.getString("xrdroid.test.prov")),
+                "guest getProviderInfo mismatch");
+        ProviderInfo hpGuestProv = (ProviderInfo) invokeWithFlags(pmProxy, "getProviderInfo",
+                new ComponentName(HOST, "androidx.startup.InitializationProvider"),
+                PackageManager.GET_META_DATA, 0);
+        check(hpGuestProv != null && hpGuestProv.metaData != null
+                && "guest-prov".equals(hpGuestProv.metaData.getString("xrdroid.test.prov")),
+                "host-mapped guest getProviderInfo mismatch");
+        ProviderInfo hostOwnProv = (ProviderInfo) invokeWithFlags(pmProxy, "getProviderInfo",
+                new ComponentName(HOST, "com.xrdroid.sandbox.GuestPlatformInit"),
+                0, 0);
+        check(hostOwnProv != null && "com.xrdroid.venture.xr".equals(hostOwnProv.authority),
+                "host own getProviderInfo fallthrough mismatch");
+
+        System.out.println("PASS native AIBinder IPackageManager$Stub$Proxy (pkg/app/act/installer/uid/perm/prov)");
     }
 
     private static void checkNativeAppOpsProxy(String pkg) throws Exception {

@@ -84,7 +84,21 @@ final class GuestProviders {
         });
         for (ProviderInfo provider : local) {
             if ("androidx.startup.InitializationProvider".equals(provider.name)) {
-                if (provider.metaData != null) initializeAndroidX(app, guest, provider.metaData);
+                if (provider.metaData != null && initializeAndroidX(app, guest, provider.metaData)) {
+                    continue;
+                }
+                // Fallback when R8 obfuscates/inlines androidx.startup.AppInitializer:
+                // instantiate InitializationProvider itself (backed by our native
+                // IPackageManager.getProviderInfo proxy).
+                try {
+                    guest.component(provider.name, ContentProvider.class);
+                    ContentProvider instance = guest.factory.instantiateProvider(guest, provider.name);
+                    instance.attachInfo(app, provider);
+                    app.registerComponentCallbacks(instance);
+                    Log.i("XRdroid", "Guest AndroidX provider initialized directly " + provider.name);
+                } catch (Throwable t) {
+                    Log.w("XRdroid", "Skipping guest AndroidX provider " + provider.name + ": " + t);
+                }
                 continue;
             }
             // File sharing requires an authority registered with Android.
@@ -97,21 +111,28 @@ final class GuestProviders {
         }
     }
 
-    private static void initializeAndroidX(Context context, GuestFactory.JavaGuest guest, Bundle metadata)
+    private static boolean initializeAndroidX(Context context, GuestFactory.JavaGuest guest, Bundle metadata)
             throws ReflectiveOperationException {
         // AndroidX normally asks PackageManager for its own provider. Use the
         // eager Bundle entry point so ProcessLifecycleInitializer sees dependencies.
-        Class<?> type = guest.loadClass("androidx.startup.AppInitializer");
+        Class<?> type;
+        try {
+            type = guest.loadClass("androidx.startup.AppInitializer");
+        } catch (ClassNotFoundException e) {
+            Log.w("XRdroid", "Guest AndroidX Startup lacks AppInitializer, falling back to provider");
+            return false;
+        }
         Object initializer = type.getMethod("getInstance", Context.class).invoke(null, context);
         Method discover;
         try {
             discover = type.getDeclaredMethod("discoverAndInitialize", Bundle.class);
         } catch (NoSuchMethodException e) {
-            Log.w("XRdroid", "Guest AndroidX Startup lacks Bundle discovery");
-            return;
+            Log.w("XRdroid", "Guest AndroidX Startup lacks Bundle discovery, falling back to provider");
+            return false;
         }
         discover.setAccessible(true);
         discover.invoke(initializer, metadata);
         Log.i("XRdroid", "AndroidX Startup completed for " + metadata.keySet());
+        return true;
     }
 }

@@ -124,16 +124,26 @@ public final class GuestFactory extends AppComponentFactory {
                         layout.externalCache, false);
             }
         }
+        File obb = context.getObbDir();
+        if (obb != null && obb.getAbsolutePath().startsWith("/storage/emulated/0/")) {
+            registerOptionalDir(obb, layout.obb);
+            registerOptionalPrefix("/storage/emulated/0/Android/obb/" + pkg, layout.obb, false);
+            registerOptionalPrefix("/sdcard/Android/obb/" + pkg, layout.obb, false);
+        }
         File index = new File(apk.getParentFile(), "expansions");
         if (index.isFile()) {
             try {
-                File obb = context.getObbDir();
                 if (obb == null) throw new IOException("Missing OBB directory");
                 for (String path : Files.readAllLines(index.toPath())) {
                     File source = new File(path);
                     if (!source.isAbsolute() || !source.getName().endsWith(".obb"))
                         throw new IOException("Invalid OBB path");
                     registerExpansion(new File(obb, source.getName()).getPath(), path);
+                    String alias = GameStore.hostObbAlias(source.getName(), pkg);
+                    if (alias != null && layout.obb != null) {
+                        File aliasFile = new File(layout.obb, alias);
+                        if (aliasFile.isFile()) registerExpansion(aliasFile.getPath(), path);
+                    }
                 }
             } catch (IOException e) {
                 throw new IllegalStateException("Cannot prepare OBB view", e);

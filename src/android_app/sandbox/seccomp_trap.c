@@ -66,6 +66,9 @@ static const struct save_map *find_save_map_by_inode(const struct stat *st) {
 static int rewrite_save_path(unsigned long raw_path, char out[PATH_MAX]) {
     if (!save_map_count || !valid_user_ptr(raw_path)) return 0;
     const char *path = (const char *)raw_path;
+    for (size_t i = 0; i < expansion_count; ++i) {
+        if (strcmp(path, expansions[i].path) == 0) return 0;
+    }
     for (size_t i = 0; i < save_map_count; ++i) {
         struct save_map *m = &save_maps[i];
         if (!m->enabled) continue;
@@ -75,7 +78,8 @@ static int rewrite_save_path(unsigned long raw_path, char out[PATH_MAX]) {
         const char *suffix = path + m->from_len;
         if (m->skip_venture &&
             (strcmp(suffix, "/virtual") == 0 || strncmp(suffix, "/virtual/", 9) == 0 ||
-             strcmp(suffix, "/venture") == 0 || strncmp(suffix, "/venture/", 9) == 0))
+             strcmp(suffix, "/venture") == 0 || strncmp(suffix, "/venture/", 9) == 0 ||
+             strcmp(suffix, "/plan.json") == 0))
             continue;
         size_t suffix_len = strlen(suffix);
         if (m->to_len + suffix_len >= PATH_MAX) return 0;
@@ -125,13 +129,11 @@ static long open_asset(int flags) {
 static __attribute__((noinline)) long handle_newfstatat(const unsigned long *args) {
     char mapped[PATH_MAX];
     struct stat *out = (struct stat *)args[2];
-    if (rewrite_save_path(args[1], mapped)) {
-        return raw_svc(__NR_newfstatat, AT_FDCWD, (long)mapped,
-                       (long)out, (long)args[3], 0, 0);
-    }
+    int rw = rewrite_save_path(args[1], mapped);
+    long dirfd = rw ? AT_FDCWD : (long)args[0];
+    long path = rw ? (long)mapped : (long)args[1];
     struct stat resolved;
-    long rc = raw_svc(__NR_newfstatat, (long)args[0], (long)args[1],
-                      (long)&resolved, (long)args[3], 0, 0);
+    long rc = raw_svc(__NR_newfstatat, dirfd, path, (long)&resolved, (long)args[3], 0, 0);
     const struct expansion *obb = !rc ? expansion_for(&resolved) : NULL;
     const struct save_map *sm = !rc ? find_save_map_by_inode(&resolved) : NULL;
     if (sm) {
@@ -148,8 +150,7 @@ static __attribute__((noinline)) long handle_newfstatat(const unsigned long *arg
                                     AT_SYMLINK_NOFOLLOW, 0, 0);
         __atomic_fetch_add(&archive_stats, 1, __ATOMIC_RELAXED);
     } else if (!rc) {
-        rc = raw_svc(__NR_newfstatat, (long)args[0], (long)args[1], (long)out,
-                     (long)args[3], 0, 0);
+        rc = raw_svc(__NR_newfstatat, dirfd, path, (long)out, (long)args[3], 0, 0);
     }
     return rc;
 }
@@ -157,12 +158,10 @@ static __attribute__((noinline)) long handle_newfstatat(const unsigned long *arg
 static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
     int flags = (int)args[2];
     char mapped[PATH_MAX];
-    if (rewrite_save_path(args[1], mapped)) {
-        return raw_svc(__NR_openat, AT_FDCWD, (long)mapped,
-                       flags, (long)args[3], 0, 0);
-    }
-    long result = raw_svc(__NR_openat, (long)args[0], (long)args[1], flags,
-                          (long)args[3], 0, 0);
+    int rw = rewrite_save_path(args[1], mapped);
+    long dirfd = rw ? AT_FDCWD : (long)args[0];
+    long path = rw ? (long)mapped : (long)args[1];
+    long result = raw_svc(__NR_openat, dirfd, path, flags, (long)args[3], 0, 0);
     int read_only = !(flags & (O_ACCMODE | O_CREAT | O_TRUNC));
     struct stat opened;
     int resolved = result >= 0 && fstat((int)result, &opened) == 0;

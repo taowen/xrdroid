@@ -2,9 +2,11 @@
 package com.xrdroid.sandbox;
 
 import android.app.ActivityManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
+import android.os.Process;
 import android.util.Log;
 import com.xrdroid.venture.SandboxSession;
 import java.io.File;
@@ -44,6 +46,76 @@ public final class GameStore {
             return dir;
         } catch (IOException e) {
             throw new IllegalStateException("Cannot open Venture game", e);
+        }
+    }
+
+    private static boolean isActiveBuild(File files, String key) {
+        try {
+            return active(files).toPath().equals(root(files).resolve(key));
+        } catch (IllegalStateException ignored) {
+            return false;
+        }
+    }
+
+    private static boolean isGuestComponent(ComponentName cn) {
+        return cn != null && cn.getClassName().startsWith("com.xrdroid.sandbox.");
+    }
+
+    private static void stopRunningGuest(Context context, String nextPkg) {
+        ActivityManager am = context.getSystemService(ActivityManager.class);
+        if (am == null) {
+            SandboxSession.reset();
+            return;
+        }
+        java.util.ArrayList<Integer> stubPids = new java.util.ArrayList<>();
+        List<ActivityManager.RunningAppProcessInfo> running = am.getRunningAppProcesses();
+        if (running != null) {
+            for (ActivityManager.RunningAppProcessInfo process : running) {
+                if ((HOST + ":stub1").equals(process.processName)
+                        && process.uid == Process.myUid()) {
+                    stubPids.add(process.pid);
+                }
+            }
+        }
+        List<ActivityManager.AppTask> tasks = am.getAppTasks();
+        if (tasks != null) {
+            for (ActivityManager.AppTask task : tasks) {
+                try {
+                    ActivityManager.RecentTaskInfo ti = task.getTaskInfo();
+                    if (ti == null) continue;
+                    boolean guestTask = isGuestComponent(ti.baseActivity)
+                            || isGuestComponent(ti.topActivity)
+                            || (ti.baseIntent != null && isGuestComponent(ti.baseIntent.getComponent()));
+                    if (guestTask) task.finishAndRemoveTask();
+                } catch (RuntimeException ignored) {
+                }
+            }
+        }
+        for (int pid : stubPids) {
+            Process.killProcess(pid);
+            Log.i("XRdroid", "Stopped previous guest process pid=" + pid + " before launching " + nextPkg);
+        }
+        SandboxSession.reset();
+        if (stubPids.isEmpty()) return;
+        for (int i = 0; i < 40; ++i) {
+            boolean alive = false;
+            List<ActivityManager.RunningAppProcessInfo> now = am.getRunningAppProcesses();
+            if (now != null) {
+                for (ActivityManager.RunningAppProcessInfo process : now) {
+                    if ((HOST + ":stub1").equals(process.processName)
+                            && process.uid == Process.myUid()) {
+                        alive = true;
+                        break;
+                    }
+                }
+            }
+            if (!alive) break;
+            try {
+                Thread.sleep(50);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                break;
+            }
         }
     }
 
@@ -102,6 +174,14 @@ public final class GameStore {
         return archives;
     }
 
+    static String hostObbAlias(String obbName, String guestPkg) {
+        if (obbName == null || guestPkg == null || HOST.equals(guestPkg)) return null;
+        if (!obbName.startsWith("main.") && !obbName.startsWith("patch.")) return null;
+        String suffix = "." + guestPkg + ".obb";
+        if (!obbName.endsWith(suffix)) return null;
+        return obbName.substring(0, obbName.length() - suffix.length()) + "." + HOST + ".obb";
+    }
+
     static void expansions(Context context, File guest, String pkg, JSONArray files) throws Exception {
         boolean dex = new File(guest, "activity").isFile();
         Path index = guest.toPath().resolve("expansions");
@@ -125,6 +205,36 @@ public final class GameStore {
         Path folder = Files.createDirectories(obb.toPath());
         java.util.Map<Path, BasicFileAttributes> copies = new java.util.HashMap<>();
         TreeMap<String, String> archives = planExpansions(folder, files, copies);
+        java.util.HashSet<String> wantedAliases = new java.util.HashSet<>();
+        Path isolatedObb = null;
+        if (dex) {
+            isolatedObb = Files.createDirectories(new XrGuestLayout(context, pkg).obb.toPath());
+            for (String obbName : archives.keySet()) {
+                String alias = hostObbAlias(obbName, pkg);
+                wantedAliases.add(alias != null ? alias : obbName);
+            }
+            String hostSuffix = "." + HOST + ".obb";
+            try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(folder)) {
+                for (Path existing : entries) {
+                    String name = existing.getFileName().toString();
+                    if (name.endsWith(hostSuffix)
+                            && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)
+                            && Files.size(existing) == 0) {
+                        Files.deleteIfExists(existing);
+                    }
+                }
+            }
+            try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(isolatedObb)) {
+                for (Path existing : entries) {
+                    String name = existing.getFileName().toString();
+                    if (name.endsWith(".obb") && !wantedAliases.contains(name)
+                            && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)
+                            && Files.size(existing) == 0) {
+                        Files.deleteIfExists(existing);
+                    }
+                }
+            }
+        }
         for (int i = 0; i < files.length(); ++i) {
             File source = new File(files.getString(i));
             Path dest = folder.resolve(source.getName());
@@ -146,6 +256,11 @@ public final class GameStore {
                     } finally {
                         Files.deleteIfExists(marker);
                     }
+                }
+                if (dex && isolatedObb != null) {
+                    String alias = hostObbAlias(source.getName(), pkg);
+                    Path aliasPath = isolatedObb.resolve(alias != null ? alias : source.getName());
+                    if (!Files.exists(aliasPath, LinkOption.NOFOLLOW_LINKS)) Files.createFile(aliasPath);
                 }
                 continue;
             }
@@ -236,6 +351,9 @@ public final class GameStore {
             Log.i("XRdroid", "Venture game ready " + pkg + " launch=" + launch);
             if (launch) {
                 String scope = info.getString("ownerScope");
+                if (!isActiveBuild(context.getFilesDir(), key) || !SandboxSession.canReuse(key, scope)) {
+                    stopRunningGuest(context, pkg);
+                }
                 SandboxSession session = scope.isEmpty()
                         ? SandboxSession.beginLocal(key, info, archive.getLongVersionCode())
                         : SandboxSession.beginStore(key, scope, info, archive.getLongVersionCode());
