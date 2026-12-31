@@ -1049,6 +1049,17 @@ bool default_vulkan_sampling(const XrSwapchainStateSamplerVulkanFB& s, std::uint
          s.swizzleRed == VK_COMPONENT_SWIZZLE_IDENTITY && s.swizzleGreen == VK_COMPONENT_SWIZZLE_IDENTITY &&
          s.swizzleBlue == VK_COMPONENT_SWIZZLE_IDENTITY && s.swizzleAlpha == VK_COMPONENT_SWIZZLE_IDENTITY;
 }
+
+// OVRPlugin can pass an unset Vulkan sampler (maxAnisotropy == 0 and all four
+// swizzles == VK_COMPONENT_SWIZZLE_ZERO) on Unity video/overlay swapchains.
+// PICO interprets the four ZERO swizzles literally, turning the layer black.
+bool unset_oculus_vulkan_sampler(const XrSwapchainStateSamplerVulkanFB& s) {
+  return s.maxAnisotropy == 0 &&
+         s.swizzleRed == VK_COMPONENT_SWIZZLE_ZERO &&
+         s.swizzleGreen == VK_COMPONENT_SWIZZLE_ZERO &&
+         s.swizzleBlue == VK_COMPONENT_SWIZZLE_ZERO &&
+         s.swizzleAlpha == VK_COMPONENT_SWIZZLE_ZERO;
+}
 #endif
 
 XRAPI_ATTR XrResult XRAPI_CALL update_swapchain(XrSwapchain swapchain, const XrSwapchainStateBaseHeaderFB* state) {
@@ -1072,9 +1083,20 @@ XRAPI_ATTR XrResult XRAPI_CALL update_swapchain(XrSwapchain swapchain, const XrS
         VENTURE_QUEST_RECORD_ONCE("shim: kept PICO's default Vulkan sampler");
         return XR_SUCCESS;
       }
+      XrSwapchainStateSamplerVulkanFB normalized{};
+      const XrSwapchainStateBaseHeaderFB* forwarded_state = state;
+      if (unset_oculus_vulkan_sampler(sampler)) {
+        normalized = sampler;
+        normalized.swizzleRed = VK_COMPONENT_SWIZZLE_R;
+        normalized.swizzleGreen = VK_COMPONENT_SWIZZLE_G;
+        normalized.swizzleBlue = VK_COMPONENT_SWIZZLE_B;
+        normalized.swizzleAlpha = VK_COMPONENT_SWIZZLE_A;
+        forwarded_state = reinterpret_cast<const XrSwapchainStateBaseHeaderFB*>(&normalized);
+        VENTURE_QUEST_RECORD_ONCE("Restored RGBA for unset Oculus Vulkan sampler");
+      }
       const auto update = chain.instance->update_chain;
       lock.unlock();
-      const auto result = update(swapchain, state);
+      const auto result = update(swapchain, forwarded_state);
       if (XR_SUCCEEDED(result)) {
         lock.lock();
         if (auto it = chains.find(swapchain); it != chains.end()) it->second.sampler = Chain::Sampler::native;
@@ -1842,8 +1864,20 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   for (auto* item = static_cast<const XrBaseInStructure*>(info->next); item; item = item->next) {
     if (item->type == XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR) {
       has_android_info = true;
-      if (auto* app_vm = static_cast<JavaVM*>(reinterpret_cast<const XrInstanceCreateInfoAndroidKHR*>(item)->applicationVM))
+      const auto* android_info = reinterpret_cast<const XrInstanceCreateInfoAndroidKHR*>(item);
+      if (auto* app_vm = static_cast<JavaVM*>(android_info->applicationVM)) {
         install_unity_pause_bridge(app_vm);
+        if (static_cast<const XrBaseInStructure*>(info->next)->type == XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR) {
+          if (jobject stub_ref = android_activity::find_stub(app_vm)) {
+            state->android_vm = app_vm;
+            state->android_activity_ref = stub_ref;
+            synthesized_android = *android_info;
+            synthesized_android.applicationActivity = stub_ref;
+            forwarded.next = &synthesized_android;
+            records::write("shim: bound XrInstanceCreateInfoAndroidKHR to host StubActivity");
+          }
+        }
+      }
       break;
     }
   }

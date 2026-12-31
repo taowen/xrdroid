@@ -19,9 +19,11 @@ inline void delete_global_ref(JavaVM* vm, jobject ref) {
   if (status == JNI_EDETACHED) vm->DetachCurrentThread();
 }
 
-// Finds the best live Activity in ActivityThread.mActivities, preferring a
-// resumed guest Activity over the sandbox's StubActivity host.
-inline jobject find_resumed(JavaVM* vm, std::string& out_class_name) {
+// Finds the best live Activity in ActivityThread.mActivities, preferring the
+// real AMS-registered host com.xrdroid.sandbox.StubActivity (whose packageName
+// matches Binder.getCallingUid() and declares pvr.app.type=vr) so PICO's
+// MRService verifies the client and keeps passthrough (VST) enabled.
+inline jobject find_activity(JavaVM* vm, std::string& out_class_name, bool stub_only) {
   out_class_name.clear();
   if (!vm) return nullptr;
   JNIEnv* env = nullptr;
@@ -108,7 +110,9 @@ inline jobject find_resumed(JavaVM* vm, std::string& out_class_name) {
           if (cls) env->DeleteLocalRef(cls);
         }
         const bool is_stub = (name == "com.xrdroid.sandbox.StubActivity");
-        const int score = (!paused && !is_stub) ? 4 : (!paused ? 3 : (!is_stub ? 2 : 1));
+        const int score = stub_only
+                              ? (is_stub ? (!paused ? 2 : 1) : 0)
+                              : ((!paused && is_stub) ? 4 : (!paused ? 3 : (is_stub ? 2 : 1)));
         if (score > best_score) {
           best_score = score;
           if (best_local) env->DeleteLocalRef(best_local);
@@ -131,6 +135,15 @@ inline jobject find_resumed(JavaVM* vm, std::string& out_class_name) {
   clear_exc();
   if (status == JNI_EDETACHED) vm->DetachCurrentThread();
   return best_global;
+}
+
+inline jobject find_resumed(JavaVM* vm, std::string& out_class_name) {
+  return find_activity(vm, out_class_name, false);
+}
+
+inline jobject find_stub(JavaVM* vm) {
+  std::string ignored;
+  return find_activity(vm, ignored, true);
 }
 
 }  // namespace venture::quest_layer::android_activity
