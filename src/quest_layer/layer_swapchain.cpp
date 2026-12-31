@@ -11,6 +11,41 @@
 namespace venture::quest_layer::detail {
 namespace {
 
+// Where the compositor lacks foveation, keep profile state for the game
+// and render ordinary full-resolution images. A native sampler update
+// extension on the same device can still process its own update types.
+struct Profile {
+  XrSession session;
+};
+
+struct Chain {
+  std::shared_ptr<Instance> instance;
+  XrSession session;
+  std::uint32_t width, height, mip_count;
+  PicoViews views;
+  bool flip_external = false;
+  XrFoveationProfileFB profile = XR_NULL_HANDLE;
+#ifdef XR_USE_GRAPHICS_API_VULKAN
+  xr::SamplerOpenGLES gles{};
+  XrSwapchainStateSamplerVulkanFB vulkan = xr::default_sampler();
+  enum class Sampler { untouched, retained, native } sampler = Sampler::untouched;
+#endif
+};
+
+struct PassthroughLayer {
+  std::shared_ptr<Instance> instance;
+  XrSession session;
+  bool plain = true;
+};
+
+std::mutex swapchain_mutex;
+std::unordered_map<XrPassthroughLayerFB, PassthroughLayer> passthrough_layers;
+std::unordered_map<XrFoveationProfileFB, std::unique_ptr<Profile>> profiles;
+std::unordered_map<XrSwapchain, Chain> chains;
+// Swapchain dimensions are immutable. A destroyed handle can be reused by
+// the runtime, including after a whole session is destroyed implicitly.
+std::atomic<std::uint64_t> extent_generation{};
+
 // PICO can present passthrough but reject even a neutral style. Track the
 // actual layer: a failed reset after an accepted effect is not a no-op.
 bool plain_passthrough(const XrPassthroughStyleFB* style) {
@@ -24,22 +59,40 @@ bool plain_passthrough(const XrPassthroughStyleFB* style) {
 }
 
 void remember_chain(XrSession session, XrSwapchain handle, const XrSwapchainCreateInfo& info, bool external = false) {
-  std::lock_guard lock(mutex);
-  const auto found = sessions.find(session);
-  if (found == sessions.end()) return;
-  const auto& owner = found->second;
-  const bool flip_external = external && owner.views.vulkan && owner.instance->pico_runtime;
-  chains[handle] = {owner.instance, session, info.width, info.height, info.mipCount, owner.views, flip_external};
+  auto owner = find_session_state(session);
+  if (!owner) return;
+  const bool flip_external = external && owner->views.vulkan && owner->instance->pico_runtime;
+  std::lock_guard lock(swapchain_mutex);
+  chains[handle] = {owner->instance, session, info.width, info.height, info.mipCount, owner->views, flip_external};
 }
 
 }  // namespace
 
+std::uint64_t chain_extent_generation() {
+  return extent_generation.load(std::memory_order_acquire);
+}
+
+bool lookup_chain_extent(XrSession session, XrSwapchain swapchain, ChainExtent& out) {
+  std::lock_guard lock(swapchain_mutex);
+  const auto it = chains.find(swapchain);
+  if (it == chains.end() || it->second.session != session) return false;
+  out = {it->second.width, it->second.height, it->second.views, it->second.flip_external};
+  return true;
+}
+
+void swapchain_forget_session(XrSession session) {
+  std::lock_guard lock(swapchain_mutex);
+  std::erase_if(profiles, [&](const auto& entry) { return entry.second->session == session; });
+  std::erase_if(passthrough_layers, [&](const auto& entry) { return entry.second.session == session; });
+  if (std::erase_if(chains, [&](const auto& entry) { return entry.second.session == session; }))
+    extent_generation.fetch_add(1, std::memory_order_release);
+}
+
 XRAPI_ATTR XrResult XRAPI_CALL create_profile(XrSession session, const XrFoveationProfileCreateInfoFB* info,
                                                XrFoveationProfileFB* out) {
-  std::lock_guard lock(mutex);
-  auto found = sessions.find(session);
-  if (found == sessions.end()) return XR_ERROR_HANDLE_INVALID;
-  auto& instance = *found->second.instance;
+  auto owner = find_session_state(session);
+  if (!owner) return XR_ERROR_HANDLE_INVALID;
+  auto& instance = *owner->instance;
   if (!instance.emulates("XR_FB_foveation")) return XR_ERROR_FUNCTION_UNSUPPORTED;
   if (!info || !out || info->type != XR_TYPE_FOVEATION_PROFILE_CREATE_INFO_FB) return XR_ERROR_VALIDATION_FAILURE;
   *out = XR_NULL_HANDLE;
@@ -57,13 +110,16 @@ XRAPI_ATTR XrResult XRAPI_CALL create_profile(XrSession session, const XrFoveati
   }
   auto profile = std::make_unique<Profile>(session);
   *out = reinterpret_cast<XrFoveationProfileFB>(profile.get());
-  profiles.emplace(*out, std::move(profile));
+  {
+    std::lock_guard lock(swapchain_mutex);
+    profiles.emplace(*out, std::move(profile));
+  }
   VENTURE_QUEST_RECORD_ONCE(std::string("shim: using full-resolution images for foveation profiles"));
   return XR_SUCCESS;
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL destroy_profile(XrFoveationProfileFB profile) {
-  std::lock_guard lock(mutex);
+  std::lock_guard lock(swapchain_mutex);
   if (!profiles.erase(profile)) return XR_ERROR_HANDLE_INVALID;
   for (auto& [_, chain] : chains)
     if (chain.profile == profile) chain.profile = XR_NULL_HANDLE;
@@ -71,10 +127,11 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_profile(XrFoveationProfileFB profile) {
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL destroy_swapchain(XrSwapchain swapchain) {
-  std::unique_lock lock(mutex);
+  std::unique_lock lock(swapchain_mutex);
   auto found = chains.find(swapchain);
   if (found == chains.end()) return XR_ERROR_HANDLE_INVALID;
-  auto destroy = found->second.instance->destroy_chain;
+  auto instance = found->second.instance;
+  auto destroy = instance->destroy_chain;
   auto chain = chains.extract(found);
   extent_generation.fetch_add(1, std::memory_order_release);
   lock.unlock();
@@ -87,7 +144,7 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_swapchain(XrSwapchain swapchain) {
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL update_swapchain(XrSwapchain swapchain, const XrSwapchainStateBaseHeaderFB* state) {
-  std::unique_lock lock(mutex);
+  std::unique_lock lock(swapchain_mutex);
   auto found = chains.find(swapchain);
   if (found == chains.end()) return XR_ERROR_HANDLE_INVALID;
   auto& chain = found->second;
@@ -118,7 +175,8 @@ XRAPI_ATTR XrResult XRAPI_CALL update_swapchain(XrSwapchain swapchain, const XrS
         forwarded_state = reinterpret_cast<const XrSwapchainStateBaseHeaderFB*>(&normalized);
         VENTURE_QUEST_RECORD_ONCE("Restored RGBA for unset Oculus Vulkan sampler");
       }
-      const auto update = chain.instance->update_chain;
+      auto instance = chain.instance;
+      const auto update = instance->update_chain;
       lock.unlock();
       const auto result = update(swapchain, forwarded_state);
       if (XR_SUCCEEDED(result)) {
@@ -143,7 +201,8 @@ XRAPI_ATTR XrResult XRAPI_CALL update_swapchain(XrSwapchain swapchain, const XrS
       }
     }
 #endif
-    auto update = chain.instance->update_chain;
+    auto instance = chain.instance;
+    auto update = instance->update_chain;
     lock.unlock();
     return update ? update(swapchain, state) : XR_ERROR_VALIDATION_FAILURE;
   }
@@ -158,7 +217,7 @@ XRAPI_ATTR XrResult XRAPI_CALL update_swapchain(XrSwapchain swapchain, const XrS
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL read_swapchain(XrSwapchain swapchain, XrSwapchainStateBaseHeaderFB* state) {
-  std::unique_lock lock(mutex);
+  std::unique_lock lock(swapchain_mutex);
   auto found = chains.find(swapchain);
   if (found == chains.end()) return XR_ERROR_HANDLE_INVALID;
   auto& chain = found->second;
@@ -182,7 +241,8 @@ XRAPI_ATTR XrResult XRAPI_CALL read_swapchain(XrSwapchain swapchain, XrSwapchain
       }
     }
 #endif
-    auto read = chain.instance->read_chain;
+    auto instance = chain.instance;
+    auto read = instance->read_chain;
     lock.unlock();
     return read ? read(swapchain, state) : XR_ERROR_VALIDATION_FAILURE;
   }
@@ -194,19 +254,19 @@ XRAPI_ATTR XrResult XRAPI_CALL read_swapchain(XrSwapchain swapchain, XrSwapchain
 
 XRAPI_ATTR XrResult XRAPI_CALL create_passthrough_layer(XrSession session, const XrPassthroughLayerCreateInfoFB* info,
                                                         XrPassthroughLayerFB* out) {
-  auto* instance = find_session(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   if (!instance->create_passthrough_layer) return XR_ERROR_FUNCTION_UNSUPPORTED;
   const auto result = instance->create_passthrough_layer(session, info, out);
   if (XR_SUCCEEDED(result) && out) {
-    std::lock_guard lock(mutex);
+    std::lock_guard lock(swapchain_mutex);
     passthrough_layers[*out] = {instance, session};
   }
   return result;
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL destroy_passthrough_layer(XrPassthroughLayerFB layer) {
-  std::unique_lock lock(mutex);
+  std::unique_lock lock(swapchain_mutex);
   auto entry = passthrough_layers.extract(layer);
   if (!entry) return XR_ERROR_HANDLE_INVALID;
   lock.unlock();
@@ -219,7 +279,7 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_passthrough_layer(XrPassthroughLayerFB la
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL set_passthrough_style(XrPassthroughLayerFB layer, const XrPassthroughStyleFB* style) {
-  std::unique_lock lock(mutex);
+  std::unique_lock lock(swapchain_mutex);
   const auto found = passthrough_layers.find(layer);
   if (found == passthrough_layers.end()) return XR_ERROR_HANDLE_INVALID;
   const auto previous = found->second;
@@ -239,7 +299,7 @@ XRAPI_ATTR XrResult XRAPI_CALL set_passthrough_style(XrPassthroughLayerFB layer,
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL create_swapchain(XrSession session, const XrSwapchainCreateInfo* info, XrSwapchain* out) {
-  auto* instance = find_session(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   const auto create = resolve<PFN_xrCreateSwapchain>(instance->next, instance->handle, "xrCreateSwapchain");
   if (!create) return XR_ERROR_FUNCTION_UNSUPPORTED;
@@ -274,7 +334,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_swapchain(XrSession session, const XrSwapc
 // command, but share xrDestroySwapchain with the projection targets.
 XRAPI_ATTR XrResult XRAPI_CALL create_surface(XrSession session, const XrSwapchainCreateInfo* info,
                                              XrSwapchain* out, SurfaceHandle* surface) {
-  auto* instance = find_session(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   if (!instance->create_surface) return XR_ERROR_FUNCTION_UNSUPPORTED;
   // The Spatial SDK requests Meta's queue hints on top of the KHR Surface.
@@ -297,7 +357,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_surface(XrSession session, const XrSwapcha
 
 XRAPI_ATTR XrResult XRAPI_CALL enumerate_views(XrInstance handle, XrSystemId system, XrViewConfigurationType type,
                                               uint32_t capacity, uint32_t* count, XrViewConfigurationView* views) {
-  auto* instance = find_instance(handle);
+  auto instance = find_instance(handle);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   auto next = resolve<PFN_xrEnumerateViewConfigurationViews>(instance->next, handle, "xrEnumerateViewConfigurationViews");
   if (!next) return XR_ERROR_FUNCTION_UNSUPPORTED;
@@ -315,10 +375,9 @@ XRAPI_ATTR XrResult XRAPI_CALL enumerate_views(XrInstance handle, XrSystemId sys
 
 XRAPI_ATTR XrResult XRAPI_CALL recommended_resolution(XrSession session,
     const XrRecommendedLayerResolutionGetInfoMETA* info, XrRecommendedLayerResolutionMETA* out) {
-  std::lock_guard lock(mutex);
-  const auto it = sessions.find(session);
-  if (it == sessions.end()) return XR_ERROR_HANDLE_INVALID;
-  const auto& instance = *it->second.instance;
+  auto owner = find_session_state(session);
+  if (!owner) return XR_ERROR_HANDLE_INVALID;
+  const auto& instance = *owner->instance;
   if (!instance.emulates("XR_META_recommended_layer_resolution")) return XR_ERROR_FUNCTION_UNSUPPORTED;
   if (!info || info->type != XR_TYPE_RECOMMENDED_LAYER_RESOLUTION_GET_INFO_META ||
       !out || out->type != XR_TYPE_RECOMMENDED_LAYER_RESOLUTION_META || !info->layer)
@@ -331,15 +390,16 @@ XRAPI_ATTR XrResult XRAPI_CALL recommended_resolution(XrSession session,
   const auto result = query.inspect(layer);
   if (XR_FAILED(result)) return result;
   if (query.count) {
-    if (!layer->space) return XR_ERROR_HANDLE_INVALID;
-    if (auto ref = references.find(layer->space); ref != references.end() &&
-        (ref->second.session != session || ref->second.retired)) return XR_ERROR_HANDLE_INVALID;
+    if (!layer->space || !is_valid_reference_space(session, layer->space)) return XR_ERROR_HANDLE_INVALID;
   }
-  for (auto image : query.swapchains()) {
-    if (!image) { query.unbounded = true; continue; }
-    const auto chain = chains.find(image);
-    if (chain == chains.end() || chain->second.session != session) return XR_ERROR_HANDLE_INVALID;
-    query.constrain(chain->second.width, chain->second.height);
+  {
+    std::lock_guard lock(swapchain_mutex);
+    for (auto image : query.swapchains()) {
+      if (!image) { query.unbounded = true; continue; }
+      const auto chain = chains.find(image);
+      if (chain == chains.end() || chain->second.session != session) return XR_ERROR_HANDLE_INVALID;
+      query.constrain(chain->second.width, chain->second.height);
+    }
   }
   query.recommend(instance.budget, out);
   VENTURE_QUEST_RECORD_ONCE("shim: queried recommended layer resolution");

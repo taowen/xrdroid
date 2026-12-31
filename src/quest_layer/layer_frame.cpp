@@ -16,10 +16,22 @@
 namespace venture::quest_layer::detail {
 namespace {
 
+// Unity's main thread can recenter while the render thread is finishing
+// a frame on the old origin. As on the desktop path, retain that actual
+// reference space until a submitted frame no longer uses it.
+struct Reference {
+  std::shared_ptr<Instance> instance;
+  XrSession session;
+  bool retired = false;
+};
+
+std::mutex space_mutex;
+std::unordered_map<XrSpace, Reference> references;
+
 void collect_spaces(Instance& instance, XrSession session, const XrFrameEndInfo& info) {
   std::vector<XrSpace> finished;
   {
-    std::lock_guard lock(mutex);
+    std::lock_guard lock(space_mutex);
     std::erase_if(references, [&](const auto& entry) {
       const auto& [space, ref] = entry;
       if (!ref.retired || ref.session != session) return false;
@@ -71,15 +83,14 @@ class FrameCrops {
       std::size_t next;
     };
     static thread_local Cache cache{};
-    const auto generation = extent_generation.load(std::memory_order_acquire);
+    const auto generation = chain_extent_generation();
     if (generation != cache.generation || cache.session != session) cache = {session, generation, {}, 0};
     auto found = std::ranges::find(cache.entries, image.swapchain, &Extent::handle);
     if (found == cache.entries.end()) {
-      std::lock_guard lock(mutex);
-      const auto it = chains.find(image.swapchain);
-      if (it == chains.end() || it->second.session != session) return false;
+      ChainExtent extent{};
+      if (!lookup_chain_extent(session, image.swapchain, extent)) return false;
       found = cache.entries.begin() + cache.next;
-      *found = {image.swapchain, it->second.width, it->second.height, it->second.views, it->second.flip_external};
+      *found = {image.swapchain, extent.width, extent.height, extent.views, extent.flip_external};
       cache.next = (cache.next + 1) % cache.entries.size();
     }
     if (flip_external) *flip_external = found->flip_external;
@@ -209,8 +220,23 @@ class FrameCrops {
 
 }  // namespace
 
+bool is_valid_reference_space(XrSession session, XrSpace space) {
+  std::lock_guard lock(space_mutex);
+  const auto ref = references.find(space);
+  return ref == references.end() || (ref->second.session == session && !ref->second.retired);
+}
+
+void frame_forget_session(XrSession session) {
+  std::lock_guard lock(space_mutex);
+  std::erase_if(references, [&](const auto& entry) {
+    if (entry.second.session != session) return false;
+    if (entry.second.retired) --entry.second.instance->retired_spaces;
+    return true;
+  });
+}
+
 XRAPI_ATTR XrResult XRAPI_CALL wait_frame(XrSession session, const XrFrameWaitInfo* info, XrFrameState* state) {
-  auto* instance = frame_instance(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   const auto result = instance->wait_frame(session, info, state);
 #ifdef VENTURE_TEST_XR_FALLBACKS
@@ -225,7 +251,7 @@ XRAPI_ATTR XrResult XRAPI_CALL wait_frame(XrSession session, const XrFrameWaitIn
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL destroy_space(XrSpace space) {
-  std::unique_lock lock(mutex);
+  std::unique_lock lock(space_mutex);
   if (auto found = references.find(space); found != references.end()) {
     auto& ref = found->second;
     if (ref.retired) return XR_ERROR_HANDLE_INVALID;
@@ -233,10 +259,10 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_space(XrSpace space) {
     ++ref.instance->retired_spaces;
     return XR_SUCCESS;
   }
+  lock.unlock();
   // Action and extension spaces go straight to the runtime. The Android
   // loader has one active runtime for the process.
-  const auto destroy = newest ? newest->destroy_space : nullptr;
-  lock.unlock();
+  const auto destroy = current_destroy_space();
   if (!destroy) return XR_ERROR_HANDLE_INVALID;
   const auto result = destroy(space);
   if (XR_SUCCEEDED(result)) anchors::destroyed(space);
@@ -244,7 +270,7 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_space(XrSpace space) {
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession session, const XrFrameEndInfo* info) {
-  auto* instance = frame_instance(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   if (instance->retired_spaces.load(std::memory_order_relaxed) && info && (!info->layerCount || info->layers))
     collect_spaces(*instance, session, *info);
@@ -278,7 +304,7 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession session, const XrFrameEndInfo
 
 XRAPI_ATTR XrResult XRAPI_CALL locate_views(XrSession session, const XrViewLocateInfo* info, XrViewState* state,
                                             std::uint32_t capacity, std::uint32_t* count, XrView* views) {
-  auto* instance = frame_instance(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   const auto result = instance->locate_views(session, info, state, capacity, count, views);
   if (!XR_SUCCEEDED(result) || !instance->parallel_views.load(std::memory_order_acquire) || !info ||
@@ -296,7 +322,7 @@ XRAPI_ATTR XrResult XRAPI_CALL locate_views(XrSession session, const XrViewLocat
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL locate_space(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation* out) {
-  const auto locate = next_locate.load(std::memory_order_acquire);
+  const auto locate = current_locate_space();
   if (!locate) return XR_ERROR_HANDLE_INVALID;
   const auto result = locate(space, base, time, out);
   if (XR_SUCCEEDED(result) && out && (!anchors::locatable(space) || !anchors::locatable(base))) {
@@ -311,7 +337,7 @@ XRAPI_ATTR XrResult XRAPI_CALL locate_space(XrSpace space, XrSpace base, XrTime 
 // when available and honor the LOCATABLE component for local anchors.
 XRAPI_ATTR XrResult XRAPI_CALL locate_spaces(XrSession session, const XrSpacesLocateInfo* info,
                                              XrSpaceLocations* locations) {
-  auto* instance = frame_instance(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   if (!info || !locations || info->type != XR_TYPE_SPACES_LOCATE_INFO || locations->type != XR_TYPE_SPACE_LOCATIONS ||
       info->spaceCount != locations->locationCount || (info->spaceCount && (!info->spaces || !locations->locations)))
@@ -352,12 +378,12 @@ XRAPI_ATTR XrResult XRAPI_CALL locate_spaces(XrSession session, const XrSpacesLo
 // which is also floor-level.
 XRAPI_ATTR XrResult XRAPI_CALL create_reference_space(XrSession session, const XrReferenceSpaceCreateInfo* info,
                                                       XrSpace* space) {
-  auto* instance = find_session(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   auto make = [&](const XrReferenceSpaceCreateInfo* adjusted) {
     const auto result = instance->create_reference_space(session, adjusted, space);
     if (XR_SUCCEEDED(result) && space && instance->destroy_space) {
-      std::lock_guard lock(mutex);
+      std::lock_guard lock(space_mutex);
       references[*space] = {instance, session};
     }
     return result;
@@ -385,7 +411,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_reference_space(XrSession session, const X
 
 XRAPI_ATTR XrResult XRAPI_CALL enumerate_reference_spaces(XrSession session, std::uint32_t capacity,
                                                           std::uint32_t* count, XrReferenceSpaceType* spaces) {
-  auto* instance = find_session(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   std::uint32_t available = 0;
   auto result = instance->enumerate_reference_spaces(session, 0, &available, nullptr);

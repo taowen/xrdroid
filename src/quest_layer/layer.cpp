@@ -17,60 +17,63 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <shared_mutex>
 
 namespace venture::quest_layer {
-namespace detail {
+namespace {
+using namespace detail;
 
-std::mutex mutex;
-std::unordered_map<XrInstance, std::unique_ptr<Instance>> instances;
-std::unordered_map<XrSession, Session> sessions;
-std::set<XrSession> collecting_metrics;
-std::unordered_map<XrPassthroughLayerFB, PassthroughLayer> passthrough_layers;
-std::unordered_map<XrFoveationProfileFB, std::unique_ptr<Profile>> profiles;
-std::unordered_map<XrSwapchain, Chain> chains;
-std::atomic<std::uint64_t> extent_generation{};
-std::unordered_map<XrSpace, Reference> references;
-Instance* newest = nullptr;
+std::shared_mutex registry_mutex;
+std::unordered_map<XrInstance, std::shared_ptr<Instance>> instances;
+std::unordered_map<XrSession, std::shared_ptr<Session>> sessions;
+std::shared_ptr<Instance> newest;
 std::atomic<PFN_xrLocateSpace> next_locate{nullptr};
 std::atomic<PFN_xrGetInstanceProcAddr> global_next{nullptr};
-std::atomic<XrSession> hot_session{XR_NULL_HANDLE};
-std::atomic<Instance*> hot_instance{nullptr};
-std::atomic<std::uint32_t> session_count{0};
 
 void forget_session(XrSession session, const Instance& instance) {
   anchors::finish(session);
   hands::forget(session);
   if (instance.hand_tracking.actions) instance.hand_tracking.actions->forget(session);
-  collecting_metrics.erase(session);
-  std::erase_if(references, [&](const auto& entry) {
-    if (entry.second.session != session) return false;
-    if (entry.second.retired) --entry.second.instance->retired_spaces;
-    return true;
-  });
-  std::erase_if(profiles, [&](const auto& entry) { return entry.second->session == session; });
-  std::erase_if(passthrough_layers, [&](const auto& entry) { return entry.second.session == session; });
-  if (std::erase_if(chains, [&](const auto& entry) { return entry.second.session == session; }))
-    extent_generation.fetch_add(1, std::memory_order_release);
+  frame_forget_session(session);
+  swapchain_forget_session(session);
 }
+}  // namespace
 
-Instance* find_instance(XrInstance handle) {
-  std::lock_guard lock(mutex);
+namespace detail {
+
+std::shared_ptr<Instance> find_instance(XrInstance handle) {
+  std::shared_lock lock(registry_mutex);
   const auto found = instances.find(handle);
-  return found == instances.end() ? nullptr : found->second.get();
+  return found == instances.end() ? nullptr : found->second;
 }
 
-Instance* find_session(XrSession handle) {
-  std::lock_guard lock(mutex);
+std::shared_ptr<Session> find_session_state(XrSession handle) {
+  std::shared_lock lock(registry_mutex);
   const auto found = sessions.find(handle);
-  return found == sessions.end() ? nullptr : found->second.instance;
+  return found == sessions.end() ? nullptr : found->second;
 }
 
-// The instance of a session in the frame loop: the newest session's without a
-// lock, the others' through the map.
-Instance* frame_instance(XrSession session) {
-  if (session != XR_NULL_HANDLE && session == hot_session.load(std::memory_order_acquire))
-    return hot_instance.load(std::memory_order_acquire);
-  return find_session(session);
+std::shared_ptr<Instance> find_session(XrSession handle) {
+  auto state = find_session_state(handle);
+  return state ? state->instance : nullptr;
+}
+
+void update_instance_refresh_rate(const Instance* instance, float rate) {
+  const float cached = rate > 0.0f ? rate : 0.0f;
+  std::shared_lock lock(registry_mutex);
+  for (auto& [_, entry] : sessions) {
+    if (entry->instance.get() == instance)
+      entry->cached_refresh_rate.store(cached, std::memory_order_relaxed);
+  }
+}
+
+PFN_xrLocateSpace current_locate_space() {
+  return next_locate.load(std::memory_order_acquire);
+}
+
+PFN_xrDestroySpace current_destroy_space() {
+  std::shared_lock lock(registry_mutex);
+  return newest ? newest->destroy_space : nullptr;
 }
 
 // The rate a Quest game sees on a runtime without XR_FB_display_refresh_rate:
@@ -132,26 +135,29 @@ std::string joined(const auto& names) {
 // --- Functions answered here ----------------------------------------------
 
 XRAPI_ATTR XrResult XRAPI_CALL destroy_instance(XrInstance handle) {
-  std::unique_ptr<Instance> owned;
+  std::shared_ptr<Instance> owned;
+  std::vector<XrSession> doomed;
   bool last = false;
   {
-    std::lock_guard lock(mutex);
+    std::unique_lock lock(registry_mutex);
     const auto found = instances.find(handle);
     if (found == instances.end()) return XR_ERROR_HANDLE_INVALID;
     owned = std::move(found->second);
     instances.erase(found);
     std::erase_if(sessions, [&](const auto& entry) {
-      if (entry.second.instance != owned.get()) return false;
-      anchors::stop(entry.first);
-      forget_session(entry.first, *owned);
+      if (entry.second->instance.get() != owned.get()) return false;
+      doomed.push_back(entry.first);
       return true;
     });
-    if (newest == owned.get()) {
-      newest = instances.empty() ? nullptr : instances.begin()->second.get();
+    if (newest == owned) {
+      newest = instances.empty() ? nullptr : instances.begin()->second;
       next_locate.store(newest ? newest->locate_space : nullptr, std::memory_order_release);
     }
-    if (hot_instance.load(std::memory_order_relaxed) == owned.get()) hot_session.store(XR_NULL_HANDLE);
     last = instances.empty();
+  }
+  for (XrSession session : doomed) {
+    anchors::stop(session);
+    forget_session(session, *owned);
   }
 #ifdef __ANDROID__
   owned->stats.reset();
@@ -188,13 +194,14 @@ xr::LayerBudget layer_budget(const Instance& instance, XrSystemId system) {
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL create_session(XrInstance handle, const XrSessionCreateInfo* info, XrSession* session) {
-  auto* instance = find_instance(handle);
+  auto instance = find_instance(handle);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   const auto result = instance->create_session(handle, info, session);
 #ifdef VENTURE_TEST_XR_FALLBACKS
   records::write("Test xrCreateSession result=" + std::to_string(result));
 #endif
   if (XR_SUCCEEDED(result)) {
+    static std::atomic<std::uint32_t> session_count{0};
     // An instance has one session at a time; its frame timing starts here.
     records::write("session created");
     const auto views = instance->pico_runtime && info ? query_pico_views(instance->next, handle, *info) : PicoViews{};
@@ -208,13 +215,14 @@ XRAPI_ATTR XrResult XRAPI_CALL create_session(XrInstance handle, const XrSession
     auto timing = std::make_unique<FrameTiming>(session_count.fetch_add(1, std::memory_order_relaxed) + 1);
     std::unique_ptr<FrameTiming> previous;
     {
-      std::lock_guard lock(mutex);
-      sessions[*session] = {instance, views};
+      auto session_state = std::make_shared<Session>();
+      session_state->instance = instance;
+      session_state->views = views;
+      std::unique_lock lock(registry_mutex);
+      sessions[*session] = std::move(session_state);
       previous = std::move(instance->timing);
       instance->timing = std::move(timing);
       instance->timing_session = *session;
-      hot_instance.store(instance, std::memory_order_release);
-      hot_session.store(*session, std::memory_order_release);
     }
 #ifdef __ANDROID__
     if (instance->show_stats && info)
@@ -228,7 +236,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_session(XrInstance handle, const XrSession
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL destroy_session(XrSession session) {
-  auto* instance = find_session(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
 #ifdef __ANDROID__
   if (session == instance->timing_session) instance->stats.reset();
@@ -238,14 +246,15 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_session(XrSession session) {
   if (XR_SUCCEEDED(result)) {
     instance->haptics.forget(session);
     std::unique_ptr<FrameTiming> timing;  // its final summary, outside the lock
-    std::lock_guard lock(mutex);
-    forget_session(session, *instance);
-    sessions.erase(session);
-    if (hot_session.load(std::memory_order_relaxed) == session) hot_session.store(XR_NULL_HANDLE);
-    if (instance->timing_session == session) {
-      timing = std::move(instance->timing);
-      instance->timing_session = XR_NULL_HANDLE;
+    {
+      std::unique_lock lock(registry_mutex);
+      sessions.erase(session);
+      if (instance->timing_session == session) {
+        timing = std::move(instance->timing);
+        instance->timing_session = XR_NULL_HANDLE;
+      }
     }
+    forget_session(session, *instance);
   }
   return result;
 }
@@ -350,7 +359,7 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
 
 XRAPI_ATTR XrResult XRAPI_CALL get_instance_proc_addr(XrInstance handle, const char* name, PFN_xrVoidFunction* function) {
   if (!name || !function) return XR_ERROR_VALIDATION_FAILURE;
-  auto* instance = handle == XR_NULL_HANDLE ? nullptr : find_instance(handle);
+  auto* instance = handle == XR_NULL_HANDLE ? nullptr : find_instance(handle).get();
   if (!instance) {
     if (handle != XR_NULL_HANDLE) return XR_ERROR_HANDLE_INVALID;
     // Global functions go to the next layer.
@@ -404,7 +413,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
                    version_text(app.apiVersion) + "; extensions: " + joined(asked));
   }
   const auto* link = layer_info->nextInfo;
-  auto state = std::make_unique<Instance>();
+  auto state = std::make_shared<Instance>();
   try {
     const auto [file, hz] = records::launch_context(*info);
     if (hz >= 30 && hz <= 240)
@@ -754,8 +763,8 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
     if (state->runtime_refresh) line += "; refresh rates the runtime lists but refuses are granted";
     records::write(line);
   }
-  std::lock_guard lock(mutex);
-  newest = state.get();
+  std::unique_lock lock(registry_mutex);
+  newest = state;
   next_locate.store(newest->locate_space, std::memory_order_release);
   instances[*handle] = std::move(state);
   return XR_SUCCESS;
@@ -782,7 +791,7 @@ XrResult negotiate(const XrNegotiateLoaderInfo* loader, const char*, XrNegotiate
 }
 
 Report report() {
-  std::lock_guard lock(mutex);
+  std::shared_lock lock(registry_mutex);
   if (!newest) return {};
   Report result{newest->lowered, {}, newest->refresh_fallbacks.load(std::memory_order_relaxed)};
   for (const auto& name : newest->emulated) {

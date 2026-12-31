@@ -119,67 +119,19 @@ struct Instance {
 };
 
 struct Session {
-  Instance* instance;
+  std::shared_ptr<Instance> instance;
   PicoViews views;
-  int cpu_perf_level = -1;
-  int gpu_perf_level = -1;
-  float cached_refresh_rate = 0.0f;
+  std::atomic<int> cpu_perf_level{-1};
+  std::atomic<int> gpu_perf_level{-1};
+  std::atomic<float> cached_refresh_rate{0.0f};
+  std::atomic<bool> collecting_metrics{false};
 };
 
-// Where the compositor lacks foveation, keep profile state for the game
-// and render ordinary full-resolution images. A native sampler update
-// extension on the same device can still process its own update types.
-struct Profile {
-  XrSession session;
-};
-
-struct Chain {
-  Instance* instance;
-  XrSession session;
-  std::uint32_t width, height, mip_count;
+struct ChainExtent {
+  std::uint32_t width, height;
   PicoViews views;
-  bool flip_external = false;
-  XrFoveationProfileFB profile = XR_NULL_HANDLE;
-#ifdef XR_USE_GRAPHICS_API_VULKAN
-  xr::SamplerOpenGLES gles{};
-  XrSwapchainStateSamplerVulkanFB vulkan = xr::default_sampler();
-  enum class Sampler { untouched, retained, native } sampler = Sampler::untouched;
-#endif
+  bool flip_external;
 };
-
-struct PassthroughLayer {
-  Instance* instance;
-  XrSession session;
-  bool plain = true;
-};
-
-// Unity's main thread can recenter while the render thread is finishing
-// a frame on the old origin. As on the desktop path, retain that actual
-// reference space until a submitted frame no longer uses it.
-struct Reference {
-  Instance* instance;
-  XrSession session;
-  bool retired = false;
-};
-
-// Shared state defined in layer.cpp.
-extern std::mutex mutex;
-extern std::unordered_map<XrInstance, std::unique_ptr<Instance>> instances;
-extern std::unordered_map<XrSession, Session> sessions;
-extern std::set<XrSession> collecting_metrics;  // protected by mutex, cleared in forget_session
-extern std::unordered_map<XrPassthroughLayerFB, PassthroughLayer> passthrough_layers;
-extern std::unordered_map<XrFoveationProfileFB, std::unique_ptr<Profile>> profiles;
-extern std::unordered_map<XrSwapchain, Chain> chains;
-// Swapchain dimensions are immutable. A destroyed handle can be reused by
-// the runtime, including after a whole session is destroyed implicitly.
-extern std::atomic<std::uint64_t> extent_generation;
-extern std::unordered_map<XrSpace, Reference> references;
-extern Instance* newest;
-extern std::atomic<PFN_xrLocateSpace> next_locate;
-extern std::atomic<PFN_xrGetInstanceProcAddr> global_next;
-extern std::atomic<XrSession> hot_session;
-extern std::atomic<Instance*> hot_instance;
-extern std::atomic<std::uint32_t> session_count;
 
 // Shared inline utilities.
 template <typename T>
@@ -200,13 +152,24 @@ inline F resolve(PFN_xrGetInstanceProcAddr next, XrInstance instance, const char
   return reinterpret_cast<F>(function);
 }
 
-// Shared helpers defined in layer.cpp.
-Instance* find_instance(XrInstance handle);
-Instance* find_session(XrSession handle);
-Instance* frame_instance(XrSession session);
-void forget_session(XrSession session, const Instance& instance);
+// Core registry accessors defined in layer.cpp.
+std::shared_ptr<Instance> find_instance(XrInstance handle);
+std::shared_ptr<Session> find_session_state(XrSession handle);
+std::shared_ptr<Instance> find_session(XrSession handle);
+void update_instance_refresh_rate(const Instance* instance, float rate);
+PFN_xrLocateSpace current_locate_space();
+PFN_xrDestroySpace current_destroy_space();
 float display_rate(const Instance& instance);
 std::string rate_text(float rate);
+
+// Swapchain module boundary (layer_swapchain.cpp).
+std::uint64_t chain_extent_generation();
+bool lookup_chain_extent(XrSession session, XrSwapchain swapchain, ChainExtent& out);
+void swapchain_forget_session(XrSession session);
+
+// Frame/space module boundary (layer_frame.cpp).
+bool is_valid_reference_space(XrSession session, XrSpace space);
+void frame_forget_session(XrSession session);
 
 // Frame loop & reference spaces (layer_frame.cpp).
 XRAPI_ATTR XrResult XRAPI_CALL wait_frame(XrSession session, const XrFrameWaitInfo* info, XrFrameState* state);

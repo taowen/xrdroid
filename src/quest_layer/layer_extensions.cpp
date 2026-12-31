@@ -33,7 +33,7 @@ XrResult metric_paths(Instance& instance) {
 
 XRAPI_ATTR XrResult XRAPI_CALL enumerate_refresh_rates(XrSession session, std::uint32_t capacity,
                                                        std::uint32_t* count, float* rates) {
-  auto* instance = find_session(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   const float rate = display_rate(*instance);
   VENTURE_QUEST_RECORD_ONCE("shim: refresh rates emulated; the game sees the display rate, " + rate_text(rate));
@@ -42,40 +42,30 @@ XRAPI_ATTR XrResult XRAPI_CALL enumerate_refresh_rates(XrSession session, std::u
 
 XRAPI_ATTR XrResult XRAPI_CALL get_refresh_rate(XrSession session, float* rate) {
   if (!rate) return XR_ERROR_VALIDATION_FAILURE;
-  Instance* instance = nullptr;
-  PFN_xrGetDisplayRefreshRateFB fn = nullptr;
-  {
-    std::lock_guard lock(mutex);
-    const auto found = sessions.find(session);
-    if (found == sessions.end()) return XR_ERROR_HANDLE_INVALID;
-    instance = found->second.instance;
-    if (!instance->emulates("XR_FB_display_refresh_rate")) {
-      if (found->second.cached_refresh_rate > 0.0f) {
-        *rate = found->second.cached_refresh_rate;
-        return XR_SUCCESS;
-      }
-      fn = instance->get_refresh_rate;
-    }
+  auto state = find_session_state(session);
+  if (!state) return XR_ERROR_HANDLE_INVALID;
+  const auto& instance = state->instance;
+  if (instance->emulates("XR_FB_display_refresh_rate")) {
+    *rate = display_rate(*instance);
+    return XR_SUCCESS;
   }
-  if (!fn) {
-    if (instance->emulates("XR_FB_display_refresh_rate")) {
-      *rate = display_rate(*instance);
-      return XR_SUCCESS;
-    }
-    return XR_ERROR_FUNCTION_UNSUPPORTED;
+  const float cached = state->cached_refresh_rate.load(std::memory_order_relaxed);
+  if (cached > 0.0f) {
+    *rate = cached;
+    return XR_SUCCESS;
   }
+  const auto fn = instance->get_refresh_rate;
+  if (!fn) return XR_ERROR_FUNCTION_UNSUPPORTED;
   const auto result = fn(session, rate);
-  if (XR_SUCCEEDED(result) && *rate > 0.0f) {
-    std::lock_guard lock(mutex);
-    if (const auto found = sessions.find(session); found != sessions.end())
-      found->second.cached_refresh_rate = *rate;
-  }
+  if (XR_SUCCEEDED(result) && *rate > 0.0f)
+    state->cached_refresh_rate.store(*rate, std::memory_order_relaxed);
   return result;
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL request_refresh_rate(XrSession session, float rate) {
-  auto* instance = find_session(session);
-  if (!instance) return XR_ERROR_HANDLE_INVALID;
+  auto state = find_session_state(session);
+  if (!state) return XR_ERROR_HANDLE_INVALID;
+  const auto& instance = state->instance;
 #ifdef VENTURE_TEST_XR_FALLBACKS
   records::write("Test xrRequestDisplayRefreshRateFB rate=" + std::to_string(rate));
 #endif
@@ -85,9 +75,7 @@ XRAPI_ATTR XrResult XRAPI_CALL request_refresh_rate(XrSession session, float rat
     return XR_ERROR_DISPLAY_REFRESH_RATE_UNSUPPORTED_FB;
   }
   auto clear_cached_rate = [&] {
-    std::lock_guard lock(mutex);
-    if (const auto found = sessions.find(session); found != sessions.end())
-      found->second.cached_refresh_rate = 0.0f;
+    state->cached_refresh_rate.store(0.0f, std::memory_order_relaxed);
   };
   if (instance->display.rate > 0 && XR_SUCCEEDED(instance->request_refresh_rate(session, instance->display.rate))) {
     clear_cached_rate();
@@ -134,41 +122,33 @@ XRAPI_ATTR XrResult XRAPI_CALL set_color_space(XrSession session, XrColorSpaceFB
 // repeated identical level hints so per-frame calls avoid redundant IPC.
 XRAPI_ATTR XrResult XRAPI_CALL set_performance_level(XrSession session, XrPerfSettingsDomainEXT domain,
                                                      XrPerfSettingsLevelEXT level) {
-  Instance* instance = nullptr;
-  PFN_xrPerfSettingsSetPerformanceLevelEXT fn = nullptr;
-  {
-    std::lock_guard lock(mutex);
-    const auto found = sessions.find(session);
-    if (found == sessions.end()) return XR_ERROR_HANDLE_INVALID;
-    instance = found->second.instance;
-    if (!instance->emulates("XR_EXT_performance_settings")) {
-      fn = instance->set_perf_level;
-      if (!fn) return XR_ERROR_FUNCTION_UNSUPPORTED;
-      if (domain == XR_PERF_SETTINGS_DOMAIN_CPU_EXT && found->second.cpu_perf_level == int(level))
-        return XR_SUCCESS;
-      if (domain == XR_PERF_SETTINGS_DOMAIN_GPU_EXT && found->second.gpu_perf_level == int(level))
-        return XR_SUCCESS;
-    }
-  }
-  if (!fn) {
+  auto state = find_session_state(session);
+  if (!state) return XR_ERROR_HANDLE_INVALID;
+  const auto& instance = state->instance;
+  if (instance->emulates("XR_EXT_performance_settings")) {
     if (!xr::valid_performance_hint(domain, level)) return XR_ERROR_VALIDATION_FAILURE;
     VENTURE_QUEST_RECORD_ONCE(std::string("shim: performance hint accepted, runtime controls CPU and GPU levels"));
     return XR_SUCCESS;
   }
+  const auto fn = instance->set_perf_level;
+  if (!fn) return XR_ERROR_FUNCTION_UNSUPPORTED;
+  if (domain == XR_PERF_SETTINGS_DOMAIN_CPU_EXT &&
+      state->cpu_perf_level.load(std::memory_order_relaxed) == int(level))
+    return XR_SUCCESS;
+  if (domain == XR_PERF_SETTINGS_DOMAIN_GPU_EXT &&
+      state->gpu_perf_level.load(std::memory_order_relaxed) == int(level))
+    return XR_SUCCESS;
   const auto res = fn(session, domain, level);
   if (XR_SUCCEEDED(res)) {
-    std::lock_guard lock(mutex);
-    if (const auto found = sessions.find(session); found != sessions.end()) {
-      if (domain == XR_PERF_SETTINGS_DOMAIN_CPU_EXT) found->second.cpu_perf_level = int(level);
-      else if (domain == XR_PERF_SETTINGS_DOMAIN_GPU_EXT) found->second.gpu_perf_level = int(level);
-    }
+    if (domain == XR_PERF_SETTINGS_DOMAIN_CPU_EXT) state->cpu_perf_level.store(int(level), std::memory_order_relaxed);
+    else if (domain == XR_PERF_SETTINGS_DOMAIN_GPU_EXT) state->gpu_perf_level.store(int(level), std::memory_order_relaxed);
   }
   return res;
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL get_foveation_eye_tracked_state(XrSession session,
                                                                XrFoveationEyeTrackedStateMETA* state) {
-  auto* instance = find_session(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   if (!instance->emulates("XR_META_foveation_eye_tracked")) return XR_ERROR_FUNCTION_UNSUPPORTED;
   if (!state || state->type != XR_TYPE_FOVEATION_EYE_TRACKED_STATE_META) return XR_ERROR_VALIDATION_FAILURE;
@@ -181,7 +161,7 @@ XRAPI_ATTR XrResult XRAPI_CALL get_foveation_eye_tracked_state(XrSession session
 
 XRAPI_ATTR XrResult XRAPI_CALL list_metric_paths(XrInstance handle, std::uint32_t capacity,
                                                 std::uint32_t* count, XrPath* paths) {
-  auto* instance = find_instance(handle);
+  auto instance = find_instance(handle);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   if (!instance->emulates("XR_META_performance_metrics")) return XR_ERROR_FUNCTION_UNSUPPORTED;
   if (!count || (capacity && !paths)) return XR_ERROR_VALIDATION_FAILURE;
@@ -190,37 +170,32 @@ XRAPI_ATTR XrResult XRAPI_CALL list_metric_paths(XrInstance handle, std::uint32_
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL set_metrics(XrSession session, const XrPerformanceMetricsStateMETA* state) {
-  std::lock_guard lock(mutex);
-  const auto it = sessions.find(session);
-  if (it == sessions.end()) return XR_ERROR_HANDLE_INVALID;
-  if (!it->second.instance->emulates("XR_META_performance_metrics")) return XR_ERROR_FUNCTION_UNSUPPORTED;
+  auto session_state = find_session_state(session);
+  if (!session_state) return XR_ERROR_HANDLE_INVALID;
+  if (!session_state->instance->emulates("XR_META_performance_metrics")) return XR_ERROR_FUNCTION_UNSUPPORTED;
   if (!state || state->type != XR_TYPE_PERFORMANCE_METRICS_STATE_META ||
       (state->enabled != XR_FALSE && state->enabled != XR_TRUE)) return XR_ERROR_VALIDATION_FAILURE;
-  if (state->enabled) collecting_metrics.insert(session);
-  else collecting_metrics.erase(session);
+  session_state->collecting_metrics.store(state->enabled == XR_TRUE, std::memory_order_relaxed);
   VENTURE_QUEST_RECORD_ONCE(std::string("shim: using performance metrics fallback, no host samples"));
   return XR_SUCCESS;
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL get_metrics(XrSession session, XrPerformanceMetricsStateMETA* state) {
-  std::lock_guard lock(mutex);
-  const auto it = sessions.find(session);
-  if (it == sessions.end()) return XR_ERROR_HANDLE_INVALID;
-  if (!it->second.instance->emulates("XR_META_performance_metrics")) return XR_ERROR_FUNCTION_UNSUPPORTED;
+  auto session_state = find_session_state(session);
+  if (!session_state) return XR_ERROR_HANDLE_INVALID;
+  if (!session_state->instance->emulates("XR_META_performance_metrics")) return XR_ERROR_FUNCTION_UNSUPPORTED;
   if (!state || state->type != XR_TYPE_PERFORMANCE_METRICS_STATE_META) return XR_ERROR_VALIDATION_FAILURE;
-  state->enabled = collecting_metrics.contains(session) ? XR_TRUE : XR_FALSE;
+  state->enabled = session_state->collecting_metrics.load(std::memory_order_relaxed) ? XR_TRUE : XR_FALSE;
   return XR_SUCCESS;
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL query_metric(XrSession session, XrPath path, XrPerformanceMetricsCounterMETA* out) {
-  auto* instance = find_session(session);
-  if (!instance) return XR_ERROR_HANDLE_INVALID;
+  auto session_state = find_session_state(session);
+  if (!session_state) return XR_ERROR_HANDLE_INVALID;
+  const auto& instance = session_state->instance;
   if (!instance->emulates("XR_META_performance_metrics")) return XR_ERROR_FUNCTION_UNSUPPORTED;
   if (!out || out->type != XR_TYPE_PERFORMANCE_METRICS_COUNTER_META) return XR_ERROR_VALIDATION_FAILURE;
-  {
-    std::lock_guard lock(mutex);
-    if (!collecting_metrics.contains(session)) return XR_ERROR_VALIDATION_FAILURE;
-  }
+  if (!session_state->collecting_metrics.load(std::memory_order_relaxed)) return XR_ERROR_VALIDATION_FAILURE;
   if (const auto result = metric_paths(*instance); XR_FAILED(result)) return result;
   if (std::ranges::find(instance->metric_paths, path) == instance->metric_paths.end())
     return XR_ERROR_PATH_UNSUPPORTED;
@@ -231,7 +206,7 @@ XRAPI_ATTR XrResult XRAPI_CALL query_metric(XrSession session, XrPath path, XrPe
 // A host without the visibility extension keeps sole control of its
 // boundary. Match the desktop runtime and decline every suppression request.
 XRAPI_ATTR XrResult XRAPI_CALL request_boundary_visibility(XrSession session, XrBoundaryVisibilityMETA visibility) {
-  auto* instance = find_session(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   if (!instance->emulates("XR_META_boundary_visibility")) return XR_ERROR_FUNCTION_UNSUPPORTED;
   if (visibility == XR_BOUNDARY_VISIBILITY_NOT_SUPPRESSED_META) return XR_SUCCESS;
@@ -252,7 +227,7 @@ XRAPI_ATTR XrResult XRAPI_CALL set_android_thread(XrSession session, std::int32_
 // instance creation. Give the guest the same compatibility identity as
 // Venture's OpenXR HLE. Diagnostics below still query the host directly.
 XRAPI_ATTR XrResult XRAPI_CALL instance_properties(XrInstance handle, XrInstanceProperties* properties) {
-  auto* instance = find_instance(handle);
+  auto instance = find_instance(handle);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   const auto get = resolve<PFN_xrGetInstanceProperties>(instance->next, handle, "xrGetInstanceProperties");
   if (!get) return XR_ERROR_FUNCTION_UNSUPPORTED;
@@ -264,7 +239,7 @@ XRAPI_ATTR XrResult XRAPI_CALL instance_properties(XrInstance handle, XrInstance
 // A model UUID, shared with the desktop OpenXR implementation. No device
 // serial number or platform account information is queried.
 XRAPI_ATTR XrResult XRAPI_CALL system_properties(XrInstance handle, XrSystemId system, XrSystemProperties* out) {
-  const auto* instance = find_instance(handle);
+  const auto instance = find_instance(handle);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   const auto get = resolve<PFN_xrGetSystemProperties>(instance->next, handle, "xrGetSystemProperties");
   if (!get) return XR_ERROR_FUNCTION_UNSUPPORTED;
@@ -299,7 +274,7 @@ XRAPI_ATTR XrResult XRAPI_CALL system_properties(XrInstance handle, XrSystemId s
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL poll_event(XrInstance handle, XrEventDataBuffer* out) {
-  auto* instance = find_instance(handle);
+  auto instance = find_instance(handle);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   if (!out || out->type != XR_TYPE_EVENT_DATA_BUFFER) {
 #ifdef VENTURE_TEST_XR_FALLBACKS
@@ -319,10 +294,7 @@ XRAPI_ATTR XrResult XRAPI_CALL poll_event(XrInstance handle, XrEventDataBuffer* 
   if (result == XR_SUCCESS && out->type == XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB) {
     const float next_rate =
         reinterpret_cast<const XrEventDataDisplayRefreshRateChangedFB*>(out)->toDisplayRefreshRate;
-    std::lock_guard lock(mutex);
-    for (auto& [s, entry] : sessions) {
-      if (entry.instance == instance) entry.cached_refresh_rate = next_rate > 0.0f ? next_rate : 0.0f;
-    }
+    update_instance_refresh_rate(instance.get(), next_rate);
   }
   return result;
 }

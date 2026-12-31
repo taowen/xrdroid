@@ -7,19 +7,19 @@ namespace venture::quest_layer::detail {
 
 XRAPI_ATTR XrResult XRAPI_CALL create_hand_tracker(XrSession session, const XrHandTrackerCreateInfoEXT* info,
                                                    XrHandTrackerEXT* tracker) {
-  const auto* instance = find_session(session);
+  const auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   return hands::create(instance->hand_tracking, session, info, tracker);
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL attach_action_sets(XrSession session, const XrSessionActionSetsAttachInfo* info) {
-  const auto* instance = find_session(session);
+  const auto instance = find_session(session);
   if (!instance || !instance->hand_tracking.actions) return XR_ERROR_HANDLE_INVALID;
   return instance->hand_tracking.actions->attach(session, info);
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL sync_actions(XrSession session, const XrActionsSyncInfo* info) {
-  const auto* instance = find_session(session);
+  const auto instance = find_session(session);
   if (!instance || !instance->hand_tracking.actions) return XR_ERROR_HANDLE_INVALID;
   return instance->hand_tracking.actions->sync(session, info);
 }
@@ -27,7 +27,7 @@ XRAPI_ATTR XrResult XRAPI_CALL sync_actions(XrSession session, const XrActionsSy
 // Report the profile for which the game supplied bindings when Venture
 // translated them. Never turn an unavailable controller into an active one.
 XRAPI_ATTR XrResult XRAPI_CALL current_profile(XrSession session, XrPath user, XrInteractionProfileState* out) {
-  auto* instance = find_session(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   auto get = resolve<PFN_xrGetCurrentInteractionProfile>(
       instance->next, instance->handle, "xrGetCurrentInteractionProfile");
@@ -45,7 +45,7 @@ XRAPI_ATTR XrResult XRAPI_CALL current_profile(XrSession session, XrPath user, X
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL suggest_simple(XrInstance handle, const XrInteractionProfileSuggestedBinding* info) {
-  auto* instance = find_instance(handle);
+  auto instance = find_instance(handle);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   if (!info) return XR_ERROR_VALIDATION_FAILURE;
   const auto path = resolve<PFN_xrStringToPath>(instance->next, handle, "xrStringToPath");
@@ -202,7 +202,7 @@ XRAPI_ATTR XrResult XRAPI_CALL suggest_simple(XrInstance handle, const XrInterac
 
 XRAPI_ATTR XrResult XRAPI_CALL sample_rate(XrSession session, const XrHapticActionInfo* info,
                                           XrDevicePcmSampleRateStateFB* rate) {
-  auto* instance = find_session(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   if (!instance->emulates("XR_FB_haptic_pcm")) return XR_ERROR_FUNCTION_UNSUPPORTED;
   if (!info || info->type != XR_TYPE_HAPTIC_ACTION_INFO || !rate || rate->type != XR_TYPE_DEVICE_PCM_SAMPLE_RATE_STATE_FB)
@@ -215,13 +215,13 @@ XRAPI_ATTR XrResult XRAPI_CALL sample_rate(XrSession session, const XrHapticActi
 
 XRAPI_ATTR XrResult XRAPI_CALL apply_haptics(XrSession session, const XrHapticActionInfo* action,
                                             const XrHapticBaseHeader* payload) {
-  auto* instance = find_session(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   return instance->haptics.apply(session, action, payload);
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL stop_haptics(XrSession session, const XrHapticActionInfo* action) {
-  auto* instance = find_session(session);
+  auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   return instance->haptics.stop(session, action);
 }
