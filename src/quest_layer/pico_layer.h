@@ -43,6 +43,7 @@ struct Instance {
   std::set<std::string, std::less<>> emulated;
   std::mutex profile_mutex;
   std::unordered_map<XrPath, XrPath> translated_profiles;
+  std::unordered_map<XrPath, std::size_t> translated_binding_counts;
   std::set<XrPath> native_profiles;
   const DeviceIdentity* device = &native_device_identity();
   xr::LayerBudget budget{};
@@ -55,6 +56,7 @@ struct Instance {
   bool runtime_space_warp = false;
   bool pico_sampler = false;
   bool has_pico_controller = false;
+  bool has_palm_pose = false;
   std::mutex metric_mutex;
   std::vector<XrPath> metric_paths;
 

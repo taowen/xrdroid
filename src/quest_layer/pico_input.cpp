@@ -49,7 +49,7 @@ bool is_touch_profile(std::string_view path) {
   return path == kTouch || path == kTouchPlus || path == kTouchPro;
 }
 
-bool supported_pico4_component(std::string_view path) {
+bool supported_pico4_component(std::string_view path, bool allow_palm_pose) {
   constexpr std::string_view kLeft = "/user/hand/left";
   constexpr std::string_view kRight = "/user/hand/right";
   bool left = false;
@@ -63,6 +63,7 @@ bool supported_pico4_component(std::string_view path) {
   } else {
     return false;
   }
+  if (allow_palm_pose && comp == "/input/palm_ext/pose") return true;
   if (std::ranges::find(kBothHandComponents, comp) != kBothHandComponents.end()) return true;
   if (left) return std::ranges::find(kLeftOnlyComponents, comp) != kLeftOnlyComponents.end();
   return std::ranges::find(kRightOnlyComponents, comp) != kRightOnlyComponents.end();
@@ -85,24 +86,28 @@ XrResult translate_bindings(Instance& instance, XrInstance handle,
   if (!info.suggestedBindings || !info.countSuggestedBindings) return XR_ERROR_PATH_UNSUPPORTED;
   XrPath target = XR_NULL_PATH;
   if (XR_FAILED(to_path(handle, target_profile_name, &target))) return XR_ERROR_PATH_UNSUPPORTED;
-  {
-    std::lock_guard lock(instance.profile_mutex);
-    if (instance.native_profiles.contains(target)) return XR_SUCCESS;
-  }
   std::vector<XrActionSuggestedBinding> filtered;
   filtered.reserve(info.countSuggestedBindings);
   for (std::uint32_t i = 0; i < info.countSuggestedBindings; ++i) {
     const auto& b = info.suggestedBindings[i];
     const auto text = path_to_string(to_text, handle, b.binding);
-    if (supported_pico4_component(text)) filtered.push_back(b);
+    if (supported_pico4_component(text, instance.has_palm_pose)) filtered.push_back(b);
   }
   if (filtered.empty()) return XR_ERROR_PATH_UNSUPPORTED;
+  {
+    std::lock_guard lock(instance.profile_mutex);
+    if (instance.native_profiles.contains(target)) return XR_SUCCESS;
+    if (const auto it = instance.translated_binding_counts.find(target);
+        it != instance.translated_binding_counts.end() && it->second >= filtered.size())
+      return XR_SUCCESS;
+  }
   XrInteractionProfileSuggestedBinding mapped{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING, nullptr, target,
                                                 static_cast<std::uint32_t>(filtered.size()), filtered.data()};
   const auto res = suggest(handle, &mapped);
   if (XR_SUCCEEDED(res)) {
     std::lock_guard lock(instance.profile_mutex);
     instance.translated_profiles[target] = info.interactionProfile;
+    instance.translated_binding_counts[target] = filtered.size();
     pico_log::write("shim: mapped " + std::to_string(filtered.size()) + " bindings to " + target_profile_name);
   }
   return res;

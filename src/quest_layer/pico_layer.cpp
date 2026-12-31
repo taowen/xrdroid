@@ -768,6 +768,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
     return true;
   };
   state->has_pico_controller = enable_if_present("XR_BD_controller_interaction");
+  state->has_palm_pose = enabled("XR_EXT_palm_pose");
   const bool use_hand_actions = state->emulates(pico_hands::aim) && enable_if_present("XR_EXT_hand_interaction");
   state->runtime_space_warp = enabled("XR_FB_space_warp");
   state->runtime_foveation = enabled("XR_FB_foveation");
