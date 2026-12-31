@@ -3,6 +3,7 @@ add_library(xrdroid_seccomp SHARED
   seccomp.c
   seccomp_trap.c
   sandbox_binder_core.c
+  sandbox_binder_jni.c
   sandbox_binder_rewriter.c
   sandbox_pm.c
   sandbox_window_session.c

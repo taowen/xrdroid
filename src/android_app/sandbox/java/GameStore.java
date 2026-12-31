@@ -191,6 +191,34 @@ public final class GameStore {
         }
     }
 
+    private static void cleanLegacyObbMarkers(File dir, Path skip) throws IOException {
+        if (dir == null || !dir.isDirectory() || dir.toPath().equals(skip)) return;
+        try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(dir.toPath())) {
+            for (Path existing : entries) {
+                String name = existing.getFileName().toString();
+                if (name.endsWith(".obb")
+                        && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)
+                        && Files.size(existing) == 0) {
+                    Files.deleteIfExists(existing);
+                }
+            }
+        }
+    }
+
+    private static void linkGuestAsset(Path folder, File source, int index) throws IOException {
+        if (!source.isAbsolute() || Files.isSymbolicLink(source.toPath())) return;
+        Path dest = folder.resolve(source.getName());
+        if (Files.isSymbolicLink(dest) && Files.readSymbolicLink(dest).equals(source.toPath())) return;
+        Path tempLink = folder.resolve(".lnk-" + index + "-" + System.nanoTime() + ".tmp");
+        Files.deleteIfExists(tempLink);
+        try {
+            Files.createSymbolicLink(tempLink, source.toPath());
+            Files.move(tempLink, dest, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(tempLink);
+        }
+    }
+
     static void expansions(Context context, File guest, String pkg, JSONArray files) throws Exception {
         Path index = guest.toPath().resolve("expansions");
         Path obbView = guest.toPath().resolve("obb_view");
@@ -230,30 +258,8 @@ public final class GameStore {
         }
         pruneObbView(folder, wantedNames);
         // Clean legacy 0-byte OBB markers from layout.obb and Venture's top-level OBB directory.
-        if (obb != null && obb.isDirectory() && !obb.toPath().equals(folder)) {
-            try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(obb.toPath())) {
-                for (Path existing : entries) {
-                    String name = existing.getFileName().toString();
-                    if (name.endsWith(".obb")
-                            && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)
-                            && Files.size(existing) == 0) {
-                        Files.deleteIfExists(existing);
-                    }
-                }
-            }
-        }
-        if (hostObb != null && hostObb.isDirectory() && !hostObb.toPath().equals(folder)) {
-            try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(hostObb.toPath())) {
-                for (Path existing : entries) {
-                    String name = existing.getFileName().toString();
-                    if (name.endsWith(".obb")
-                            && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)
-                            && Files.size(existing) == 0) {
-                        Files.deleteIfExists(existing);
-                    }
-                }
-            }
-        }
+        cleanLegacyObbMarkers(obb, folder);
+        cleanLegacyObbMarkers(hostObb, folder);
         Path assetFolder = hostObb != null ? Files.createDirectories(hostObb.toPath()) : null;
         for (int i = 0; i < files.length(); ++i) {
             File source = new File(files.getString(i));
@@ -297,17 +303,7 @@ public final class GameStore {
             }
             // Zero-copy POSIX symlink in internal obb_view for non-.obb game data files
             // (e.g. Beat Saber DLC, Real VR Fishing bundles, ACNexusVR data, H3VR2 .hdog).
-            if (!source.isAbsolute() || Files.isSymbolicLink(source.toPath())) continue;
-            Path dest = folder.resolve(name);
-            if (Files.isSymbolicLink(dest) && Files.readSymbolicLink(dest).equals(source.toPath())) continue;
-            Path tempLink = folder.resolve(".lnk-" + i + "-" + System.nanoTime() + ".tmp");
-            Files.deleteIfExists(tempLink);
-            try {
-                Files.createSymbolicLink(tempLink, source.toPath());
-                Files.move(tempLink, dest, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } finally {
-                Files.deleteIfExists(tempLink);
-            }
+            linkGuestAsset(folder, source, i);
         }
         if (!archives.isEmpty()) {
             Path temp = Files.createTempFile(guest.toPath(), "expansions-", ".tmp");

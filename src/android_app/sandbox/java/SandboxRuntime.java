@@ -4,24 +4,15 @@ package com.xrdroid.sandbox;
 import android.content.Context;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
-import android.content.pm.ProviderInfo;
-import android.content.res.Configuration;
-import android.os.Build;
-import android.os.Handler;
 import android.os.IBinder;
-import android.os.Message;
 import android.os.Process;
 import android.util.Log;
 import dalvik.system.PathClassLoader;
 import java.io.File;
 import java.io.IOException;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.security.Security;
-import java.util.List;
 
 /**
  * Sanbuff-faithful guest bootstrap (vdesk_bootstrap.c + vdesk_app_bind.c +
@@ -83,7 +74,7 @@ final class SandboxRuntime {
         Context appCtx = host.getApplicationContext();
         String hostPkg = host.getPackageName();
         ApplicationInfo hostAi = appCtx.getApplicationInfo();
-        IBinder hostToken = readActivityToken(host);
+        IBinder hostToken = SandboxGuestBinder.readActivityToken(host);
 
         File buildDir = GameStore.active(new File(hostAi.dataDir, "files"));
         File guestApk = new File(buildDir, "base.apk");
@@ -120,7 +111,7 @@ final class SandboxRuntime {
         try {
             Object at = Class.forName("android.app.ActivityThread")
                     .getMethod("currentActivityThread").invoke(null);
-            Object compat = defaultCompatInfo();
+            Object compat = SandboxTransactions.defaultCompatInfo();
             Method getPkgNoCheck = at.getClass().getMethod("getPackageInfoNoCheck",
                     ApplicationInfo.class, Class.forName("android.content.res.CompatibilityInfo"));
             Object loadedApk = getPkgNoCheck.invoke(at, guestInfo.applicationInfo, compat);
@@ -135,11 +126,11 @@ final class SandboxRuntime {
             File ignoredStub = new File(hostAi.nativeLibraryDir, "libxrdroid_ignored.so");
             guestLoader = new GuestClassLoader(
                     dexPath, libPath, boot, SandboxPackageStore.nativeLibName(), entrySo, ignoredStub);
-            File metaJar = prepareMetaFrameworkJar(appCtx);
+            File metaJar = SandboxGuestBinder.prepareMetaFrameworkJar(appCtx);
             if (metaJar != null) {
                 PathClassLoader metaLoader = new PathClassLoader(metaJar.getPath(), boot);
-                installMetaFrameworkFallback(guestLoader, metaLoader);
-                installMetaFrameworkFallback(ClassLoader.getSystemClassLoader(), metaLoader);
+                SandboxGuestBinder.installMetaFrameworkFallback(guestLoader, metaLoader);
+                SandboxGuestBinder.installMetaFrameworkFallback(ClassLoader.getSystemClassLoader(), metaLoader);
                 try {
                     ClassLoader.getSystemClassLoader().loadClass("com.oculus.os.AnalyticsEvent");
                     Log.i(TAG, "Meta framework fallback installed (guest + system)");
@@ -147,14 +138,14 @@ final class SandboxRuntime {
                     Log.w(TAG, "Meta framework fallback check failed", e);
                 }
             }
-            setField(loadedApk, "mClassLoader", guestLoader);
-            setField(loadedApk, "mDefaultClassLoader", guestLoader);
+            SandboxGuestBinder.setField(loadedApk, "mClassLoader", guestLoader);
+            SandboxGuestBinder.setField(loadedApk, "mDefaultClassLoader", guestLoader);
 
             String factoryName = guestInfo.applicationInfo.appComponentFactory;
             if (factoryName != null && !factoryName.isEmpty()) {
                 try {
                     Object factory = guestLoader.loadClass(factoryName).getDeclaredConstructor().newInstance();
-                    setField(loadedApk, "mAppComponentFactory", factory);
+                    SandboxGuestBinder.setField(loadedApk, "mAppComponentFactory", factory);
                 } catch (Throwable t) {
                     Log.w(TAG, "Guest AppComponentFactory unavailable: " + factoryName, t);
                 }
@@ -175,7 +166,7 @@ final class SandboxRuntime {
                     extFiles, obbDir, buildKey);
 
             // 6) Dispatch real ActivityThread.handleBindApplication (BIND_APPLICATION).
-            invokeBindApplication(at, guestInfo, loadedApk, compat, host);
+            SandboxGuestBinder.invokeBindApplication(at, guestInfo, loadedApk, compat, host);
         } catch (Throwable t) {
             throw new IllegalStateException("Guest BIND_APPLICATION failed for " + guestPkg, t);
         }
@@ -188,86 +179,6 @@ final class SandboxRuntime {
         Log.i(TAG, "Starting Sanbuff-virtualized guest " + guestPkg + "/" + mainActivity);
         SandboxLifecycle.launchMainActivity(guestPkg, mainActivity);
         PhotonMedia.attachIfNeeded(appCtx, guestPkg, guestLoader);
-    }
-
-    // Supply Horizon/Oculus framework DEX shims (assets/game/meta/*.dex) as a
-    // single read-only JAR (required by API 34+ DCL rules).
-    private static File prepareMetaFrameworkJar(Context appCtx) {
-        try {
-            String[] names = appCtx.getAssets().list("game/meta");
-            if (names == null || names.length == 0) return null;
-            java.util.Arrays.sort(names);
-            File dir = new File(appCtx.getDataDir(), "files/virtual/meta-dex");
-            Files.createDirectories(dir.toPath());
-            File jar = new File(dir, "meta-framework.jar");
-            long hostStamp = new File(appCtx.getPackageCodePath()).lastModified();
-            if (!jar.isFile() || jar.length() == 0 || jar.lastModified() < hostStamp) {
-                File temp = File.createTempFile("meta-framework-", ".tmp", dir);
-                try {
-                    try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(
-                            new java.io.FileOutputStream(temp))) {
-                        int idx = 1;
-                        byte[] buf = new byte[16384];
-                        for (String name : names) {
-                            if (!name.endsWith(".dex")) continue;
-                            String entryName = idx == 1 ? "classes.dex" : ("classes" + idx + ".dex");
-                            ++idx;
-                            java.util.zip.ZipEntry ze = new java.util.zip.ZipEntry(entryName);
-                            zos.putNextEntry(ze);
-                            try (java.io.InputStream in = appCtx.getAssets().open("game/meta/" + name)) {
-                                int n;
-                                while ((n = in.read(buf)) != -1) zos.write(buf, 0, n);
-                            }
-                            zos.closeEntry();
-                        }
-                    }
-                    if (!temp.setReadOnly()) {
-                        Log.w(TAG, "Could not seal meta-framework.jar");
-                    }
-                    Files.move(temp.toPath(), jar.toPath(),
-                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
-                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
-                } finally {
-                    Files.deleteIfExists(temp.toPath());
-                }
-            }
-            return jar;
-        } catch (Throwable t) {
-            Log.w(TAG, "Meta framework JAR fallback unavailable: " + t.getMessage());
-            return null;
-        }
-    }
-
-    // Native engine threads with no Java frame (e.g. libMetaXRAudioUnity.so)
-    // resolve JNI FindClass calls against ClassLoader.getSystemClassLoader().
-    // Append a filtered fallback loader after guest/device classes so real
-    // implementations always win (mirrors arctrl QuestPlatformSupplements.kt).
-    private static void installMetaFrameworkFallback(ClassLoader target, final ClassLoader metaLoader) {
-        if (!(target instanceof dalvik.system.BaseDexClassLoader)) return;
-        try {
-            Field field = dalvik.system.BaseDexClassLoader.class
-                    .getDeclaredField("sharedLibraryLoadersAfter");
-            field.setAccessible(true);
-            ClassLoader[] existing = (ClassLoader[]) field.get(target);
-            int len = existing == null ? 0 : existing.length;
-            ClassLoader[] updated = new ClassLoader[len + 1];
-            if (len > 0) System.arraycopy(existing, 0, updated, 0, len);
-            updated[len] = new ClassLoader(null) {
-                @Override protected Class<?> loadClass(String name, boolean resolve)
-                        throws ClassNotFoundException {
-                    if (!name.startsWith("com.oculus.os.")
-                            && !name.startsWith("horizonos.")
-                            && !name.startsWith("metavr.os.")) {
-                        throw new ClassNotFoundException(name);
-                    }
-                    return metaLoader.loadClass(name);
-                }
-            };
-            field.set(target, updated);
-        } catch (Throwable t) {
-            Log.w(TAG, "Could not install meta fallback on " + target.getClass().getName()
-                    + ": " + t.getMessage());
-        }
     }
 
     private static void mountVirtualFilesystem(Context appCtx, File buildDir, File guestApk,
@@ -362,116 +273,6 @@ final class SandboxRuntime {
             registerPathPrefix(from, to.getPath(), skipVenture);
         } catch (IllegalStateException e) {
             Log.w(TAG, "Optional prefix skipped " + from + ": " + e.getMessage());
-        }
-    }
-
-    private static void invokeBindApplication(Object at, PackageInfo guestInfo, Object loadedApk,
-                                              Object compat, StubActivity host)
-            throws ReflectiveOperationException {
-        try {
-            Security.removeProvider("AndroidNSSP");
-        } catch (Throwable ignored) {
-        }
-        Class<?> bindCls = Class.forName("android.app.ActivityThread$AppBindData");
-        Constructor<?> ctor = bindCls.getDeclaredConstructor();
-        ctor.setAccessible(true);
-        Object bindData = ctor.newInstance();
-        String pkg = guestInfo.packageName;
-        Configuration cfg = new Configuration(host.getResources().getConfiguration());
-        List<ProviderInfo> providers = SandboxPackageStore.providersForMainProcess();
-        setField(bindData, "appInfo", guestInfo.applicationInfo);
-        setField(bindData, "info", loadedApk);
-        setField(bindData, "processName", pkg);
-        setField(bindData, "providers", providers);
-        setField(bindData, "compatInfo", compat);
-        setField(bindData, "config", cfg);
-        long[] emptyChanges = new long[0];
-        setOptionalField(bindData, "disabledCompatChanges", emptyChanges);
-        setOptionalField(bindData, "mLoggableCompatChanges", emptyChanges);
-
-        try {
-            Method setArgV0 = Process.class.getMethod("setArgV0", String.class);
-            setArgV0.invoke(null, pkg);
-        } catch (Throwable ignored) {
-        }
-
-        Field mHF = at.getClass().getDeclaredField("mH");
-        mHF.setAccessible(true);
-        Handler mH = (Handler) mHF.get(at);
-        int bindWhat = 110; // ActivityThread.H.BIND_APPLICATION
-        try {
-            Field whatF = mH.getClass().getDeclaredField("BIND_APPLICATION");
-            whatF.setAccessible(true);
-            bindWhat = whatF.getInt(null);
-        } catch (NoSuchFieldException ignored) {
-        }
-        if (Build.VERSION.SDK_INT > 32) {
-            try {
-                Class<?> tsCls = Class.forName("android.net.TrafficStats");
-                try {
-                    Field initF = tsCls.getDeclaredField("sInitialized");
-                    initF.setAccessible(true);
-                    initF.setBoolean(null, false);
-                } catch (NoSuchFieldException ignored) {
-                    Field svcF = tsCls.getDeclaredField("sStatsService");
-                    svcF.setAccessible(true);
-                    svcF.set(null, null);
-                }
-            } catch (Throwable ignored) {
-            }
-        }
-
-        Message msg = Message.obtain();
-        msg.what = bindWhat;
-        msg.obj = bindData;
-        mH.handleMessage(msg);
-        msg.recycle();
-        Log.i(TAG, "handleBindApplication completed for " + pkg
-                + " (providers=" + providers.size() + ")");
-    }
-
-    private static IBinder readActivityToken(StubActivity host) {
-        try {
-            Method m = android.app.Activity.class.getMethod("getActivityToken");
-            Object t = m.invoke(host);
-            return t instanceof IBinder ? (IBinder) t : null;
-        } catch (Throwable ignored) {
-            return null;
-        }
-    }
-
-    private static Object defaultCompatInfo() throws ReflectiveOperationException {
-        Class<?> compatCls = Class.forName("android.content.res.CompatibilityInfo");
-        Field def = compatCls.getDeclaredField("DEFAULT_COMPATIBILITY_INFO");
-        def.setAccessible(true);
-        return def.get(null);
-    }
-
-    private static void setField(Object target, String name, Object value)
-            throws ReflectiveOperationException {
-        for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
-            try {
-                Field f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                f.set(target, value);
-                return;
-            } catch (NoSuchFieldException ignored) {
-            }
-        }
-        throw new NoSuchFieldException(target.getClass().getName() + "." + name);
-    }
-
-    private static void setOptionalField(Object target, String name, Object value) {
-        for (Class<?> c = target.getClass(); c != null; c = c.getSuperclass()) {
-            try {
-                Field f = c.getDeclaredField(name);
-                f.setAccessible(true);
-                f.set(target, value);
-                return;
-            } catch (NoSuchFieldException ignored) {
-            } catch (Throwable t) {
-                return;
-            }
         }
     }
 }

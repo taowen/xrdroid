@@ -8,17 +8,12 @@ import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.PermissionInfo;
-import android.content.res.Configuration;
 import android.os.Binder;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.Log;
-import java.lang.reflect.Constructor;
-import java.lang.reflect.Field;
-import java.lang.reflect.Method;
-import java.lang.reflect.Modifier;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -122,13 +117,13 @@ final class SandboxLifecycle {
         if (prevTop != null && !prevTop.paused) {
             prevTop.paused = true;
             try {
-                dispatchPauseTransaction(prevTop.token);
+                SandboxTransactions.dispatchPauseTransaction(prevTop.token);
             } catch (Throwable t) {
                 Log.w(TAG, "Pause caller failed before launching " + info.name + ": " + t.getMessage());
             }
         }
         try {
-            dispatchLaunchTransaction(token, intent, info);
+            SandboxTransactions.dispatchLaunchTransaction(sHost, token, intent, info);
             Log.i(TAG, "Launched guest Activity via ClientTransaction: " + info.name);
             return 0; // ActivityManager.START_SUCCESS
         } catch (Throwable t) {
@@ -149,13 +144,13 @@ final class SandboxLifecycle {
             if (entry == null) return false;
         }
         try {
-            dispatchDestroyTransaction(token, true);
+            SandboxTransactions.dispatchDestroyTransaction(token, true);
         } catch (Throwable t) {
             Log.w(TAG, "Destroy transaction failed: " + t.getMessage());
         }
         if (entry.callerToken != null && entry.requestCode >= 0) {
             try {
-                dispatchActivityResult(entry.callerToken, entry.resultWho,
+                SandboxTransactions.dispatchActivityResult(entry.callerToken, entry.resultWho,
                         entry.requestCode, resultCode, data);
             } catch (Throwable ignored) {
             }
@@ -168,7 +163,7 @@ final class SandboxLifecycle {
         if (nextTop != null && nextTop.paused) {
             nextTop.paused = false;
             try {
-                dispatchResumeTransaction(nextTop.token);
+                SandboxTransactions.dispatchResumeTransaction(nextTop.token);
                 Log.i(TAG, "Resumed caller guest Activity: " + nextTop.className);
             } catch (Throwable t) {
                 Log.w(TAG, "Resume caller failed for " + nextTop.className + ": " + t.getMessage());
@@ -330,7 +325,7 @@ final class SandboxLifecycle {
         }
         if (top != null) {
             try {
-                dispatchActivityResult(top.token, null, requestCode, resultCode, data);
+                SandboxTransactions.dispatchActivityResult(top.token, null, requestCode, resultCode, data);
             } catch (Throwable ignored) {
             }
         }
@@ -346,7 +341,7 @@ final class SandboxLifecycle {
         }
         if (top != null) {
             try {
-                dispatchPauseTransaction(top.token);
+                SandboxTransactions.dispatchPauseTransaction(top.token);
             } catch (Throwable t) {
                 Log.w(TAG, "dispatchPauseTransaction failed: " + t.getMessage());
             }
@@ -365,7 +360,7 @@ final class SandboxLifecycle {
         }
         if (shouldResume) {
             try {
-                dispatchResumeTransaction(top.token);
+                SandboxTransactions.dispatchResumeTransaction(top.token);
                 Log.i(TAG, "Resumed guest Activity: " + top.className);
             } catch (Throwable t) {
                 Log.w(TAG, "dispatchResumeTransaction failed: " + t.getMessage());
@@ -381,7 +376,7 @@ final class SandboxLifecycle {
         }
         for (int i = copy.size() - 1; i >= 0; --i) {
             try {
-                dispatchDestroyTransaction(copy.get(i).token, true);
+                SandboxTransactions.dispatchDestroyTransaction(copy.get(i).token, true);
             } catch (Throwable ignored) {
             }
         }
@@ -389,7 +384,7 @@ final class SandboxLifecycle {
 
     private static void deliverPermissionResult(IBinder resultTo, String resultWho, int reqCode,
                                                 String[] perms, int[] grants) {
-        IBinder targetToken = (resultTo != null && findActivityByToken(resultTo) != null)
+        IBinder targetToken = (resultTo != null && SandboxTransactions.findActivityByToken(resultTo) != null)
                 ? resultTo : null;
         if (targetToken == null) {
             Entry top;
@@ -403,313 +398,12 @@ final class SandboxLifecycle {
             Intent data = new Intent("android.content.pm.action.REQUEST_PERMISSIONS");
             data.putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_NAMES", perms);
             data.putExtra("android.content.pm.extra.REQUEST_PERMISSIONS_RESULTS", grants);
-            dispatchActivityResult(targetToken, resultWho, reqCode, Activity.RESULT_OK, data);
+            SandboxTransactions.dispatchActivityResult(targetToken, resultWho, reqCode, Activity.RESULT_OK, data);
             return;
         }
-        Activity act = findActivityByToken(targetToken);
+        Activity act = SandboxTransactions.findActivityByToken(targetToken);
         if (act != null) {
             act.onRequestPermissionsResult(reqCode >= 0 ? reqCode : 0, perms, grants);
-        }
-    }
-
-    @SuppressWarnings("unchecked")
-    private static Activity findActivityByToken(IBinder token) {
-        try {
-            Class<?> atCls = Class.forName("android.app.ActivityThread");
-            Object at = atCls.getMethod("currentActivityThread").invoke(null);
-            Field mActs = atCls.getDeclaredField("mActivities");
-            mActs.setAccessible(true);
-            Object map = mActs.get(at);
-            if (map == null) return null;
-            Method getM = map.getClass().getMethod("get", Object.class);
-            Object record = getM.invoke(map, token);
-            if (record == null) return null;
-            Field actField = record.getClass().getDeclaredField("activity");
-            actField.setAccessible(true);
-            return (Activity) actField.get(record);
-        } catch (Throwable t) {
-            return null;
-        }
-    }
-
-    private static Object currentActivityThread() throws ReflectiveOperationException {
-        return Class.forName("android.app.ActivityThread")
-                .getMethod("currentActivityThread").invoke(null);
-    }
-
-    private static Object defaultCompatInfo() throws ReflectiveOperationException {
-        Class<?> compatCls = Class.forName("android.content.res.CompatibilityInfo");
-        Field def = compatCls.getDeclaredField("DEFAULT_COMPATIBILITY_INFO");
-        def.setAccessible(true);
-        return def.get(null);
-    }
-
-    private static Object currentConfiguration(Object at) throws ReflectiveOperationException {
-        Field boundF = at.getClass().getDeclaredField("mBoundApplication");
-        boundF.setAccessible(true);
-        Object bound = boundF.get(at);
-        if (bound != null) {
-            Field cfgF = bound.getClass().getDeclaredField("config");
-            cfgF.setAccessible(true);
-            Object cfg = cfgF.get(bound);
-            if (cfg != null) return cfg;
-        }
-        return sHost != null ? sHost.getResources().getConfiguration() : new Configuration();
-    }
-
-    private static Object makeClientTransaction(Object appThread, IBinder token)
-            throws ReflectiveOperationException {
-        Class<?> ctCls = Class.forName("android.app.servertransaction.ClientTransaction");
-        for (Method m : ctCls.getDeclaredMethods()) {
-            if ("obtain".equals(m.getName()) && Modifier.isStatic(m.getModifiers())
-                    && m.getParameterCount() == 2) {
-                m.setAccessible(true);
-                return m.invoke(null, appThread, token);
-            }
-        }
-        for (Constructor<?> c : ctCls.getDeclaredConstructors()) {
-            if (c.getParameterCount() == 1) {
-                c.setAccessible(true);
-                Object ct = c.newInstance(appThread);
-                try {
-                    Method setTok = ctCls.getDeclaredMethod("setActivityTokenIfNotSet", IBinder.class);
-                    setTok.setAccessible(true);
-                    setTok.invoke(ct, token);
-                } catch (NoSuchMethodException ignored) {
-                }
-                return ct;
-            }
-        }
-        throw new NoSuchMethodException("ClientTransaction factory not found");
-    }
-
-    private static boolean hasParcelParam(Class<?>[] types) {
-        for (Class<?> t : types) {
-            if ("android.os.Parcel".equals(t.getName())) return true;
-        }
-        return false;
-    }
-
-    private static Object makeItem(String className, String factoryName, IBinder token,
-                                   Intent intent, ActivityInfo info, Configuration config,
-                                   Object compatInfo, boolean finished)
-            throws ReflectiveOperationException {
-        Class<?> cls = Class.forName(className);
-        Object winInfo = null;
-        try {
-            Class<?> awi = Class.forName("android.window.ActivityWindowInfo");
-            Constructor<?> awiC = awi.getDeclaredConstructor();
-            awiC.setAccessible(true);
-            winInfo = awiC.newInstance();
-        } catch (Throwable ignored) {
-        }
-
-        Method bestMethod = null;
-        for (Method m : cls.getDeclaredMethods()) {
-            if (!factoryName.equals(m.getName()) || !Modifier.isStatic(m.getModifiers())) continue;
-            if (hasParcelParam(m.getParameterTypes())) continue;
-            if (bestMethod == null || m.getParameterCount() > bestMethod.getParameterCount()) {
-                bestMethod = m;
-            }
-        }
-        if (bestMethod != null) {
-            bestMethod.setAccessible(true);
-            Object[] args = fillArgs(bestMethod.getParameterTypes(), token, intent, info, config,
-                    compatInfo, winInfo, finished);
-            return bestMethod.invoke(null, args);
-        }
-
-        Constructor<?> bestCtor = null;
-        for (Constructor<?> c : cls.getDeclaredConstructors()) {
-            if (hasParcelParam(c.getParameterTypes())) continue;
-            if (bestCtor == null || c.getParameterCount() > bestCtor.getParameterCount()) {
-                bestCtor = c;
-            }
-        }
-        if (bestCtor != null) {
-            bestCtor.setAccessible(true);
-            Object[] args = fillArgs(bestCtor.getParameterTypes(), token, intent, info, config,
-                    compatInfo, winInfo, finished);
-            return bestCtor.newInstance(args);
-        }
-        throw new NoSuchMethodException(className + "." + factoryName);
-    }
-
-    private static Object[] fillArgs(Class<?>[] types, IBinder token, Intent intent,
-                                     ActivityInfo info, Configuration config,
-                                     Object compatInfo, Object winInfo, boolean finished) {
-        Object[] args = new Object[types.length];
-        int boolIdx = 0;
-        boolean tokenUsed = false;
-        for (int i = 0; i < types.length; ++i) {
-            Class<?> t = types[i];
-            if (t == int.class) {
-                args[i] = Integer.valueOf(0);
-            } else if (t == boolean.class) {
-                args[i] = Boolean.valueOf(boolIdx == 0 ? finished : false);
-                ++boolIdx;
-            } else if (t == IBinder.class) {
-                args[i] = tokenUsed ? null : token;
-                tokenUsed = true;
-            } else if (t == Intent.class) {
-                args[i] = intent;
-            } else if (t == ActivityInfo.class) {
-                args[i] = info;
-            } else if (t == Configuration.class) {
-                args[i] = config;
-            } else if (t.getName().equals("android.content.res.CompatibilityInfo")) {
-                args[i] = compatInfo;
-            } else if (t.getName().equals("android.window.ActivityWindowInfo")) {
-                args[i] = winInfo;
-            } else {
-                args[i] = null;
-            }
-        }
-        return args;
-    }
-
-    private static void addTransactionItem(Object ct, Object item) throws ReflectiveOperationException {
-        try {
-            Method add = ct.getClass().getMethod("addTransactionItem",
-                    Class.forName("android.app.servertransaction.ClientTransactionItem"));
-            add.invoke(ct, item);
-            return;
-        } catch (NoSuchMethodException ignored) {
-        }
-        try {
-            Method add = ct.getClass().getMethod("addCallback",
-                    Class.forName("android.app.servertransaction.ClientTransactionItem"));
-            add.invoke(ct, item);
-            return;
-        } catch (NoSuchMethodException ignored) {
-        }
-        Method set = ct.getClass().getMethod("setLifecycleStateRequest",
-                Class.forName("android.app.servertransaction.ActivityLifecycleItem"));
-        set.invoke(ct, item);
-    }
-
-    private static void addLifecycleItem(Object ct, Object item) throws ReflectiveOperationException {
-        try {
-            Method add = ct.getClass().getMethod("addTransactionItem",
-                    Class.forName("android.app.servertransaction.ClientTransactionItem"));
-            add.invoke(ct, item);
-            return;
-        } catch (NoSuchMethodException ignored) {
-        }
-        Method set = ct.getClass().getMethod("setLifecycleStateRequest",
-                Class.forName("android.app.servertransaction.ActivityLifecycleItem"));
-        set.invoke(ct, item);
-    }
-
-    private static void schedule(Object ct, Object appThread) throws ReflectiveOperationException {
-        try {
-            Method m = ct.getClass().getMethod("schedule");
-            m.invoke(ct);
-            return;
-        } catch (NoSuchMethodException ignored) {
-        }
-        Method m = appThread.getClass().getMethod("scheduleTransaction", ct.getClass());
-        m.invoke(appThread, ct);
-    }
-
-    private static void dispatchLaunchTransaction(IBinder token, Intent intent, ActivityInfo info)
-            throws ReflectiveOperationException {
-        Object at = currentActivityThread();
-        Object appThread = at.getClass().getMethod("getApplicationThread").invoke(at);
-        Configuration config = (Configuration) currentConfiguration(at);
-        Object compat = defaultCompatInfo();
-        Object ct = makeClientTransaction(appThread, token);
-        Object launchItem = makeItem("android.app.servertransaction.LaunchActivityItem",
-                "obtain", token, intent, info, config, compat, true);
-        addTransactionItem(ct, launchItem);
-        Object resumeItem = makeItem("android.app.servertransaction.ResumeActivityItem",
-                "obtain", token, null, null, null, compat, true);
-        addLifecycleItem(ct, resumeItem);
-        schedule(ct, appThread);
-    }
-
-    private static void dispatchResumeTransaction(IBinder token) throws ReflectiveOperationException {
-        Object at = currentActivityThread();
-        Object appThread = at.getClass().getMethod("getApplicationThread").invoke(at);
-        Object ct = makeClientTransaction(appThread, token);
-        Object item = makeItem("android.app.servertransaction.ResumeActivityItem",
-                "obtain", token, null, null, null, defaultCompatInfo(), true);
-        addLifecycleItem(ct, item);
-        schedule(ct, appThread);
-    }
-
-    private static void dispatchPauseTransaction(IBinder token) throws ReflectiveOperationException {
-        Object at = currentActivityThread();
-        Object appThread = at.getClass().getMethod("getApplicationThread").invoke(at);
-        Object ct = makeClientTransaction(appThread, token);
-        Object item = makeItem("android.app.servertransaction.PauseActivityItem",
-                "obtain", token, null, null, null, defaultCompatInfo(), false);
-        addLifecycleItem(ct, item);
-        schedule(ct, appThread);
-    }
-
-    private static void dispatchDestroyTransaction(IBinder token, boolean finished)
-            throws ReflectiveOperationException {
-        Object at = currentActivityThread();
-        Object appThread = at.getClass().getMethod("getApplicationThread").invoke(at);
-        Object ct = makeClientTransaction(appThread, token);
-        Object item = makeItem("android.app.servertransaction.DestroyActivityItem",
-                "obtain", token, null, null, null, defaultCompatInfo(), finished);
-        addLifecycleItem(ct, item);
-        schedule(ct, appThread);
-    }
-
-    private static void dispatchActivityResult(IBinder token, String who, int reqCode,
-                                               int resCode, Intent data) {
-        Activity act = findActivityByToken(token);
-        if (act == null) return;
-        try {
-            Method m = Activity.class.getDeclaredMethod("dispatchActivityResult",
-                    String.class, int.class, int.class, Intent.class);
-            m.setAccessible(true);
-            m.invoke(act, who, Integer.valueOf(reqCode), Integer.valueOf(resCode), data);
-            Log.i(TAG, "Delivered activity result req=" + reqCode + " res=" + resCode
-                    + " to " + act.getClass().getName());
-            return;
-        } catch (NoSuchMethodException ignored) {
-        } catch (Throwable t) {
-            Log.w(TAG, "dispatchActivityResult(4) failed: " + t.getMessage());
-        }
-        // API 35/36 added ComponentCaller (and optional trailing params) to dispatchActivityResult.
-        for (Method m : Activity.class.getDeclaredMethods()) {
-            if (!"dispatchActivityResult".equals(m.getName())) continue;
-            Class<?>[] pt = m.getParameterTypes();
-            if (pt.length < 4 || pt[0] != String.class || pt[1] != int.class
-                    || pt[2] != int.class || pt[3] != Intent.class) continue;
-            try {
-                Object[] args = new Object[pt.length];
-                args[0] = who;
-                args[1] = Integer.valueOf(reqCode);
-                args[2] = Integer.valueOf(resCode);
-                args[3] = data;
-                for (int i = 4; i < pt.length; ++i) {
-                    if (pt[i] == int.class) args[i] = Integer.valueOf(0);
-                    else if (pt[i] == boolean.class) args[i] = Boolean.FALSE;
-                    else args[i] = null;
-                }
-                m.setAccessible(true);
-                m.invoke(act, args);
-                Log.i(TAG, "Delivered activity result(" + pt.length + ") req=" + reqCode
-                        + " res=" + resCode + " to " + act.getClass().getName());
-                return;
-            } catch (Throwable t) {
-                Log.w(TAG, "dispatchActivityResult(" + pt.length + ") failed: " + t.getMessage());
-            }
-        }
-        try {
-            Method m = Activity.class.getDeclaredMethod("onActivityResult",
-                    int.class, int.class, Intent.class);
-            m.setAccessible(true);
-            m.invoke(act, Integer.valueOf(reqCode), Integer.valueOf(resCode), data);
-            Log.i(TAG, "Delivered onActivityResult fallback req=" + reqCode
-                    + " res=" + resCode + " to " + act.getClass().getName());
-        } catch (Throwable t) {
-            Log.w(TAG, "onActivityResult fallback failed: " + t.getMessage());
         }
     }
 }

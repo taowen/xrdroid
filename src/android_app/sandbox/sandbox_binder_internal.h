@@ -137,8 +137,6 @@ typedef struct {
     jmethodID ps_find_rcv_info;
     jmethodID ps_resolve_intent;
     jmethodID ps_query_intent_acts;
-    jmethodID ps_make_parceled_list;
-    jmethodID ps_make_resolve_info;
     jmethodID ps_make_install_source;
 
     jmethodID lc_is_virtual_token;

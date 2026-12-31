@@ -32,6 +32,7 @@
 #if __has_include(<vulkan/vulkan.h>)
 #include "runtime/xr/sampler_types.h"
 #endif
+#include "quest_layer/pico_views.h"
 #include "quest_layer/surface.h"
 
 #include <algorithm>
@@ -130,13 +131,6 @@ struct Instance {
 
 std::mutex mutex;
 std::unordered_map<XrInstance, std::unique_ptr<Instance>> instances;
-// The graphics binding belongs to a session. An instance may be reused
-// for another session with a different API and image origin.
-struct PicoViews {
-  bool vulkan = false;
-  bool gles = false;
-  bool mutable_stereo_fov = false;
-};
 struct Session {
   Instance* instance;
   PicoViews views;
@@ -346,22 +340,6 @@ xr::LayerBudget layer_budget(const Instance& instance, XrSystemId system) {
   return budget;
 }
 
-PicoViews pico_views(const Instance& instance, const XrSessionCreateInfo& info) {
-  PicoViews views;
-  for (auto* item = static_cast<const XrBaseInStructure*>(info.next); item; item = item->next) {
-    if (item->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) views.vulkan = true;
-    if (item->type == XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR) views.gles = true;
-  }
-  if (!views.vulkan && !views.gles) return {};
-  const auto get = resolve<PFN_xrGetViewConfigurationProperties>(
-      instance.next, instance.handle, "xrGetViewConfigurationProperties");
-  XrViewConfigurationProperties properties{XR_TYPE_VIEW_CONFIGURATION_PROPERTIES};
-  views.mutable_stereo_fov = get &&
-      XR_SUCCEEDED(get(instance.handle, info.systemId, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, &properties)) &&
-      properties.fovMutable == XR_TRUE;
-  return views;
-}
-
 XRAPI_ATTR XrResult XRAPI_CALL create_session(XrInstance handle, const XrSessionCreateInfo* info, XrSession* session) {
   auto* instance = find_instance(handle);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
@@ -372,7 +350,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_session(XrInstance handle, const XrSession
   if (XR_SUCCEEDED(result)) {
     // An instance has one session at a time; its frame timing starts here.
     records::write("session created");
-    const auto views = instance->pico_runtime && info ? pico_views(*instance, *info) : PicoViews{};
+    const auto views = instance->pico_runtime && info ? query_pico_views(instance->next, handle, *info) : PicoViews{};
     instance->parallel_views.store(instance->pico_runtime && views.gles, std::memory_order_release);
     if (instance->spatial.active()) anchors::start(*session, instance->spatial);
     instance->stereo_target_created.store(false, std::memory_order_relaxed);
@@ -698,29 +676,10 @@ XRAPI_ATTR XrResult XRAPI_CALL locate_views(XrSession session, const XrViewLocat
   const auto result = instance->locate_views(session, info, state, capacity, count, views);
   if (!XR_SUCCEEDED(result) || !instance->parallel_views.load(std::memory_order_acquire) || !info ||
       info->viewConfigurationType != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO ||
-      capacity < 2 || !count || *count != 2 || !views)
+      capacity < 2 || !count)
     return result;
-  const auto& left = views[0].pose.orientation;
-  const auto& right = views[1].pose.orientation;
-  const float dot = left.x * right.x + left.y * right.y + left.z * right.z + left.w * right.w;
-  const float sign = dot < 0.0f ? -1.0f : 1.0f;
-  XrQuaternionf middle{left.x + sign * right.x, left.y + sign * right.y,
-                       left.z + sign * right.z, left.w + sign * right.w};
-  const float len = std::sqrt(middle.x * middle.x + middle.y * middle.y +
-                              middle.z * middle.z + middle.w * middle.w);
-  if (!(len > 0.001f)) return result;
-  middle.x /= len;
-  middle.y /= len;
-  middle.z /= len;
-  middle.w /= len;
-  const float left_len = std::sqrt(left.x * left.x + left.y * left.y + left.z * left.z + left.w * left.w);
-  const float right_len = std::sqrt(right.x * right.x + right.y * right.y + right.z * right.z + right.w * right.w);
-  const float cos_half = (left_len > 0.001f && right_len > 0.001f)
-                             ? std::min(1.0f, std::fabs(dot) / (left_len * right_len))
-                             : 1.0f;
-  const float cant_deg = 2.0f * std::acos(cos_half) * (180.0f / 3.14159265f);
-  views[0].pose.orientation = views[1].pose.orientation = middle;
-  if (cant_deg > 0.05f) {
+  float cant_deg = 0.0f;
+  if (align_parallel_stereo_views(views, *count, cant_deg) && cant_deg > 0.05f) {
     char msg[128];
     std::snprintf(msg, sizeof msg,
                   "shim: aligned PICO canted stereo views (%.2f deg) to parallel eye cameras", cant_deg);
@@ -1080,31 +1039,6 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_swapchain(XrSwapchain swapchain) {
   }
   return result;
 }
-
-// On PICO, OVRPlugin setting the default Vulkan sampler can turn every
-// channel black (Vulkan IDENTITY and GL_ZERO both have value zero). Leave
-// the initial sampler alone. Once a game changes it, even a reset has to
-// go to the runtime. Do not discard custom filtering or channel mappings.
-#ifdef XR_USE_GRAPHICS_API_VULKAN
-bool default_vulkan_sampling(const XrSwapchainStateSamplerVulkanFB& s, std::uint32_t mip_count) {
-  return xr::valid_sampler(s) && s.minFilter == VK_FILTER_LINEAR && s.magFilter == VK_FILTER_LINEAR &&
-         (mip_count == 1 || s.mipmapMode == VK_SAMPLER_MIPMAP_MODE_NEAREST) && s.maxAnisotropy == 1 &&
-         s.wrapModeS == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE && s.wrapModeT == VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE &&
-         s.swizzleRed == VK_COMPONENT_SWIZZLE_IDENTITY && s.swizzleGreen == VK_COMPONENT_SWIZZLE_IDENTITY &&
-         s.swizzleBlue == VK_COMPONENT_SWIZZLE_IDENTITY && s.swizzleAlpha == VK_COMPONENT_SWIZZLE_IDENTITY;
-}
-
-// OVRPlugin can pass an unset Vulkan sampler (maxAnisotropy == 0 and all four
-// swizzles == VK_COMPONENT_SWIZZLE_ZERO) on Unity video/overlay swapchains.
-// PICO interprets the four ZERO swizzles literally, turning the layer black.
-bool unset_oculus_vulkan_sampler(const XrSwapchainStateSamplerVulkanFB& s) {
-  return s.maxAnisotropy == 0 &&
-         s.swizzleRed == VK_COMPONENT_SWIZZLE_ZERO &&
-         s.swizzleGreen == VK_COMPONENT_SWIZZLE_ZERO &&
-         s.swizzleBlue == VK_COMPONENT_SWIZZLE_ZERO &&
-         s.swizzleAlpha == VK_COMPONENT_SWIZZLE_ZERO;
-}
-#endif
 
 XRAPI_ATTR XrResult XRAPI_CALL update_swapchain(XrSwapchain swapchain, const XrSwapchainStateBaseHeaderFB* state) {
   std::unique_lock lock(mutex);
