@@ -820,6 +820,9 @@ class ManifestPermissions(unittest.TestCase):
     # Runtime permissions, each with the newest API level that needs it
     # (None: every level).
     RUNTIME = {'android.permission.WRITE_EXTERNAL_STORAGE': 29}
+    # Vendor XR permission requested dynamically by GuestPlatformInit only when
+    # a sandboxed guest game declares hand tracking.
+    SANDBOX_XR = {'com.picovr.permission.HAND_TRACKING'}
     NEVER = {
         'android.permission.MANAGE_EXTERNAL_STORAGE',
         'android.permission.READ_EXTERNAL_STORAGE',
@@ -887,7 +890,11 @@ class ManifestPermissions(unittest.TestCase):
     def test_only_known_permissions(self):
         declared = self.permissions()
         self.assertFalse(set(declared) & self.NEVER)
-        self.assertEqual(set(declared) - self.NORMAL - set(self.RUNTIME), set())
+        self.assertEqual(set(declared) - self.NORMAL - set(self.RUNTIME) - self.SANDBOX_XR, set())
+        sandbox_init = (ROOT / 'src/android_app/sandbox/java/GuestPlatformInit.java').read_text(encoding='utf-8')
+        for perm in self.SANDBOX_XR:
+            if perm in declared:
+                self.assertIn(perm, sandbox_init)
 
     def test_runtime_permissions_are_bounded_and_requested(self):
         declared = self.permissions()

@@ -7,6 +7,7 @@
 #include <map>
 #include <mutex>
 #include <sys/system_properties.h>
+#include <tuple>
 #include <type_traits>
 #include <unistd.h>
 
@@ -20,6 +21,10 @@ inline std::map<XrAction, std::string> names;
 inline std::map<XrAction, XrActionType> types;
 inline std::map<XrPath, std::string> hands;
 inline std::map<XrSpace, XrActionSpaceCreateInfo> spaces;
+inline std::atomic_uint tracked_sides{0};
+inline std::map<std::tuple<XrSession, XrAction, XrPath>, XrTime> presses;
+inline std::atomic_uint released_sides{0};
+inline std::atomic_uint locate_failures{0};
 inline Clock::time_point next_check, until;
 inline std::string name, hand;
 inline float x, y;
@@ -47,8 +52,14 @@ inline bool apply(XrActionSet, const XrActionCreateInfo* info, XrAction* out) {
 }
 inline bool apply(XrAction action) {
   std::lock_guard lock(mutex);
+  std::erase_if(presses, [action](const auto& p) { return std::get<1>(p.first) == action; });
   names.erase(action);
   types.erase(action);
+  return false;
+}
+inline bool apply(XrSession session_handle) {
+  std::lock_guard lock(mutex);
+  std::erase_if(presses, [session_handle](const auto& p) { return std::get<0>(p.first) == session_handle; });
   return false;
 }
 inline bool apply(XrSession, const XrActionSpaceCreateInfo* info, XrSpace* out) {
@@ -61,6 +72,98 @@ inline bool apply(XrSpace space) {
   std::lock_guard lock(mutex);
   spaces.erase(space);
   return false;
+}
+
+// Observe runtime results before debug adjustments. A hand subaction is a
+// path, not proof of whether the source is a controller or hand tracking.
+inline void observe_tracking(XrSpace space, XrSpaceLocationFlags flags) {
+  constexpr auto required = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT |
+                            XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT | XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
+  if ((flags & required) != required || enabled || tracked_sides.load(std::memory_order_relaxed) == 3) return;
+  std::lock_guard lock(mutex);
+  const auto it = spaces.find(space);
+  if (it == spaces.end()) return;
+  const auto side = hands.find(it->second.subactionPath);
+  if (side == hands.end()) return;
+  const unsigned bit = side->second == "left" ? 1 : 2;
+  if (!(tracked_sides.fetch_or(bit, std::memory_order_relaxed) & bit))
+    records::write("input: " + side->second + " action space orientation and position valid and tracked");
+}
+
+// Pair transitions on the same runtime action and subaction. Aggregate
+// queries cannot establish which hand supplied the input.
+inline void observe(XrResult result, XrSession owner, const XrActionStateGetInfo* info,
+                    const XrActionStateBoolean* state) {
+  if (released_sides.load(std::memory_order_relaxed) == 3) return;
+  if (result != XR_SUCCESS) {
+    std::lock_guard lock(mutex);
+    std::erase_if(presses, [owner](const auto& p) { return std::get<0>(p.first) == owner; });
+    return;
+  }
+  if (!info || !info->subactionPath || !state || (state->isActive && !state->changedSinceLastSync)) return;
+  std::lock_guard lock(mutex);
+  const auto side = hands.find(info->subactionPath);
+  if (side == hands.end()) return;
+  const auto key = std::make_tuple(owner, info->action, info->subactionPath);
+  if (enabled || !state->isActive || state->lastChangeTime <= 0) {
+    presses.erase(key);
+    return;
+  }
+  if (state->currentState) {
+    presses[key] = state->lastChangeTime;
+    return;
+  }
+  auto press = presses.extract(key);
+  if (press.empty() || press.mapped() >= state->lastChangeTime) return;
+  const unsigned bit = side->second == "left" ? 1 : 2;
+  if (!(released_sides.fetch_or(bit, std::memory_order_relaxed) & bit))
+    records::write("input: " + side->second + " active boolean action pressed and released");
+}
+
+inline void observe(XrResult result, XrSpace space, XrSpace base, XrTime time, const XrSpaceLocation* out) {
+  if (result == XR_SUCCESS) {
+    if (out) observe_tracking(space, out->locationFlags);
+    return;
+  }
+  if (result != XR_ERROR_VALIDATION_FAILURE && result != XR_ERROR_HANDLE_INVALID &&
+      result != XR_ERROR_TIME_INVALID) return;
+  // Log one example per result and input category. Never log handle values,
+  // times, pose data, or the contents of an extension output on a failure.
+  const unsigned kind = result == XR_ERROR_VALIDATION_FAILURE ? 0 : result == XR_ERROR_HANDLE_INVALID ? 1 : 2;
+  std::lock_guard lock(mutex);
+  const auto it = spaces.find(space);
+  const unsigned category = !space ? 0 : it == spaces.end() ? 1 : 2;
+  const unsigned bit = 1u << (kind * 3 + category);
+  if (locate_failures.fetch_or(bit, std::memory_order_relaxed) & bit) return;
+  std::string line = "xrLocateSpace diagnostic " + records::result_name(result);
+  line += !space ? " space=null" : it == spaces.end() ? " space=unclassified" : " space=action";
+  line += !base ? " base=null" : base == space ? " base=same" : " base=present";
+  line += time > 0 ? " time=positive" : time == 0 ? " time=zero" : " time=negative";
+  line += !out ? " output=null" : out->type == XR_TYPE_SPACE_LOCATION ? " output=location" : " output=unexpected";
+  if (out) line += out->next ? " chain=present" : " chain=none";
+  records::write(line);
+}
+
+inline void observe(XrResult result, XrSession, const XrSpacesLocateInfo* info, const XrSpaceLocations* out) {
+  if (result != XR_SUCCESS || !info || !out || !info->spaces || !out->locations || enabled ||
+      tracked_sides.load(std::memory_order_relaxed) == 3) return;
+  for (uint32_t i = 0; i < info->spaceCount && i < out->locationCount; ++i)
+    observe_tracking(info->spaces[i], out->locations[i].locationFlags);
+}
+
+inline void reset() {
+  std::lock_guard lock(mutex);
+  spaces.clear();
+  hands.clear();
+  names.clear();
+  types.clear();
+  presses.clear();
+  released_sides = 0;
+  tracked_sides = locate_failures = 0;
+  name.clear();
+  enabled = false;
+  release = changed = reported = controller = false;
+  next_check = {};
 }
 
 // Read at sync boundaries so repeated queries within one frame agree.
@@ -89,6 +192,7 @@ inline bool apply(XrSession, const XrActionsSyncInfo*) {
     return false;
   }
   if (!enabled.exchange(true)) {
+    presses.clear();
     records::write("DEBUG input enabled for " + session);
     for (const auto& [key, action] : names)
       records::write("DEBUG input action " + action + " type=" + std::to_string(types.at(key)));

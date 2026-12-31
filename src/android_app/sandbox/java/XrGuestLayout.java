@@ -17,11 +17,19 @@ final class XrGuestLayout {
         return dir;
     }
 
-    XrGuestLayout(Context base, String pkg) throws IOException {
+    private static String relative(String pkg) throws IOException {
         if (pkg == null || !pkg.matches("[A-Za-z0-9_]+(\\.[A-Za-z0-9_]+)+"))
             throw new IOException("Invalid game package");
-        String path = "virtual/default/" + pkg;
-        files = directory(base.getDataDir(), path + "/files");
+        return "virtual/default/" + pkg;
+    }
+
+    static File saveDirectory(File dataDir, String pkg) throws IOException {
+        return directory(dataDir, relative(pkg) + "/files");
+    }
+
+    XrGuestLayout(Context base, String pkg) throws IOException {
+        String path = relative(pkg);
+        files = saveDirectory(base.getDataDir(), pkg);
         cache = directory(base.getCacheDir(), path);
         File external = base.getExternalFilesDir(null);
         File cacheRoot = base.getExternalCacheDir();

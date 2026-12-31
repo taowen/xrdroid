@@ -15,6 +15,7 @@
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="com.picovr.permission.HAND_TRACKING" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -112,11 +113,21 @@
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
         <!-- The library and Meta sign-in stay in Venture's default process. -->
-        <provider android:name="org.venture_emu.game.PlatformInit$WithOpenXr"
+        <provider android:name="com.xrdroid.sandbox.GuestPlatformInit"
             android:authorities="com.xrdroid.venture.xr" android:process=":stub1"
             android:initOrder="100" android:exported="false" />
         <provider android:name="com.xrdroid.sandbox.GuestFactory$Startup"
             android:authorities="com.xrdroid.venture.startup" android:process=":stub1" android:exported="false" />
+        <receiver android:name="com.xrdroid.sandbox.GuestReceiver" android:process=":stub1"
+            android:exported="false" />
+        <service android:name="com.xrdroid.sandbox.GuestService$A" android:process=":stub1"
+            android:exported="false" android:stopWithTask="true" />
+        <service android:name="com.xrdroid.sandbox.GuestService$B" android:process=":stub1"
+            android:exported="false" android:stopWithTask="true" />
+        <service android:name="com.xrdroid.sandbox.GuestService$C" android:process=":stub1"
+            android:exported="false" android:stopWithTask="true" />
+        <service android:name="com.xrdroid.sandbox.GuestService$D" android:process=":stub1"
+            android:exported="false" android:stopWithTask="true" />
         <activity android:name="com.xrdroid.sandbox.StubActivity" android:exported="false"
             android:process=":stub1" android:launchMode="singleTask"
             android:taskAffinity="com.xrdroid.venture.game" android:excludeFromRecents="true"
@@ -125,15 +136,23 @@
             <meta-data android:name="pvr.app.type" android:value="vr" />
             <meta-data android:name="android.app.lib_name" android:value="guest_entry" />
         </activity>
+        <activity android:name="com.xrdroid.sandbox.GuestActivity$A" android:exported="false"
+            android:process=":stub1" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+            android:configChanges="fontScale|density|smallestScreenSize|screenSize|uiMode|screenLayout|orientation|navigation|keyboardHidden|keyboard|locale" />
+        <activity android:name="com.xrdroid.sandbox.GuestActivity$B" android:exported="false"
+            android:process=":stub1" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+            android:configChanges="fontScale|density|smallestScreenSize|screenSize|uiMode|screenLayout|orientation|navigation|keyboardHidden|keyboard|locale" />
 
         <service android:name=".DownloadService" android:exported="false"
             android:foregroundServiceType="dataSync" android:stopWithTask="true" />
 
-        <!-- The Meta Platform broker for the games Venture installed. Exported
-             so they can bind it; every call checks that the caller is one of
-             them, signed with the user's game key (PlatformService). -->
+        <!-- The Meta Platform broker for games running in Venture's in-app
+             sandbox (:stub1). Same-app only; callers are checked against the
+             active SandboxSession launch record and live Binder. -->
         <service android:name=".PlatformService"
-            android:exported="true" />
+            android:exported="false" />
 
         <!-- Only started when the launcher predates the user's installer
              grant and still lacks access to Android/obb. -->

@@ -56,9 +56,14 @@ public class PlatformInit extends ContentProvider {
     public static final class OpenXrOnly extends PlatformInit {
         public OpenXrOnly() { super(Xr.OPENXR, false); }
     }
-    public static final class WithOpenXr extends PlatformInit {
+    public static class WithOpenXr extends PlatformInit {
         public WithOpenXr() { super(Xr.OPENXR, true); }
     }
+
+    // Separately installed games already have their own storage. Venture's
+    // private guest process supplies a per-game directory for Platform data.
+    protected Context storageContext(Context app) { return app; }
+    protected String sandboxBuild() { return null; }
 
     @Override
     public boolean onCreate() {
@@ -74,11 +79,12 @@ public class PlatformInit extends ContentProvider {
         } catch (UnsatisfiedLinkError e) {
             return false;  // a game without the Platform SDK keeps running
         }
-        File external = context.getExternalFilesDir(null);
-        nativeAttach(context.getApplicationContext(), context.getFilesDir().getAbsolutePath(),
-                context.getCacheDir().getAbsolutePath(), external == null ? null : external.getAbsolutePath(),
+        Context storage = storageContext(context);
+        File external = storage.getExternalFilesDir(null);
+        nativeAttach(context.getApplicationContext(), storage.getFilesDir().getAbsolutePath(),
+                storage.getCacheDir().getAbsolutePath(), external == null ? null : external.getAbsolutePath(),
                 obb == null ? null : obb.getAbsolutePath(), Build.VERSION.SDK_INT, PlatformBroker.class);
-        PlatformBroker.start(context);
+        PlatformBroker.start(context, sandboxBuild());
         return true;
     }
 
@@ -114,7 +120,12 @@ public class PlatformInit extends ContentProvider {
     // The manifest remains the source of truth for hand-only input, just
     // as on the PC runtime. No access to a vendor service is needed.
     @SuppressWarnings("deprecation")
-    private static void applyGameSettings(Context context, File obb) {
+    protected FeatureInfo[] gameFeatures(Context context) throws PackageManager.NameNotFoundException {
+        return context.getPackageManager().getPackageInfo(
+                context.getPackageName(), PackageManager.GET_CONFIGURATIONS).reqFeatures;
+    }
+
+    private void applyGameSettings(Context context, File obb) {
         JSONObject settings = readGameSettings(obb);
         if (settings != null) {
             applyGameLanguage(context, settings);
@@ -132,8 +143,7 @@ public class PlatformInit extends ContentProvider {
             }
         }
         try {
-            FeatureInfo[] features = context.getPackageManager().getPackageInfo(
-                    context.getPackageName(), PackageManager.GET_CONFIGURATIONS).reqFeatures;
+            FeatureInfo[] features = gameFeatures(context);
             if (features == null) return;
             for (FeatureInfo f : features) {
                 if (f != null && "oculus.software.handtracking".equals(f.name)
@@ -155,9 +165,13 @@ public class PlatformInit extends ContentProvider {
     private static void askXrPermissions(Context context, JSONObject settings) {
         JSONArray names = settings.optJSONArray("xrPermissions");
         if (names == null || names.length() == 0 || Build.VERSION.SDK_INT < 23) return;
-        if (!(context.getApplicationContext() instanceof Application)) return;
         final String[] asked = new String[names.length()];
         for (int i = 0; i < asked.length; i++) asked[i] = names.optString(i);
+        requestXrPermissions(context, asked);
+    }
+
+    protected static void requestXrPermissions(Context context, final String[] asked) {
+        if (!(context.getApplicationContext() instanceof Application)) return;
         final Application application = (Application) context.getApplicationContext();
         application.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override

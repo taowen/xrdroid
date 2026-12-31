@@ -61,4 +61,5 @@ public final class Native {
      * the JSON reply, or null when Venture did not install that package.
      */
     static native String platformRequest(String packageName, String request);
+    static native String sandboxRequest(String registration, String request);
 }

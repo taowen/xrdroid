@@ -60,6 +60,12 @@ public class VentureActivity extends SDLActivity {
             pausedClipboard = null;
         }
         DownloadService.onVisible();
+        if (PlatformService.takeGuestRefusal()) {
+            String message = "zh".equals(java.util.Locale.getDefault().getLanguage())
+                    ? "Venture 无法确认沙盒中的游戏身份（-20005）。此错误不代表你的 Meta 账号缺少游戏授权。"
+                    : "Venture could not identify the sandboxed game (-20005). Meta account ownership is checked separately.";
+            android.widget.Toast.makeText(this, message, android.widget.Toast.LENGTH_LONG).show();
+        }
     }
 
     @Override public void onPause() {

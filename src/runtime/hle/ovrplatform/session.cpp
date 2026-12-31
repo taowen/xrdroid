@@ -433,6 +433,13 @@ struct Session::Impl {
     if (!next_request) throw std::overflow_error("Platform request IDs exhausted");
     return next_request++;
   }
+  // validate() may change app.app_id. Compare under the same mutex, before
+  // that change. A refused broker request leaves no initial ID to compare.
+  void log_initialize(std::string_view operation, std::string_view requested) const {
+    const char* match = app.app_id.empty() ? "unknown" : requested == app.app_id ? "true" : "false";
+    log::info("ovrplatform", "{} app_id_valid={} app_id_matches={}", operation, valid_id(requested), match);
+  }
+
   // The app id the game declares at initialization is its identity, as on a
   // headset: imports and development builds may not match the install plan's
   // (or have none). Meta's servers answer ownership for it; only a malformed
@@ -672,11 +679,10 @@ VoipMuteState Session::microphone_mute() const {
   return impl_->microphone_mute;
 }
 InitResult Session::initialize(std::string_view app_id) {
-  log::info("ovrplatform", "initialize app_id_valid={} app_id_matches={}",
-            valid_id(app_id), app_id == impl_->app.app_id);
   std::uint64_t generation;
   {
     std::lock_guard lock(impl_->mutex);
+    impl_->log_initialize("initialize", app_id);
     if (auto error = impl_->validate(app_id)) return init_error(error);
     if (impl_->state == Impl::State::ready) return InitResult::success;
     if (impl_->state == Impl::State::shutdown || impl_->state == Impl::State::initializing)
@@ -701,9 +707,8 @@ InitResult Session::initialize(std::string_view app_id) {
   return init_error(error);
 }
 Request Session::initialize_async(std::string_view app_id, std::uint32_t type) {
-  log::info("ovrplatform", "initialize_async app_id_valid={} app_id_matches={}",
-            valid_id(app_id), app_id == impl_->app.app_id);
   std::lock_guard lock(impl_->mutex);
+  impl_->log_initialize("initialize_async", app_id);
   Impl::Job job{impl_->id(), impl_->generation,  type, "ovr_PlatformInitializeAndroidAsynchronous",
                 true,        std::string(app_id)};
   impl_->pending.emplace(job.id, Impl::Pending{job.type, job.init});

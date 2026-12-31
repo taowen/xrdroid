@@ -30,7 +30,9 @@ void use_runtime(const std::filesystem::path& file);
 
 // Drop the previous launch's cached Platform identity before a new launch.
 void reset_platform_session(const std::string& package);
-void install_in_sandbox(const library::Install& install, bool launch);
+std::string sandbox_owner_scope(std::string_view account, bool revoke);
+void install_in_sandbox(const library::Install& install, bool launch, const std::string& owner_scope,
+                        const std::string& account);
 
 // Installs `install` on the headset if this version is not installed yet (or
 // Venture's adaptation changed), then starts it. Records it for the Platform
@@ -49,7 +51,8 @@ void play(const library::Install& install, const std::string& account, const std
 // with finished downloads copied to the game's OBB folder and deleted ones
 // removed there. nullopt when Venture has not started that game since it
 // opened (the game then reports downloads as unavailable).
-void serve_assets(std::string package, std::filesystem::path install, std::function<Json(const Json&)> handler);
+void serve_assets(std::string package, std::filesystem::path install,
+                  std::function<Json(const Json&)> handler, bool sandbox = false);
 std::optional<Json> asset_request(std::string_view package, const Json& request);
 
 // The headset check for the debug report (headset_check.h): this headset's

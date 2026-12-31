@@ -926,6 +926,13 @@ void Core::sign_out_account(std::string_view key) {
     throw std::runtime_error(i18n::tr("Invalid account key."));
   const bool active = account_key_ == key;
   downloads_->cancel_account(key);
+#ifdef __ANDROID__
+  try {
+    headset::sandbox_owner_scope(key, true);
+  } catch (...) {
+    log::warn("platform", "Sandbox session cleanup failed during sign-out");
+  }
+#endif
   vault_.sign_out(key);
   if (active) {
     ++epoch_;
@@ -1856,6 +1863,35 @@ void Core::install_all_owned_addons(std::string_view app) {
 }
 void Core::play(const meta::Game &g) { play_as(g.id, play_key(g.id)); }
 #ifdef __ANDROID__
+// Check the selected account on the launcher worker. This verifies ownership
+// only. It never registers a Binder caller or issues a guest credential.
+static void check_sandbox_entitlement(const meta::Plan& plan, const std::string& account,
+                                      std::stop_token stop) {
+  using namespace ovrplatform;
+  if (account.empty() || !valid_id(plan.app_id) || plan.package.empty())
+    throw std::runtime_error("缺少 Meta 账号或应用信息，请刷新游戏库。");
+  auto provider = owned_library_provider(
+      AppIdentity{plan.app_id, plan.package, plan.binary_id, std::stoll(plan.version_code), plan.version},
+      runtime_secret_store(account), meta_http_transport());
+  auto result = provider->prepare();
+  if (!result && !stop.stop_requested()) result = provider->entitlement(stop).error;
+  if (stop.stop_requested()) return;
+  log::info("platform", "sandbox ownership {} result {}", plan.package, static_cast<int>(result.code));
+  switch (result.code) {
+    case ErrorCode::none: return;
+    case ErrorCode::unauthenticated:
+      throw std::runtime_error("Meta 登录已失效，请重新登录后再启动。");
+    case ErrorCode::not_entitled:
+      throw std::runtime_error("Meta 未确认当前账号拥有这款游戏，请检查所选账号。");
+    case ErrorCode::identity_mismatch:
+      throw std::runtime_error("Meta 账号、应用包名或平台不匹配，请刷新游戏库。");
+    case ErrorCode::unavailable:
+      throw std::runtime_error("暂时无法访问 Meta，请检查网络后重试。");
+    default:
+      throw std::runtime_error("Meta 返回的权益信息不完整，暂时无法确认游戏授权。");
+  }
+}
+
 void Core::sandbox_game(const library::Install& install, bool launch, const library::LaunchChoice& choice) {
   const std::string id = install.id();
   if (launch_pending_.contains(id)) throw std::runtime_error("This game is still being installed in the sandbox.");
@@ -1864,12 +1900,21 @@ void Core::sandbox_game(const library::Install& install, bool launch, const libr
     throw std::runtime_error("Sign in with the Meta account that owns this game.");
   if (game && game->trial_seconds)
     throw std::runtime_error("Time-limited trials are not supported in the sandbox.");
+  const auto scope = launch && !install.plan.local
+                         ? headset::sandbox_owner_scope(choice.account_key, false) : std::string{};
   launch_pending_.insert(id);
-  notice_ = "正在安装到沙盒…";
-  headset_worker_->submit([this, install, id, launch](std::stop_token stop) -> Worker::Completion {
+  notice_ = launch && !install.plan.local ? "正在向 Meta 核实游戏权益…" : "正在安装到沙盒…";
+  headset_worker_->submit([this, install, id, launch, scope, key = choice.account_key](std::stop_token stop) -> Worker::Completion {
     std::string failure;
     try {
-      if (!stop.stop_requested()) headset::install_in_sandbox(install, launch);
+      if (launch && !install.plan.local && !stop.stop_requested())
+        check_sandbox_entitlement(install.plan, key, stop);
+      if (launch && downloads_)
+        headset::serve_assets(
+            install.plan.package, install.directory,
+            download::asset_launcher_handler(*downloads_, data_, root_of(install), install.directory, key),
+            true);
+      if (!stop.stop_requested()) headset::install_in_sandbox(install, launch, scope, key);
     } catch (...) {
       failure = exception_text();
     }

@@ -3,34 +3,73 @@ package com.xrdroid.venture;
 
 import android.app.Service;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.os.Binder;
 import android.os.IBinder;
 import android.os.Parcel;
 import android.os.RemoteException;
 
 /**
- * The Meta Platform broker for the games Venture installed
- * (docs/design/native-headsets.md, 5.3). A game's Platform loader binds this
- * service (PlatformBroker in the game's dex) and sends the requests the PC
- * runtime sends over its pipe; the core answers them with the game's account
- * (CredentialBroker), so the account's Meta session never leaves Venture.
- * Only callers whose package Venture installed and signed with the user's
- * game key are served.
+ * The Meta Platform broker for games running in Venture's in-app sandbox
+ * (:stub1). The game's Platform loader binds this service (PlatformBroker in
+ * the game's dex) and sends the requests the PC runtime sends over its pipe.
+ * Calls are authorized by the in-process SandboxSession launch record and live
+ * :stub1 process Binder, without any APK signature check, and forwarded to
+ * Meta through Native.sandboxRequest and CredentialBroker so the account's
+ * Meta session never leaves the launcher process.
  */
 public final class PlatformService extends Service {
     static final String DESCRIPTOR = "org.venture_emu.platform.Broker";
     static final int CALL = IBinder.FIRST_CALL_TRANSACTION;
+    static final int ATTACH_SANDBOX = CALL + 1;
+    private static final int SANDBOX_CALL = CALL + 2;
     // ErrorCode::identity_mismatch (hle/ovrplatform/provider.h).
     private static final String REFUSED = "{\"error\":-20005}";
+    private static final String BAD_SESSION = "{\"error\":-20005,\"localStage\":\"session\"}";
+    private static final String NO_REGISTRATION = "{\"error\":-20005,\"localStage\":\"registry\"}";
+    private static final java.util.concurrent.atomic.AtomicBoolean refusedGuest =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    static boolean takeGuestRefusal() {
+        return refusedGuest.getAndSet(false);
+    }
 
     private final Binder binder = new Binder() {
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
-            if (code != CALL) return super.onTransact(code, data, reply, flags);
+            if (code != CALL && code != ATTACH_SANDBOX && code != SANDBOX_CALL) return super.onTransact(code, data, reply, flags);
             data.enforceInterface(DESCRIPTOR);
+            int uid = Binder.getCallingUid();
+            int pid = Binder.getCallingPid();
+            boolean local = uid == android.os.Process.myUid();
+            if (code == ATTACH_SANDBOX) {
+                boolean attached = local && attachSandbox(pid, data.readString(), data.readStrongBinder());
+                reply.writeNoException();
+                reply.writeInt(attached ? 1 : 0);
+                return true;
+            }
             String request = data.readString();
-            String answer = handle(Binder.getCallingUid(), request);
+            String answer = REFUSED;
+            if (code == SANDBOX_CALL && local && request != null) {
+                IBinder client = data.readStrongBinder();
+                String record = SandboxSession.registration(pid, client);
+                answer = BAD_SESSION;
+                if (record != null) {
+                    long identity = Binder.clearCallingIdentity();
+                    try {
+                        Native.ensure(PlatformService.this);
+                        String result = Native.sandboxRequest(record, request);
+                        if (record.equals(SandboxSession.registration(pid, client)))
+                            answer = result != null ? result : NO_REGISTRATION;
+                    } finally {
+                        Binder.restoreCallingIdentity(identity);
+                    }
+                }
+                if ((BAD_SESSION.equals(answer) || NO_REGISTRATION.equals(answer))
+                        && SandboxSession.reportOnce(pid, client)) {
+                    refusedGuest.set(true);
+                    android.util.Log.w("XRdroid", "Platform refused unregistered sandbox request");
+                }
+            }
             reply.writeNoException();
             reply.writeString(answer);
             return true;
@@ -42,26 +81,13 @@ public final class PlatformService extends Service {
         return binder;
     }
 
-    private String handle(int uid, String request) {
-        if (request == null) return REFUSED;
-        PackageManager packages = getPackageManager();
-        String[] names = packages.getPackagesForUid(uid);
-        if (names == null) return REFUSED;
+    private boolean attachSandbox(int pid, String build, IBinder lifetime) {
+        if (build == null || lifetime == null) return false;
         long identity = Binder.clearCallingIdentity();
         try {
-            for (String name : names) {
-                if (!GameKey.signs(packages, name)) continue;
-                // Publish the Binder before loading the native launcher. A cold
-                // load in onCreate can exhaust the game's connection timeout
-                // and block the service's main thread. This call runs on a
-                // Binder thread, and an unrelated signer never loads the core.
-                Native.ensure(this);
-                String answer = Native.platformRequest(name, request);
-                if (answer != null) return answer;
-            }
+            return SandboxSession.connect(this, pid, build, lifetime);
         } finally {
             Binder.restoreCallingIdentity(identity);
         }
-        return REFUSED;
     }
 }

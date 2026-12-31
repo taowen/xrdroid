@@ -9,6 +9,8 @@
 #include <android/native_activity.h>
 #include <dlfcn.h>
 #include <jni.h>
+#include <limits.h>
+#include <stdio.h>
 #include <stdint.h>
 #include <string.h>
 #include <sys/eventfd.h>
@@ -99,9 +101,44 @@ static void check_loader(ANativeActivity* activity) {
   say("openxr: layer before=%d init=%d after=%d", early, result, has_quest_layer(enumerate));
 }
 
+// Compare the NDK save location with Java's file stream API. A second
+// process must see the counter left by the first, even after a DEX launch.
+static void check_save(ANativeActivity* activity) {
+  const char* root = activity->internalDataPath;
+  if (!root || !strstr(root, "/virtual/default/org.venture_emu.testgame.a64/files")) return;
+  char path[PATH_MAX];
+  const char* name = "venture-storage-probe";
+  int n = snprintf(path, sizeof(path), "%s/%s", root, name);
+  if (n < 0 || (size_t)n >= sizeof(path)) return;
+  JNIEnv* env = activity->env;
+  jclass cls = (*env)->GetObjectClass(env, activity->clazz);
+  jmethodID stream = (*env)->GetMethodID(env, cls, "getFileStreamPath", "(Ljava/lang/String;)Ljava/io/File;");
+  jstring leaf = (*env)->NewStringUTF(env, name);
+  jobject file = (*env)->CallObjectMethod(env, activity->clazz, stream, leaf);
+  if (!file || (*env)->ExceptionCheck(env)) return;
+  jclass file_class = (*env)->GetObjectClass(env, file);
+  jmethodID absolute = (*env)->GetMethodID(env, file_class, "getAbsolutePath", "()Ljava/lang/String;");
+  jstring java_path = (*env)->CallObjectMethod(env, file, absolute);
+  if (!java_path || (*env)->ExceptionCheck(env)) return;
+  const char* actual = (*env)->GetStringUTFChars(env, java_path, NULL);
+  if (!actual) return;
+  int equal = !strcmp(actual, path);
+  (*env)->ReleaseStringUTFChars(env, java_path, actual);
+  if (!equal) return;
+  FILE* save = fopen(path, "a+");
+  if (!save) return;
+  int ok = fseek(save, 0, SEEK_END) == 0;
+  long previous = ftell(save);
+  if (previous > 0 && (fseek(save, -1, SEEK_END) || fgetc(save) != 'X' ||
+                       fseek(save, 0, SEEK_END))) ok = 0;
+  if (ok && (previous < 0 || fputc('X', save) == EOF)) ok = 0;
+  if (fclose(save) == 0 && ok) say("Native save path matched, previous=%ld", previous);
+}
+
 static void run(ANativeActivity* activity) {
   JNIEnv* env = activity->env;
   say("start %s", GAME_ABI);
+  check_save(activity);
 
   void* platform = dlopen("libovrplatformloader.so", RTLD_NOW);
   if (!platform) {

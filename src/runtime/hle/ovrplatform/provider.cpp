@@ -88,6 +88,8 @@ class OwnedLibrary final : public Provider {
                                    {"doc_id", "4850747515044496"},
                                    {"variables", "{}"}},
                                   stop);
+      log::info("ovrplatform", "ownership query=library http={} transport_error={}",
+                response.status, static_cast<int>(response.error.code));
       if (stop.stop_requested()) return {failure(ErrorCode::cancelled)};
       if (entitlement_store_->load() != credential)
         return {failure(ErrorCode::identity_mismatch)};
@@ -381,6 +383,8 @@ class OwnedLibrary final : public Provider {
            {"doc_id", "6549406941839522"},
            {"variables", Json{{"itemId", app_.app_id}, {"hmdType", "EUREKA"}}.dump()}},
           stop);
+      log::info("ovrplatform", "ownership query=item http={} transport_error={}",
+                response.status, static_cast<int>(response.error.code));
       if (stop.stop_requested() || entitlement_store_->load() != credential) return {};
       Json body;
       if (response_error(response, body)) return {};

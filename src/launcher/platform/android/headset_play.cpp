@@ -5,6 +5,7 @@
 // start it.
 #include "launcher/headset_identity.h"
 #include "launcher/headset_play.h"
+#include "hle/ovrplatform/provider.h"
 
 #include "launcher/headset_check.h"
 #include "launcher/host_features.h"
@@ -388,6 +389,7 @@ void copy_to_obb(const std::string& package, const std::vector<fs::path>& files,
 struct AssetRoute {
   fs::path install;
   std::function<Json(const Json&)> handler;
+  bool sandbox = false;
 };
 std::mutex g_routes_mutex;
 std::map<std::string, AssetRoute, std::less<>> g_routes;
@@ -400,10 +402,12 @@ bool uses_unity_oculus_plugin(const android::Archive& archive) {
 }
 }  // namespace
 
-void serve_assets(std::string package, fs::path install, std::function<Json(const Json&)> handler) {
+void serve_assets(std::string package, fs::path install, std::function<Json(const Json&)> handler, bool sandbox) {
   std::lock_guard lock(g_routes_mutex);
-  g_routes[std::move(package)] = {std::move(install), std::move(handler)};
+  g_routes[std::move(package)] = {std::move(install), std::move(handler), sandbox};
 }
+
+static fs::path game_obb(std::string_view package);
 
 std::optional<Json> asset_request(std::string_view package, const Json& request) {
   AssetRoute route;
@@ -417,6 +421,30 @@ std::optional<Json> asset_request(std::string_view package, const Json& request)
   // The download lands in Venture's copy of the game; the game reads its OBB folder.
   const auto op = str(request, "op"), name = str(request, "name");
   try {
+    if (route.sandbox) {
+      const auto obb = game_obb("com.xrdroid.venture");
+      if (obb.is_absolute() && !name.empty() && paths::safe_name(name)) {
+        auto atomic_copy = [&](const fs::path& src) {
+          std::error_code ec;
+          if (!fs::is_regular_file(src, ec)) return;
+          fs::create_directories(obb, ec);
+          const auto dst = obb / src.filename();
+          const auto tmp = obb / (src.filename().string() + ".tmp");
+          fs::copy_file(src, tmp, fs::copy_options::overwrite_existing);
+          fs::rename(tmp, dst);
+        };
+        if (op == "asset.status" && field(reply, "ok") == true && field(reply, "state").is_number_integer() &&
+            reply["state"].get<int>() == static_cast<int>(download::State::complete)) {
+          atomic_copy(route.install / "plan.json");
+          atomic_copy(route.install / paths::from_utf8(name));
+        } else if (op == "asset.delete" && field(reply, "success") == true) {
+          std::error_code ec;
+          fs::remove(obb / paths::from_utf8(name), ec);
+          atomic_copy(route.install / "plan.json");
+        }
+      }
+      return reply;
+    }
     if (op == "asset.status" && field(reply, "ok") == true && field(reply, "state").is_number_integer() &&
         reply["state"].get<int>() == static_cast<int>(download::State::complete))
       copy_to_obb(std::string(package), {route.install / "plan.json", route.install / paths::from_utf8(name)});
@@ -449,12 +477,33 @@ HostFeatures host_features() { return device_app_features(); }
 namespace venture::launcher::headset {
 void use_runtime(const fs::path& file) { g_runtime_file = file; }
 
-void install_in_sandbox(const library::Install& install, bool launch) {
+std::string sandbox_owner_scope(std::string_view account, bool revoke) {
+  auto* env = jni::env();
+  jni::LocalFrame frame(env);
+  auto scope = call("sandboxOwner", "(Ljava/lang/String;Z)Ljava/lang/String;", text(env, account),
+                    revoke ? JNI_TRUE : JNI_FALSE);
+  if (revoke) check(scope);
+  else if (scope.size() != 36 || scope.find_first_not_of("0123456789abcdef-") != std::string::npos)
+    throw std::runtime_error("Could not establish a sandbox owner session.");
+  return scope;
+}
+
+void install_in_sandbox(const library::Install& install, bool launch, const std::string& owner_scope,
+                        const std::string& account) {
+  if (launch && !install.plan.local && owner_scope.empty())
+    throw std::runtime_error("Missing sandbox owner session.");
   const auto* apk = first(install.plan, "apk");
   if (!apk || std::ranges::count(install.plan.files, "apk", &meta::File::kind) != 1)
     throw std::runtime_error("The sandbox requires a single game APK.");
-  Json request{{"package", install.plan.package}, {"launch", launch}, {"files", Json::array()},
+  Json request{{"package", install.plan.package}, {"launch", launch}, {"ownerScope", owner_scope},
+               {"files", Json::array()},
                {"sha256", apk->sha256}, {"size", apk->size}, {"versionCode", install.plan.version_code}};
+  if (launch) {
+    request["appId"] = install.plan.app_id;
+    request["binaryId"] = install.plan.binary_id;
+    request["versionName"] = install.plan.version;
+    request["account"] = account.empty() ? "local" : account;
+  }
   for (const auto& file : install.plan.files) {
     if (file.kind != "apk" && file.kind != "obb" && file.kind != "asset") continue;
     const auto path = paths::from_utf8(file.name);
@@ -466,6 +515,11 @@ void install_in_sandbox(const library::Install& install, bool launch) {
       throw std::runtime_error("Missing game file: " + file.name);
     if (file.kind == "apk") request["apk"] = paths::utf8(source);
     else request["files"].push_back(paths::utf8(source));
+  }
+  if (std::error_code ec;
+      fs::is_regular_file(install.directory / "plan.json", ec) &&
+      !fs::is_symlink(install.directory / "plan.json", ec)) {
+    request["files"].push_back(paths::utf8(install.directory / "plan.json"));
   }
   auto* env = jni::env();
   jni::LocalFrame frame(env);

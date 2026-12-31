@@ -3,8 +3,8 @@
      NativeActivity. The package suffix (@SUFFIX@) names its ABI. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.venture_emu.testgame.@SUFFIX@"
-    android:versionCode="1"
-    android:versionName="1.0">
+    android:versionCode="2"
+    android:versionName="1.1">
     <uses-sdk android:minSdkVersion="@TEST_GAME_MIN_SDK@" android:targetSdkVersion="32" />
     <!-- A native-only game. Venture must enable Java when it adds its provider. -->
     <application android:label="Venture test game @SUFFIX@" android:hasCode="false">

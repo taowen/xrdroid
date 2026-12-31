@@ -166,6 +166,27 @@ void observed(XrSession, const XrFrameEndInfo* frame) {
   }
 }
 
+void observed(XrInstance, XrSystemId, XrSystemProperties* properties) {
+  if (!properties) return;
+  for (auto* item = static_cast<XrBaseOutStructure*>(properties->next); item; item = item->next) {
+    if (item->type != XR_TYPE_SYSTEM_HAND_TRACKING_PROPERTIES_EXT) continue;
+    if (reinterpret_cast<XrSystemHandTrackingPropertiesEXT*>(item)->supportsHandTracking) {
+      VENTURE_QUEST_RECORD_ONCE("hand tracking: runtime reports support");
+    } else {
+      VENTURE_QUEST_RECORD_ONCE("hand tracking: runtime reports no support");
+    }
+  }
+}
+
+void observed(XrSession, const XrHandTrackerCreateInfoEXT* info, XrHandTrackerEXT* tracker) {
+  if (!info || !tracker || !*tracker) return;
+  if (info->hand == XR_HAND_LEFT_EXT) {
+    VENTURE_QUEST_RECORD_ONCE("hand tracking: left tracker created");
+  } else if (info->hand == XR_HAND_RIGHT_EXT) {
+    VENTURE_QUEST_RECORD_ONCE("hand tracking: right tracker created");
+  }
+}
+
 XrResult locate_joints(PFN_xrLocateHandJointsEXT target, XrHandTrackerEXT tracker,
                        const XrHandJointsLocateInfoEXT* info, XrHandJointLocationsEXT* joints) {
   // Do not send a null tracker to the device runtime on every frame. Keep
@@ -174,7 +195,10 @@ XrResult locate_joints(PFN_xrLocateHandJointsEXT target, XrHandTrackerEXT tracke
     VENTURE_QUEST_RECORD_ONCE("hand tracking: null tracker supplied by application");
     return XR_ERROR_HANDLE_INVALID;
   }
-  return target(tracker, info, joints);
+  const auto result = target(tracker, info, joints);
+  if (result == XR_SUCCESS && joints && joints->isActive)
+    VENTURE_QUEST_RECORD_ONCE("hand tracking: active joint locations returned");
+  return result;
 }
 
 template <typename F, std::size_t I>
@@ -189,14 +213,17 @@ struct Wrap<XrResult(XRAPI_PTR*)(A...), I> {
     else
       result = target(args...);
 #ifdef VENTURE_DEBUG_INPUT
-    if constexpr (I == kCreateAction || I == kDestroyAction || I == kSyncActions || I == kStringToPath ||
+    if constexpr (I == kLocateSpace || I == kLocateSpaces || I == kLocateSpacesKHR || I == kGetActionStateBoolean)
+      debug_input::observe(result, args...);
+    if constexpr (I == kCreateAction || I == kDestroyAction || I == kDestroySession || I == kSyncActions || I == kStringToPath ||
                   I == kGetActionStateBoolean || I == kGetActionStateFloat || I == kGetActionStateVector2f ||
                   I == kCreateActionSpace || I == kLocateSpace || I == kDestroySpace ||
                   I == kGetActionStatePose || I == kLocateSpaces || I == kLocateSpacesKHR) {
       if (result == XR_SUCCESS && debug_input::apply(args...)) return result;
     }
 #endif
-    if constexpr (I == kLocateViews || I == kGetActionStateBoolean || I == kEndFrame) {
+    if constexpr (I == kLocateViews || I == kGetActionStateBoolean || I == kEndFrame ||
+                  I == kGetSystemProperties || I == kCreateHandTrackerEXT) {
       if (result == XR_SUCCESS) observed(args...);
     }
     if (XR_FAILED(result)) [[unlikely]]
@@ -484,6 +511,9 @@ void summary(bool last) {
     // next instance may replace them.
     if (last) all_fresh = true;
   }
+#ifdef VENTURE_DEBUG_INPUT
+  if (last) debug_input::reset();
+#endif
   if (!line.empty()) write(line);
 }
 }  // namespace venture::quest_layer::records

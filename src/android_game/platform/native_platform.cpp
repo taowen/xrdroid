@@ -42,14 +42,20 @@ BrokerIdentity broker_identity(const BrokerCall& broker) {
   try {
     const auto reply = broker(Json{{"op", "identity"}});
     if (auto code = error_code(reply); code != ErrorCode::none) {
+      if (code == ErrorCode::identity_mismatch) {
+        // Only report known local stages. Never log arbitrary Binder data.
+        const auto stage = str(reply, "localStage");
+        if (stage == "session" || stage == "signer" || stage == "registry")
+          log::warn("ovrplatform", "identity refused locally stage={} application_exchange=not_started", stage);
+      }
       result.error = code;
       return result;
     }
     result.app = {str(reply, "appId"), str(reply, "package"), str(reply, "binaryId"),
                   static_cast<std::int64_t>(number(reply, "versionCode")), str(reply, "versionName")};
     result.account = str(reply, "account");
-  } catch (const std::exception& e) {
-    log::warn("ovrplatform", "the Venture app's broker could not be reached: {}", e.what());
+  } catch (const std::exception&) {
+    log::warn("ovrplatform", "the Venture app's broker could not be reached");
     result = {};
     result.error = ErrorCode::unavailable;
   }
@@ -70,8 +76,8 @@ void NativePlatform::start() {
     log::warn("ovrplatform", "the Venture app did not identify this game (error {}); Platform calls will fail",
               static_cast<int>(identity_.error));
   else
-    log::info("ovrplatform", "serving {} (app {}) for account {}", identity_.app.package, identity_.app.app_id,
-              identity_.account);
+    log::info("ovrplatform", "serving {} (app {}) account_selected={}", identity_.app.package, identity_.app.app_id,
+              !identity_.account.empty() && identity_.account != "local");
   BrokerCall broker = config.broker;
   if (!broker || identity_.error != ErrorCode::none) {
     const auto error = identity_.error == ErrorCode::none ? ErrorCode::unavailable : identity_.error;

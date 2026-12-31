@@ -2,6 +2,7 @@
 package com.xrdroid.sandbox;
 
 import android.app.NativeActivity;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.res.loader.ResourcesLoader;
@@ -31,43 +32,27 @@ public final class StubActivity extends NativeActivity {
 
     private static native void installGuestFilter();
 
-    private XrGuestLayout layout;
+    private File apk;
 
-    @Override public File getFilesDir() {
-        return layout == null ? super.getFilesDir() : layout.files;
-    }
-
-    @Override public File getCacheDir() {
-        return layout == null ? super.getCacheDir() : layout.cache;
-    }
-
-    @Override public File getExternalFilesDir(String type) {
-        if (layout == null) return super.getExternalFilesDir(type);
-        if (type == null || layout.externalFiles == null) return layout.externalFiles;
-        if (type.contains("/") || type.equals("..")) throw new IllegalArgumentException("Invalid type");
-        File subdir = new File(layout.externalFiles, type);
-        return subdir.isDirectory() || subdir.mkdirs() ? subdir : null;
-    }
-
-    @Override public File getExternalCacheDir() {
-        return layout == null ? super.getExternalCacheDir() : layout.externalCache;
-    }
-
-    @Override public File getObbDir() {
-        return layout == null ? super.getObbDir() : layout.obb;
+    @Override protected void attachBaseContext(Context base) {
+        ensureFiltered();
+        File dir = GameStore.active(base.getFilesDir());
+        apk = new File(dir, "base.apk");
+        PackageInfo guest = base.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
+        if (guest == null) throw new IllegalStateException("Unreadable guest manifest");
+        try {
+            super.attachBaseContext(new XrStubContext(base, guest.packageName));
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot prepare guest storage", e);
+        }
     }
 
     @Override protected void onCreate(Bundle state) {
-        ensureFiltered();
-        File dir = GameStore.active(getFilesDir());
-        File apk = new File(dir, "base.apk");
         try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(apk, ParcelFileDescriptor.MODE_READ_ONLY)) {
-            PackageInfo guest = getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
-            if (guest == null) throw new IOException("Unreadable guest manifest");
-            layout = new XrGuestLayout(getBaseContext(), guest.packageName);
             ResourcesLoader resources = new ResourcesLoader();
             resources.addProvider(ResourcesProvider.loadFromApk(fd));
             getResources().addLoaders(resources);
+            GuestFactory.mountFiles(this, apk, null);
         } catch (IOException e) {
             throw new IllegalStateException("Cannot mount guest assets", e);
         }

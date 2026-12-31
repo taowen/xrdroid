@@ -13,10 +13,12 @@
 #include "common/android/headset_games.h"
 #include "common/json.h"
 #include "common/log.h"
+#include "common/meta/accounts.h"
 #include "common/paths.h"
 #include "common/platform/android/jni.h"
 #include "hle/ovrplatform/broker.h"
 #include "launcher/headset_play.h"
+#include "platform_binding.h"
 
 using namespace venture;
 
@@ -28,7 +30,11 @@ struct Served {
 std::mutex g_mutex;
 std::map<std::string, Served, std::less<>> g_served;
 
-Json answer(const android::HeadsetGame& game, const Json& request) {
+Json answer(const android::HeadsetGame& game, const Json& request, std::string_view launch = {}) {
+  // prepare() can contact Meta, so check before creating or reusing a broker.
+  if (!launcher::headset::matches_platform_app(game, request))
+    return Json{{"error", static_cast<int>(ovrplatform::ErrorCode::identity_mismatch)},
+                {"localStage", "appId"}};
   if (str(request, "op") == "identity")
     return Json{{"error", 0},
                 {"appId", game.app_id},
@@ -46,7 +52,12 @@ Json answer(const android::HeadsetGame& game, const Json& request) {
   std::shared_ptr<ovrplatform::CredentialBroker> broker;
   {
     std::lock_guard lock(g_mutex);
-    auto& served = g_served[game.package];
+    auto& served = g_served[launch.empty() ? game.package : "@sandbox"];
+    static std::string active_launch;
+    if (!launch.empty() && launch != active_launch) {
+      served = {};
+      active_launch = launch;
+    }
     if (!served.broker || !(served.game == game)) {
       // A reinstall for another account or version starts over.
       served.game = game;
@@ -71,6 +82,33 @@ Json answer(const android::HeadsetGame& game, const Json& request) {
   return reply;
 }
 }  // namespace
+
+// The registration is supplied only by the launcher's verified session,
+// independently of the Binder request. No package or account lookup by UID.
+extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_Native_sandboxRequest(
+    JNIEnv* env, jclass, jstring registration, jstring request) {
+  try {
+    const auto record = parse_json(android::utf8(env, registration));
+    android::HeadsetGame game{str(record, "package"), str(record, "appId"), str(record, "binaryId"),
+                              static_cast<int64_t>(number(record, "versionCode")), str(record, "versionName"),
+                              str(record, "account")};
+    const auto launch = str(record, "launch");
+    const bool local_import = game.binary_id.empty();
+    if (!paths::safe_package(game.package) ||
+        !(game.account == "local" || meta::valid_account_key(game.account)) ||
+        (local_import ? (!game.app_id.empty() && !ovrplatform::valid_id(game.app_id))
+                      : (!ovrplatform::valid_id(game.app_id) || !ovrplatform::valid_id(game.binary_id))) ||
+        game.version_code <= 0 || launch.size() != 36) return nullptr;
+    const auto query = parse_json(android::utf8(env, request));
+    auto reply = answer(game, query, launch);
+    const auto op = str(query, "op");
+    if (op == "identity" || op == "credentials" || op == "entitlement")
+      log::info("platform", "sandbox {} result {}", op, reply.value("error", reply.value("identityError", 0)));
+    return android::java_string(env, reply.dump());
+  } catch (...) {
+    return android::java_string(env, Json{{"error", static_cast<int>(ovrplatform::ErrorCode::unavailable)}}.dump());
+  }
+}
 
 // A game's version and account key can stay the same across sign-outs,
 // renewed sessions and transient errors. Start each launch like desktop does,

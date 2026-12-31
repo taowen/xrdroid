@@ -6,17 +6,21 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.util.Log;
+import com.xrdroid.venture.SandboxSession;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.List;
+import java.util.TreeMap;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -64,16 +68,87 @@ public final class GameStore {
         }
     }
 
-    private static void expansions(Context context, File guest, String pkg, JSONArray files) throws Exception {
-        if (files.length() == 0) return;
-        File obb = new File(guest, "activity").isFile() ? context.getObbDir()
-                : new XrGuestLayout(context, pkg).obb;
-        if (obb == null) throw new IOException("Expansion storage unavailable");
-        Path folder = Files.createDirectories(obb.toPath());
+    // Validate the whole plan before converting any previous installation.
+    // The native registration table in seccomp.c has 16 entries.
+    private static TreeMap<String, String> planExpansions(Path folder, JSONArray files,
+            java.util.Map<Path, BasicFileAttributes> copies) throws Exception {
+        TreeMap<String, String> archives = new TreeMap<>();
+        java.util.HashSet<String> names = new java.util.HashSet<>();
         for (int i = 0; i < files.length(); ++i) {
             File source = new File(files.getString(i));
-            if (!source.isFile() || source.getName().isEmpty()) throw new IOException("Missing expansion");
+            String name = source.getName();
+            if (!source.isFile() || name.isEmpty()) throw new IOException("Missing expansion");
+            if (!names.add(name)) throw new IOException("Duplicate expansion name: " + name);
+            if (!name.endsWith(".obb")) continue;
+            if (source.getPath().contains("\n") || source.getPath().contains("\r")
+                    || !source.isAbsolute() || Files.isSymbolicLink(source.toPath()) || source.length() == 0)
+                throw new IOException("Invalid OBB source");
+            Path dest = folder.resolve(name);
+            if (Files.isSymbolicLink(dest)) throw new IOException("Invalid OBB destination");
+            if (Files.exists(dest)) {
+                if (!Files.isRegularFile(dest)) throw new IOException("Invalid OBB destination");
+                if (Files.isSameFile(source.toPath(), dest)) continue;
+                BasicFileAttributes before = Files.readAttributes(dest, BasicFileAttributes.class,
+                        LinkOption.NOFOLLOW_LINKS);
+                if (before.size() != 0) {
+                    if (before.size() != source.length() || !sha256(source).equals(sha256(dest.toFile())))
+                        throw new IOException("Existing OBB differs from the library: " + name);
+                    copies.put(dest, before);
+                }
+            }
+            archives.put(name, source.getPath());
+            if (archives.size() > 16) throw new IOException("Too many OBB mappings");
+        }
+        return archives;
+    }
+
+    static void expansions(Context context, File guest, String pkg, JSONArray files) throws Exception {
+        boolean dex = new File(guest, "activity").isFile();
+        Path index = guest.toPath().resolve("expansions");
+        File obb = dex ? context.getObbDir()
+                : new XrGuestLayout(context, pkg).obb;
+        boolean hasPlan = false;
+        for (int i = 0; i < files.length(); ++i) {
+            if ("plan.json".equals(new File(files.getString(i)).getName())) {
+                hasPlan = true;
+                break;
+            }
+        }
+        if (!hasPlan && obb != null) {
+            Files.deleteIfExists(new File(obb, "plan.json").toPath());
+        }
+        if (files.length() == 0) {
+            Files.deleteIfExists(index);
+            return;
+        }
+        if (obb == null) throw new IOException("Expansion storage unavailable");
+        Path folder = Files.createDirectories(obb.toPath());
+        java.util.Map<Path, BasicFileAttributes> copies = new java.util.HashMap<>();
+        TreeMap<String, String> archives = planExpansions(folder, files, copies);
+        for (int i = 0; i < files.length(); ++i) {
+            File source = new File(files.getString(i));
             Path dest = folder.resolve(source.getName());
+            if (source.getName().endsWith(".obb")) {
+                if (!archives.containsKey(source.getName())) continue;
+                BasicFileAttributes before = copies.get(dest);
+                if (before == null && !Files.exists(dest)) Files.createFile(dest);
+                BasicFileAttributes now = Files.readAttributes(dest, BasicFileAttributes.class,
+                        LinkOption.NOFOLLOW_LINKS);
+                if (!now.isRegularFile() || (before == null && now.size() != 0))
+                    throw new IOException("OBB changed during import");
+                if (before != null) {
+                    if (now.size() != before.size() || !now.lastModifiedTime().equals(before.lastModifiedTime())
+                            || !java.util.Objects.equals(now.fileKey(), before.fileKey()))
+                        throw new IOException("OBB changed during import");
+                    Path marker = Files.createTempFile(folder, ".venture-", ".tmp");
+                    try {
+                        Files.move(marker, dest, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                    } finally {
+                        Files.deleteIfExists(marker);
+                    }
+                }
+                continue;
+            }
             if (Files.isRegularFile(dest) && dest.toFile().length() == source.length()
                     && dest.toFile().lastModified() == source.lastModified()) continue;
             Path temp = Files.createTempFile(folder, ".venture-", ".tmp");
@@ -85,6 +160,15 @@ public final class GameStore {
                 Files.deleteIfExists(temp);
             }
         }
+        if (!archives.isEmpty()) {
+            Path temp = Files.createTempFile(guest.toPath(), "expansions-", ".tmp");
+            try {
+                Files.write(temp, archives.values());
+                Files.move(temp, index, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
+        } else Files.deleteIfExists(index);
     }
 
     static String sha256(File file) throws IOException {
@@ -131,12 +215,18 @@ public final class GameStore {
             Path base = root(context.getFilesDir());
             Files.createDirectories(base.resolve(pkg));
             File guest = base.resolve(key).toFile();
+            if (Files.isSymbolicLink(base.resolve(pkg)) || Files.isSymbolicLink(guest.toPath()))
+                throw new IOException("Invalid guest directory");
             if (!guest.isDirectory()) {
                 try (InputStream input = new FileInputStream(source)) {
                     GuestArchive.importGame(context, input, pkg, guest, digest);
                 }
-            } else if (!digest.equals(sha256(new File(guest, "base.apk")))) {
-                throw new IOException("沙盒 APK 校验失败，请重新导入游戏");
+            } else {
+                File cached = new File(guest, "base.apk");
+                if (!Files.isRegularFile(cached.toPath(), LinkOption.NOFOLLOW_LINKS)
+                        || !digest.equals(sha256(cached)))
+                    throw new IOException("沙盒 APK 校验失败，请重新导入游戏");
+                GuestArchive.prepareCode(context, guest, pkg);
             }
             GuestArchive.enforceLibraryPolicy(guest);
             GuestArchive.linkAdapters(context, guest);
@@ -145,10 +235,19 @@ public final class GameStore {
             boolean launch = info.getBoolean("launch");
             Log.i("XRdroid", "Venture game ready " + pkg + " launch=" + launch);
             if (launch) {
-                select(context, key);
-                context.startActivity(new Intent(context, StubActivity.class).setAction(Intent.ACTION_MAIN)
-                        .addCategory("org.khronos.openxr.intent.category.IMMERSIVE_HMD")
-                        .addCategory("com.picovr.intent.category.VR").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                String scope = info.getString("ownerScope");
+                SandboxSession session = scope.isEmpty()
+                        ? SandboxSession.beginLocal(key, info, archive.getLongVersionCode())
+                        : SandboxSession.beginStore(key, scope, info, archive.getLongVersionCode());
+                try {
+                    select(context, key);
+                    context.startActivity(new Intent(context, StubActivity.class).setAction(Intent.ACTION_MAIN)
+                            .addCategory("org.khronos.openxr.intent.category.IMMERSIVE_HMD")
+                            .addCategory("com.picovr.intent.category.VR").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                } catch (Exception failure) {
+                    SandboxSession.cancel(session);
+                    throw failure;
+                }
             }
             return null;
         } catch (Exception e) {

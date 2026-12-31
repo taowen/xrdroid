@@ -14,13 +14,16 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.List;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
+import java.util.zip.CRC32;
 
 /** Extract and validate one Venture library APK before publishing it. */
 final class GuestArchive {
@@ -84,6 +87,7 @@ final class GuestArchive {
     static void importGame(Context context, InputStream input, String expectedPackage,
                            File destination, String digest) throws IOException {
         File stage = new File(destination.getParentFile(), "importing");
+        if (Files.isSymbolicLink(stage.toPath())) throw new IOException("Invalid import directory");
         if (stage.exists()) {
             File[] files = stage.listFiles();
             if (files == null) throw new IOException("Cannot inspect incomplete import");
@@ -95,22 +99,43 @@ final class GuestArchive {
         copy(input, apk);
         if (!digest.equals(GameStore.sha256(apk)))
             throw new IOException("导入的 APK 校验失败");
+        prepareCode(context, stage, expectedPackage);
+        if (destination.exists() || !stage.renameTo(destination)) throw new IOException("Cannot publish guest");
+    }
+
+    // Both paths have already checked the private base.apk against the build digest.
+    static void prepareCode(Context context, File dir, String expectedPackage) throws IOException {
+        File apk = new File(dir, "base.apk");
         ActivityInfo entry = launcher(context.getPackageManager(), apk);
         if (!expectedPackage.equals(entry.packageName))
             throw new IOException("Venture APK does not match the selected game");
-        extractNativeLibs(apk, stage);
-        if ("android.app.NativeActivity".equals(entry.name)) {
-            File library = new File(stage, "lib" + nativeEntry(entry) + ".so");
-            if (!library.isFile()) throw new IOException("Missing ARM64 entry " + library.getName());
-            if (!isArm64Elf(library)) throw new IOException("Invalid ARM64 entry " + library.getName());
-            Files.move(library.toPath(), new File(stage, "entry.so").toPath());
-        } else {
-            try (ZipFile archive = new ZipFile(apk)) {
-                if (archive.getEntry("classes.dex") == null) throw new IOException("Missing guest DEX");
+        prepareEntry(dir, entry);
+    }
+
+    static void prepareEntry(File dir, ActivityInfo entry) throws IOException {
+        boolean nativeApp = "android.app.NativeActivity".equals(entry.name);
+        String main = nativeApp ? "lib" + nativeEntry(entry) + ".so" : null;
+        Path activity = dir.toPath().resolve("activity");
+        try (ZipFile archive = new ZipFile(new File(dir, "base.apk"))) {
+            if (!nativeApp && archive.getEntry("classes.dex") == null) throw new IOException("Missing guest DEX");
+            extractNativeLibs(archive, dir.toPath(), main);
+            if (nativeApp) {
+                if (!isArm64Elf(new File(dir, "entry.so"))) throw new IOException("Invalid ARM64 entry " + main);
+                if (Files.exists(activity, LinkOption.NOFOLLOW_LINKS))
+                    throw new IOException("Unexpected DEX activity in native build");
+                return;
             }
-            Files.write(new File(stage, "activity").toPath(), entry.name.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            byte[] bytes = entry.name.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            if (Files.isRegularFile(activity, LinkOption.NOFOLLOW_LINKS) && Files.size(activity) == bytes.length
+                    && Arrays.equals(bytes, Files.readAllBytes(activity))) return;
+            Path temp = Files.createTempFile(dir.toPath(), "activity", ".tmp");
+            try {
+                Files.write(temp, bytes);
+                Files.move(temp, activity, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(temp);
+            }
         }
-        if (destination.exists() || !stage.renameTo(destination)) throw new IOException("Cannot publish guest");
     }
 
     // Unity resolves some libraries relative to the plugin's dladdr path,
@@ -134,21 +159,51 @@ final class GuestArchive {
 
     // sanbuff-cpp AddAppActivity.extractNativeLibs, with strict basenames
     // and the XR libraries supplied by this host excluded.
-    private static void extractNativeLibs(File apk, File stage) throws IOException {
-        try (ZipFile archive = new ZipFile(apk)) {
-            Enumeration<? extends ZipEntry> entries = archive.entries();
-            while (entries.hasMoreElements()) {
-                ZipEntry item = entries.nextElement();
-                if (item.isDirectory() || !item.getName().startsWith(ABI)) continue;
-                String name = item.getName().substring(ABI.length());
-                if (!name.matches("lib[A-Za-z0-9_+.~-]+[.]so")) continue;
-                // Use the host's XR adapters, including for guest dlopen calls.
-                if (HOST_LIBRARIES.contains(name) || excludedFile(name, archive)) continue;
-                try (InputStream in = archive.getInputStream(item)) {
-                    copy(in, new File(stage, name));
+    private static void extractNativeLibs(ZipFile archive, Path dir, String main) throws IOException {
+        HashSet<String> seen = new HashSet<>();
+        byte[] buffer = new byte[65536];
+        Enumeration<? extends ZipEntry> entries = archive.entries();
+        while (entries.hasMoreElements()) {
+            ZipEntry item = entries.nextElement();
+            if (item.isDirectory() || !item.getName().startsWith(ABI)) continue;
+            String name = item.getName().substring(ABI.length());
+            if (!name.matches("lib[A-Za-z0-9_+.~-]+[.]so")) continue;
+            if (HOST_LIBRARIES.contains(name) || excludedFile(name, archive)) continue;
+            if (!seen.add(name)) throw new IOException("Duplicate " + name);
+            Path file = dir.resolve(name.equals(main) ? "entry.so" : name);
+            if (intact(file, item, buffer)) continue;
+            Path temp = Files.createTempFile(dir, "library", ".tmp");
+            try {
+                CRC32 crc = new CRC32();
+                try (InputStream in = archive.getInputStream(item);
+                     FileOutputStream out = new FileOutputStream(temp.toFile())) {
+                    if (!temp.toFile().setReadOnly()) throw new IOException("Could not seal " + name);
+                    int n;
+                    while ((n = in.read(buffer)) != -1) {
+                        out.write(buffer, 0, n);
+                        crc.update(buffer, 0, n);
+                    }
                 }
+                if (Files.size(temp) != item.getSize() || crc.getValue() != item.getCrc())
+                    throw new IOException("Incomplete library " + name);
+                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } finally {
+                Files.deleteIfExists(temp);
             }
         }
+        if (main != null && !seen.contains(main)) throw new IOException("Missing ARM64 entry " + main);
+    }
+
+    // ZIP CRC detects accidental cache damage. It is not an application identity.
+    private static boolean intact(Path file, ZipEntry entry, byte[] buffer) throws IOException {
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != entry.getSize()
+                || Files.isWritable(file)) return false;
+        CRC32 crc = new CRC32();
+        try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
+            int n;
+            while ((n = in.read(buffer)) != -1) crc.update(buffer, 0, n);
+        }
+        return crc.getValue() == entry.getCrc();
     }
 
     // sanbuff EngineSoLoader.isElf plus ELF64, little endian, EM_AARCH64.

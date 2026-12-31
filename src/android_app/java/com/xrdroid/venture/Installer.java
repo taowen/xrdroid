@@ -61,6 +61,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class Installer {
     private Installer() {}
 
+    static String sandboxOwner(String key, boolean revoke) {
+        if (!revoke) return SandboxSession.scopeFor(key);
+        SandboxSession.revoke(key);
+        return null;
+    }
+
     static String installInSandbox(String request) {
         return com.xrdroid.sandbox.GameStore.install(Device.context(), request);
     }

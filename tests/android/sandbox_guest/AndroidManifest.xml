@@ -1,5 +1,12 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.example.sandboxprobe">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.example.sandboxprobe"
+    android:versionCode="3005" android:versionName="0.3.5">
     <application android:name=".Probe$App" android:appComponentFactory=".Probe$Factory">
+        <provider android:name=".Probe$Late" android:authorities="org.example.sandboxprobe.late"
+            android:exported="false" android:initOrder="1" />
+        <provider android:name=".Probe$Early" android:authorities="org.example.sandboxprobe.early"
+            android:exported="false" android:initOrder="20" />
+        <provider android:name=".Probe$Remote" android:authorities="org.example.sandboxprobe.remote"
+            android:exported="false" android:process=":remote" android:initOrder="30" />
         <!-- A second MAIN makes a first/only-MAIN heuristic insufficient. -->
         <activity android:name="android.app.Activity" android:exported="true">
             <intent-filter>

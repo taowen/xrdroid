@@ -28,11 +28,15 @@ final class PlatformBroker {
     private static final String SERVICE = "com.xrdroid.venture.PlatformService";
     private static final String DESCRIPTOR = "org.venture_emu.platform.Broker";
     private static final int CALL = IBinder.FIRST_CALL_TRANSACTION;
+    private static final int ATTACH_SANDBOX = CALL + 1;
+    private static final int SANDBOX_CALL = CALL + 2;
     private static final long WAIT_MS = 10000;
     // ErrorCode::unavailable (hle/ovrplatform/provider.h).
     private static final String UNAVAILABLE = "{\"error\":-20003}";
 
     private static final Object lock = new Object();
+    private static final IBinder lifetime = new android.os.Binder();
+    private static volatile String sandboxBuild;
     // The engine can ask for its identity on the main thread in onCreate,
     // or block that thread waiting for a worker's first SDK call. Deliver
     // connection events in order without needing the main looper to run.
@@ -44,6 +48,19 @@ final class PlatformBroker {
     private static final ServiceConnection connection = new ServiceConnection() {
         @Override
         public void onServiceConnected(ComponentName name, IBinder service) {
+            if (sandboxBuild != null && !attachSandbox(service)) {
+                synchronized (lock) {
+                    binder = null;
+                    binding = false;
+                    try {
+                        context.unbindService(this);
+                    } catch (IllegalArgumentException ignored) {
+                    }
+                    lock.notifyAll();
+                }
+                Log.w("Venture", "Sandbox launch session unavailable");
+                return;
+            }
             synchronized (lock) {
                 binder = service;
                 lock.notifyAll();
@@ -85,6 +102,24 @@ final class PlatformBroker {
         }
     };
 
+    private static boolean attachSandbox(IBinder service) {
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken(DESCRIPTOR);
+            data.writeString(sandboxBuild);
+            data.writeStrongBinder(lifetime);
+            if (!service.transact(ATTACH_SANDBOX, data, reply, 0)) return false;
+            reply.readException();
+            return reply.readInt() == 1;
+        } catch (RemoteException | RuntimeException unavailable) {
+            return false;
+        } finally {
+            data.recycle();
+            reply.recycle();
+        }
+    }
+
     private static void checkIdentity() {
         try {
             JSONObject result = new JSONObject(call("{\"op\":\"identity\"}"));
@@ -110,8 +145,9 @@ final class PlatformBroker {
         }
     }
 
-    static void start(Context c) {
+    static void start(Context c, String build) {
         synchronized (lock) {
+            sandboxBuild = build;
             context = c.getApplicationContext();
             bind();
         }
@@ -153,7 +189,9 @@ final class PlatformBroker {
         try {
             data.writeInterfaceToken(DESCRIPTOR);
             data.writeString(request);
-            if (!service.transact(CALL, data, reply, 0)) return UNAVAILABLE;
+            boolean sandbox = sandboxBuild != null;
+            if (sandbox) data.writeStrongBinder(lifetime);
+            if (!service.transact(sandbox ? SANDBOX_CALL : CALL, data, reply, 0)) return UNAVAILABLE;
             reply.readException();
             String answer = reply.readString();
             return answer == null ? UNAVAILABLE : answer;
