@@ -350,9 +350,7 @@ std::filesystem::path activity_obb_folder(const XrInstanceCreateInfo& info, floa
   return out;
 }
 
-std::filesystem::path obb_folder(const XrInstanceCreateInfo& info, float* rate = nullptr) {
-  auto folder = activity_obb_folder(info, rate);
-  if (!folder.empty()) return folder;
+std::filesystem::path env_obb_folder() {
   // Set in the game process by PlatformInit, including SettingsOnly.
   // Prefer Android's real OBB path over guessing a volume or a user ID.
   if (const char* directory = std::getenv("VENTURE_GAME_OBB_DIR"); directory && *directory == '/') {
@@ -363,6 +361,12 @@ std::filesystem::path obb_folder(const XrInstanceCreateInfo& info, float* rate =
   }
   return {};
 }
+
+std::filesystem::path obb_folder(const XrInstanceCreateInfo& info, float* rate = nullptr) {
+  auto folder = activity_obb_folder(info, rate);
+  if (!folder.empty()) return folder;
+  return env_obb_folder();
+}
 #endif
 }  // namespace
 
@@ -371,6 +375,12 @@ LaunchContext launch_context(const XrInstanceCreateInfo& info) {
 #if defined(__ANDROID__)
   if (auto folder = obb_folder(info, &context.refresh_rate); !folder.empty())
     context.settings = folder / "venture-settings.json";
+  std::error_code ec;
+  if (context.settings.empty() || !std::filesystem::is_regular_file(context.settings, ec)) {
+    if (auto env_folder = env_obb_folder();
+        !env_folder.empty() && std::filesystem::is_regular_file(env_folder / "venture-settings.json", ec))
+      context.settings = env_folder / "venture-settings.json";
+  }
 #else
   (void)info;
 #endif

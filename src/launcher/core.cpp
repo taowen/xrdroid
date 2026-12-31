@@ -1902,9 +1902,26 @@ void Core::sandbox_game(const library::Install& install, bool launch, const libr
     throw std::runtime_error("Time-limited trials are not supported in the sandbox.");
   const auto scope = launch && !install.plan.local
                          ? headset::sandbox_owner_scope(choice.account_key, false) : std::string{};
+  Json headset_settings = Json::object();
+  if (launch) {
+    const auto override_it = settings_.game_display.find(id);
+    const auto display = library::effective_display(
+        settings_.display, override_it == settings_.game_display.end() ? nullptr : &override_it->second);
+    headset_settings = Json{{"controls", controls::encode(settings_.controls_for(id))},
+                            {"gear", controls::encode(settings_.gear_controls_for(id))},
+                            {"headset", settings_.emulated_for(id).headset},
+                            {"controller", settings_.emulated_for(id).controller},
+                            {"identity", settings_.emulated_for(id).identity},
+                            {"language", settings_.game_language},
+                            {"resolution", library::resolution_environment(display)},
+                            {"rate", library::frame_rate_environment(display)},
+                            {"scale", library::eye_scale_environment(display)},
+                            {"overlay", library::overlay_environment(display)}};
+  }
   launch_pending_.insert(id);
   notice_ = launch && !install.plan.local ? "正在向 Meta 核实游戏权益…" : "正在安装到沙盒…";
-  headset_worker_->submit([this, install, id, launch, scope, key = choice.account_key](std::stop_token stop) -> Worker::Completion {
+  headset_worker_->submit([this, install, id, launch, scope, key = choice.account_key,
+                           headset_settings = std::move(headset_settings)](std::stop_token stop) -> Worker::Completion {
     std::string failure;
     try {
       if (launch && !install.plan.local && !stop.stop_requested())
@@ -1914,7 +1931,7 @@ void Core::sandbox_game(const library::Install& install, bool launch, const libr
             install.plan.package, install.directory,
             download::asset_launcher_handler(*downloads_, data_, root_of(install), install.directory, key),
             true);
-      if (!stop.stop_requested()) headset::install_in_sandbox(install, launch, scope, key);
+      if (!stop.stop_requested()) headset::install_in_sandbox(install, launch, scope, key, headset_settings);
     } catch (...) {
       failure = exception_text();
     }

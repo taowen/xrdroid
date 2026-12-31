@@ -92,6 +92,15 @@ public final class GuestPlatformInit extends PlatformInit.WithOpenXr {
                         new File(new File(obbDir, "venture"), "questlayer.log").getPath(), true);
             } catch (ErrnoException ignored) {
             }
+            org.json.JSONObject settings = readGameSettings(new File(obbDir));
+            if (settings != null) {
+                applyGameLanguage(hostContext, settings);
+                if (settings.optJSONObject("androidBuild") != null) {
+                    applyGameBuild(settings);
+                    Log.i("XRdroid", "Applied guest Build identity: "
+                            + Build.MANUFACTURER + " " + Build.MODEL);
+                }
+            }
         }
         try {
             System.loadLibrary("venture_gles");

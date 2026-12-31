@@ -7,7 +7,8 @@ add_library(xrdroid_seccomp SHARED
   sandbox_pm.c
   sandbox_window_session.c
   sandbox_activity.c
-  sandbox_compat.c)
+  sandbox_compat.c
+  sandbox_audio.c)
 target_link_libraries(xrdroid_seccomp PRIVATE log binder_ndk)
 target_compile_options(xrdroid_seccomp PRIVATE -Wall -Wextra -Werror)
 target_link_options(xrdroid_seccomp PRIVATE -Wl,-z,nodelete)

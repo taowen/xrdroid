@@ -1,4 +1,5 @@
 #ifdef __ANDROID__
+#include <dlfcn.h>
 #include <jni.h>
 #include <unistd.h>
 #define XR_USE_PLATFORM_ANDROID
@@ -14,6 +15,7 @@
 #include "quest_layer/stereo_images.h"
 #include "quest_layer/records.h"
 #ifdef __ANDROID__
+#include "quest_layer/android_activity.h"
 #include "quest_layer/android_overlay.h"
 #include "quest_layer/projection_depth.h"
 #include "quest_layer/unity_pause_bridge.h"
@@ -115,6 +117,11 @@ struct Instance {
   PFN_xrEnumerateReferenceSpaces enumerate_reference_spaces = nullptr;
   PFN_xrEnumerateDisplayRefreshRatesFB enumerate_refresh_rates = nullptr;
   PFN_xrRequestDisplayRefreshRateFB request_refresh_rate = nullptr;
+#ifdef __ANDROID__
+  JavaVM* android_vm = nullptr;
+  jobject android_activity_ref = nullptr;
+  ~Instance() { android_activity::delete_global_ref(android_vm, android_activity_ref); }
+#endif
   Haptics haptics;
   bool emulates(std::string_view name) const { return emulated.find(name) != emulated.end(); }
 };
@@ -1829,20 +1836,64 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   XrApiLayerCreateInfo next_info = *layer_info;
   next_info.nextInfo = link->next;
   XrInstanceCreateInfo forwarded = *info;
-  forwarded.enabledExtensionCount = static_cast<std::uint32_t>(names.size());
-  forwarded.enabledExtensionNames = names.data();
 #ifdef __ANDROID__
+  XrInstanceCreateInfoAndroidKHR synthesized_android{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
+  bool has_android_info = false;
   for (auto* item = static_cast<const XrBaseInStructure*>(info->next); item; item = item->next) {
     if (item->type == XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR) {
+      has_android_info = true;
       if (auto* app_vm = static_cast<JavaVM*>(reinterpret_cast<const XrInstanceCreateInfoAndroidKHR*>(item)->applicationVM))
         install_unity_pause_bridge(app_vm);
       break;
+    }
+  }
+  const bool android_ext_listed = std::ranges::any_of(names, [](const char* name) {
+    return std::string_view(name) == XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME;
+  });
+  if (!android_ext_listed && available.contains(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME)) {
+    if (has_android_info) {
+      names.push_back(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME);
+      records::write("shim: enabled XR_KHR_android_create_instance for runtime validation");
+    } else {
+      using ContextFn = int (*)(void**, void**);
+      void* vm_ptr = nullptr;
+      void* ctx_ptr = nullptr;
+      void* loader = dlopen("libopenxr_loader.so", RTLD_NOLOAD | RTLD_LOCAL);
+      auto get_context = reinterpret_cast<ContextFn>(
+          dlsym(loader ? loader : RTLD_DEFAULT, "venture_openxr_android_context"));
+      const bool ok = get_context && get_context(&vm_ptr, &ctx_ptr) && vm_ptr && ctx_ptr;
+      if (loader) dlclose(loader);
+      if (ok) {
+        auto* app_vm = static_cast<JavaVM*>(vm_ptr);
+        install_unity_pause_bridge(app_vm);
+        std::string activity_class;
+        jobject activity_ref = android_activity::find_resumed(app_vm, activity_class);
+        if (activity_ref) {
+          state->android_vm = app_vm;
+          state->android_activity_ref = activity_ref;
+          synthesized_android.applicationActivity = activity_ref;
+        } else {
+          synthesized_android.applicationActivity = ctx_ptr;
+          activity_class = "Application";
+        }
+        synthesized_android.next = forwarded.next;
+        synthesized_android.applicationVM = app_vm;
+        forwarded.next = &synthesized_android;
+        names.push_back(XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME);
+        records::write("shim: supplied XrInstanceCreateInfoAndroidKHR (" + activity_class +
+                       ") for runtime validation");
+      } else {
+        records::write(std::string("shim: could not supply XrInstanceCreateInfoAndroidKHR (fn=") +
+                       (get_context ? "found" : "missing") + ")");
+      }
     }
   }
   auto* vm = !link->next && available.contains("XR_BD_controller_interaction") &&
                      requested_extension("XR_KHR_android_create_instance")
                  ? game_looper_vm(*info) : nullptr;
 #endif
+  forwarded.enabledExtensionCount = static_cast<std::uint32_t>(names.size());
+  forwarded.enabledExtensionNames = names.data();
   const auto create = [&]() -> XrResult {
 #ifdef __ANDROID__
     if (vm) {

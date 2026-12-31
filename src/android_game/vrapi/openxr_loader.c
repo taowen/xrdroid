@@ -10,7 +10,15 @@
 
 // The loader retains the context pointer for later runtime discovery.
 // PlatformInit runs once on the main thread. Keep only the Application.
+static JavaVM* loader_vm;
 static jobject application;
+
+int venture_openxr_android_context(void** out_vm, void** out_context) {
+  if (!loader_vm || !application) return 0;
+  if (out_vm) *out_vm = loader_vm;
+  if (out_context) *out_context = application;
+  return 1;
+}
 
 JNIEXPORT jint JNICALL Java_org_venture_1emu_game_PlatformInit_nativeInitLoader(JNIEnv* env, jclass type,
                                                                               jobject context) {
@@ -26,9 +34,11 @@ JNIEXPORT jint JNICALL Java_org_venture_1emu_game_PlatformInit_nativeInitLoader(
   if (!app) return XR_ERROR_OUT_OF_MEMORY;
   XrLoaderInitInfoAndroidKHR info = {XR_TYPE_LOADER_INIT_INFO_ANDROID_KHR, NULL, vm, app};
   result = initialize((const XrLoaderInitInfoBaseHeaderKHR*)&info);
-  if (XR_SUCCEEDED(result))
+  if (XR_SUCCEEDED(result)) {
+    loader_vm = vm;
     application = app;
-  else
+  } else {
     (*env)->DeleteGlobalRef(env, app);
+  }
   return result;
 }

@@ -3,16 +3,12 @@
 //   - vdesk_compat_jni.c      (narrow hidden-API exemptions + W^X lib chmod)
 //   - vdesk_compat_appinfo.c  (PICO OS IExtApplicationInfo / AppSpatialConfig)
 //   - vdesk_compat_settings.c (Settings NameValueCache + ActivityThread provider cache clear)
-//   - vdesk_compat_audio.c    (API 31+ AudioTrack/AudioRecord/MediaPlayer/SoundPool RegisterNatives)
 
 #include "sandbox_binder_internal.h"
 
-#include <android/api-level.h>
-#include <android/log.h>
 #include <dirent.h>
 #include <string.h>
 #include <sys/stat.h>
-#include <unistd.h>
 
 static void clear_exc(JNIEnv *env) {
     if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
@@ -76,6 +72,7 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxCompat_nativeEnableHidden
         "Landroid/media/AudioRecord;->native_setup(",
         "Landroid/media/MediaPlayer;->native_setup(",
         "Landroid/media/SoundPool;->native_setup(",
+        "Ljava/lang/reflect/Executable;->artMethod:J",
     };
     jclass vmr_cls = (*env)->FindClass(env, "dalvik/system/VMRuntime");
     if (!vmr_cls) { clear_exc(env); return; }
@@ -262,18 +259,4 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxCompat_nativeNormalizeTar
             (*env)->ReleaseStringUTFChars(env, lib_dir, ld);
         }
     }
-}
-
-JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxCompat_nativeInstallAudioHooks(
-        JNIEnv *env, jclass clazz) {
-    (void)env;
-    (void)clazz;
-    // Note: AudioFlinger validates AttributionSource on API 31+ over native libbinder.
-    // On PICO OS / API 36, Unity and native games go through Oboe/AAudio/OpenSL ES
-    // or AudioTrack; hook installation is gated on exact JNI entrypoint matching
-    // so mismatched framework signatures fail safely without corrupting ART.
-    if (android_get_device_api_level() < 31) return;
-    __android_log_print(ANDROID_LOG_INFO, SB_TAG,
-                        "SandboxCompat audio compat ready (API %d)",
-                        android_get_device_api_level());
 }

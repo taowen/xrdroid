@@ -181,16 +181,20 @@ public final class GameStore {
         File hostObb = context.getObbDir();
         if (obb != null) {
             Files.deleteIfExists(new File(obb, "plan.json").toPath());
+            Files.deleteIfExists(new File(obb, "venture-settings.json").toPath());
         }
         boolean hasPlan = false;
+        boolean hasSettings = false;
         for (int i = 0; i < files.length(); ++i) {
-            if ("plan.json".equals(new File(files.getString(i)).getName())) {
-                hasPlan = true;
-                break;
-            }
+            String name = new File(files.getString(i)).getName();
+            if ("plan.json".equals(name)) hasPlan = true;
+            if ("venture-settings.json".equals(name)) hasSettings = true;
         }
         if (!hasPlan && hostObb != null) {
             Files.deleteIfExists(new File(hostObb, "plan.json").toPath());
+        }
+        if (!hasSettings && hostObb != null) {
+            Files.deleteIfExists(new File(hostObb, "venture-settings.json").toPath());
         }
         if (files.length() == 0) {
             Files.deleteIfExists(index);
@@ -252,8 +256,10 @@ public final class GameStore {
             // Keep guest layout.obb strictly OBB-only (e.g., Gorilla Tag exits if extra files exist).
             // Route plan.json and non-OBB asset files to Venture's host OBB directory for AssetService.
             if (assetFolder == null) continue;
-            Path dest = assetFolder.resolve(source.getName());
-            if (Files.isRegularFile(dest) && dest.toFile().length() == source.length()
+            String name = source.getName();
+            Path dest = assetFolder.resolve(name);
+            boolean alwaysCopy = "venture-settings.json".equals(name) || "plan.json".equals(name);
+            if (!alwaysCopy && Files.isRegularFile(dest) && dest.toFile().length() == source.length()
                     && dest.toFile().lastModified() == source.lastModified()) continue;
             Path temp = Files.createTempFile(assetFolder, ".venture-", ".tmp");
             try {

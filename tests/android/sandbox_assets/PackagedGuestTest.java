@@ -170,6 +170,243 @@ public final class PackagedGuestTest {
         System.out.println("PASS ARM64 cache reuse, same-size corruption, missing entry, symlink target preserved");
     }
 
+    private static void putU16Le(byte[] b, int off, int value) {
+        b[off] = (byte) (value & 0xff);
+        b[off + 1] = (byte) ((value >>> 8) & 0xff);
+    }
+
+    private static void putU32Le(byte[] b, int off, int value) {
+        b[off] = (byte) (value & 0xff);
+        b[off + 1] = (byte) ((value >>> 8) & 0xff);
+        b[off + 2] = (byte) ((value >>> 16) & 0xff);
+        b[off + 3] = (byte) ((value >>> 24) & 0xff);
+    }
+
+    private static void putU64Le(byte[] b, int off, long value) {
+        putU32Le(b, off, (int) (value & 0xffffffffL));
+        putU32Le(b, off + 4, (int) ((value >>> 32) & 0xffffffffL));
+    }
+
+    private static int getU32Le(byte[] b, int off) {
+        return (b[off] & 0xff)
+                | ((b[off + 1] & 0xff) << 8)
+                | ((b[off + 2] & 0xff) << 16)
+                | ((b[off + 3] & 0xff) << 24);
+    }
+
+    private static byte[] buildSyntheticGlowElf(byte[] buildId, int opcode) {
+        byte[] elf = new byte[0x20000];
+        elf[0] = 127; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
+        elf[4] = 2; elf[5] = 1; // ELF64, little-endian
+        putU16Le(elf, 18, 183); // EM_AARCH64
+        putU64Le(elf, 32, 64);  // e_phoff
+        putU16Le(elf, 54, 56);  // e_phentsize
+        putU16Le(elf, 56, 1);   // e_phnum
+        putU32Le(elf, 64, 1);       // p_type = PT_LOAD
+        putU64Le(elf, 64 + 8, 0x1e39cL);  // p_offset
+        putU64Le(elf, 64 + 16, 0x1f39cL); // p_vaddr
+        putU64Le(elf, 64 + 32, 0x1c64L);  // p_filesz
+        System.arraycopy(buildId, 0, elf, 0x318, buildId.length);
+        putU32Le(elf, 0x1f034, opcode);
+        return elf;
+    }
+
+    private static void writeGlowTestApk(Path apk, byte[] soBytes) throws Exception {
+        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(Files.newOutputStream(apk))) {
+            zos.putNextEntry(new java.util.zip.ZipEntry("classes.dex"));
+            zos.write(new byte[]{1, 2, 3});
+            zos.closeEntry();
+            zos.putNextEntry(new java.util.zip.ZipEntry("lib/arm64-v8a/libvulkansurface.so"));
+            zos.write(soBytes);
+            zos.closeEntry();
+        }
+    }
+
+    private static void checkGlowBufferPatch(Path root) throws Exception {
+        byte[] knownBuildId = new byte[]{
+                (byte) 0x43, (byte) 0x17, (byte) 0xe3, (byte) 0x87, (byte) 0x43,
+                (byte) 0xe7, (byte) 0xc0, (byte) 0x50, (byte) 0x81, (byte) 0x08,
+                (byte) 0x5e, (byte) 0x08, (byte) 0xa4, (byte) 0xd6, (byte) 0x86,
+                (byte) 0x25, (byte) 0x33, (byte) 0xcb, (byte) 0x3e, (byte) 0x61
+        };
+        int acquireOp = 0x9400987b;
+        int nopOp = 0xd503201f;
+        Path dir = Files.createDirectories(root.resolve("glow-patch"));
+        Path apk = dir.resolve("base.apk");
+        byte[] original = buildSyntheticGlowElf(knownBuildId, acquireOp);
+        writeGlowTestApk(apk, original);
+        ActivityInfo dex = new ActivityInfo();
+        dex.name = ACTIVITY;
+
+        // 1) Patched on extraction and sealed read-only.
+        GuestArchive.prepareEntry(dir.toFile(), dex);
+        Path so = dir.resolve("libvulkansurface.so");
+        check(!Files.isWritable(so), "patched libvulkansurface.so must be read-only");
+        byte[] patched = Files.readAllBytes(so);
+        check(getU32Le(patched, 0x1f034) == nopOp, "glow acquire not patched to NOP");
+
+        // 2) Patched cache is reused without replacement.
+        long inode = Os.stat(so.toString()).st_ino;
+        GuestArchive.prepareEntry(dir.toFile(), dex);
+        check(Os.stat(so.toString()).st_ino == inode, "patched libvulkansurface.so replaced unnecessarily");
+
+        // 3) Unpatched read-only cached copy is upgraded to patched.
+        Files.delete(so);
+        Files.write(so, original);
+        check(so.toFile().setReadOnly(), "cannot seal unpatched fixture");
+        GuestArchive.prepareEntry(dir.toFile(), dex);
+        check(getU32Le(Files.readAllBytes(so), 0x1f034) == nopOp, "unpatched cache not upgraded");
+
+        // 4) Non-matching Build ID with no ELF symbols is left untouched.
+        Path otherDir = Files.createDirectories(root.resolve("glow-other"));
+        byte[] otherBuildId = knownBuildId.clone();
+        otherBuildId[0] ^= 1;
+        writeGlowTestApk(otherDir.resolve("base.apk"), buildSyntheticGlowElf(otherBuildId, acquireOp));
+        GuestArchive.prepareEntry(otherDir.toFile(), dex);
+        check(getU32Le(Files.readAllBytes(otherDir.resolve("libvulkansurface.so")), 0x1f034) == acquireOp,
+                "unknown build-id was modified");
+
+        // 5) Future Photon build with unknown Build ID matched automatically via ELF64 symbols + PLT.
+        Path dynDir = Files.createDirectories(root.resolve("glow-dyn"));
+        byte[] dynElf = buildSyntheticDynamicGlowElf(otherBuildId, false);
+        int dynPatchOff = 0x1f048; // SendHardwareBufferToNative file off 0x1f034 + 0x14
+        int dynOrigBl = getU32Le(dynElf, dynPatchOff);
+        check((dynOrigBl & 0xfc000000) == 0x94000000, "bad synthetic BL");
+        writeGlowTestApk(dynDir.resolve("base.apk"), dynElf);
+        GuestArchive.prepareEntry(dynDir.toFile(), dex);
+        Path dynSo = dynDir.resolve("libvulkansurface.so");
+        check(getU32Le(Files.readAllBytes(dynSo), dynPatchOff) == nopOp,
+                "dynamic ELF symbol glow patch failed");
+        long dynInode = Os.stat(dynSo.toString()).st_ino;
+        GuestArchive.prepareEntry(dynDir.toFile(), dex);
+        check(Os.stat(dynSo.toString()).st_ino == dynInode,
+                "dynamically patched libvulkansurface.so replaced unnecessarily");
+
+        // 6) Safe skip when AHardwareBuffer_release is imported (leak fixed upstream).
+        Path fixedDir = Files.createDirectories(root.resolve("glow-fixed"));
+        byte[] fixedElf = buildSyntheticDynamicGlowElf(otherBuildId, true);
+        int fixedOrigBl = getU32Le(fixedElf, dynPatchOff);
+        writeGlowTestApk(fixedDir.resolve("base.apk"), fixedElf);
+        GuestArchive.prepareEntry(fixedDir.toFile(), dex);
+        check(getU32Le(Files.readAllBytes(fixedDir.resolve("libvulkansurface.so")), dynPatchOff) == fixedOrigBl,
+                "patched binary that already imports AHardwareBuffer_release");
+        System.out.println("PASS Photon libvulkansurface glow buffer lifetime patch (build-id + elf-symbols)");
+    }
+
+    private static int encodeBl(long fromVa, long targetVa) {
+        long delta = targetVa - fromVa;
+        return 0x94000000 | (int) ((delta >> 2) & 0x03ffffffL);
+    }
+
+    private static int encodeAdrpX16(long pc, long targetPage) {
+        long immPages = (targetPage - (pc & ~0xfffL)) >> 12;
+        int imm21 = (int) (immPages & 0x1fffffL);
+        return 0x90000010 | ((imm21 & 3) << 29) | (((imm21 >>> 2) & 0x7ffff) << 5);
+    }
+
+    private static void putSectionHeader(byte[] elf, int shoff, int idx, int nameOff, int type,
+                                         long flags, long addr, long offset, long size,
+                                         int link, int info, long align, long entsize) {
+        int s = shoff + idx * 64;
+        putU32Le(elf, s, nameOff);
+        putU32Le(elf, s + 4, type);
+        putU64Le(elf, s + 8, flags);
+        putU64Le(elf, s + 16, addr);
+        putU64Le(elf, s + 24, offset);
+        putU64Le(elf, s + 32, size);
+        putU32Le(elf, s + 40, link);
+        putU32Le(elf, s + 44, info);
+        putU64Le(elf, s + 48, align);
+        putU64Le(elf, s + 56, entsize);
+    }
+
+    private static byte[] buildSyntheticDynamicGlowElf(byte[] buildId, boolean includeRelease) {
+        byte[] elf = new byte[0x21000];
+        elf[0] = 127; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
+        elf[4] = 2; elf[5] = 1;
+        putU16Le(elf, 18, 183);   // EM_AARCH64
+        putU64Le(elf, 32, 64);    // e_phoff
+        putU64Le(elf, 40, 0x20800L); // e_shoff
+        putU16Le(elf, 54, 56);    // e_phentsize
+        putU16Le(elf, 56, 1);     // e_phnum
+        putU16Le(elf, 58, 64);    // e_shentsize
+        putU16Le(elf, 60, 6);     // e_shnum (NULL, shstrtab, dynstr, dynsym, rela.plt, plt)
+        putU16Le(elf, 62, 1);     // e_shstrndx = 1
+
+        // PT_LOAD covering .text + .plt: file 0x1e39c..0x20600 -> VA 0x1f39c..0x21600
+        putU32Le(elf, 64, 1);
+        putU64Le(elf, 64 + 8, 0x1e39cL);
+        putU64Le(elf, 64 + 16, 0x1f39cL);
+        putU64Le(elf, 64 + 32, 0x2264L);
+        System.arraycopy(buildId, 0, elf, 0x318, buildId.length);
+
+        // 1: .shstrtab at 0x400
+        byte[] shstr = "\0.shstrtab\0.dynstr\0.dynsym\0.rela.plt\0.plt\0".getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(shstr, 0, elf, 0x400, shstr.length);
+        // 2: .dynstr at 0x500
+        String sendName = "Java_com_interdime_myplayer_PlayerAPI_SendHardwareBufferToNative";
+        String fromName = "AHardwareBuffer_fromHardwareBuffer";
+        String acqName = "AHardwareBuffer_acquire";
+        String relName = "AHardwareBuffer_release";
+        byte[] dynstr = ("\0" + sendName + "\0" + fromName + "\0" + acqName + "\0"
+                + (includeRelease ? (relName + "\0") : "")).getBytes(StandardCharsets.UTF_8);
+        System.arraycopy(dynstr, 0, elf, 0x500, dynstr.length);
+        int sendNameOff = 1;
+        int fromNameOff = sendNameOff + sendName.length() + 1;
+        int acqNameOff = fromNameOff + fromName.length() + 1;
+        int relNameOff = acqNameOff + acqName.length() + 1;
+
+        // 3: .dynsym at 0x700 (5 entries if includeRelease else 4)
+        int symCount = includeRelease ? 5 : 4;
+        long funcVa = 0x20034L;
+        int funcFileOff = 0x1f034;
+        long funcSize = 0x40L;
+        // [1] SendHardwareBufferToNative
+        putU32Le(elf, 0x700 + 24, sendNameOff);
+        putU64Le(elf, 0x700 + 24 + 8, funcVa);
+        putU64Le(elf, 0x700 + 24 + 16, funcSize);
+        // [2] AHardwareBuffer_fromHardwareBuffer
+        putU32Le(elf, 0x700 + 48, fromNameOff);
+        // [3] AHardwareBuffer_acquire
+        putU32Le(elf, 0x700 + 72, acqNameOff);
+        if (includeRelease) {
+            putU32Le(elf, 0x700 + 96, relNameOff);
+        }
+
+        // 4: .rela.plt at 0x900 (2 R_AARCH64_JUMP_SLOT entries)
+        long fromGotVa = 0x4b128L;
+        long acqGotVa = 0x4b130L;
+        putU64Le(elf, 0x900, fromGotVa);
+        putU64Le(elf, 0x900 + 8, (2L << 32) | 1026L);
+        putU64Le(elf, 0x900 + 24, acqGotVa);
+        putU64Le(elf, 0x900 + 24 + 8, (3L << 32) | 1026L);
+
+        // 5: .plt at file 0x1f800 (VA 0x20800), two 16-byte stubs
+        long pltVa = 0x20800L;
+        int pltFileOff = 0x1f800;
+        putU32Le(elf, pltFileOff, encodeAdrpX16(pltVa, fromGotVa & ~0xfffL));
+        putU32Le(elf, pltFileOff + 4, 0xf9400211 | ((int) ((fromGotVa & 0xfffL) >> 3) << 10));
+        putU32Le(elf, pltFileOff + 16, encodeAdrpX16(pltVa + 16, acqGotVa & ~0xfffL));
+        putU32Le(elf, pltFileOff + 20, 0xf9400211 | ((int) ((acqGotVa & 0xfffL) >> 3) << 10));
+
+        // SendHardwareBufferToNative body: cbz x2; mov x1,x2; bl from; cbz x0; mov x21,x0; bl acquire; ret
+        putU32Le(elf, funcFileOff + 0x00, 0xb4000102);
+        putU32Le(elf, funcFileOff + 0x04, 0xaa0203e1);
+        putU32Le(elf, funcFileOff + 0x08, encodeBl(funcVa + 0x08, pltVa));
+        putU32Le(elf, funcFileOff + 0x0c, 0xb40000a0);
+        putU32Le(elf, funcFileOff + 0x10, 0xaa0003f5);
+        putU32Le(elf, funcFileOff + 0x14, encodeBl(funcVa + 0x14, pltVa + 16));
+        putU32Le(elf, funcFileOff + 0x18, 0xd65f03c0);
+
+        int shoff = 0x20800;
+        putSectionHeader(elf, shoff, 1, 1, 3, 0, 0, 0x400, shstr.length, 0, 0, 1, 0);        // .shstrtab
+        putSectionHeader(elf, shoff, 2, 11, 3, 2, 0, 0x500, dynstr.length, 0, 0, 1, 0);      // .dynstr
+        putSectionHeader(elf, shoff, 3, 19, 11, 2, 0, 0x700, symCount * 24L, 2, 1, 8, 24);   // .dynsym
+        putSectionHeader(elf, shoff, 4, 27, 4, 2, 0, 0x900, 48, 3, 0, 8, 24);                // .rela.plt
+        putSectionHeader(elf, shoff, 5, 37, 1, 6, pltVa, pltFileOff, 32, 0, 0, 16, 0);       // .plt
+        return elf;
+    }
+
     private static Method findMethod(Class<?> cls, String name, int arity) {
         for (Method m : cls.getMethods()) {
             if (name.equals(m.getName()) && m.getParameterCount() == arity) return m;
@@ -360,7 +597,10 @@ public final class PackagedGuestTest {
         com.xrdroid.venture.SandboxSessionTest.run();
         File root = new File(args[0]);
         String pkg = args[1];
-        if (GAME.equals(pkg) && "create".equals(args[2])) checkNativeCache(root.toPath());
+        if (GAME.equals(pkg) && "create".equals(args[2])) {
+            checkNativeCache(root.toPath());
+            checkGlowBufferPatch(root.toPath());
+        }
         Base base = new Base(root, pkg);
         String key = pkg + "/1-a";
         File selection = new File(base.getFilesDir(), "virtual/active");

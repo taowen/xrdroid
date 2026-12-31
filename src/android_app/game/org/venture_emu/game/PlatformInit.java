@@ -194,7 +194,7 @@ public class PlatformInit extends ContentProvider {
 
     // The settings Venture placed with the expansion files; null for a missing
     // or incomplete file, which leaves the system defaults.
-    private static JSONObject readGameSettings(File obb) {
+    protected static JSONObject readGameSettings(File obb) {
         if (obb == null) return null;
         File settings = new File(obb, "venture-settings.json");
         long length = settings.length();
@@ -211,7 +211,7 @@ public class PlatformInit extends ContentProvider {
     // This provider runs in the game process before Application.onCreate.
     // Keep the OS and Venture's own UI locale unchanged.
     @SuppressWarnings("deprecation")
-    private static void applyGameLanguage(Context context, JSONObject settings) {
+    protected static void applyGameLanguage(Context context, JSONObject settings) {
         String tag = settings.optString("language", "");
         if (tag.isEmpty()) return;
         Locale locale = Locale.forLanguageTag(tag);
@@ -227,7 +227,7 @@ public class PlatformInit extends ContentProvider {
     // game's code reads it (androidBuild: android.os.Build field to value, set
     // by Venture on a headset that is not Meta's). The fields are static final
     // but read at run time; ART lets an accessible Field set them.
-    private static void applyGameBuild(JSONObject settings) {
+    protected static void applyGameBuild(JSONObject settings) {
         JSONObject fields = settings.optJSONObject("androidBuild");
         if (fields == null) return;
         for (Iterator<String> names = fields.keys(); names.hasNext(); ) {

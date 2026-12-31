@@ -50,6 +50,25 @@ final class GuestArchive {
 
     // Earlier imports may contain extracted copies. Remove just these cached
     // files before Android constructs a class loader for the new process.
+    private static byte[] readExactEntry(ZipFile archive, ZipEntry item, byte[] buffer) throws IOException {
+        int expected = (int) item.getSize();
+        byte[] data = new byte[expected];
+        int pos = 0;
+        CRC32 crc = new CRC32();
+        try (InputStream in = archive.getInputStream(item)) {
+            int n;
+            while ((n = in.read(buffer)) != -1) {
+                if (pos + n > expected) throw new IOException("Oversized library " + item.getName());
+                System.arraycopy(buffer, 0, data, pos, n);
+                crc.update(buffer, 0, n);
+                pos += n;
+            }
+        }
+        if (pos != expected || crc.getValue() != item.getCrc())
+            throw new IOException("Incomplete library " + item.getName());
+        return data;
+    }
+
     static void enforceLibraryPolicy(File guest) throws IOException {
         Path dir = guest.toPath();
         if (Files.isSymbolicLink(dir)) throw new IOException("Invalid guest directory");
@@ -171,21 +190,33 @@ final class GuestArchive {
             if (HOST_LIBRARIES.contains(name) || excludedFile(name, archive)) continue;
             if (!seen.add(name)) throw new IOException("Duplicate " + name);
             Path file = dir.resolve(name.equals(main) ? "entry.so" : name);
-            if (intact(file, item, buffer)) continue;
+            if (intact(file, item, buffer, name)) continue;
             Path temp = Files.createTempFile(dir, "library", ".tmp");
             try {
-                CRC32 crc = new CRC32();
-                try (InputStream in = archive.getInputStream(item);
-                     FileOutputStream out = new FileOutputStream(temp.toFile())) {
-                    if (!temp.toFile().setReadOnly()) throw new IOException("Could not seal " + name);
-                    int n;
-                    while ((n = in.read(buffer)) != -1) {
-                        out.write(buffer, 0, n);
-                        crc.update(buffer, 0, n);
+            if (PhotonGlowPatcher.LIBRARY_NAME.equals(name)
+                    && item.getSize() > 0 && item.getSize() <= PhotonGlowPatcher.MAX_BYTES) {
+                byte[] data = readExactEntry(archive, item, buffer);
+                PhotonGlowPatcher.patch(data);
+                    try (FileOutputStream out = new FileOutputStream(temp.toFile())) {
+                        if (!temp.toFile().setReadOnly()) throw new IOException("Could not seal " + name);
+                        out.write(data);
                     }
+                    if (Files.size(temp) != item.getSize())
+                        throw new IOException("Incomplete library " + name);
+                } else {
+                    CRC32 crc = new CRC32();
+                    try (InputStream in = archive.getInputStream(item);
+                         FileOutputStream out = new FileOutputStream(temp.toFile())) {
+                        if (!temp.toFile().setReadOnly()) throw new IOException("Could not seal " + name);
+                        int n;
+                        while ((n = in.read(buffer)) != -1) {
+                            out.write(buffer, 0, n);
+                            crc.update(buffer, 0, n);
+                        }
+                    }
+                    if (Files.size(temp) != item.getSize() || crc.getValue() != item.getCrc())
+                        throw new IOException("Incomplete library " + name);
                 }
-                if (Files.size(temp) != item.getSize() || crc.getValue() != item.getCrc())
-                    throw new IOException("Incomplete library " + name);
                 Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } finally {
                 Files.deleteIfExists(temp);
@@ -195,9 +226,15 @@ final class GuestArchive {
     }
 
     // ZIP CRC detects accidental cache damage. It is not an application identity.
-    private static boolean intact(Path file, ZipEntry entry, byte[] buffer) throws IOException {
+    private static boolean intact(Path file, ZipEntry entry, byte[] buffer, String name) throws IOException {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) != entry.getSize()
                 || Files.isWritable(file)) return false;
+        if (PhotonGlowPatcher.LIBRARY_NAME.equals(name)
+                && entry.getSize() > 0 && entry.getSize() <= PhotonGlowPatcher.MAX_BYTES) {
+            byte[] data = Files.readAllBytes(file);
+            if (PhotonGlowPatcher.verifyCacheCrc(data, entry.getCrc())) return true;
+            if (PhotonGlowPatcher.isPatchTarget(data)) return false;
+        }
         CRC32 crc = new CRC32();
         try (InputStream in = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
             int n;

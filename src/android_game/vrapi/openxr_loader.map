@@ -3,6 +3,7 @@
   global:
     xr*;
     Java_org_venture_1emu_game_PlatformInit_nativeInitLoader;
+    venture_openxr_android_context;
   local:
     *;
 };

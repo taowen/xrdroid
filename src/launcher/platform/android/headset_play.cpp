@@ -488,64 +488,50 @@ std::string sandbox_owner_scope(std::string_view account, bool revoke) {
   return scope;
 }
 
-void install_in_sandbox(const library::Install& install, bool launch, const std::string& owner_scope,
-                        const std::string& account) {
-  if (launch && !install.plan.local && owner_scope.empty())
-    throw std::runtime_error("Missing sandbox owner session.");
-  const auto* apk = first(install.plan, "apk");
-  if (!apk || std::ranges::count(install.plan.files, "apk", &meta::File::kind) != 1)
-    throw std::runtime_error("The sandbox requires a single game APK.");
-  Json request{{"package", install.plan.package}, {"launch", launch}, {"ownerScope", owner_scope},
-               {"files", Json::array()},
-               {"sha256", apk->sha256}, {"size", apk->size}, {"versionCode", install.plan.version_code}};
-  if (launch) {
-    request["appId"] = install.plan.app_id;
-    request["binaryId"] = install.plan.binary_id;
-    request["versionName"] = install.plan.version;
-    request["account"] = account.empty() ? "local" : account;
-  }
-  for (const auto& file : install.plan.files) {
-    if (file.kind != "apk" && file.kind != "obb" && file.kind != "asset") continue;
-    const auto path = paths::from_utf8(file.name);
-    if (path.empty() || path.has_parent_path() || path == "." || path == "..")
-      throw std::runtime_error("Invalid game filename.");
-    const auto source = install.directory / path;
-    if (!file.required && !fs::is_regular_file(source)) continue;
-    if (!fs::is_regular_file(source) || fs::is_symlink(source))
-      throw std::runtime_error("Missing game file: " + file.name);
-    if (file.kind == "apk") request["apk"] = paths::utf8(source);
-    else request["files"].push_back(paths::utf8(source));
-  }
-  if (std::error_code ec;
-      fs::is_regular_file(install.directory / "plan.json", ec) &&
-      !fs::is_symlink(install.directory / "plan.json", ec)) {
-    request["files"].push_back(paths::utf8(install.directory / "plan.json"));
-  }
-  auto* env = jni::env();
-  jni::LocalFrame frame(env);
-  check(call("installInSandbox", "(Ljava/lang/String;)Ljava/lang/String;", text(env, request.dump())));
+bool has_system_vrapi() {
+  static constexpr std::string_view kSystemVrApiPaths[] = {
+      "/system/lib64/libvrapi.so", "/vendor/lib64/libvrapi.so",
+      "/system_ext/lib64/libvrapi.so", "/product/lib64/libvrapi.so",
+      "/odm/lib64/libvrapi.so"};
+  std::error_code ec;
+  for (auto path : kSystemVrApiPaths)
+    if (fs::exists(path, ec)) return true;
+  return false;
 }
 
-void play(const library::Install& install, const std::string& account, const fs::path& data,
-          const Json& settings, const nh::LayerApprovals& approvals,
-          std::function<Json(const Json&)> assets, std::stop_token stop,
-          const std::function<void(std::string)>& status) {
-  const auto& plan = install.plan;
-  const auto* apk_file = first(plan, "apk");
-  if (!apk_file) throw std::runtime_error("This game's install has no APK.");
-  auto now = host();
-  now.approved_layers = approvals;
-  if (!approvals.empty()) now.layer_providers = available_layers();
-  const auto previous = installed(plan, data, now.enabled_layers());
-  // A different signer (or a lost Keystore key) cannot update an existing
-  // install. Stop before preparing any files for this package.
-  if (const auto reason = install_conflict(previous.version, previous.ours); !reason.empty())
-    throw std::runtime_error(std::string(reason));
+const nh::HostProfile& host_identity() {
+  static std::once_flag once;
+  static nh::HostProfile profile;
+  std::call_once(once, [] {
+    // Do not dlopen("libvrapi.so") here: the single-APK Venture build bundles
+    // its own libvrapi.so shim inside lib/arm64-v8a/ for sandboxed guests.
+    profile.vrapi = has_system_vrapi();
+    const auto json = parse_json(call("probe", "()Ljava/lang/String;"));
+    nh::complete_launch_markers(profile, str(json, "manufacturer"), str(json, "brand"), str(json, "model"));
+#ifdef VENTURE_TEST_FIXED_POSE
+    if (!g_runtime_file.empty()) {
+      const auto test_json = paths::read_json(g_runtime_file);
+      profile.vrapi = false;
+      profile.own_identity = false;
+      profile.launch_categories.clear();
+      profile.launch_metadata.clear();
+      nh::complete_launch_markers(profile, str(test_json, "headset"), "", "");
+    }
+#endif
+  });
+  return profile;
+}
 
-  const auto apk = install.directory / paths::from_utf8(apk_file->name);
+struct GameSettings {
+  fs::path path;
+  Json effective;
+};
+
+GameSettings write_game_settings(const library::Install& install, const fs::path& apk, const Json& settings,
+                                 const nh::HostProfile& profile) {
   const auto cache = game_cache::headset_directory(install);
   const auto config = cache / "venture-settings.json";
-  auto effective = settings;
+  auto effective = settings.is_object() ? settings : Json::object();
 #ifdef VENTURE_TEST_FIXED_POSE
   if (!g_runtime_file.empty()) {
     const auto settings_profile = paths::read_json(g_runtime_file);
@@ -586,14 +572,85 @@ void play(const library::Install& install, const std::string& account, const fs:
   // device by its own (a Pico, a Pimax), only a game whose settings ask
   // (native_host::presents_headset). A Meta headset reports itself.
   if (const auto* device = named_device_identity(str(effective, "headset")))
-    if (const auto product = android_build(host(), identity, *device)) {
+    if (const auto product = android_build(profile, identity, *device)) {
       effective["androidBuild"] = {{"MANUFACTURER", std::string(product->manufacturer)},
                                    {"BRAND", std::string(product->brand)},
                                    {"MODEL", std::string(product->model)},
                                    {"DEVICE", std::string(product->device)},
                                    {"PRODUCT", std::string(product->name)}};
+      log::info("headset", "Presenting Android Build {} {} ({}) for {}",
+                product->manufacturer, product->model, product->device, install.plan.package);
     }
   paths::atomic_write(config, effective.dump());
+  return {config, std::move(effective)};
+}
+
+void install_in_sandbox(const library::Install& install, bool launch, const std::string& owner_scope,
+                        const std::string& account, const Json& settings) {
+  if (launch && !install.plan.local && owner_scope.empty())
+    throw std::runtime_error("Missing sandbox owner session.");
+  const auto* apk = first(install.plan, "apk");
+  if (!apk || std::ranges::count(install.plan.files, "apk", &meta::File::kind) != 1)
+    throw std::runtime_error("The sandbox requires a single game APK.");
+  Json request{{"package", install.plan.package}, {"launch", launch}, {"ownerScope", owner_scope},
+               {"files", Json::array()},
+               {"sha256", apk->sha256}, {"size", apk->size}, {"versionCode", install.plan.version_code}};
+  if (launch) {
+    request["appId"] = install.plan.app_id;
+    request["binaryId"] = install.plan.binary_id;
+    request["versionName"] = install.plan.version;
+    request["account"] = account.empty() ? "local" : account;
+  }
+  fs::path apk_source;
+  for (const auto& file : install.plan.files) {
+    if (file.kind != "apk" && file.kind != "obb" && file.kind != "asset") continue;
+    const auto path = paths::from_utf8(file.name);
+    if (path.empty() || path.has_parent_path() || path == "." || path == "..")
+      throw std::runtime_error("Invalid game filename.");
+    const auto source = install.directory / path;
+    if (!file.required && !fs::is_regular_file(source)) continue;
+    if (!fs::is_regular_file(source) || fs::is_symlink(source))
+      throw std::runtime_error("Missing game file: " + file.name);
+    if (file.kind == "apk") {
+      apk_source = source;
+      request["apk"] = paths::utf8(source);
+    } else {
+      request["files"].push_back(paths::utf8(source));
+    }
+  }
+  if (std::error_code ec;
+      fs::is_regular_file(install.directory / "plan.json", ec) &&
+      !fs::is_symlink(install.directory / "plan.json", ec)) {
+    request["files"].push_back(paths::utf8(install.directory / "plan.json"));
+  }
+  if (launch && !apk_source.empty()) {
+    const auto written = write_game_settings(install, apk_source, settings, host_identity());
+    request["files"].push_back(paths::utf8(written.path));
+  }
+  auto* env = jni::env();
+  jni::LocalFrame frame(env);
+  check(call("installInSandbox", "(Ljava/lang/String;)Ljava/lang/String;", text(env, request.dump())));
+}
+
+void play(const library::Install& install, const std::string& account, const fs::path& data,
+          const Json& settings, const nh::LayerApprovals& approvals,
+          std::function<Json(const Json&)> assets, std::stop_token stop,
+          const std::function<void(std::string)>& status) {
+  const auto& plan = install.plan;
+  const auto* apk_file = first(plan, "apk");
+  if (!apk_file) throw std::runtime_error("This game's install has no APK.");
+  auto now = host();
+  now.approved_layers = approvals;
+  if (!approvals.empty()) now.layer_providers = available_layers();
+  const auto previous = installed(plan, data, now.enabled_layers());
+  // A different signer (or a lost Keystore key) cannot update an existing
+  // install. Stop before preparing any files for this package.
+  if (const auto reason = install_conflict(previous.version, previous.ours); !reason.empty())
+    throw std::runtime_error(std::string(reason));
+
+  const auto apk = install.directory / paths::from_utf8(apk_file->name);
+  const auto cache = game_cache::headset_directory(install);
+  auto [config, effective] = write_game_settings(install, apk, settings, host());
   const std::int64_t version = version_code(plan);
   // Use the same signed-out slot as the desktop broker. Do not change an
   // existing game's account when the user cancels an update.

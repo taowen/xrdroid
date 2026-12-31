@@ -32,7 +32,7 @@ void use_runtime(const std::filesystem::path& file);
 void reset_platform_session(const std::string& package);
 std::string sandbox_owner_scope(std::string_view account, bool revoke);
 void install_in_sandbox(const library::Install& install, bool launch, const std::string& owner_scope,
-                        const std::string& account);
+                        const std::string& account, const Json& settings = Json::object());
 
 // Installs `install` on the headset if this version is not installed yet (or
 // Venture's adaptation changed), then starts it. Records it for the Platform
