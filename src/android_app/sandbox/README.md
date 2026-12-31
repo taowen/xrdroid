@@ -19,12 +19,19 @@ adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActi
 - arm64 单 APK，支持 NativeActivity 与 DEX 入口。OBB 保留在 Venture 游戏库，其余普通附加文件仍按原名称复制。DEX Activity 仍使用 Venture 默认外部目录，尚不支持拆分安装包、限时试玩和运行时按需下载。
 - Meta 登录与游戏内 Platform SDK 均由宿主进程通过 `PlatformService`（`android:exported="false"`）和 `CredentialBroker` 转发，不再校验游戏 APK 签名；`:stub1` 调用方经 `SandboxSession` 启动记录与存活 Binder 验证。
 
-## 最新状态（2026-12-31 sanbuff 移植与 Beat Saber 真机验收）
+## 最新状态（2026-12-31 原生 AIBinder 代理、模块化重构与双游戏验收）
 
-- **同应用 Platform 转发（无 APK 验签）**：移除 `ApkVerifier` 与 `GameKey` 跨应用签名校验，`PlatformService` 改为 `android:exported="false"`，按 `SandboxSession.beginStore()` / `beginLocal()` 启动记录与存活 Binder 将请求转发给 Meta。
-- **`seccomp.c` 增强**：统一 `raw_svc` / `raw_svc_resume` 放行 PC，增加 `SIGSYS` 掩码保护（阻止来宾屏蔽或替换 `SIGSYS`）与宿主 `files/` 绝对路径重定向（排除 `/virtual` 和 `/venture`）；使用 `SA_SIGINFO | SA_NODEFER`、拆分 `noinline` 文件系统辅助函数并链接 `-Wl,-z,nodelete`，防止 `DestroyJavaVM()` 卸载信号处理函数。
-- **Android 16 兼容与资源服务**：新增 `GuestPackageCompat`（保留宿主包名/UID/路径，暴露来宾版本号与 `metaData`）、`GuestActivity`（次级 Activity 路由）与 API 33+ `registerReceiver` 默认 `RECEIVER_NOT_EXPORTED` 适配；沙盒启动时复制 `plan.json` 并启用 `serve_assets(..., true)` 支撑 `ovr_AssetFile_GetList`。
-- **真机验收**：PICO Space Pro（API 36）上 Beat Saber（`2448060205267927`, `v1.47.0_38915`）已通过 `venture_packaged_test`（6/6）与实机启动（`Meta /authenticate_application` 与 `/me` HTTP 200、`[Oculus] Platform was initialized successfully.`、`[MainSystemInit]` 显示真实版本 `1.47.0_38915`、`AssetFile.GetList()` 与 `IAP.GetViewerPurchases()` 正常完成、无 `SecurityException`、稳定 90/90 FPS）。
+- **原生 `AIBinder` 代理层（对齐 sanbuff-cpp）**：移除 `GuestActivity` 与 `GuestPackageCompat` 的 Java `java.lang.reflect.Proxy` 实现，改由 `libbinder_ndk.so` 在原生 parcel 层拦截（`binder_proxy_core.c`、`binder_proxy_atm.c`、`binder_proxy_pm.c` 与 `GuestBinderProxy.java`）。启动时通过 `0x58524431` 魔法值自检 `AParcel` ↔ `Parcel.mNativePtr` 桥接，正确处理 `FLAG_ONEWAY` 空 reply 事务，保持 `ActivityTaskManager.getService()` 与 `ActivityThread.sPackageManager` 为真实的 `*$Stub$Proxy` 实例。
+- **模块化拆分**：
+  - `binder_proxy.c` → `binder_proxy_internal.h`、`binder_proxy_core.c`、`binder_proxy_atm.c`、`binder_proxy_pm.c`。
+  - `seccomp.c` → `seccomp_internal.h`、`seccomp_trap.c`、`seccomp.c`（保留 `save_dir.c` 单编译单元兼容宏 `XRDROID_SECCOMP_SINGLE_TU`）。
+  - `GuestFactory.java` → `GuestFactory.java`、`GuestActivityContext.java`、`GuestLifecycle.java`、`GuestProviders.java`。
+- **同应用 Platform 转发（无 APK 验签）**：`PlatformService` 改为 `android:exported="false"`，按 `SandboxSession.beginStore()` / `beginLocal()` 启动记录与存活 Binder 将请求转发给 Meta。
+- **存储权限与输入调试增强**：`AndroidManifest.xml` 预声明媒体/存储/Wi-Fi 权限供 `:stub1` 内来宾媒体应用使用；`debug_input.h` 拆分为独立的 action 与 pose 槽位，支持虚拟手柄姿态持续期间发送扳机/按键；`xr_input.py` 改为选取 `questlayer.log` 中最后一个匹配会话并新增 `--nowait`，持续时间上限提升至 `10000` ms。
+- **真机验收（PICO Space Pro，API 36）**：
+  - **4XVR（`5936567899722707`, `v2.2.10`）**：`appops` 重置为 `default` 后冷启动，`AIBinder` 自检及双 `$Stub$Proxy` 安装通过；点击「授予权限」经原生 `IActivityTaskManager` 代理改写 `package:` URI 弹出 PICO `"允许“Venture”管理所有文件吗？"` 对话框，授权后列出本地视频并流畅播放，稳定 **90/90 FPS**。
+  - **Beat Saber（`2448060205267927`, `v1.47.0_38915`）**：原生 `IPackageManager` 代理成功合并来宾版本号与 `metaData`（`[MainSystemInit] Initialization was completed on version: 1.47.0_38915`），Meta Platform 认证/权益/IAP/OBB 加载正常，`xr_input.py on/list` 正常，稳定 **90/90 FPS**。
+  - **回归**：`tests/android_apk_test.py` 64/64 PASS，`venture_packaged_test` 6/6 PASS。
 
 ## 对照 sanbuff-cpp
 
@@ -245,7 +252,7 @@ python -m tools.android.xr_input --serial $env:ANDROID_SERIAL list
 python -m tools.android.xr_input --serial $env:ANDROID_SERIAL off
 ```
 
-在 on 和 off 之间使用 `send <动作名> --hand right --ms 200 --x 1 --y 0`，动作名从 list 选择。手别默认为 any。持续 30 至 2000 毫秒。按键使用 x 是否为正，标量使用 x，摇杆使用 x 和 y，姿态动作在已有有效方向上叠加偏航和俯仰（弧度）。手势需应用提供对应动作。不会生成手部骨骼、原始眼动数据或开放设备未授权的追踪功能。模拟只在成功的 OpenXR 调用上生效，日志带 DEBUG input 标记，不能用作物理输入验收。
+在 on 和 off 之间使用 `send <动作名> --hand right --ms 200 --x 1 --y 0`（可加 `--nowait`），动作名从 list 选择。手别默认为 any。持续 30 至 10000 毫秒。按键使用 x 是否为正，标量使用 x，摇杆使用 x 和 y，姿态动作在已有有效方向上叠加偏航和俯仰（弧度）。手势需应用提供对应动作。不会生成手部骨骼、原始眼动数据或开放设备未授权的追踪功能。模拟只在成功的 OpenXR 调用上生效，日志带 DEBUG input 标记，不能用作物理输入验收。
 
 以下示例在没有有效物理方向时使用显式虚拟手柄。该模式只用于指定手的姿态动作，不设置真实追踪标志。支持单个及批量空间查询。
 

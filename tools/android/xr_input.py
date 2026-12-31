@@ -16,6 +16,7 @@ def main():
     parser.add_argument("action", nargs="?")
     parser.add_argument("--hand", choices=["any", "left", "right"], default="any")
     parser.add_argument("--controller", action="store_true", help="Use a virtual hand controller pose in base space")
+    parser.add_argument("--nowait", action="store_true", help="Return once the game consumes the command")
     parser.add_argument("--ms", type=int, default=200)
     parser.add_argument("--x", type=float, default=1)
     parser.add_argument("--y", type=float, default=0)
@@ -32,10 +33,11 @@ def main():
     if not pid.isdecimal():
         parser.error("Launch the game in Venture first")
     log = ROOT + "/questlayer.log"
-    match = re.search(r"^input debug session (\d+-\d+) ", shell("head", "-n", "3", log), re.M)
-    if not match or not match[1].startswith(pid + "-"):
+    matches = re.findall(rf"^input debug session ({pid}-\d+) ",
+                         shell(f"grep '^input debug session ' {log} || true"), re.M)
+    if not matches:
         parser.error("No matching Venture OpenXR session")
-    session = match[1]
+    session = matches[-1]
     if args.operation == "on":
         shell("setprop", PROP, session)
         time.sleep(.4)
@@ -59,13 +61,21 @@ def main():
         return
     if actions.get(args.action) not in (1, 2, 3, 4):
         parser.error("Select a listed input action")
-    if not (30 <= args.ms <= 2000 and -1 <= args.x <= 1 and -1 <= args.y <= 1):
-        parser.error("Use 30..2000 ms and values in [-1,1]")
+    if not (30 <= args.ms <= 10000 and -1 <= args.x <= 1 and -1 <= args.y <= 1):
+        parser.error("Use 30..10000 ms and values in [-1,1]")
     path = f"{ROOT}/input-{session}.txt"
     if args.controller and (actions[args.action] != 4 or args.hand == "any"):
         parser.error("--controller needs a pose action and --hand left or right")
     data = f"{args.action} {args.hand} {args.ms} {args.x} {args.y} {int(args.controller)}"
     shell(f"test ! -e {path} && echo '{data}' > {path}.tmp && mv {path}.tmp {path}")
+    if args.nowait:
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            if not shell(f"test -e {path} && echo pending || true"):
+                return
+            time.sleep(.05)
+        shell(f"if test -e {path}; then unlink {path}; fi")
+        raise SystemExit("Command was not consumed by the game")
     try:
         time.sleep(args.ms / 1000 + .5)
     finally:

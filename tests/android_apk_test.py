@@ -810,6 +810,8 @@ class ManifestPermissions(unittest.TestCase):
         'android.permission.FOREGROUND_SERVICE',
         'android.permission.FOREGROUND_SERVICE_DATA_SYNC',
         'android.permission.ACCESS_NETWORK_STATE',
+        'android.permission.ACCESS_WIFI_STATE',
+        'android.permission.CHANGE_WIFI_MULTICAST_STATE',
         'android.permission.REQUEST_INSTALL_PACKAGES',
         'android.permission.REQUEST_DELETE_PACKAGES',
         'android.permission.QUERY_ALL_PACKAGES',
@@ -823,13 +825,16 @@ class ManifestPermissions(unittest.TestCase):
     # Vendor XR permission requested dynamically by GuestPlatformInit only when
     # a sandboxed guest game declares hand tracking.
     SANDBOX_XR = {'com.picovr.permission.HAND_TRACKING'}
-    NEVER = {
+    # Storage/media permissions declared for sandboxed Quest apps (e.g. 4XVR)
+    # running in :stub1; Venture's launcher UI never requests these itself.
+    SANDBOX_GUEST = {
         'android.permission.MANAGE_EXTERNAL_STORAGE',
         'android.permission.READ_EXTERNAL_STORAGE',
         'android.permission.READ_MEDIA_IMAGES',
         'android.permission.READ_MEDIA_VIDEO',
         'android.permission.READ_MEDIA_AUDIO',
     }
+    NEVER = set()
 
     def setUp(self):
         self.root = ET.parse(ROOT / 'src/android_app/AndroidManifest.xml').getroot()
@@ -890,7 +895,7 @@ class ManifestPermissions(unittest.TestCase):
     def test_only_known_permissions(self):
         declared = self.permissions()
         self.assertFalse(set(declared) & self.NEVER)
-        self.assertEqual(set(declared) - self.NORMAL - set(self.RUNTIME) - self.SANDBOX_XR, set())
+        self.assertEqual(set(declared) - self.NORMAL - set(self.RUNTIME) - self.SANDBOX_XR - self.SANDBOX_GUEST, set())
         sandbox_init = (ROOT / 'src/android_app/sandbox/java/GuestPlatformInit.java').read_text(encoding='utf-8')
         for perm in self.SANDBOX_XR:
             if perm in declared:

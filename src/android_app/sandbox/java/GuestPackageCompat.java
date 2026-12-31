@@ -2,32 +2,27 @@
 package com.xrdroid.sandbox;
 
 import android.content.Context;
-import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
-import android.content.pm.VersionedPackage;
 import android.os.Bundle;
-import android.os.Parcel;
-import android.os.Parcelable;
+import android.os.IBinder;
+import android.os.IInterface;
 import android.os.Process;
 import android.util.Log;
 import java.io.File;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationHandler;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
-import java.lang.reflect.Proxy;
 
 /**
- * Port of sanbuff-cpp's PackageManager identity/version/metadata shim for the
- * single-APK sandbox. Host package queries keep Venture's packageName, uid,
- * paths and signingInfo intact while exposing the guest's version and
- * merged meta-data so Unity/Unreal titles report their real version. Explicit
- * queries for the guest package name return a copy of the guest archive's
- * PackageInfo/ApplicationInfo.
+ * Port of sanbuff-cpp's native AIBinder PackageManager shim for the single-APK
+ * sandbox (vdesk_compat_pm.c). ActivityThread.sPackageManager and
+ * ApplicationPackageManager.mPM stay genuine IPackageManager$Stub$Proxy
+ * instances while host queries expose the guest's version/meta-data and guest
+ * package queries return the guest archive's PackageInfo/ApplicationInfo.
  */
 final class GuestPackageCompat {
     private static final String TAG = "XRdroid";
+    private static final String PM_STUB = "android.content.pm.IPackageManager$Stub";
     private static boolean installed;
 
     private GuestPackageCompat() {}
@@ -35,19 +30,19 @@ final class GuestPackageCompat {
     static synchronized void install(Context app, File guestApk, PackageInfo parsedInfo) {
         if (installed || app == null || guestApk == null) return;
         try {
-            final String hostPkg = app.getPackageName();
+            String hostPkg = app.getPackageName();
             PackageManager pm = app.getPackageManager();
             int flags = PackageManager.GET_META_DATA | PackageManager.GET_ACTIVITIES
                     | PackageManager.GET_SERVICES | PackageManager.GET_RECEIVERS
                     | PackageManager.GET_PROVIDERS | PackageManager.GET_PERMISSIONS
                     | PackageManager.GET_CONFIGURATIONS;
             PackageInfo archive = pm.getPackageArchiveInfo(guestApk.getPath(), flags);
-            final PackageInfo guestInfo = archive != null ? archive : parsedInfo;
+            PackageInfo guestInfo = archive != null ? archive : parsedInfo;
             if (guestInfo == null || guestInfo.packageName == null || guestInfo.applicationInfo == null) return;
-            final String guestPkg = guestInfo.packageName;
-            final String apkPath = guestApk.getPath();
-            final String libDir = guestApk.getParent();
-            final String dataDir = new File(app.getApplicationInfo().dataDir,
+            String guestPkg = guestInfo.packageName;
+            String apkPath = guestApk.getPath();
+            String libDir = guestApk.getParent();
+            String dataDir = new File(app.getApplicationInfo().dataDir,
                     "virtual/default/" + guestPkg).getPath();
 
             guestInfo.applicationInfo.sourceDir = apkPath;
@@ -59,67 +54,46 @@ final class GuestPackageCompat {
             Class<?> atCls = Class.forName("android.app.ActivityThread");
             Field sPmField = atCls.getDeclaredField("sPackageManager");
             sPmField.setAccessible(true);
-            final Object origPm = sPmField.get(null);
-            if (origPm == null || Proxy.isProxyClass(origPm.getClass())) return;
+            Object origPm = sPmField.get(null);
+            if (!(origPm instanceof IInterface)) return;
+            IBinder realBinder = ((IInterface) origPm).asBinder();
+            if (realBinder == null) return;
 
-            Class<?> iPmCls = Class.forName("android.content.pm.IPackageManager");
-            Object proxy = Proxy.newProxyInstance(
-                    iPmCls.getClassLoader(),
-                    new Class<?>[]{iPmCls},
-                    new InvocationHandler() {
-                        @Override
-                        public Object invoke(Object p, Method method, Object[] args) throws Throwable {
-                            String name = method.getName();
-                            if ("equals".equals(name)) {
-                                return Boolean.valueOf(p == (args != null && args.length > 0 ? args[0] : null));
-                            }
-                            if ("hashCode".equals(name)) {
-                                return Integer.valueOf(System.identityHashCode(p));
-                            }
-                            if ("toString".equals(name)) {
-                                return "XRdroidPackageManager(" + origPm + ")";
-                            }
-                            String target = null;
-                            if (args != null && args.length > 0) {
-                                if ("getPackageInfo".equals(name) || "getApplicationInfo".equals(name)) {
-                                    if (args[0] instanceof String) target = (String) args[0];
-                                } else if ("getPackageInfoVersioned".equals(name)) {
-                                    if (args[0] instanceof VersionedPackage)
-                                        target = ((VersionedPackage) args[0]).getPackageName();
-                                }
-                            }
-                            if (guestPkg.equals(target)) {
-                                if ("getApplicationInfo".equals(name))
-                                    return copyParcelable(guestInfo.applicationInfo, ApplicationInfo.CREATOR);
-                                return copyParcelable(guestInfo, PackageInfo.CREATOR);
-                            }
-                            Object result = invokeUnwrapped(origPm, method, args);
-                            if (hostPkg.equals(target) && result instanceof PackageInfo
-                                    && ("getPackageInfo".equals(name) || "getPackageInfoVersioned".equals(name))) {
-                                patchHostPackageInfo((PackageInfo) result, guestInfo);
-                            }
-                            return result;
-                        }
-                    });
+            int txGetPkg = GuestBinderProxy.resolveTransactionCode(PM_STUB, "getPackageInfo");
+            int txGetPkgVer = GuestBinderProxy.resolveTransactionCode(PM_STUB, "getPackageInfoVersioned");
+            int txGetApp = GuestBinderProxy.resolveTransactionCode(PM_STUB, "getApplicationInfo");
 
-            sPmField.set(null, proxy);
+            IBinder proxyBinder = GuestBinderProxy.wrapPackageManager(
+                    realBinder, guestPkg, hostPkg, guestInfo, txGetPkg, txGetPkgVer, txGetApp);
+            Object stubProxy = GuestBinderProxy.asInterface(PM_STUB, proxyBinder);
+            if (stubProxy == null || java.lang.reflect.Proxy.isProxyClass(stubProxy.getClass())) {
+                Log.w(TAG, "GuestPackageCompat AIBinder proxy rejected: "
+                        + (stubProxy == null ? "null" : stubProxy.getClass().getName()));
+                return;
+            }
+
+            sPmField.set(null, stubProxy);
             try {
                 Field mPmField = findField(pm.getClass(), "mPM");
-                if (mPmField != null) mPmField.set(pm, proxy);
+                if (mPmField != null) mPmField.set(pm, stubProxy);
             } catch (Throwable ignored) {
             }
             disableCache("disablePackageInfoCache");
             disableCache("disableApplicationInfoCache");
             disableCache("clearPackageNameCache");
             installed = true;
-            Log.i(TAG, "GuestPackageCompat installed for " + guestPkg + " v" + guestInfo.versionName);
+            Log.i(TAG, "GuestPackageCompat AIBinder proxy installed for " + guestPkg
+                    + " v" + guestInfo.versionName + " (" + stubProxy.getClass().getName()
+                    + ", txPkg=" + txGetPkg + ", txPkgVer=" + txGetPkgVer
+                    + ", txApp=" + txGetApp + ")");
         } catch (Throwable t) {
             Log.w(TAG, "GuestPackageCompat unavailable: " + t.getMessage());
         }
     }
 
+    // Invoked from native binder_proxy.c after forwarding host getPackageInfo*.
     @SuppressWarnings("deprecation")
-    private static void patchHostPackageInfo(PackageInfo host, PackageInfo guest) {
+    static void patchHostPackageInfo(PackageInfo host, PackageInfo guest) {
         if (guest.versionName != null) host.versionName = guest.versionName;
         host.versionCode = guest.versionCode;
         host.setLongVersionCode(guest.getLongVersionCode());
@@ -129,19 +103,6 @@ final class GuestPackageCompat {
             if (host.applicationInfo.metaData != null) merged.putAll(host.applicationInfo.metaData);
             merged.putAll(guest.applicationInfo.metaData);
             host.applicationInfo.metaData = merged;
-        }
-    }
-
-    private static <T extends Parcelable> T copyParcelable(T source, Parcelable.Creator<T> creator) {
-        Parcel p = Parcel.obtain();
-        try {
-            source.writeToParcel(p, 0);
-            p.setDataPosition(0);
-            return creator.createFromParcel(p);
-        } catch (Throwable ignored) {
-            return source;
-        } finally {
-            p.recycle();
         }
     }
 
@@ -164,13 +125,5 @@ final class GuestPackageCompat {
             }
         }
         return null;
-    }
-
-    private static Object invokeUnwrapped(Object target, Method method, Object[] args) throws Throwable {
-        try {
-            return method.invoke(target, args);
-        } catch (InvocationTargetException e) {
-            throw e.getCause();
-        }
     }
 }

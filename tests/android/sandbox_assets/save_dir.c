@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Standalone ARM64 Android test. Run in a fresh shell-owned directory.
+#define XRDROID_SECCOMP_SINGLE_TU 1
 #include "../../../src/android_app/sandbox/seccomp.c"
+#include "../../../src/android_app/sandbox/seccomp_trap.c"
 #include <stdio.h>
 #include <stdlib.h>
 
