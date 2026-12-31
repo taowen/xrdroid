@@ -119,7 +119,9 @@ struct Instance {
   std::atomic<unsigned> retired_spaces{0};
   PFN_xrEnumerateReferenceSpaces enumerate_reference_spaces = nullptr;
   PFN_xrEnumerateDisplayRefreshRatesFB enumerate_refresh_rates = nullptr;
+  PFN_xrGetDisplayRefreshRateFB get_refresh_rate = nullptr;
   PFN_xrRequestDisplayRefreshRateFB request_refresh_rate = nullptr;
+  PFN_xrPerfSettingsSetPerformanceLevelEXT set_perf_level = nullptr;
 #ifdef __ANDROID__
   JavaVM* android_vm = nullptr;
   jobject android_activity_ref = nullptr;
@@ -134,6 +136,9 @@ std::unordered_map<XrInstance, std::unique_ptr<Instance>> instances;
 struct Session {
   Instance* instance;
   PicoViews views;
+  int cpu_perf_level = -1;
+  int gpu_perf_level = -1;
+  float cached_refresh_rate = 0.0f;
 };
 std::unordered_map<XrSession, Session> sessions;
 std::set<XrSession> collecting_metrics;  // protected by mutex, cleared in forget_session
@@ -806,11 +811,36 @@ XRAPI_ATTR XrResult XRAPI_CALL enumerate_refresh_rates(XrSession session, std::u
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL get_refresh_rate(XrSession session, float* rate) {
-  auto* instance = find_session(session);
-  if (!instance) return XR_ERROR_HANDLE_INVALID;
   if (!rate) return XR_ERROR_VALIDATION_FAILURE;
-  *rate = display_rate(*instance);
-  return XR_SUCCESS;
+  Instance* instance = nullptr;
+  PFN_xrGetDisplayRefreshRateFB fn = nullptr;
+  {
+    std::lock_guard lock(mutex);
+    const auto found = sessions.find(session);
+    if (found == sessions.end()) return XR_ERROR_HANDLE_INVALID;
+    instance = found->second.instance;
+    if (!instance->emulates("XR_FB_display_refresh_rate")) {
+      if (found->second.cached_refresh_rate > 0.0f) {
+        *rate = found->second.cached_refresh_rate;
+        return XR_SUCCESS;
+      }
+      fn = instance->get_refresh_rate;
+    }
+  }
+  if (!fn) {
+    if (instance->emulates("XR_FB_display_refresh_rate")) {
+      *rate = display_rate(*instance);
+      return XR_SUCCESS;
+    }
+    return XR_ERROR_FUNCTION_UNSUPPORTED;
+  }
+  const auto result = fn(session, rate);
+  if (XR_SUCCEEDED(result) && *rate > 0.0f) {
+    std::lock_guard lock(mutex);
+    if (const auto found = sessions.find(session); found != sessions.end())
+      found->second.cached_refresh_rate = *rate;
+  }
+  return result;
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL request_refresh_rate(XrSession session, float rate) {
@@ -824,9 +854,20 @@ XRAPI_ATTR XrResult XRAPI_CALL request_refresh_rate(XrSession session, float rat
     if (rate == 0.0f || std::fabs(rate - display_rate(*instance)) < 0.5f) return XR_SUCCESS;
     return XR_ERROR_DISPLAY_REFRESH_RATE_UNSUPPORTED_FB;
   }
-  if (instance->display.rate > 0 && XR_SUCCEEDED(instance->request_refresh_rate(session, instance->display.rate)))
+  auto clear_cached_rate = [&] {
+    std::lock_guard lock(mutex);
+    if (const auto found = sessions.find(session); found != sessions.end())
+      found->second.cached_refresh_rate = 0.0f;
+  };
+  if (instance->display.rate > 0 && XR_SUCCEEDED(instance->request_refresh_rate(session, instance->display.rate))) {
+    clear_cached_rate();
     return XR_SUCCESS;
+  }
   const auto result = instance->request_refresh_rate(session, rate);
+  if (XR_SUCCEEDED(result)) {
+    clear_cached_rate();
+    return result;
+  }
   if (result != XR_ERROR_DISPLAY_REFRESH_RATE_UNSUPPORTED_FB && result != XR_ERROR_FEATURE_UNSUPPORTED) return result;
   // The runtime lists the rate but will not switch to it: a Quest game treats
   // a listed rate as granted, so the request succeeds at the runtime's rate.
@@ -838,6 +879,7 @@ XRAPI_ATTR XrResult XRAPI_CALL request_refresh_rate(XrSession session, float rat
   instance->refresh_fallbacks.fetch_add(1, std::memory_order_relaxed);
   records::write("shim: xrRequestDisplayRefreshRateFB(" + rate_text(rate) + "): the runtime lists the rate but returned " +
                  records::result_name(result) + "; the request succeeds at the runtime's rate");
+  clear_cached_rate();
   return XR_SUCCESS;
 }
 
@@ -858,15 +900,52 @@ XRAPI_ATTR XrResult XRAPI_CALL set_color_space(XrSession session, XrColorSpaceFB
   return XR_SUCCESS;
 }
 
-// These fallbacks are only installed when the host lacks the respective
-// extension. Leave native performance policy and telemetry with the runtime.
+// Emulate when the host lacks the extension; on native hosts deduplicate
+// repeated identical level hints so per-frame calls avoid redundant IPC.
 XRAPI_ATTR XrResult XRAPI_CALL set_performance_level(XrSession session, XrPerfSettingsDomainEXT domain,
                                                      XrPerfSettingsLevelEXT level) {
+  Instance* instance = nullptr;
+  PFN_xrPerfSettingsSetPerformanceLevelEXT fn = nullptr;
+  {
+    std::lock_guard lock(mutex);
+    const auto found = sessions.find(session);
+    if (found == sessions.end()) return XR_ERROR_HANDLE_INVALID;
+    instance = found->second.instance;
+    if (!instance->emulates("XR_EXT_performance_settings")) {
+      fn = instance->set_perf_level;
+      if (!fn) return XR_ERROR_FUNCTION_UNSUPPORTED;
+      if (domain == XR_PERF_SETTINGS_DOMAIN_CPU_EXT && found->second.cpu_perf_level == int(level))
+        return XR_SUCCESS;
+      if (domain == XR_PERF_SETTINGS_DOMAIN_GPU_EXT && found->second.gpu_perf_level == int(level))
+        return XR_SUCCESS;
+    }
+  }
+  if (!fn) {
+    if (!xr::valid_performance_hint(domain, level)) return XR_ERROR_VALIDATION_FAILURE;
+    VENTURE_QUEST_RECORD_ONCE(std::string("shim: performance hint accepted, runtime controls CPU and GPU levels"));
+    return XR_SUCCESS;
+  }
+  const auto res = fn(session, domain, level);
+  if (XR_SUCCEEDED(res)) {
+    std::lock_guard lock(mutex);
+    if (const auto found = sessions.find(session); found != sessions.end()) {
+      if (domain == XR_PERF_SETTINGS_DOMAIN_CPU_EXT) found->second.cpu_perf_level = int(level);
+      else if (domain == XR_PERF_SETTINGS_DOMAIN_GPU_EXT) found->second.gpu_perf_level = int(level);
+    }
+  }
+  return res;
+}
+
+XRAPI_ATTR XrResult XRAPI_CALL get_foveation_eye_tracked_state(XrSession session,
+                                                               XrFoveationEyeTrackedStateMETA* state) {
   auto* instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
-  if (!instance->emulates("XR_EXT_performance_settings")) return XR_ERROR_FUNCTION_UNSUPPORTED;
-  if (!xr::valid_performance_hint(domain, level)) return XR_ERROR_VALIDATION_FAILURE;
-  VENTURE_QUEST_RECORD_ONCE(std::string("shim: performance hint accepted, runtime controls CPU and GPU levels"));
+  if (!instance->emulates("XR_META_foveation_eye_tracked")) return XR_ERROR_FUNCTION_UNSUPPORTED;
+  if (!state || state->type != XR_TYPE_FOVEATION_EYE_TRACKED_STATE_META) return XR_ERROR_VALIDATION_FAILURE;
+  state->foveationCenter[0] = {0.0f, 0.0f};
+  state->foveationCenter[1] = {0.0f, 0.0f};
+  state->flags = 0;
+  VENTURE_QUEST_RECORD_ONCE(std::string("shim: eye-tracked foveation unavailable without EYE_TRACKING permission"));
   return XR_SUCCESS;
 }
 
@@ -1522,6 +1601,9 @@ XRAPI_ATTR XrResult XRAPI_CALL system_properties(XrInstance handle, XrSystemId s
       if (item->type == XR_TYPE_SYSTEM_BOUNDARY_VISIBILITY_PROPERTIES_META &&
           instance->emulates("XR_META_boundary_visibility"))
         reinterpret_cast<XrSystemBoundaryVisibilityPropertiesMETA*>(item)->supportsBoundaryVisibility = XR_TRUE;
+      if (item->type == XR_TYPE_SYSTEM_FOVEATION_EYE_TRACKED_PROPERTIES_META &&
+          instance->emulates("XR_META_foveation_eye_tracked"))
+        reinterpret_cast<XrSystemFoveationEyeTrackedPropertiesMETA*>(item)->supportsFoveationEyeTracked = XR_FALSE;
       if (item->type == XR_TYPE_SYSTEM_COLOR_SPACE_PROPERTIES_FB && instance->emulates("XR_FB_color_space"))
         reinterpret_cast<XrSystemColorSpacePropertiesFB*>(item)->colorSpace = XR_COLOR_SPACE_UNMANAGED_FB;
       if (item->type == XR_TYPE_SYSTEM_HEADSET_ID_PROPERTIES_META && instance->emulates("XR_META_headset_id")) {
@@ -1569,12 +1651,23 @@ XRAPI_ATTR XrResult XRAPI_CALL poll_event(XrInstance handle, XrEventDataBuffer* 
     return XR_ERROR_VALIDATION_FAILURE;
   }
   auto result = instance->poll(handle, out);
-  while (result == XR_SUCCESS && anchors::internal_event(handle, *out)) {
-    out->type = XR_TYPE_EVENT_DATA_BUFFER;
-    out->next = nullptr;
-    result = instance->poll(handle, out);
+  if (instance->spatial.active()) {
+    while (result == XR_SUCCESS && anchors::internal_event(handle, *out)) {
+      out->type = XR_TYPE_EVENT_DATA_BUFFER;
+      out->next = nullptr;
+      result = instance->poll(handle, out);
+    }
+    if (result == XR_EVENT_UNAVAILABLE) return anchors::poll(handle, out);
   }
-  return result == XR_EVENT_UNAVAILABLE ? anchors::poll(handle, out) : result;
+  if (result == XR_SUCCESS && out->type == XR_TYPE_EVENT_DATA_DISPLAY_REFRESH_RATE_CHANGED_FB) {
+    const float next_rate =
+        reinterpret_cast<const XrEventDataDisplayRefreshRateChangedFB*>(out)->toDisplayRefreshRate;
+    std::lock_guard lock(mutex);
+    for (auto& [s, entry] : sessions) {
+      if (entry.instance == instance) entry.cached_refresh_rate = next_rate > 0.0f ? next_rate : 0.0f;
+    }
+  }
+  return result;
 }
 
 PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
@@ -1598,8 +1691,10 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
   if (name == "xrGetDeviceSampleRateFB" && instance.haptics.pcm) return fn(&sample_rate);
   if (name == "xrApplyHapticFeedback" && instance.haptics.vibrate) return fn(&apply_haptics);
   if (name == "xrStopHapticFeedback" && instance.haptics.cancel) return fn(&stop_haptics);
-  if (instance.poll && instance.spatial.active()) {
+  if (instance.poll && (instance.spatial.active() || (instance.runtime_refresh && instance.get_refresh_rate))) {
     if (name == "xrPollEvent") return fn(&poll_event);
+  }
+  if (instance.poll && instance.spatial.active()) {
     if (auto handler = anchors::function(instance.spatial, name)) return handler;
   }
   if (name == "xrDestroyInstance") return fn(&destroy_instance);
@@ -1644,16 +1739,20 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
   if (name == "xrLocateSpacesKHR" && instance.emulates("XR_KHR_locate_spaces")) return fn(&locate_spaces);
   if (emulated_refresh) {
     if (name == "xrEnumerateDisplayRefreshRatesFB") return fn(&enumerate_refresh_rates);
-    if (name == "xrGetDisplayRefreshRateFB") return fn(&get_refresh_rate);
   }
+  if (name == "xrGetDisplayRefreshRateFB" && (emulated_refresh || (instance.runtime_refresh && instance.get_refresh_rate)))
+    return fn(&get_refresh_rate);
   if (name == "xrRequestDisplayRefreshRateFB" && (emulated_refresh || instance.runtime_refresh))
     return fn(&request_refresh_rate);
   if (instance.emulates("XR_FB_color_space")) {
     if (name == "xrEnumerateColorSpacesFB") return fn(&enumerate_color_spaces);
     if (name == "xrSetColorSpaceFB") return fn(&set_color_space);
   }
-  if (name == "xrPerfSettingsSetPerformanceLevelEXT" && instance.emulates("XR_EXT_performance_settings"))
+  if (name == "xrPerfSettingsSetPerformanceLevelEXT" &&
+      (instance.emulates("XR_EXT_performance_settings") || instance.set_perf_level))
     return fn(&set_performance_level);
+  if (name == "xrGetFoveationEyeTrackedStateMETA" && instance.emulates("XR_META_foveation_eye_tracked"))
+    return fn(&get_foveation_eye_tracked_state);
   if (instance.emulates("XR_META_performance_metrics")) {
     if (name == "xrEnumeratePerformanceMetricsCounterPathsMETA") return fn(&list_metric_paths);
     if (name == "xrSetPerformanceMetricsStateMETA") return fn(&set_metrics);
@@ -1779,6 +1878,8 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   if (!available.contains("XR_FB_foveation")) available.erase("XR_FB_foveation_configuration");
 #ifndef VENTURE_TEST_XR_FALLBACKS
   const bool pico = pico_scene::supported([&](const char* name) { return available.contains(name); });
+  const char* eye_env = std::getenv("VENTURE_PICO_EYE_TRACKING");
+  const bool block_pico_eye_foveation = pico && eye_env && std::string_view(eye_env) == "0";
   bool needs_scene = false;
 #endif
   std::vector<const char*> names;
@@ -1786,6 +1887,12 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   const bool hand_joints = requested_extension(pico_hands::provider) && pico_hands::supported(has);
   for (std::uint32_t i = 0; i < info->enabledExtensionCount; ++i) {
     const std::string_view name = info->enabledExtensionNames[i];
+#ifndef VENTURE_TEST_XR_FALLBACKS
+    if (block_pico_eye_foveation && name == "XR_META_foveation_eye_tracked") {
+      state->emulated.emplace(name);
+      continue;
+    }
+#endif
     if ((name == pico_surface::extension && requested_extension(pico_surface::provider) &&
          pico_surface::supported(has)) ||
         (hand_joints && !available.contains(name) &&
@@ -2029,9 +2136,14 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   state->spatial.mesh = state->emulates(pico_scene::mesh);
   state->enumerate_reference_spaces =
       resolve<PFN_xrEnumerateReferenceSpaces>(next, *handle, "xrEnumerateReferenceSpaces");
+  if (!state->emulates("XR_EXT_performance_settings") && requested_extension("XR_EXT_performance_settings"))
+    state->set_perf_level =
+        resolve<PFN_xrPerfSettingsSetPerformanceLevelEXT>(next, *handle, "xrPerfSettingsSetPerformanceLevelEXT");
   if (state->runtime_refresh) {
     state->enumerate_refresh_rates =
         resolve<PFN_xrEnumerateDisplayRefreshRatesFB>(next, *handle, "xrEnumerateDisplayRefreshRatesFB");
+    state->get_refresh_rate =
+        resolve<PFN_xrGetDisplayRefreshRateFB>(next, *handle, "xrGetDisplayRefreshRateFB");
     state->request_refresh_rate =
         resolve<PFN_xrRequestDisplayRefreshRateFB>(next, *handle, "xrRequestDisplayRefreshRateFB");
     state->runtime_refresh = state->enumerate_refresh_rates && state->request_refresh_rate;

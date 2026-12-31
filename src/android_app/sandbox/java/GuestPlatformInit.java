@@ -19,6 +19,7 @@ import org.venture_emu.game.PlatformInit;
  */
 public final class GuestPlatformInit extends PlatformInit.WithOpenXr {
     private static final String PICO_HAND = "com.picovr.permission.HAND_TRACKING";
+    private static final String PICO_EYE = "com.picovr.permission.EYE_TRACKING";
     private static String activeBuildKey;
     private static boolean pendingHandTracking;
     private static boolean attached;
@@ -108,6 +109,12 @@ public final class GuestPlatformInit extends PlatformInit.WithOpenXr {
             System.loadLibrary("venture_gles");
         } catch (UnsatisfiedLinkError e) {
             Log.w("XRdroid", "Could not load libventure_gles.so", e);
+        }
+        try {
+            boolean eyeGranted = hostContext.checkSelfPermission(PICO_EYE)
+                    == PackageManager.PERMISSION_GRANTED;
+            Os.setenv("VENTURE_PICO_EYE_TRACKING", eyeGranted ? "1" : "0", true);
+        } catch (ErrnoException | RuntimeException ignored) {
         }
         try {
             System.loadLibrary("openxr_loader");
