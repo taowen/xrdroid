@@ -106,6 +106,8 @@ struct Instance {
   PFN_xrDestroySession destroy_session = nullptr;
   PFN_xrWaitFrame wait_frame = nullptr;
   PFN_xrEndFrame end_frame = nullptr;
+  PFN_xrLocateViews locate_views = nullptr;
+  std::atomic<bool> parallel_views{false};
   std::unique_ptr<FrameTiming> timing;  // the session's frame timing (frame_timing.h)
   XrSession timing_session = XR_NULL_HANDLE;
   PFN_xrLocateSpace locate_space = nullptr;
@@ -132,6 +134,7 @@ std::unordered_map<XrInstance, std::unique_ptr<Instance>> instances;
 // for another session with a different API and image origin.
 struct PicoViews {
   bool vulkan = false;
+  bool gles = false;
   bool mutable_stereo_fov = false;
 };
 struct Session {
@@ -345,12 +348,11 @@ xr::LayerBudget layer_budget(const Instance& instance, XrSystemId system) {
 
 PicoViews pico_views(const Instance& instance, const XrSessionCreateInfo& info) {
   PicoViews views;
-  bool gles = false;
   for (auto* item = static_cast<const XrBaseInStructure*>(info.next); item; item = item->next) {
     if (item->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) views.vulkan = true;
-    if (item->type == XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR) gles = true;
+    if (item->type == XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR) views.gles = true;
   }
-  if (!views.vulkan && !gles) return {};
+  if (!views.vulkan && !views.gles) return {};
   const auto get = resolve<PFN_xrGetViewConfigurationProperties>(
       instance.next, instance.handle, "xrGetViewConfigurationProperties");
   XrViewConfigurationProperties properties{XR_TYPE_VIEW_CONFIGURATION_PROPERTIES};
@@ -371,6 +373,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_session(XrInstance handle, const XrSession
     // An instance has one session at a time; its frame timing starts here.
     records::write("session created");
     const auto views = instance->pico_runtime && info ? pico_views(*instance, *info) : PicoViews{};
+    instance->parallel_views.store(instance->pico_runtime && views.gles, std::memory_order_release);
     if (instance->spatial.active()) anchors::start(*session, instance->spatial);
     instance->stereo_target_created.store(false, std::memory_order_relaxed);
     if (info && instance->emulates("XR_META_recommended_layer_resolution")) {
@@ -688,6 +691,44 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession session, const XrFrameEndInfo
   return result;
 }
 
+XRAPI_ATTR XrResult XRAPI_CALL locate_views(XrSession session, const XrViewLocateInfo* info, XrViewState* state,
+                                            std::uint32_t capacity, std::uint32_t* count, XrView* views) {
+  auto* instance = frame_instance(session);
+  if (!instance) return XR_ERROR_HANDLE_INVALID;
+  const auto result = instance->locate_views(session, info, state, capacity, count, views);
+  if (!XR_SUCCEEDED(result) || !instance->parallel_views.load(std::memory_order_acquire) || !info ||
+      info->viewConfigurationType != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO ||
+      capacity < 2 || !count || *count != 2 || !views)
+    return result;
+  const auto& left = views[0].pose.orientation;
+  const auto& right = views[1].pose.orientation;
+  const float dot = left.x * right.x + left.y * right.y + left.z * right.z + left.w * right.w;
+  const float sign = dot < 0.0f ? -1.0f : 1.0f;
+  XrQuaternionf middle{left.x + sign * right.x, left.y + sign * right.y,
+                       left.z + sign * right.z, left.w + sign * right.w};
+  const float len = std::sqrt(middle.x * middle.x + middle.y * middle.y +
+                              middle.z * middle.z + middle.w * middle.w);
+  if (!(len > 0.001f)) return result;
+  middle.x /= len;
+  middle.y /= len;
+  middle.z /= len;
+  middle.w /= len;
+  const float left_len = std::sqrt(left.x * left.x + left.y * left.y + left.z * left.z + left.w * left.w);
+  const float right_len = std::sqrt(right.x * right.x + right.y * right.y + right.z * right.z + right.w * right.w);
+  const float cos_half = (left_len > 0.001f && right_len > 0.001f)
+                             ? std::min(1.0f, std::fabs(dot) / (left_len * right_len))
+                             : 1.0f;
+  const float cant_deg = 2.0f * std::acos(cos_half) * (180.0f / 3.14159265f);
+  views[0].pose.orientation = views[1].pose.orientation = middle;
+  if (cant_deg > 0.05f) {
+    char msg[128];
+    std::snprintf(msg, sizeof msg,
+                  "shim: aligned PICO canted stereo views (%.2f deg) to parallel eye cameras", cant_deg);
+    VENTURE_QUEST_RECORD_ONCE(std::string(msg));
+  }
+  return result;
+}
+
 XRAPI_ATTR XrResult XRAPI_CALL locate_space(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation* out) {
   const auto locate = next_locate.load(std::memory_order_acquire);
   if (!locate) return XR_ERROR_HANDLE_INVALID;
@@ -762,7 +803,10 @@ XRAPI_ATTR XrResult XRAPI_CALL create_reference_space(XrSession session, const X
     host.referenceSpaceType = int(info->referenceSpaceType) == 1000043001 && instance->runtime_local_floor
                                   ? XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR : XR_REFERENCE_SPACE_TYPE_STAGE;
     VENTURE_QUEST_RECORD_ONCE(std::string("shim: mapped legacy raw and floor reference spaces"));
-    return make(&host);
+    const auto result = make(&host);
+    if (XR_SUCCEEDED(result) && instance->pico_runtime)
+      instance->parallel_views.store(true, std::memory_order_release);
+    return result;
   }
   if (instance->lowered && info && info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR && !instance->runtime_local_floor) {
     VENTURE_QUEST_RECORD_ONCE(std::string("shim: the LOCAL_FLOOR space is the runtime's STAGE space"));
@@ -1651,6 +1695,7 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
   // emulated XR_FB_display_refresh_rate reports.
   if (name == "xrWaitFrame") return fn(&wait_frame);
   if (name == "xrEndFrame") return fn(&end_frame);
+  if (instance.pico_runtime && instance.locate_views && name == "xrLocateViews") return fn(&locate_views);
   if (name == "xrCreateReferenceSpace") return fn(&create_reference_space);
   if (name == "xrDestroySpace" && instance.destroy_space) return fn(&destroy_space);
   if (instance.spatial.entities) {
@@ -2025,6 +2070,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   state->poll = resolve<PFN_xrPollEvent>(next, *handle, "xrPollEvent");
   state->wait_frame = resolve<PFN_xrWaitFrame>(next, *handle, "xrWaitFrame");
   state->end_frame = resolve<PFN_xrEndFrame>(next, *handle, "xrEndFrame");
+  state->locate_views = resolve<PFN_xrLocateViews>(next, *handle, "xrLocateViews");
   state->locate_space = resolve<PFN_xrLocateSpace>(next, *handle, "xrLocateSpace");
   state->create_reference_space = resolve<PFN_xrCreateReferenceSpace>(next, *handle, "xrCreateReferenceSpace");
   state->spatial.instance = *handle;
