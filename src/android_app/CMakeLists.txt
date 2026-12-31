@@ -151,7 +151,7 @@ add_custom_command(OUTPUT ${venture_apk}
     --lib $<TARGET_FILE:venture_vrapi> --lib $<TARGET_FILE:venture_openxr_loader>
     --lib $<TARGET_FILE:venture_platform_loader> --lib $<TARGET_FILE:venture_gles>
     --lib $<TARGET_FILE:venture_quest_layer> --lib $<TARGET_FILE:venture_vrintegration>
-    --asset openxr/1/api_layers/implicit.d/venture_quest_layer.json=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/venture_quest_layer.json
+    --asset openxr/1/api_layers/implicit.d/venture_quest_layer.json=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/venture_quest_layer_sandbox.json
     --stored-asset game/lib/arm64-v8a/libopenxr_loader.so=$<TARGET_FILE:venture_openxr_loader>
     --asset quest_layer/$<TARGET_FILE_NAME:venture_quest_layer>=$<TARGET_FILE:venture_quest_layer>
     --asset quest_layer/venture_quest_layer.json=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/venture_quest_layer.json

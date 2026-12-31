@@ -153,15 +153,23 @@ XRAPI_ATTR XrResult XRAPI_CALL locate(XrHandTrackerEXT tracker, const XrHandJoin
     xr::hand_aim(*joints, hand->pinching, aim);
     if (aim.status & XR_HAND_TRACKING_AIM_VALID_BIT_FB) {
       if (native.ray) aim.aimPose = *native.ray;
-      if (native.pinch) {
+      if (native.pinch) aim.pinchStrengthIndex = *native.pinch;
+      if (native.pinching) {
+        hand->native_pinched = *native.pinching;
+      } else if (native.pinch) {
         // A relaxed hand can still report a partial pinch. Leave a
         // dead band between pressing and releasing the index finger.
-        aim.pinchStrengthIndex = *native.pinch;
-        hand->native_pinched = *native.pinch >= (hand->native_pinched ? 0.65f : 0.9f);
+        hand->native_pinched = *native.pinch >= (hand->native_pinched ? 0.65f : 0.85f);
+      }
+      if (native.pinching || native.pinch) {
         if (hand->native_pinched) aim.status |= XR_HAND_TRACKING_AIM_INDEX_PINCHING_BIT_FB;
         else aim.status &= ~XR_HAND_TRACKING_AIM_INDEX_PINCHING_BIT_FB;
-      } else hand->native_pinched = false;
-    } else hand->native_pinched = false;
+      } else {
+        hand->native_pinched = false;
+      }
+    } else {
+      hand->native_pinched = false;
+    }
   }
   if (outputs.capsules) xr::hand_capsules(*joints, *outputs.capsules);
   if (joints->isActive && outputs.count)

@@ -62,6 +62,24 @@ set(venture_quest_layer_manifest "{\n  \"file_format_version\": \"1.0.0\",\n  \"
 string(REPLACE "@PATH@" "${venture_quest_layer_path}" implicit "${venture_quest_layer_manifest}")
 string(REPLACE "@EXTRA@" "\"disable_environment\": \"DISABLE_VENTURE_QUEST_LAYER\",\n    " implicit "${implicit}")
 file(GENERATE OUTPUT "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/venture_quest_layer.json" CONTENT "${implicit}")
+# The in-app sandbox serves Venture's own implicit manifest to guests directly,
+# without running adapt_game(). Include the PICO conditional extensions that
+# layer.cpp dynamically gates at xrCreateInstance time via pico_hands, pico_surface
+# and pico_scene. Keep venture_quest_layer.json unchanged for adapt_game() and tests.
+set(venture_quest_layer_sandbox_extra
+  ",\n      {\"name\": \"XR_FB_hand_tracking_aim\", \"extension_version\": \"2\"}"
+  ",\n      {\"name\": \"XR_FB_hand_tracking_mesh\", \"extension_version\": \"3\"}"
+  ",\n      {\"name\": \"XR_FB_hand_tracking_capsules\", \"extension_version\": \"3\"}"
+  ",\n      {\"name\": \"XR_FB_android_surface_swapchain_create\", \"extension_version\": \"1\"}"
+  ",\n      {\"name\": \"XR_FB_scene\", \"extension_version\": \"1\"}"
+  ",\n      {\"name\": \"XR_FB_scene_capture\", \"extension_version\": \"1\"}"
+  ",\n      {\"name\": \"XR_FB_spatial_entity_container\", \"extension_version\": \"2\"}"
+  ",\n      {\"name\": \"XR_META_spatial_entity_mesh\", \"extension_version\": \"2\"}")
+string(REPLACE ";" "" venture_quest_layer_sandbox_extra "${venture_quest_layer_sandbox_extra}")
+set(venture_quest_layer_sandbox_manifest "{\n  \"file_format_version\": \"1.0.0\",\n  \"api_layer\": {\n    \"name\": \"${venture_quest_layer_name}\",\n    \"library_path\": \"@PATH@\",\n    \"api_version\": \"1.1\",\n    \"implementation_version\": \"1\",\n    \"description\": \"Venture: Quest extensions and OpenXR 1.1 on any runtime\",\n    @EXTRA@\"instance_extensions\": [${venture_quest_layer_json}${venture_quest_layer_sandbox_extra}\n    ]\n  }\n}\n")
+string(REPLACE "@PATH@" "${venture_quest_layer_path}" implicit_sandbox "${venture_quest_layer_sandbox_manifest}")
+string(REPLACE "@EXTRA@" "\"disable_environment\": \"DISABLE_VENTURE_QUEST_LAYER\",\n    " implicit_sandbox "${implicit_sandbox}")
+file(GENERATE OUTPUT "${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/venture_quest_layer_sandbox.json" CONTENT "${implicit_sandbox}")
 # The same layer as an explicit one, for tests that enable it by name.
 string(REPLACE "@PATH@" "../$<TARGET_FILE_NAME:venture_quest_layer>" explicit "${venture_quest_layer_manifest}")
 string(REPLACE "@EXTRA@" "" explicit "${explicit}")

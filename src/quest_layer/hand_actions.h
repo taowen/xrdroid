@@ -16,29 +16,38 @@ class Actions {
 public:
   static std::shared_ptr<Actions> prepare(XrInstance instance, PFN_xrGetInstanceProcAddr next);
   XrResult attach(XrSession session, const XrSessionActionSetsAttachInfo* info);
+  bool suggest(const XrInteractionProfileSuggestedBinding* info,
+               PFN_xrSuggestInteractionProfileBindings forward, XrResult& out_result);
   XrResult sync(XrSession session, const XrActionsSyncInfo* info);
   struct Sample {
     std::optional<XrPosef> ray;
     std::optional<float> pinch;
+    std::optional<bool> pinching;
   };
   Sample sample(XrSession session, bool left, const XrHandJointsLocateInfoEXT& info);
   void forget(XrSession session);
 
 private:
-  bool bind();
-  std::once_flag first_attach_;
-  bool bound_ = false;
+  bool ensure_created();
+  std::once_flag create_once_;
+  bool created_ = false;
+  bool suggested_ = false;
+  bool guest_suggested_ = false;
   XrInstance instance_{};
   PFN_xrGetInstanceProcAddr next_{};
+  PFN_xrSuggestInteractionProfileBindings suggest_{};
   PFN_xrAttachSessionActionSets attach_{};
   PFN_xrSyncActions sync_{};
   PFN_xrCreateActionSpace space_{};
   PFN_xrLocateSpace locate_{};
   PFN_xrGetActionStateFloat strength_{};
+  PFN_xrGetActionStateBoolean pressed_fn_{};
   PFN_xrGetActionStatePose pose_{};
+  XrPath profile_{};
   XrActionSet set_{};
-  XrAction aim_{}, pinch_{};
+  XrAction aim_{}, pinch_{}, pinch_pressed_{};
   std::array<XrPath, 2> users_{};
+  std::array<XrActionSuggestedBinding, 6> bindings_{};
   struct Session {
     std::array<XrSpace, 2> rays{};
     bool synced = false;

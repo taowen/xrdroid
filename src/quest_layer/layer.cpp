@@ -1373,6 +1373,16 @@ XRAPI_ATTR XrResult XRAPI_CALL suggest_simple(XrInstance handle, const XrInterac
   const auto suggest = resolve<PFN_xrSuggestInteractionProfileBindings>(
       instance->next, handle, "xrSuggestInteractionProfileBindings");
   if (!path || !suggest) return XR_ERROR_FUNCTION_UNSUPPORTED;
+  if (instance->hand_tracking.actions) {
+    XrResult hand_result = XR_SUCCESS;
+    if (instance->hand_tracking.actions->suggest(info, suggest, hand_result)) {
+      if (XR_SUCCEEDED(hand_result)) {
+        std::lock_guard lock(instance->profile_mutex);
+        instance->native_profiles.insert(info->interactionProfile);
+      }
+      return hand_result;
+    }
+  }
   XrPath simple = XR_NULL_PATH;
   const auto result = path(handle, "/interaction_profiles/khr/simple_controller", &simple);
   if (XR_FAILED(result)) return result;
@@ -1839,10 +1849,9 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
     return true;
   };
 #ifndef VENTURE_TEST_XR_FALLBACKS
-  // Suggesting a profile replaces any prior bindings for it. Leave games
-  // that already use EXT hand interaction fully in charge of that profile.
-  use_hand_actions = state->emulates(pico_hands::aim) && !requested_extension("XR_EXT_hand_interaction") &&
-                     enable("XR_EXT_hand_interaction");
+  // Merge our PICO hand interaction bindings into the game's profile
+  // suggestions via Actions::suggest when both request EXT hand interaction.
+  use_hand_actions = state->emulates(pico_hands::aim) && enable("XR_EXT_hand_interaction");
   if (needs_scene)
     for (const auto* extension : pico_scene::required) enable(extension);
   if (state->emulates(pico_scene::mesh)) enable(pico_scene::mesh_provider);
