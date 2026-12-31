@@ -8,22 +8,102 @@ import android.content.ContextWrapper;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.ServiceConnection;
+import android.content.SharedPreferences;
+import android.database.DatabaseErrorHandler;
+import android.database.sqlite.SQLiteDatabase;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
 import java.util.concurrent.Executor;
 
 /**
- * Wraps a guest Activity's base Context to route explicit broadcasts, services,
- * and secondary Activity launches through Venture's private :stub1 components
- * and default API 33+ receivers to RECEIVER_NOT_EXPORTED.
+ * Wraps a guest Activity's base Context to isolate app storage/preferences per
+ * guest package, route explicit broadcasts/services/secondary Activities through
+ * Venture's private :stub1 components, and default API 33+ receivers to
+ * RECEIVER_NOT_EXPORTED.
  */
 final class GuestActivityContext extends ContextWrapper {
     private final GuestFactory.JavaGuest guest;
+    private final XrStubContext storage;
 
     GuestActivityContext(Context base, GuestFactory.JavaGuest guest) {
         super(base);
         this.guest = guest;
+        XrStubContext scoped = null;
+        try {
+            scoped = XrStubContext.forGame(base);
+        } catch (RuntimeException ignored) {
+        }
+        this.storage = scoped;
+    }
+
+    @Override public File getDataDir() { return storage != null ? storage.getDataDir() : super.getDataDir(); }
+    @Override public File getFilesDir() { return storage != null ? storage.getFilesDir() : super.getFilesDir(); }
+    @Override public File getCacheDir() { return storage != null ? storage.getCacheDir() : super.getCacheDir(); }
+    @Override public String[] fileList() { return storage != null ? storage.fileList() : super.fileList(); }
+    @Override public File getCodeCacheDir() {
+        return storage != null ? storage.getCodeCacheDir() : super.getCodeCacheDir();
+    }
+    @Override public File getNoBackupFilesDir() {
+        return storage != null ? storage.getNoBackupFilesDir() : super.getNoBackupFilesDir();
+    }
+    @Override public File getDir(String name, int mode) {
+        return storage != null ? storage.getDir(name, mode) : super.getDir(name, mode);
+    }
+    @Override public File getFileStreamPath(String name) {
+        return storage != null ? storage.getFileStreamPath(name) : super.getFileStreamPath(name);
+    }
+    @Override public FileInputStream openFileInput(String name) throws FileNotFoundException {
+        return storage != null ? storage.openFileInput(name) : super.openFileInput(name);
+    }
+    @Override public FileOutputStream openFileOutput(String name, int mode) throws FileNotFoundException {
+        return storage != null ? storage.openFileOutput(name, mode) : super.openFileOutput(name, mode);
+    }
+    @Override public boolean deleteFile(String name) {
+        return storage != null ? storage.deleteFile(name) : super.deleteFile(name);
+    }
+    @Override public File getDatabasePath(String name) {
+        return storage != null ? storage.getDatabasePath(name) : super.getDatabasePath(name);
+    }
+    @Override public SQLiteDatabase openOrCreateDatabase(String name, int mode,
+            SQLiteDatabase.CursorFactory factory) {
+        return storage != null ? storage.openOrCreateDatabase(name, mode, factory)
+                : super.openOrCreateDatabase(name, mode, factory);
+    }
+    @Override public SQLiteDatabase openOrCreateDatabase(String name, int mode,
+            SQLiteDatabase.CursorFactory factory, DatabaseErrorHandler handler) {
+        return storage != null ? storage.openOrCreateDatabase(name, mode, factory, handler)
+                : super.openOrCreateDatabase(name, mode, factory, handler);
+    }
+    @Override public String[] databaseList() {
+        return storage != null ? storage.databaseList() : super.databaseList();
+    }
+    @Override public boolean deleteDatabase(String name) {
+        return storage != null ? storage.deleteDatabase(name) : super.deleteDatabase(name);
+    }
+    @Override public File getExternalFilesDir(String type) {
+        return storage != null ? storage.getExternalFilesDir(type) : super.getExternalFilesDir(type);
+    }
+    @Override public File[] getExternalFilesDirs(String type) {
+        return storage != null ? storage.getExternalFilesDirs(type) : super.getExternalFilesDirs(type);
+    }
+    @Override public File getExternalCacheDir() {
+        return storage != null ? storage.getExternalCacheDir() : super.getExternalCacheDir();
+    }
+    @Override public File[] getExternalCacheDirs() {
+        return storage != null ? storage.getExternalCacheDirs() : super.getExternalCacheDirs();
+    }
+    @Override public SharedPreferences getSharedPreferences(String name, int mode) {
+        return storage != null ? storage.getSharedPreferences(name, mode)
+                : super.getSharedPreferences(name, mode);
+    }
+    @Override public boolean deleteSharedPreferences(String name) {
+        return storage != null ? storage.deleteSharedPreferences(name)
+                : super.deleteSharedPreferences(name);
     }
 
     @Override public Intent registerReceiver(BroadcastReceiver receiver, IntentFilter filter) {

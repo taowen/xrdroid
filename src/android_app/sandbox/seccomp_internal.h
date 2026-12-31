@@ -26,7 +26,7 @@
 #define SC_INTERNAL __attribute__((visibility("hidden")))
 #endif
 
-enum { MAX_READERS = 32, MAX_EXPANSIONS = 16 };
+enum { MAX_READERS = 32, MAX_EXPANSIONS = 16, MAX_SAVE_MAPS = 16 };
 #define APK_TRAP 0x5852
 #define SIGSYS_BIT (1UL << (SIGSYS - 1))
 
@@ -45,6 +45,8 @@ struct save_map {
     char from[PATH_MAX], to[PATH_MAX];
     size_t from_len, to_len;
     unsigned int opens, rewrites;
+    int has_inode;
+    int skip_venture;
     int enabled;
 };
 
@@ -80,7 +82,10 @@ SC_DECL(struct expansion expansions[MAX_EXPANSIONS]);
 SC_DECL(size_t expansion_count);
 SC_DECL(unsigned int expansion_reads);
 SC_DECL(unsigned int expansion_stats);
-SC_DECL(struct save_map saves);
+SC_DECL(struct save_map save_maps[MAX_SAVE_MAPS]);
+SC_DECL(size_t save_map_count);
+// Preserve single-map alias for standalone tests/android/sandbox_assets/save_dir.c.
+#define saves (save_maps[0])
 
 extern __attribute__((visibility("hidden"))) long raw_svc(long nr, long a0, long a1, long a2,
                                                             long a3, long a4, long a5);

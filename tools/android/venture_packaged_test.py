@@ -80,7 +80,8 @@ def main():
                         raise RuntimeError(line)
                     print(line)
                     log.append(line)
-            shell(f"cd {root} && test ! -s obb/main.obb && test ! -s obb/patch.obb && test ! -e files/save")
+            shell(f"cd {root} && test ! -s obb/main.obb && test ! -s obb/patch.obb && test ! -e files/save "
+                  f"&& test ! -e external/ext-save && test ! -e external-cache/ext-cache")
         finally:
             shell(f"rm -r {root}")
     (args.build / "packaged-runtime.log").write_text("\n".join(log) + "\n", encoding="utf-8")

@@ -21,7 +21,8 @@ SC_INTERNAL struct expansion expansions[MAX_EXPANSIONS];
 SC_INTERNAL size_t expansion_count;
 SC_INTERNAL unsigned int expansion_reads;
 SC_INTERNAL unsigned int expansion_stats;
-SC_INTERNAL struct save_map saves;
+SC_INTERNAL struct save_map save_maps[MAX_SAVE_MAPS];
+SC_INTERNAL size_t save_map_count;
 
 // Port of sanbuff-cpp native/restored/libnative/src/0033502c_FUN_0033502c.c.
 // TSYNC returns the offending TID on partial failure. A thread-only fallback
@@ -70,22 +71,44 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_StubActivity_installGuestFilter(
     __android_log_print(ANDROID_LOG_INFO, "XRdroid", "Guest seccomp TSYNC active, execve denied");
 }
 
-static int prepare_saves(const char *host, const char *guest) {
-    if (mounted || saves.enabled) return EBUSY;
-    if (strlcpy(saves.from, host, PATH_MAX) >= PATH_MAX ||
-        strlcpy(saves.to, guest, PATH_MAX) >= PATH_MAX) return ENAMETOOLONG;
-    saves.from_len = strlen(saves.from);
-    while (saves.from_len > 1 && saves.from[saves.from_len - 1] == '/')
-        saves.from[--saves.from_len] = '\0';
-    saves.to_len = strlen(saves.to);
-    while (saves.to_len > 1 && saves.to[saves.to_len - 1] == '/')
-        saves.to[--saves.to_len] = '\0';
-    if (lstat(saves.from, &saves.host) || lstat(saves.to, &saves.guest)) return errno;
-    if (!S_ISDIR(saves.host.st_mode) || !S_ISDIR(saves.guest.st_mode) ||
-        saves.guest.st_uid != getuid() || saves.host.st_uid != getuid() ||
-        same_file(&saves.host, &saves.guest)) return EINVAL;
-    saves.enabled = 1;
+static void strip_trailing_slashes(char *path, size_t *len) {
+    *len = strlen(path);
+    while (*len > 1 && path[*len - 1] == '/') path[--(*len)] = '\0';
+}
+
+static int add_save_map(const char *host, const char *guest, int has_inode, int skip_venture) {
+    if (mounted) return EBUSY;
+    if (save_map_count == MAX_SAVE_MAPS) return ENOSPC;
+    char from[PATH_MAX], to[PATH_MAX];
+    size_t from_len = 0, to_len = 0;
+    if (strlcpy(from, host, PATH_MAX) >= PATH_MAX ||
+        strlcpy(to, guest, PATH_MAX) >= PATH_MAX) return ENAMETOOLONG;
+    strip_trailing_slashes(from, &from_len);
+    strip_trailing_slashes(to, &to_len);
+    for (size_t i = 0; i < save_map_count; ++i) {
+        if (strcmp(save_maps[i].from, from) == 0) return 0;
+    }
+    struct save_map *m = &save_maps[save_map_count];
+    memset(m, 0, sizeof(*m));
+    if (stat(to, &m->guest)) return errno;
+    if (!S_ISDIR(m->guest.st_mode) || m->guest.st_uid != getuid()) return EINVAL;
+    if (has_inode) {
+        if (stat(from, &m->host)) return errno;
+        if (!S_ISDIR(m->host.st_mode) || same_file(&m->host, &m->guest)) return EINVAL;
+    }
+    memcpy(m->from, from, from_len + 1);
+    memcpy(m->to, to, to_len + 1);
+    m->from_len = from_len;
+    m->to_len = to_len;
+    m->has_inode = has_inode;
+    m->skip_venture = skip_venture;
+    m->enabled = 1;
+    ++save_map_count;
     return 0;
+}
+
+static int prepare_saves(const char *host, const char *guest) {
+    return add_save_map(host, guest, 1, 1);
 }
 
 JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_registerSaveDirectory(
@@ -100,6 +123,20 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_registerSaveDirecto
     (*env)->ReleaseStringUTFChars(env, to, guest);
     if (error) (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"),
                                "Invalid guest save directories");
+}
+
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_registerPathPrefix(
+        JNIEnv *env, jclass clazz, jstring from, jstring to, jboolean skip_venture) {
+    (void)clazz;
+    const char *src = (*env)->GetStringUTFChars(env, from, NULL);
+    if (!src) return;
+    const char *dst = (*env)->GetStringUTFChars(env, to, NULL);
+    int error = dst ? add_save_map(src, dst, 0, skip_venture ? 1 : 0) : ENOMEM;
+    (*env)->ReleaseStringUTFChars(env, from, src);
+    if (!dst) return;
+    (*env)->ReleaseStringUTFChars(env, to, dst);
+    if (error) (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"),
+                               "Invalid guest path prefix");
 }
 
 JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_registerExpansion(
@@ -127,7 +164,7 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_registerExpansion(
     ++expansion_count;
 }
 
-static unsigned int build_archive_rules(struct sock_filter rules[48]) {
+static unsigned int build_archive_rules(struct sock_filter rules[64]) {
     uintptr_t svc_pc = (uintptr_t)raw_svc_resume;
     unsigned int n = 0;
     // Allow internal syscalls issued from raw_svc without re-trapping.
@@ -147,9 +184,10 @@ static unsigned int build_archive_rules(struct sock_filter rules[48]) {
         rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, always_trap_nrs[i], 0, 1);
         rules[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | APK_TRAP);
     }
-    if (saves.enabled) {
+    if (save_map_count > 0) {
         static const unsigned int save_nrs[] = {
-            __NR_openat, __NR_mkdirat, __NR_unlinkat, __NR_faccessat, __NR_renameat, __NR_renameat2
+            __NR_openat, __NR_mkdirat, __NR_unlinkat, __NR_faccessat,
+            __NR_renameat, __NR_renameat2, __NR_statx
         };
         for (size_t i = 0; i < sizeof(save_nrs) / sizeof(save_nrs[0]); ++i) {
             rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, save_nrs[i], 0, 1);
@@ -231,16 +269,29 @@ static int verify_archive_mount(const char *host, const char *guest) {
         __android_log_print(ANDROID_LOG_INFO, "XRdroid", "OBB TRAP verified library inode, bytes=%lld",
                             (long long)other.st_size);
     }
-    if (saves.enabled) {
-        fd = open(saves.from, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
+    size_t dir_maps = 0, prefix_maps = 0;
+    for (size_t i = 0; i < save_map_count; ++i) {
+        const struct save_map *m = &save_maps[i];
+        if (!m->enabled) continue;
+        if (!m->has_inode) {
+            ++prefix_maps;
+            continue;
+        }
+        fd = open(m->from, O_RDONLY | O_CLOEXEC | O_DIRECTORY);
         if (fd < 0) return errno;
-        ok = matches(fd, &saves.guest);
+        ok = matches(fd, &m->guest);
         close(fd);
-        if (!ok || stat(saves.from, &other) || !same_file(&other, &saves.guest)) {
-            __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: saves dir");
+        if (!ok || stat(m->from, &other) || !same_file(&other, &m->guest)) {
+            __android_log_print(ANDROID_LOG_ERROR, "XRdroid",
+                                "seccomp self-test failed: save dir %zu (%s)", i, m->from);
             return EPROTO;
         }
-        __android_log_print(ANDROID_LOG_INFO, "XRdroid", "seccomp save directory TRAP verified (SIGSYS guard active)");
+        ++dir_maps;
+    }
+    if (dir_maps || prefix_maps) {
+        __android_log_print(ANDROID_LOG_INFO, "XRdroid",
+                            "seccomp save isolation verified dirs=%zu prefixes=%zu (SIGSYS guard active)",
+                            dir_maps, prefix_maps);
     }
     return 0;
 }
@@ -263,7 +314,7 @@ static int mount_archive(const char *host, const char *guest, unsigned int count
     }
     reader_count = count;
     if (count) guest_archive = reader_info[0];
-    struct sock_filter rules[48];
+    struct sock_filter rules[64];
     struct sock_fprog program = {(unsigned short)build_archive_rules(rules), rules};
     struct sigaction action = {.sa_sigaction = archive_dispatch, .sa_flags = SA_SIGINFO | SA_NODEFER};
     sigemptyset(&action.sa_mask);
@@ -315,9 +366,19 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_reportArchive(JNIEn
     if (expansion_count)
         __android_log_print(ANDROID_LOG_INFO, "XRdroid", "OBB view openat=%u fstatat=%u (includes self-test)",
             __atomic_load_n(&expansion_reads, __ATOMIC_RELAXED), __atomic_load_n(&expansion_stats, __ATOMIC_RELAXED));
-    if (saves.enabled)
-        __android_log_print(ANDROID_LOG_INFO, "XRdroid", "Save dir view openat=%u rewrites=%u",
-            __atomic_load_n(&saves.opens, __ATOMIC_RELAXED), __atomic_load_n(&saves.rewrites, __ATOMIC_RELAXED));
+    if (save_map_count > 0) {
+        unsigned int total_opens = 0, total_rewrites = 0;
+        size_t dir_maps = 0;
+        for (size_t i = 0; i < save_map_count; ++i) {
+            if (!save_maps[i].enabled) continue;
+            if (save_maps[i].has_inode) ++dir_maps;
+            total_opens += __atomic_load_n(&save_maps[i].opens, __ATOMIC_RELAXED);
+            total_rewrites += __atomic_load_n(&save_maps[i].rewrites, __ATOMIC_RELAXED);
+        }
+        __android_log_print(ANDROID_LOG_INFO, "XRdroid",
+                            "Save dir view dirs=%zu openat=%u rewrites=%u",
+                            dir_maps, total_opens, total_rewrites);
+    }
     __android_log_print(ANDROID_LOG_INFO, "XRdroid", "APK view openat=%u fstatat=%u (includes self-test)",
         __atomic_load_n(&archive_reads, __ATOMIC_RELAXED), __atomic_load_n(&archive_stats, __ATOMIC_RELAXED));
 }

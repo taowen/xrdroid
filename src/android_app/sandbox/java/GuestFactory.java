@@ -36,27 +36,92 @@ public final class GuestFactory extends AppComponentFactory {
     static native void reportArchive();
     private static native void registerExpansion(String marker, String source);
     private static native void registerSaveDirectory(String host, String guest);
+    private static native void registerPathPrefix(String from, String to, boolean skipVenture);
     private static synchronized native void mountArchive(String host, String guest, int[] readers,
                                                         boolean nativeActivity);
     private static boolean mounted;
 
+    private static void ensureDirectory(File dir) {
+        if (dir != null && !dir.isDirectory()) dir.mkdirs();
+    }
+
+    private static void registerOptionalDir(File hostDir, File guestDir) {
+        if (hostDir == null || guestDir == null) return;
+        ensureDirectory(hostDir);
+        ensureDirectory(guestDir);
+        String hostPath = hostDir.getAbsolutePath();
+        String guestPath = guestDir.getAbsolutePath();
+        if (hostPath.equals(guestPath)) return;
+        try {
+            registerSaveDirectory(hostPath, guestPath);
+            if (hostPath.startsWith("/storage/emulated/0/")) {
+                registerPathPrefix("/sdcard/" + hostPath.substring("/storage/emulated/0/".length()),
+                        guestPath, true);
+            }
+        } catch (IllegalStateException e) {
+            Log.w("XRdroid", "Optional save dir unavailable " + hostPath + ": " + e.getMessage());
+        }
+    }
+
+    private static void registerOptionalPrefix(String from, File to, boolean skipVenture) {
+        if (from == null || to == null) return;
+        ensureDirectory(to);
+        try {
+            registerPathPrefix(from, to.getAbsolutePath(), skipVenture);
+        } catch (IllegalStateException e) {
+            Log.w("XRdroid", "Optional path prefix unavailable " + from + ": " + e.getMessage());
+        }
+    }
+
+    private static Context unwrapHostContext(Context context) {
+        Context current = context;
+        if (current instanceof StubActivity) current = current.getApplicationContext();
+        // GuestApplication is instantiated inside JavaGuest's child ClassLoader,
+        // so instanceof GuestApplication would be false here.
+        if (current instanceof android.content.ContextWrapper
+                && GuestApplication.class.getName().equals(current.getClass().getName())) {
+            current = ((android.content.ContextWrapper) current).getBaseContext();
+        }
+        if (current instanceof XrStubContext) {
+            current = ((XrStubContext) current).getBaseContext();
+        }
+        return current;
+    }
+
     static synchronized void mountFiles(Context context, File apk, ParcelFileDescriptor[] view) {
         if (mounted) return;
         boolean nativeActivity = context instanceof StubActivity;
-        if (nativeActivity) {
-            registerSaveDirectory(context.getApplicationContext().getFilesDir().getAbsolutePath(),
-                    context.getFilesDir().getAbsolutePath());
-        } else {
-            // Custom Applications keep their Android Context. Give native code
-            // opening its files directory the same descriptor as Platform saves,
-            // without wrapping or replacing the Application.
-            File data = new File(context.getApplicationInfo().dataDir);
-            File host = new File(data, "files");
-            try {
-                File saves = XrGuestLayout.saveDirectory(data, apk.getParentFile().getParentFile().getName());
-                registerSaveDirectory(host.getAbsolutePath(), saves.getAbsolutePath());
-            } catch (IOException e) {
-                throw new IllegalStateException("Cannot prepare DEX save directory", e);
+        Context hostContext = unwrapHostContext(context);
+        String pkg = apk.getParentFile().getParentFile().getName();
+        XrGuestLayout layout;
+        try {
+            layout = new XrGuestLayout(hostContext, pkg);
+        } catch (IOException e) {
+            throw new IllegalStateException("Cannot prepare guest storage layout", e);
+        }
+        File hostFiles = hostContext.getFilesDir();
+        ensureDirectory(hostFiles);
+        registerSaveDirectory(hostFiles.getAbsolutePath(), layout.files.getAbsolutePath());
+        registerOptionalDir(hostContext.getCacheDir(), layout.cache);
+        File hostExtFiles = hostContext.getExternalFilesDir(null);
+        File hostExtCache = hostContext.getExternalCacheDir();
+        registerOptionalDir(hostExtFiles, layout.externalFiles);
+        registerOptionalDir(hostExtCache, layout.externalCache);
+        if (hostFiles.getAbsolutePath().startsWith("/data/")) {
+            File guestRoot = layout.files.getParentFile();
+            registerOptionalPrefix("/data/data/" + pkg, guestRoot, false);
+            registerOptionalPrefix("/data/user/0/" + pkg, guestRoot, false);
+            if (hostExtFiles != null && hostExtFiles.getAbsolutePath().startsWith("/storage/emulated/0/")) {
+                registerOptionalPrefix("/storage/emulated/0/Android/data/" + pkg + "/files",
+                        layout.externalFiles, false);
+                registerOptionalPrefix("/sdcard/Android/data/" + pkg + "/files",
+                        layout.externalFiles, false);
+            }
+            if (hostExtCache != null && hostExtCache.getAbsolutePath().startsWith("/storage/emulated/0/")) {
+                registerOptionalPrefix("/storage/emulated/0/Android/data/" + pkg + "/cache",
+                        layout.externalCache, false);
+                registerOptionalPrefix("/sdcard/Android/data/" + pkg + "/cache",
+                        layout.externalCache, false);
             }
         }
         File index = new File(apk.getParentFile(), "expansions");

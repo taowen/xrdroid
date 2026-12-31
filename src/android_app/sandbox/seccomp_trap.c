@@ -55,22 +55,36 @@ SC_INTERNAL const struct expansion *expansion_for(const struct stat *st) {
     return NULL;
 }
 
+static const struct save_map *find_save_map_by_inode(const struct stat *st) {
+    for (size_t i = 0; i < save_map_count; ++i) {
+        const struct save_map *m = &save_maps[i];
+        if (m->enabled && m->has_inode && same_file(st, &m->host)) return m;
+    }
+    return NULL;
+}
+
 static int rewrite_save_path(unsigned long raw_path, char out[PATH_MAX]) {
-    if (!saves.enabled || !valid_user_ptr(raw_path)) return 0;
+    if (!save_map_count || !valid_user_ptr(raw_path)) return 0;
     const char *path = (const char *)raw_path;
-    if (strncmp(path, saves.from, saves.from_len) != 0 || path[saves.from_len] != '/')
-        return 0;
-    const char *suffix = path + saves.from_len;
-    // Never redirect Venture's own metadata or virtual guest store.
-    if (strcmp(suffix, "/virtual") == 0 || strncmp(suffix, "/virtual/", 9) == 0 ||
-        strcmp(suffix, "/venture") == 0 || strncmp(suffix, "/venture/", 9) == 0)
-        return 0;
-    size_t suffix_len = strlen(suffix);
-    if (saves.to_len + suffix_len >= PATH_MAX) return 0;
-    memcpy(out, saves.to, saves.to_len);
-    memcpy(out + saves.to_len, suffix, suffix_len + 1);
-    __atomic_fetch_add(&saves.rewrites, 1, __ATOMIC_RELAXED);
-    return 1;
+    for (size_t i = 0; i < save_map_count; ++i) {
+        struct save_map *m = &save_maps[i];
+        if (!m->enabled) continue;
+        if (strncmp(path, m->from, m->from_len) != 0) continue;
+        char next = path[m->from_len];
+        if (m->has_inode ? (next != '/') : (next != '/' && next != '\0')) continue;
+        const char *suffix = path + m->from_len;
+        if (m->skip_venture &&
+            (strcmp(suffix, "/virtual") == 0 || strncmp(suffix, "/virtual/", 9) == 0 ||
+             strcmp(suffix, "/venture") == 0 || strncmp(suffix, "/venture/", 9) == 0))
+            continue;
+        size_t suffix_len = strlen(suffix);
+        if (m->to_len + suffix_len >= PATH_MAX) return 0;
+        memcpy(out, m->to, m->to_len);
+        memcpy(out + m->to_len, suffix, suffix_len + 1);
+        __atomic_fetch_add(&m->rewrites, 1, __ATOMIC_RELAXED);
+        return 1;
+    }
+    return 0;
 }
 
 SC_INTERNAL void scrub_sigsys_handlers(void) {
@@ -119,8 +133,9 @@ static __attribute__((noinline)) long handle_newfstatat(const unsigned long *arg
     long rc = raw_svc(__NR_newfstatat, (long)args[0], (long)args[1],
                       (long)&resolved, (long)args[3], 0, 0);
     const struct expansion *obb = !rc ? expansion_for(&resolved) : NULL;
-    if (!rc && saves.enabled && same_file(&resolved, &saves.host)) {
-        rc = raw_svc(__NR_newfstatat, AT_FDCWD, (long)saves.to, (long)out,
+    const struct save_map *sm = !rc ? find_save_map_by_inode(&resolved) : NULL;
+    if (sm) {
+        rc = raw_svc(__NR_newfstatat, AT_FDCWD, (long)sm->to, (long)out,
                      AT_SYMLINK_NOFOLLOW, 0, 0);
     } else if (obb) {
         rc = raw_svc(__NR_newfstatat, AT_FDCWD, (long)obb->target, (long)out,
@@ -152,15 +167,16 @@ static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
     struct stat opened;
     int resolved = result >= 0 && fstat((int)result, &opened) == 0;
     const struct expansion *obb = (resolved && read_only) ? expansion_for(&opened) : NULL;
-    if (resolved && read_only && saves.enabled && same_file(&opened, &saves.host)) {
+    const struct save_map *sm = (resolved && read_only) ? find_save_map_by_inode(&opened) : NULL;
+    if (sm) {
         close((int)result);
-        result = raw_svc(__NR_openat, AT_FDCWD, (long)saves.to,
+        result = raw_svc(__NR_openat, AT_FDCWD, (long)sm->to,
                          flags | O_DIRECTORY | O_NOFOLLOW, 0, 0, 0);
-        if (result >= 0 && !matches((int)result, &saves.guest)) {
+        if (result >= 0 && !matches((int)result, &sm->guest)) {
             close((int)result);
             result = -ESTALE;
         }
-        if (result >= 0) __atomic_fetch_add(&saves.opens, 1, __ATOMIC_RELAXED);
+        if (result >= 0) __atomic_fetch_add((unsigned int *)&sm->opens, 1, __ATOMIC_RELAXED);
     } else if (resolved && read_only && !(flags & O_PATH) &&
                (obb || (map_apk && same_file(&opened, &host_archive)))) {
         __atomic_fetch_add(obb ? &expansion_reads : &archive_reads, 1, __ATOMIC_RELAXED);
@@ -179,6 +195,16 @@ static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
         }
     }
     return result;
+}
+
+static __attribute__((noinline)) long handle_statx(const unsigned long *args) {
+    char mapped[PATH_MAX];
+    if (rewrite_save_path(args[1], mapped)) {
+        return raw_svc(__NR_statx, AT_FDCWD, (long)mapped, (long)args[2],
+                       (long)args[3], (long)args[4], 0);
+    }
+    return raw_svc(__NR_statx, (long)args[0], (long)args[1], (long)args[2],
+                   (long)args[3], (long)args[4], 0);
 }
 
 static __attribute__((noinline)) long handle_path_at(int nr, const unsigned long *args) {
@@ -286,6 +312,8 @@ SC_INTERNAL void archive_dispatch(int sig, siginfo_t *info, void *context) {
         }
     } else if (nr == __NR_newfstatat) {
         args[0] = (unsigned long)handle_newfstatat(args);
+    } else if (nr == __NR_statx) {
+        args[0] = (unsigned long)handle_statx(args);
     } else if (nr == __NR_openat) {
         args[0] = (unsigned long)handle_openat(args);
     } else if (nr == __NR_mkdirat || nr == __NR_unlinkat || nr == __NR_faccessat) {

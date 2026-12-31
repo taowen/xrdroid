@@ -273,11 +273,26 @@ public final class PackagedGuestTest {
         if ("create".equals(args[2])) {
             check(!app.getFileStreamPath("save").exists(), "cross-game save");
             try (OutputStream out = app.openFileOutput("save", Context.MODE_PRIVATE)) { out.write(value); }
+            try (OutputStream out = Files.newOutputStream(new File(base.getExternalFilesDir(null), "ext-save").toPath())) {
+                out.write(value);
+            }
+            try (OutputStream out = Files.newOutputStream(new File(base.getExternalCacheDir(), "ext-cache").toPath())) {
+                out.write(value);
+            }
         }
         try (InputStream in = app.openFileInput("save")) {
             check(in.read() == value && in.read() == -1, "restore");
         }
+        try (InputStream in = Files.newInputStream(new File(base.getExternalFilesDir(null), "ext-save").toPath())) {
+            check(in.read() == value && in.read() == -1, "external files restore");
+        }
+        try (InputStream in = Files.newInputStream(new File(base.getExternalCacheDir(), "ext-cache").toPath())) {
+            check(in.read() == value && in.read() == -1, "external cache restore");
+        }
         check(new File(base.getFilesDir(), "save").exists(), "redirected save visible via host path");
+        String[] extListed = base.getExternalFilesDir(null).list();
+        check(extListed != null && Arrays.asList(extListed).contains("ext-save")
+                && !Arrays.asList(extListed).contains("virtual"), "external files listing");
         java.io.FileDescriptor dir = Os.open(base.getFilesDir().getPath(),
                 OsConstants.O_RDONLY | OsConstants.O_CLOEXEC, 0);
         try {

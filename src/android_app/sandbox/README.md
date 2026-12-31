@@ -22,6 +22,7 @@ adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActi
 ## 最新状态（2026-12-31 原生 AIBinder 代理、模块化重构与双游戏验收）
 
 - **原生 `AIBinder` 代理层（对齐 sanbuff-cpp）**：移除 `GuestActivity` 与 `GuestPackageCompat` 的 Java `java.lang.reflect.Proxy` 实现，改由 `libbinder_ndk.so` 在原生 parcel 层拦截（`binder_proxy_core.c`、`binder_proxy_atm.c`、`binder_proxy_pm.c` 与 `GuestBinderProxy.java`）。启动时通过 `0x58524431` 魔法值自检 `AParcel` ↔ `Parcel.mNativePtr` 桥接，正确处理 `FLAG_ONEWAY` 空 reply 事务，保持 `ActivityTaskManager.getService()` 与 `ActivityThread.sPackageManager` 为真实的 `*$Stub$Proxy` 实例。
+- **多目录 `seccomp-bpf` 存储隔离**：将 `save_map` 扩展为最多 16 槽位的多目录与前缀重定向表（覆盖内部 `files`/`cache`、外部 `files`/`cache`、`/sdcard/` 别名及硬编码 `/data/data/<guestPkg>`、`/data/user/0/<guestPkg>`、`/storage/emulated/0/Android/data/<guestPkg>/{files,cache}` 前缀，并新增 `__NR_statx` 拦截）；`GuestActivityContext` 同步将 Activity 的存储与 `SharedPreferences` 委托给按包名隔离的 `XrStubContext`，防止 Beat Saber 与 4XVR 在宿主根目录混写数据。
 - **模块化拆分**：
   - `binder_proxy.c` → `binder_proxy_internal.h`、`binder_proxy_core.c`、`binder_proxy_atm.c`、`binder_proxy_pm.c`。
   - `seccomp.c` → `seccomp_internal.h`、`seccomp_trap.c`、`seccomp.c`（保留 `save_dir.c` 单编译单元兼容宏 `XRDROID_SECCOMP_SINGLE_TU`）。
