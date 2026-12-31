@@ -375,7 +375,6 @@ public final class GameStore {
             }
             GuestArchive.enforceLibraryPolicy(guest);
             GuestArchive.linkAdapters(context, guest);
-            GuestArchive.prepareComponents(context, guest);
             expansions(context, guest, pkg, info.getJSONArray("files"));
             boolean launch = info.getBoolean("launch");
             Log.i("XRdroid", "Venture game ready " + pkg + " launch=" + launch);

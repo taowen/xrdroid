@@ -32,8 +32,8 @@ final class SandboxRuntime {
     static native void registerPathPrefix(String from, String to, boolean skipVenture);
     static native void registerExactFile(String from, String to);
     static native void registerExpansion(String marker, String source);
-    static native void mountArchive(String hostApk, String guestApk, int[] readers, boolean mapApk);
-    static native void reportArchive();
+    static native void mountVirtualFs();
+    static native void reportVirtualFs();
 
     private SandboxRuntime() {}
 
@@ -244,8 +244,8 @@ final class SandboxRuntime {
             }
         }
 
-        // Mount seccomp-bpf filter (do NOT mask host Venture APK — guest reads its own guestApk).
-        mountArchive(appCtx.getPackageCodePath(), guestApk.getPath(), new int[0], false);
+        // Mount seccomp-bpf filter (guest already reads its own guestApk).
+        mountVirtualFs();
     }
 
     private static void registerOptionalDir(File hostDir, File guestDir) {

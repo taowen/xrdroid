@@ -46,7 +46,8 @@ SC_INTERNAL int same_file(const struct stat *a, const struct stat *b) {
 
 SC_INTERNAL int matches(int fd, const struct stat *file) {
     struct stat st;
-    return fstat(fd, &st) == 0 && st.st_dev == file->st_dev && st.st_ino == file->st_ino;
+    return raw_svc(__NR_fstat, fd, (long)&st, 0, 0, 0, 0) == 0 &&
+           st.st_dev == file->st_dev && st.st_ino == file->st_ino;
 }
 
 SC_INTERNAL const struct expansion *expansion_for(const struct stat *st) {
@@ -142,26 +143,6 @@ SC_INTERNAL void scrub_sigsys_handlers(void) {
     }
 }
 
-// dup shares its source's seek offset. Keep a separate Android proxy
-// description for each live Unity reader, and reset it on reuse.
-static long open_asset(int flags) {
-    for (unsigned int i = 0; i < reader_count; ++i) {
-        if (__atomic_exchange_n(&busy[i], 1, __ATOMIC_ACQUIRE)) continue;
-        if (clients[i] >= 0 && matches(clients[i], &reader_info[i])) {
-            __atomic_store_n(&busy[i], 0, __ATOMIC_RELEASE);
-            continue;
-        }
-        long fd = lseek(readers[i], 0, SEEK_SET) < 0 ? -1 :
-            fcntl(readers[i], (flags & O_CLOEXEC) ? F_DUPFD_CLOEXEC : F_DUPFD, 0);
-        if (fd < 0) fd = -errno;
-        clients[i] = (int)fd;
-        __atomic_store_n(&busy[i], 0, __ATOMIC_RELEASE);
-        return fd;
-    }
-    __atomic_fetch_add(&exhausted, 1, __ATOMIC_RELAXED);
-    return -EMFILE;
-}
-
 static __attribute__((noinline)) long handle_newfstatat(const unsigned long *args) {
     char mapped[PATH_MAX];
     struct stat *out = (struct stat *)args[2];
@@ -170,25 +151,21 @@ static __attribute__((noinline)) long handle_newfstatat(const unsigned long *arg
     long path = rw ? (long)mapped : (long)args[1];
     struct stat resolved;
     long rc = raw_svc(__NR_newfstatat, dirfd, path, (long)&resolved, (long)args[3], 0, 0);
-    const struct expansion *obb = !rc ? expansion_for(&resolved) : NULL;
-    const struct save_map *sm = !rc ? find_save_map_by_inode(&resolved) : NULL;
+    if (rc) return rc;
+    const struct expansion *obb = expansion_for(&resolved);
+    const struct save_map *sm = find_save_map_by_inode(&resolved);
     if (sm) {
-        rc = raw_svc(__NR_newfstatat, AT_FDCWD, (long)sm->to, (long)out,
-                     AT_SYMLINK_NOFOLLOW, 0, 0);
-    } else if (obb) {
-        rc = raw_svc(__NR_newfstatat, AT_FDCWD, (long)obb->target, (long)out,
-                     AT_SYMLINK_NOFOLLOW, 0, 0);
-        __atomic_fetch_add(&expansion_stats, 1, __ATOMIC_RELAXED);
-    } else if (!rc && map_apk && same_file(&resolved, &host_archive)) {
-        rc = reader_count ? raw_svc(__NR_newfstatat, readers[0], (long)"", (long)out,
-                                    AT_EMPTY_PATH, 0, 0)
-                          : raw_svc(__NR_newfstatat, AT_FDCWD, (long)archive_path, (long)out,
-                                    AT_SYMLINK_NOFOLLOW, 0, 0);
-        __atomic_fetch_add(&archive_stats, 1, __ATOMIC_RELAXED);
-    } else if (!rc) {
-        rc = raw_svc(__NR_newfstatat, dirfd, path, (long)out, (long)args[3], 0, 0);
+        return raw_svc(__NR_newfstatat, AT_FDCWD, (long)sm->to, (long)out,
+                       AT_SYMLINK_NOFOLLOW, 0, 0);
     }
-    return rc;
+    if (obb) {
+        __atomic_fetch_add(&expansion_stats, 1, __ATOMIC_RELAXED);
+        return raw_svc(__NR_newfstatat, AT_FDCWD, (long)obb->target, (long)out,
+                       AT_SYMLINK_NOFOLLOW, 0, 0);
+    }
+    if (!valid_user_ptr(args[2])) return -EFAULT;
+    memcpy(out, &resolved, sizeof(resolved));
+    return 0;
 }
 
 static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
@@ -200,32 +177,25 @@ static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
     long result = raw_svc(__NR_openat, dirfd, path, flags, (long)args[3], 0, 0);
     int read_only = !(flags & (O_ACCMODE | O_CREAT | O_TRUNC));
     struct stat opened;
-    int resolved = result >= 0 && fstat((int)result, &opened) == 0;
+    int resolved = result >= 0 && raw_svc(__NR_fstat, (int)result, (long)&opened, 0, 0, 0, 0) == 0;
     const struct expansion *obb = (resolved && read_only) ? expansion_for(&opened) : NULL;
     const struct save_map *sm = (resolved && read_only) ? find_save_map_by_inode(&opened) : NULL;
     if (sm) {
-        close((int)result);
+        (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
         result = raw_svc(__NR_openat, AT_FDCWD, (long)sm->to,
                          flags | O_DIRECTORY | O_NOFOLLOW, 0, 0, 0);
         if (result >= 0 && !matches((int)result, &sm->guest)) {
-            close((int)result);
+            (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
             result = -ESTALE;
         }
         if (result >= 0) __atomic_fetch_add((unsigned int *)&sm->opens, 1, __ATOMIC_RELAXED);
-    } else if (resolved && read_only && !(flags & O_PATH) &&
-               (obb || (map_apk && same_file(&opened, &host_archive)))) {
-        __atomic_fetch_add(obb ? &expansion_reads : &archive_reads, 1, __ATOMIC_RELAXED);
-        close((int)result);
-        if (!obb && reader_count) {
-            result = open_asset(flags);
-        } else {
-            result = raw_svc(__NR_openat, AT_FDCWD,
-                             (long)(obb ? obb->target : archive_path),
-                             flags | O_NOFOLLOW, 0, 0, 0);
-        }
-        if (result >= 0 && (obb || !reader_count) &&
-            !matches((int)result, obb ? &obb->source : &guest_archive)) {
-            close((int)result);
+    } else if (resolved && read_only && !(flags & O_PATH) && obb) {
+        __atomic_fetch_add(&expansion_reads, 1, __ATOMIC_RELAXED);
+        (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
+        result = raw_svc(__NR_openat, AT_FDCWD, (long)obb->target,
+                         flags | O_NOFOLLOW, 0, 0, 0);
+        if (result >= 0 && !matches((int)result, &obb->source)) {
+            (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
             result = -ESTALE;
         }
     }
@@ -247,17 +217,10 @@ static __attribute__((noinline)) long handle_statx(const unsigned long *args) {
         if (sm) {
             return raw_svc(__NR_statx, AT_FDCWD, (long)sm->to, nofollow_flags,
                            (long)args[3], (long)args[4], 0);
-        } else if (obb) {
+        }
+        if (obb) {
             __atomic_fetch_add(&expansion_stats, 1, __ATOMIC_RELAXED);
             return raw_svc(__NR_statx, AT_FDCWD, (long)obb->target, nofollow_flags,
-                           (long)args[3], (long)args[4], 0);
-        } else if (map_apk && same_file(&resolved, &host_archive)) {
-            __atomic_fetch_add(&archive_stats, 1, __ATOMIC_RELAXED);
-            if (reader_count) {
-                return raw_svc(__NR_statx, readers[0], (long)"", AT_EMPTY_PATH,
-                               (long)args[3], (long)args[4], 0);
-            }
-            return raw_svc(__NR_statx, AT_FDCWD, (long)archive_path, nofollow_flags,
                            (long)args[3], (long)args[4], 0);
         }
     }
@@ -270,6 +233,25 @@ static __attribute__((noinline)) long handle_path0(int nr, const unsigned long *
     if (rewrite_save_path(args[0], mapped))
         return raw_svc(nr, (long)mapped, (long)args[1], 0, 0, 0, 0);
     return raw_svc(nr, (long)args[0], (long)args[1], 0, 0, 0, 0);
+}
+
+static __attribute__((noinline)) long handle_getcwd(const unsigned long *args) {
+    long rc = raw_svc(__NR_getcwd, (long)args[0], (long)args[1], 0, 0, 0, 0);
+    if (rc > 0 && valid_user_ptr(args[0]) && args[1] > 0) {
+        char raw[PATH_MAX];
+        char rev[PATH_MAX];
+        size_t len = strnlen((const char *)args[0], PATH_MAX - 1);
+        memcpy(raw, (const char *)args[0], len);
+        raw[len] = '\0';
+        int rev_len = reverse_translate_path(raw, len, rev);
+        if (rev_len > 0) {
+            size_t need = (size_t)rev_len + 1;
+            if (need > (size_t)args[1]) return -ERANGE;
+            memcpy((void *)args[0], rev, need);
+            return (long)need;
+        }
+    }
+    return rc;
 }
 
 static __attribute__((noinline)) long handle_inotify_watch(const unsigned long *args) {
@@ -299,31 +281,25 @@ static __attribute__((noinline)) long handle_openat2(const unsigned long *args) 
     int read_only = !(flags & (O_ACCMODE | O_CREAT | O_TRUNC));
     if (!read_only) return result;
     struct stat opened;
-    if (fstat((int)result, &opened) != 0) return result;
+    if (raw_svc(__NR_fstat, (int)result, (long)&opened, 0, 0, 0, 0) != 0) return result;
     const struct expansion *obb = expansion_for(&opened);
     const struct save_map *sm = find_save_map_by_inode(&opened);
     if (sm) {
-        close((int)result);
+        (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
         result = raw_svc(__NR_openat, AT_FDCWD, (long)sm->to,
                          flags | O_DIRECTORY | O_NOFOLLOW, 0, 0, 0);
         if (result >= 0 && !matches((int)result, &sm->guest)) {
-            close((int)result);
+            (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
             result = -ESTALE;
         }
         if (result >= 0) __atomic_fetch_add((unsigned int *)&sm->opens, 1, __ATOMIC_RELAXED);
-    } else if (!(flags & O_PATH) && (obb || (map_apk && same_file(&opened, &host_archive)))) {
-        __atomic_fetch_add(obb ? &expansion_reads : &archive_reads, 1, __ATOMIC_RELAXED);
-        close((int)result);
-        if (!obb && reader_count) {
-            result = open_asset(flags);
-        } else {
-            result = raw_svc(__NR_openat, AT_FDCWD,
-                             (long)(obb ? obb->target : archive_path),
-                             flags | O_NOFOLLOW, 0, 0, 0);
-        }
-        if (result >= 0 && (obb || !reader_count) &&
-            !matches((int)result, obb ? &obb->source : &guest_archive)) {
-            close((int)result);
+    } else if (!(flags & O_PATH) && obb) {
+        __atomic_fetch_add(&expansion_reads, 1, __ATOMIC_RELAXED);
+        (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
+        result = raw_svc(__NR_openat, AT_FDCWD, (long)obb->target,
+                         flags | O_NOFOLLOW, 0, 0, 0);
+        if (result >= 0 && !matches((int)result, &obb->source)) {
+            (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
             result = -ESTALE;
         }
     }
@@ -469,8 +445,10 @@ SC_INTERNAL void archive_dispatch(int sig, siginfo_t *info, void *context) {
                nr == __NR_faccessat2 || nr == __NR_fchmodat || nr == __NR_fchmodat2 ||
                nr == __NR_fchownat || nr == __NR_utimensat) {
         args[0] = (unsigned long)handle_path_at(nr, args);
-    } else if (nr == __NR_statfs || nr == __NR_truncate) {
+    } else if (nr == __NR_statfs || nr == __NR_truncate || nr == __NR_chdir) {
         args[0] = (unsigned long)handle_path0(nr, args);
+    } else if (nr == __NR_getcwd) {
+        args[0] = (unsigned long)handle_getcwd(args);
     } else if (nr == __NR_inotify_add_watch) {
         args[0] = (unsigned long)handle_inotify_watch(args);
     } else if (nr == __NR_symlinkat) {

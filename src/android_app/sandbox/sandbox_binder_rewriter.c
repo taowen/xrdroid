@@ -35,7 +35,9 @@ static const char *next_sig_token(const char *cursor, char *out, size_t cap) {
 
 static int rewrite_one_field(JNIEnv *env, jobject jin, jobject jfwd, const char *tok, int *modified) {
     if (strcmp(tok, "Ljava/lang/String;") == 0 || strcmp(tok, "Ljava/lang/CharSequence;") == 0) {
-        if (strcmp(tok, "Ljava/lang/CharSequence;") == 0) return -1;
+        // CharSequence wire format is polymorphic; stop structured rewriting and
+        // copy the tail verbatim so leading package/token rewrites are kept.
+        if (strcmp(tok, "Ljava/lang/CharSequence;") == 0) return 0;
         jstring s = (jstring)(*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_string);
         if ((*env)->ExceptionCheck(env)) {
             sb_log_clear_exc(env, "rw readString");

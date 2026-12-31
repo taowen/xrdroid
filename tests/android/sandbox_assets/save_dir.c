@@ -16,12 +16,9 @@ int main(int argc, char **argv) {
     CHECK(restore || !strcmp(argv[1], "create"));
     if (!restore) {
         CHECK(!mkdir("host", 0700) && !mkdir("guest", 0700));
-        CHECK(!close(open("host.apk", O_CREAT | O_EXCL | O_WRONLY, 0400)));
-        CHECK(!close(open("guest.apk", O_CREAT | O_EXCL | O_WRONLY, 0400)));
     }
-    char from[PATH_MAX], to[PATH_MAX], host[PATH_MAX], guest[PATH_MAX];
+    char from[PATH_MAX], to[PATH_MAX];
     CHECK(realpath("host", from) && realpath("guest", to));
-    CHECK(realpath("host.apk", host) && realpath("guest.apk", guest));
     if (argc == 3) {
         if (!restore) {
             CHECK(!close(open("marker.obb", O_CREAT | O_EXCL | O_WRONLY, 0600)));
@@ -38,12 +35,9 @@ int main(int argc, char **argv) {
     CHECK(original >= 0);
     CHECK(prepare_saves(from, from) == EINVAL);
     CHECK(!prepare_saves(from, to));
-    int error = mount_archive(host, guest, 0, 1);
-    if (error) fprintf(stderr, "mount_archive error %d\n", error);
+    int error = mount_virtual_fs();
+    if (error) fprintf(stderr, "mount_virtual_fs error %d\n", error);
     CHECK(!error);
-    int apk = open(host, O_RDONLY);
-    CHECK(apk >= 0 && matches(apk, argc == 3 ? &guest_archive : &host_archive));
-    CHECK(!close(apk));
     if (argc == 3) {
         int expansion = open("marker.obb", O_RDONLY);
         char bytes[3];
@@ -61,6 +55,12 @@ int main(int argc, char **argv) {
     CHECK(dir >= 0 && matches(dir, &saves.guest));
     CHECK(matches(original, &saves.host));
     CHECK(fcntl(dir, F_GETFD) & FD_CLOEXEC);
+    // Verify chdir into host path redirects to guest dir and getcwd reverse-translates.
+    char start_cwd[PATH_MAX], cwd[PATH_MAX];
+    CHECK(getcwd(start_cwd, sizeof(start_cwd)) != NULL);
+    CHECK(!chdir(from));
+    CHECK(getcwd(cwd, sizeof(cwd)) != NULL && strcmp(cwd, from) == 0);
+    CHECK(!chdir(start_cwd));
     if (!restore) {
         CHECK(!mkdirat(dir, "profile", 0700));
         int fd = openat(dir, "profile/tmp", O_CREAT | O_EXCL | O_WRONLY, 0600);
@@ -80,7 +80,7 @@ int main(int argc, char **argv) {
         CHECK(stat("guest/profile/save", &disk) == -1 && errno == ENOENT);
     }
     CHECK(!close(original) && !close(dir));
-    printf("PASS pid=%d phase=%s directory_TRAP=%u obb=%zu guest_data=save host_data=absent\n",
+    printf("PASS pid=%d phase=%s directory_TRAP=%u obb=%zu guest_data=save host_data=absent chdir_getcwd=OK\n",
            getpid(), argv[1], saves.opens, expansion_count);
     return 0;
 }

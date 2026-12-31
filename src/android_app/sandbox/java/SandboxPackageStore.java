@@ -246,8 +246,6 @@ final class SandboxPackageStore {
         }
     }
 
-    static boolean makeInstallSourceInfoAvailable() { return makeInstallSourceInfo() != null; }
-
     static android.os.Parcelable makeInstallSourceInfo() {
         try {
             Class<?> cls = Class.forName("android.content.pm.InstallSourceInfo");

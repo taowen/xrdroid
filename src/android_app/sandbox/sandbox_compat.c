@@ -72,6 +72,11 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxCompat_nativeEnableHidden
         "Landroid/media/AudioRecord;->native_setup(",
         "Landroid/media/MediaPlayer;->native_setup(",
         "Landroid/media/SoundPool;->native_setup(",
+        "Landroid/media/ToneGenerator;->native_setup(",
+        "Landroid/media/MediaRecorder;->native_setup(",
+        "Landroid/media/audiofx/AudioEffect;->native_setup(",
+        "Landroid/media/audiofx/Visualizer;->native_setup(",
+        "Landroid/media/MediaDrm;->native_setup(",
         "Ljava/lang/reflect/Executable;->artMethod:J",
     };
     jclass vmr_cls = (*env)->FindClass(env, "dalvik/system/VMRuntime");
@@ -157,25 +162,77 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxCompat_nativeInheritHostA
     }
     if (host_ext) (*env)->DeleteLocalRef(env, host_ext);
     if (guest_ext) (*env)->DeleteLocalRef(env, guest_ext);
+
+    jmethodID get_sysex = (*env)->GetMethodID(
+        env, ai_cls, "getSysEx", "()Landroid/content/pm/ApplicationInfoSysEx;");
+    if (get_sysex) {
+        jobject host_sx = (*env)->CallObjectMethod(env, host_ai, get_sysex);
+        clear_exc(env);
+        jobject guest_sx = (*env)->CallObjectMethod(env, guest_ai, get_sysex);
+        clear_exc(env);
+        if (host_sx && guest_sx) {
+            jclass sx_cls = (*env)->GetObjectClass(env, guest_sx);
+            if (sx_cls) {
+                jmethodID sx_copy = (*env)->GetMethodID(
+                    env, sx_cls, "copyFrom",
+                    "(Landroid/content/pm/ApplicationInfoSysEx;)V");
+                if (sx_copy) {
+                    (*env)->CallVoidMethod(env, guest_sx, sx_copy, host_sx);
+                }
+                clear_exc(env);
+                (*env)->DeleteLocalRef(env, sx_cls);
+            }
+        }
+        if (host_sx) (*env)->DeleteLocalRef(env, host_sx);
+        if (guest_sx) (*env)->DeleteLocalRef(env, guest_sx);
+    } else {
+        clear_exc(env);
+    }
+
     (*env)->DeleteLocalRef(env, ai_cls);
 }
 
-static void clear_map_field(JNIEnv *env, jclass cls, jobject obj, const char *field) {
-    jfieldID fid = obj ? (*env)->GetFieldID(env, cls, field, "Landroid/util/ArrayMap;")
-                       : (*env)->GetStaticFieldID(env, cls, field, "Landroid/util/ArrayMap;");
-    if (!fid) { clear_exc(env); return; }
-    jobject map = obj ? (*env)->GetObjectField(env, obj, fid)
-                      : (*env)->GetStaticObjectField(env, cls, fid);
-    clear_exc(env);
-    if (!map) return;
-    jclass map_cls = (*env)->GetObjectClass(env, map);
-    jmethodID clear_m = map_cls ? (*env)->GetMethodID(env, map_cls, "clear", "()V") : NULL;
-    if (clear_m) {
-        (*env)->CallVoidMethod(env, map, clear_m);
-        clear_exc(env);
+static void clear_holder_provider(JNIEnv *env, jobject holder) {
+    if (!holder) return;
+    jclass cls = (*env)->GetObjectClass(env, holder);
+    if (!cls) { clear_exc(env); return; }
+    jfieldID fid = (*env)->GetFieldID(env, cls, "mContentProvider",
+                                      "Landroid/content/IContentProvider;");
+    if (fid) {
+        (*env)->SetObjectField(env, holder, fid, NULL);
     }
-    if (map_cls) (*env)->DeleteLocalRef(env, map_cls);
-    (*env)->DeleteLocalRef(env, map);
+    clear_exc(env);
+    (*env)->DeleteLocalRef(env, cls);
+}
+
+static void clear_any_map_field(JNIEnv *env, jclass cls, jobject obj, const char *field) {
+    static const char *const k_sigs[2] = {
+        "Landroid/util/ArrayMap;",
+        "Ljava/util/HashMap;",
+    };
+    for (int i = 0; i < 2; ++i) {
+        jfieldID fid = obj ? (*env)->GetFieldID(env, cls, field, k_sigs[i])
+                           : (*env)->GetStaticFieldID(env, cls, field, k_sigs[i]);
+        if (!fid) { clear_exc(env); continue; }
+        jobject map = obj ? (*env)->GetObjectField(env, obj, fid)
+                          : (*env)->GetStaticObjectField(env, cls, fid);
+        clear_exc(env);
+        if (map) {
+            jclass map_cls = (*env)->GetObjectClass(env, map);
+            jmethodID clear_m = map_cls ? (*env)->GetMethodID(env, map_cls, "clear", "()V") : NULL;
+            if (clear_m) {
+                (*env)->CallVoidMethod(env, map, clear_m);
+            }
+            clear_exc(env);
+            if (map_cls) (*env)->DeleteLocalRef(env, map_cls);
+            (*env)->DeleteLocalRef(env, map);
+        }
+        return;
+    }
+}
+
+static void clear_map_field(JNIEnv *env, jclass cls, jobject obj, const char *field) {
+    clear_any_map_field(env, cls, obj, field);
 }
 
 static void clear_settings_table(JNIEnv *env, const char *cls_name) {
@@ -192,19 +249,33 @@ static void clear_settings_table(JNIEnv *env, const char *cls_name) {
         jobject ph = ph_f ? (*env)->GetObjectField(env, nvc, ph_f) : NULL;
         clear_exc(env);
         if (ph) {
-            jclass ph_cls = (*env)->GetObjectClass(env, ph);
-            jfieldID cp_f = ph_cls ? (*env)->GetFieldID(env, ph_cls, "mContentProvider",
-                                                        "Landroid/content/IContentProvider;") : NULL;
-            if (cp_f) {
-                (*env)->SetObjectField(env, ph, cp_f, NULL);
-                clear_exc(env);
-            }
-            if (ph_cls) (*env)->DeleteLocalRef(env, ph_cls);
+            clear_holder_provider(env, ph);
             (*env)->DeleteLocalRef(env, ph);
         }
-        clear_map_field(env, nvc_cls, nvc, "mValues");
+        clear_any_map_field(env, nvc_cls, nvc, "mValues");
+        clear_any_map_field(env, nvc_cls, nvc, "mGenerationTrackers");
+        clear_any_map_field(env, nvc_cls, nvc, "mPrefixToValues");
+        jfieldID dyn_gt = nvc_cls ? (*env)->GetFieldID(
+            env, nvc_cls, "mDynamicGenerationTracker",
+            "Landroid/provider/Settings$GenerationTracker;") : NULL;
+        if (dyn_gt) {
+            (*env)->SetObjectField(env, nvc, dyn_gt, NULL);
+        }
+        clear_exc(env);
         if (nvc_cls) (*env)->DeleteLocalRef(env, nvc_cls);
         (*env)->DeleteLocalRef(env, nvc);
+    }
+    jfieldID sph_f = (*env)->GetStaticFieldID(env, tbl, "sProviderHolder",
+                                              "Landroid/provider/Settings$ContentProviderHolder;");
+    if (sph_f) {
+        jobject sph = (*env)->GetStaticObjectField(env, tbl, sph_f);
+        clear_exc(env);
+        if (sph) {
+            clear_holder_provider(env, sph);
+            (*env)->DeleteLocalRef(env, sph);
+        }
+    } else {
+        clear_exc(env);
     }
     (*env)->DeleteLocalRef(env, tbl);
 }
@@ -215,6 +286,7 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxCompat_nativeClearSetting
     clear_settings_table(env, "android/provider/Settings$System");
     clear_settings_table(env, "android/provider/Settings$Secure");
     clear_settings_table(env, "android/provider/Settings$Global");
+    clear_settings_table(env, "android/provider/Settings$Config");
 
     jclass at_cls = (*env)->FindClass(env, "android/app/ActivityThread");
     if (!at_cls) { clear_exc(env); return; }

@@ -49,6 +49,8 @@ final class SandboxBinderBridge {
         {"media_router", "android.media.IMediaRouterService"},
         {"autofill", "android.view.autofill.IAutoFillManager"},
         {"voiceinteraction", "com.android.internal.app.IVoiceInteractionManagerService"},
+        {"uri_grants", "android.app.IUriGrantsManager"},
+        {"restrictions", "android.content.IRestrictionsManager"},
     };
 
     private static final Map<String, IBinder> sWrapped = new HashMap<>();

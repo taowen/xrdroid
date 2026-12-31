@@ -312,7 +312,8 @@ static binder_status_t sb_node_on_transact(AIBinder *binder, transaction_code_t 
 
     if (!fwd) {
         const char *sig = sb_lookup_tx_sig(node->iface_desc, (int32_t)code);
-        if (sig && (strstr(sig, "String;") || strstr(sig, "AttributionSource"))) {
+        if (sig && (strstr(sig, "String;") || strstr(sig, "AttributionSource") ||
+                    strstr(sig, "Landroid/os/IBinder;"))) {
             AParcel *rw_fwd = NULL;
             if (AIBinder_prepareTransaction(node->remote, &rw_fwd) == STATUS_OK && rw_fwd) {
                 if (sb_rewrite_request_by_sig(env, node, code, sig, in, start_pos, rw_fwd)) {

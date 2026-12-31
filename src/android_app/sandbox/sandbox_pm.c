@@ -15,16 +15,6 @@
 #define PM_STUB  "android/content/pm/IPackageManager$Stub"
 #define PM_INSTALLER "com.oculus.ocms"
 
-static jint resolve_tx(JNIEnv *env, const char *stub, const char *field) {
-    jclass cls = (*env)->FindClass(env, stub);
-    if (!cls) { (*env)->ExceptionClear(env); return -1; }
-    jfieldID fid = (*env)->GetStaticFieldID(env, cls, field, "I");
-    jint v = fid ? (*env)->GetStaticIntField(env, cls, fid) : -1;
-    (*env)->ExceptionClear(env);
-    (*env)->DeleteLocalRef(env, cls);
-    return v;
-}
-
 static jstring read_pkg_arg(JNIEnv *env, const AParcel *in, int32_t start_pos, int versioned) {
     jlong saved = 0;
     jobject jin = sb_wrap_parcel(env, in, &saved);
@@ -264,18 +254,18 @@ static int pm_on_query_intent_acts(JNIEnv *env, SbBinderNode *n, transaction_cod
 }
 
 SB_HIDDEN void sb_install_pm_hooks(JNIEnv *env) {
-    sb_register_pre_hook(PM_IFACE, resolve_tx(env, PM_STUB, "TRANSACTION_getPackageInfo"), pm_on_get_pkg_info);
-    sb_register_pre_hook(PM_IFACE, resolve_tx(env, PM_STUB, "TRANSACTION_getPackageInfoVersioned"), pm_on_get_pkg_info_ver);
-    sb_register_pre_hook(PM_IFACE, resolve_tx(env, PM_STUB, "TRANSACTION_getApplicationInfo"), pm_on_get_app_info);
-    sb_register_pre_hook(PM_IFACE, resolve_tx(env, PM_STUB, "TRANSACTION_getActivityInfo"), pm_on_get_act);
-    sb_register_pre_hook(PM_IFACE, resolve_tx(env, PM_STUB, "TRANSACTION_getProviderInfo"), pm_on_get_prov);
-    sb_register_pre_hook(PM_IFACE, resolve_tx(env, PM_STUB, "TRANSACTION_getServiceInfo"), pm_on_get_svc);
-    sb_register_pre_hook(PM_IFACE, resolve_tx(env, PM_STUB, "TRANSACTION_getReceiverInfo"), pm_on_get_rcv);
-    sb_register_pre_hook(PM_IFACE, resolve_tx(env, PM_STUB, "TRANSACTION_getInstallerPackageName"), pm_on_get_installer);
-    sb_register_pre_hook(PM_IFACE, resolve_tx(env, PM_STUB, "TRANSACTION_getInstallSourceInfo"), pm_on_get_install_source);
-    sb_register_pre_hook(PM_IFACE, resolve_tx(env, PM_STUB, "TRANSACTION_getPackageUid"), pm_on_get_uid);
-    sb_register_pre_hook(PM_IFACE, resolve_tx(env, PM_STUB, "TRANSACTION_checkPermission"), pm_on_check_perm);
-    sb_register_pre_hook(PM_IFACE, resolve_tx(env, PM_STUB, "TRANSACTION_resolveIntent"), pm_on_resolve_intent);
-    sb_register_pre_hook(PM_IFACE, resolve_tx(env, PM_STUB, "TRANSACTION_queryIntentActivities"), pm_on_query_intent_acts);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackageInfo"), pm_on_get_pkg_info);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackageInfoVersioned"), pm_on_get_pkg_info_ver);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getApplicationInfo"), pm_on_get_app_info);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getActivityInfo"), pm_on_get_act);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getProviderInfo"), pm_on_get_prov);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getServiceInfo"), pm_on_get_svc);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getReceiverInfo"), pm_on_get_rcv);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getInstallerPackageName"), pm_on_get_installer);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getInstallSourceInfo"), pm_on_get_install_source);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackageUid"), pm_on_get_uid);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_checkPermission"), pm_on_check_perm);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_resolveIntent"), pm_on_resolve_intent);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_queryIntentActivities"), pm_on_query_intent_acts);
     __android_log_print(ANDROID_LOG_INFO, SB_TAG, "Installed native AIBinder IPackageManager hooks");
 }

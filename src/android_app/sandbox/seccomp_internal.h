@@ -37,7 +37,7 @@
 #define SC_INTERNAL __attribute__((visibility("hidden")))
 #endif
 
-enum { MAX_READERS = 32, MAX_EXPANSIONS = 48, MAX_SAVE_MAPS = 24, MAX_EXACT_MAPS = 8 };
+enum { MAX_EXPANSIONS = 48, MAX_SAVE_MAPS = 24, MAX_EXACT_MAPS = 8 };
 #define APK_TRAP 0x5852
 #define SIGSYS_BIT (1UL << (SIGSYS - 1))
 
@@ -82,20 +82,8 @@ struct k_sigaction {
 #define SC_DECL(decl) extern SC_INTERNAL decl
 #endif
 
-SC_DECL(struct stat host_archive);
-SC_DECL(struct stat guest_archive);
-SC_DECL(char archive_path[PATH_MAX]);
 SC_DECL(struct sigaction previous_sys);
 SC_DECL(int mounted);
-SC_DECL(int map_apk);
-SC_DECL(unsigned int archive_reads);
-SC_DECL(unsigned int archive_stats);
-SC_DECL(int readers[MAX_READERS]);
-SC_DECL(int busy[MAX_READERS]);
-SC_DECL(int clients[MAX_READERS]);
-SC_DECL(struct stat reader_info[MAX_READERS]);
-SC_DECL(unsigned int reader_count);
-SC_DECL(unsigned int exhausted);
 SC_DECL(struct expansion expansions[MAX_EXPANSIONS]);
 SC_DECL(size_t expansion_count);
 SC_DECL(unsigned int expansion_reads);

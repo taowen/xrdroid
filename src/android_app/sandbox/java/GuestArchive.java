@@ -83,26 +83,6 @@ final class GuestArchive {
         }
     }
 
-    // AppComponentFactory is called before a Context is available in the
-    // stub. Resolve class names here, including for already imported APKs.
-    static void prepareComponents(Context context, File guest) throws IOException {
-        Path dir = guest.toPath();
-        if (!Files.isRegularFile(dir.resolve("activity"))) return;
-        PackageInfo info = context.getPackageManager().getPackageArchiveInfo(dir.resolve("base.apk").toString(), 0);
-        if (info == null || info.applicationInfo == null) throw new IOException("Missing guest application");
-        String app = info.applicationInfo.className;
-        String factory = info.applicationInfo.appComponentFactory;
-        Path temp = Files.createTempFile(dir, "components", ".tmp");
-        try {
-            Files.write(temp, Arrays.asList(app == null ? "android.app.Application" : app,
-                    factory == null ? "android.app.AppComponentFactory" : factory));
-            Files.move(temp, dir.resolve("components"), StandardCopyOption.ATOMIC_MOVE,
-                    StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(temp);
-        }
-    }
-
     static void importGame(Context context, InputStream input, String expectedPackage,
                            File destination, String digest) throws IOException {
         File stage = new File(destination.getParentFile(), "importing");
@@ -134,25 +114,11 @@ final class GuestArchive {
     static void prepareEntry(File dir, ActivityInfo entry) throws IOException {
         boolean nativeApp = "android.app.NativeActivity".equals(entry.name);
         String main = nativeApp ? "lib" + nativeEntry(entry) + ".so" : null;
-        Path activity = dir.toPath().resolve("activity");
         try (ZipFile archive = new ZipFile(new File(dir, "base.apk"))) {
             if (!nativeApp && archive.getEntry("classes.dex") == null) throw new IOException("Missing guest DEX");
             extractNativeLibs(archive, dir.toPath(), main);
-            if (nativeApp) {
-                if (!isArm64Elf(new File(dir, "entry.so"))) throw new IOException("Invalid ARM64 entry " + main);
-                if (Files.exists(activity, LinkOption.NOFOLLOW_LINKS))
-                    throw new IOException("Unexpected DEX activity in native build");
-                return;
-            }
-            byte[] bytes = entry.name.getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            if (Files.isRegularFile(activity, LinkOption.NOFOLLOW_LINKS) && Files.size(activity) == bytes.length
-                    && Arrays.equals(bytes, Files.readAllBytes(activity))) return;
-            Path temp = Files.createTempFile(dir.toPath(), "activity", ".tmp");
-            try {
-                Files.write(temp, bytes);
-                Files.move(temp, activity, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } finally {
-                Files.deleteIfExists(temp);
+            if (nativeApp && !isArm64Elf(new File(dir, "entry.so"))) {
+                throw new IOException("Invalid ARM64 entry " + main);
             }
         }
     }

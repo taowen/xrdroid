@@ -77,15 +77,12 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.lifecycle_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxLifecycle");
     g_sb_jni.binder_bridge_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxBinderBridge");
     g_sb_jni.intent_cls = load_global_class(env, "android/content/Intent");
-    g_sb_jni.bundle_cls = load_global_class(env, "android/os/Bundle");
     g_sb_jni.uri_cls = load_global_class(env, "android/net/Uri");
     g_sb_jni.lp_cls = load_global_class(env, "android/view/WindowManager$LayoutParams");
     g_sb_jni.attr_src_cls = load_global_class(env, "android/content/AttributionSource");
     g_sb_jni.attr_state_cls = load_global_class(env, "android/content/AttributionSourceState");
     g_sb_jni.comp_name_cls = load_global_class(env, "android/content/ComponentName");
     g_sb_jni.ver_pkg_cls = load_global_class(env, "android/content/pm/VersionedPackage");
-    g_sb_jni.pkg_info_cls = load_global_class(env, "android/content/pm/PackageInfo");
-    g_sb_jni.app_info_cls = load_global_class(env, "android/content/pm/ApplicationInfo");
 
     if (!g_sb_jni.parcel_cls || !g_sb_jni.pkg_store_cls || !g_sb_jni.lifecycle_cls ||
         !g_sb_jni.binder_bridge_cls) {
@@ -122,24 +119,16 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
                                                     "(Landroid/os/Parcelable$Creator;)Ljava/lang/Object;");
     g_sb_jni.parcel_write_typed_object = find_method(env, p, "writeTypedObject",
                                                      "(Landroid/os/Parcelable;I)V");
-    g_sb_jni.parcel_read_bundle = find_method(env, p, "readBundle", "()Landroid/os/Bundle;");
-    g_sb_jni.parcel_write_bundle = find_method(env, p, "writeBundle", "(Landroid/os/Bundle;)V");
     g_sb_jni.parcel_write_no_exception = find_method(env, p, "writeNoException", "()V");
     g_sb_jni.parcel_native_ptr = find_field(env, p, "mNativePtr", "J");
 
     g_sb_jni.intent_creator = load_creator(env, "android/content/Intent");
-    g_sb_jni.pkg_info_creator = load_creator(env, "android/content/pm/PackageInfo");
-    g_sb_jni.app_info_creator = load_creator(env, "android/content/pm/ApplicationInfo");
-    g_sb_jni.act_info_creator = load_creator(env, "android/content/pm/ActivityInfo");
-    g_sb_jni.prov_info_creator = load_creator(env, "android/content/pm/ProviderInfo");
-    g_sb_jni.svc_info_creator = load_creator(env, "android/content/pm/ServiceInfo");
     g_sb_jni.lp_creator = load_creator(env, "android/view/WindowManager$LayoutParams");
     g_sb_jni.cn_creator = load_creator(env, "android/content/ComponentName");
     g_sb_jni.vp_creator = load_creator(env, "android/content/pm/VersionedPackage");
     g_sb_jni.attr_src_creator = load_creator(env, "android/content/AttributionSource");
     g_sb_jni.attr_state_creator = load_creator(env, "android/content/AttributionSourceState");
     g_sb_jni.cp_holder_creator = load_creator(env, "android/app/ContentProviderHolder");
-    g_sb_jni.parceled_list_creator = load_creator(env, "android/content/pm/ParceledListSlice");
 
     g_sb_jni.cn_get_pkg = find_method(env, g_sb_jni.comp_name_cls, "getPackageName", "()Ljava/lang/String;");
     g_sb_jni.cn_get_cls = find_method(env, g_sb_jni.comp_name_cls, "getClassName", "()Ljava/lang/String;");
@@ -150,6 +139,9 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.attr_state_pkg = find_field(env, g_sb_jni.attr_state_cls, "packageName", "Ljava/lang/String;");
     g_sb_jni.attr_state_tag = find_field(env, g_sb_jni.attr_state_cls, "attributionTag", "Ljava/lang/String;");
     g_sb_jni.attr_state_uid = find_field(env, g_sb_jni.attr_state_cls, "uid", "I");
+    g_sb_jni.attr_state_pid = find_field(env, g_sb_jni.attr_state_cls, "pid", "I");
+    g_sb_jni.attr_state_next = find_field(env, g_sb_jni.attr_state_cls, "next",
+                                          "[Landroid/content/AttributionSourceState;");
     g_sb_jni.lp_pkg_name = find_field(env, g_sb_jni.lp_cls, "packageName", "Ljava/lang/String;");
     g_sb_jni.lp_token = find_field(env, g_sb_jni.lp_cls, "token", "Landroid/os/IBinder;");
     g_sb_jni.lp_title = find_field(env, g_sb_jni.lp_cls, "mTitle", "Ljava/lang/CharSequence;");
@@ -166,7 +158,6 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.intent_get_data_str = find_method(env, g_sb_jni.intent_cls, "getDataString", "()Ljava/lang/String;");
     g_sb_jni.intent_set_data = find_method(env, g_sb_jni.intent_cls, "setData",
                                            "(Landroid/net/Uri;)Landroid/content/Intent;");
-    g_sb_jni.intent_get_flags = find_method(env, g_sb_jni.intent_cls, "getFlags", "()I");
     g_sb_jni.intent_get_str_array_extra = find_method(env, g_sb_jni.intent_cls, "getStringArrayExtra",
                                                       "(Ljava/lang/String;)[Ljava/lang/String;");
     g_sb_jni.uri_parse = find_static_method(env, g_sb_jni.uri_cls, "parse",
@@ -195,8 +186,6 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     jclass lc = g_sb_jni.lifecycle_cls;
     g_sb_jni.lc_is_virtual_token = find_static_method(env, lc, "isVirtualToken",
                                                       "(Landroid/os/IBinder;)Z");
-    g_sb_jni.lc_get_host_token = find_static_method(env, lc, "getHostToken",
-                                                    "()Landroid/os/IBinder;");
     g_sb_jni.lc_launch_activity = find_static_method(
         env, lc, "launchFromBinder",
         "(Landroid/content/Intent;Landroid/os/IBinder;Ljava/lang/String;I)I");
@@ -326,43 +315,14 @@ SB_HIDDEN int sb_write_empty_ok_reply(AParcel *out) {
     return ok;
 }
 
-// Handles both standard UTF-16 interface tokens and Android 16 'SYST' UTF-8 String8 tokens.
-SB_HIDDEN int sb_parcel_read_iface_token(const AParcel *in, char *buf, size_t cap) {
-    if (!in || !buf || cap == 0) return -1;
-    buf[0] = '\0';
-    int32_t saved = AParcel_getDataPosition(in);
-    AParcel_setDataPosition(in, 0);
-    int32_t strict_policy = 0;
-    if (AParcel_readInt32(in, &strict_policy) != STATUS_OK) {
-        AParcel_setDataPosition(in, saved);
-        return -1;
-    }
-    int32_t next = 0;
-    if (AParcel_readInt32(in, &next) != STATUS_OK) {
-        AParcel_setDataPosition(in, saved);
-        return -1;
-    }
-    if ((uint32_t)next == SB_PARCEL_TAG_SYST) {
-        // Android 16 (API 36) 'SYST' header followed by length-prefixed UTF-8 bytes.
-        int32_t header_or_len = 0;
-        if (AParcel_readInt32(in, &header_or_len) != STATUS_OK) {
-            AParcel_setDataPosition(in, saved);
-            return -1;
-        }
-        int32_t byte_len = header_or_len;
-        if (byte_len < 0 || byte_len > 255) {
-            AParcel_setDataPosition(in, saved);
-            return -1;
-        }
-        // Advance 4-byte aligned past the length-prefixed UTF-8 payload.
-        int32_t cur = AParcel_getDataPosition(in);
-        int32_t padded = (byte_len + 1 + 3) & ~3;
-        AParcel_setDataPosition(in, cur + padded);
-        return 0;
-    }
-    // Standard Parcel::writeInterfaceToken: rewind to let AParcel_getDataPosition stay right after token.
-    AParcel_setDataPosition(in, saved);
-    return 0;
+SB_HIDDEN jint sb_resolve_tx(JNIEnv *env, const char *stub, const char *field) {
+    jclass cls = (*env)->FindClass(env, stub);
+    if (!cls) { (*env)->ExceptionClear(env); return -1; }
+    jfieldID fid = (*env)->GetStaticFieldID(env, cls, field, "I");
+    jint v = fid ? (*env)->GetStaticIntField(env, cls, fid) : -1;
+    (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, cls);
+    return v;
 }
 
 SB_HIDDEN int sb_jstring_equals(JNIEnv *env, jstring s, const char *utf8) {
@@ -419,13 +379,10 @@ SB_HIDDEN jstring sb_replace_pkg_in_jstring(JNIEnv *env, jstring s, int *changed
     return (*env)->NewStringUTF(env, out);
 }
 
-SB_HIDDEN int sb_rewrite_attr_source_obj(JNIEnv *env, jobject obj, int is_state) {
-    if (!obj || !g_sb_jni.attr_state_pkg) return 0;
+static int rewrite_attr_state_depth(JNIEnv *env, jobject state, int depth) {
+    if (!state || !g_sb_jni.attr_state_pkg || depth > 4) return 0;
     const char *guest_pkg = sb_guest_pkg();
     const char *host_pkg = sb_host_pkg();
-    jobject state = is_state ? obj
-        : (g_sb_jni.attr_m_state ? (*env)->GetObjectField(env, obj, g_sb_jni.attr_m_state) : NULL);
-    if (!state) return 0;
     int modified = 0;
     jstring pkg = (jstring)(*env)->GetObjectField(env, state, g_sb_jni.attr_state_pkg);
     if (pkg && sb_jstring_equals(env, pkg, guest_pkg)) {
@@ -438,9 +395,35 @@ SB_HIDDEN int sb_rewrite_attr_source_obj(JNIEnv *env, jobject obj, int is_state)
         if (g_sb_jni.attr_state_uid) {
             (*env)->SetIntField(env, state, g_sb_jni.attr_state_uid, (jint)getuid());
         }
+        if (g_sb_jni.attr_state_pid) {
+            (*env)->SetIntField(env, state, g_sb_jni.attr_state_pid, (jint)getpid());
+        }
         modified = 1;
     }
     if (pkg) (*env)->DeleteLocalRef(env, pkg);
+    if (g_sb_jni.attr_state_next) {
+        jobjectArray next = (jobjectArray)(*env)->GetObjectField(env, state, g_sb_jni.attr_state_next);
+        if (next) {
+            jsize n = (*env)->GetArrayLength(env, next);
+            for (jsize i = 0; i < n; ++i) {
+                jobject child = (*env)->GetObjectArrayElement(env, next, i);
+                if (child) {
+                    modified |= rewrite_attr_state_depth(env, child, depth + 1);
+                    (*env)->DeleteLocalRef(env, child);
+                }
+            }
+            (*env)->DeleteLocalRef(env, next);
+        }
+    }
+    return modified;
+}
+
+SB_HIDDEN int sb_rewrite_attr_source_obj(JNIEnv *env, jobject obj, int is_state) {
+    if (!obj || !g_sb_jni.attr_state_pkg) return 0;
+    jobject state = is_state ? obj
+        : (g_sb_jni.attr_m_state ? (*env)->GetObjectField(env, obj, g_sb_jni.attr_m_state) : NULL);
+    if (!state) return 0;
+    int modified = rewrite_attr_state_depth(env, state, 0);
     if (!is_state) (*env)->DeleteLocalRef(env, state);
     if ((*env)->ExceptionCheck(env)) sb_log_clear_exc(env, "sb_rewrite_attr_source_obj");
     return modified;

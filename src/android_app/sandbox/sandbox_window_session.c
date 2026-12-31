@@ -14,16 +14,6 @@
 #define WS_IFACE "android.view.IWindowSession"
 #define WS_STUB  "android/view/IWindowSession$Stub"
 
-static jint resolve_ws_tx(JNIEnv *env, const char *field) {
-    jclass cls = (*env)->FindClass(env, WS_STUB);
-    if (!cls) { (*env)->ExceptionClear(env); return -1; }
-    jfieldID fid = (*env)->GetStaticFieldID(env, cls, field, "I");
-    jint v = fid ? (*env)->GetStaticIntField(env, cls, fid) : -1;
-    (*env)->ExceptionClear(env);
-    (*env)->DeleteLocalRef(env, cls);
-    return v;
-}
-
 static int sig_has_seq(const char *sig) {
     if (!sig || sig[0] != '(') return 0;
     const char *semi = strchr(sig, ';');
@@ -137,7 +127,7 @@ SB_HIDDEN void sb_install_window_session_hooks(JNIEnv *env) {
     };
     int hooked = 0;
     for (size_t i = 0; i < sizeof(k_methods) / sizeof(k_methods[0]); ++i) {
-        jint code = resolve_ws_tx(env, k_methods[i]);
+        jint code = sb_resolve_tx(env, WS_STUB, k_methods[i]);
         if (code > 0) {
             sb_register_pre_hook(WS_IFACE, code, ws_on_add_or_relayout);
             ++hooked;

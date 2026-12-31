@@ -3,20 +3,8 @@
 // Loaded only in the dedicated stub process.
 #include "seccomp_internal.h"
 
-SC_INTERNAL struct stat host_archive;
-SC_INTERNAL struct stat guest_archive;
-SC_INTERNAL char archive_path[PATH_MAX];
 SC_INTERNAL struct sigaction previous_sys;
 SC_INTERNAL int mounted;
-SC_INTERNAL int map_apk;
-SC_INTERNAL unsigned int archive_reads;
-SC_INTERNAL unsigned int archive_stats;
-SC_INTERNAL int readers[MAX_READERS];
-SC_INTERNAL int busy[MAX_READERS];
-SC_INTERNAL int clients[MAX_READERS];
-SC_INTERNAL struct stat reader_info[MAX_READERS];
-SC_INTERNAL unsigned int reader_count;
-SC_INTERNAL unsigned int exhausted;
 SC_INTERNAL struct expansion expansions[MAX_EXPANSIONS];
 SC_INTERNAL size_t expansion_count;
 SC_INTERNAL unsigned int expansion_reads;
@@ -228,13 +216,14 @@ static unsigned int build_archive_rules(struct sock_filter rules[96]) {
             __NR_openat, __NR_openat2, __NR_mkdirat, __NR_unlinkat, __NR_faccessat, __NR_faccessat2,
             __NR_renameat, __NR_renameat2, __NR_readlinkat,
             __NR_symlinkat, __NR_linkat, __NR_truncate, __NR_statfs,
-            __NR_fchmodat, __NR_fchmodat2, __NR_fchownat, __NR_utimensat, __NR_inotify_add_watch
+            __NR_fchmodat, __NR_fchmodat2, __NR_fchownat, __NR_utimensat, __NR_inotify_add_watch,
+            __NR_chdir, __NR_getcwd
         };
         for (size_t i = 0; i < sizeof(save_nrs) / sizeof(save_nrs[0]); ++i) {
             rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, save_nrs[i], 0, 1);
             rules[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | APK_TRAP);
         }
-    } else {
+    } else if (expansion_count > 0) {
         rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_openat, 0, 3);
         rules[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2]));
         rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K,
@@ -245,7 +234,7 @@ static unsigned int build_archive_rules(struct sock_filter rules[96]) {
     return n;
 }
 
-static int verify_archive_mount(const char *host, const char *guest) {
+static int verify_archive_mount(void) {
     // Verify SIGSYS cannot be blocked or overwritten after filter installation.
     sigset_t block_set, cur_set;
     sigemptyset(&block_set);
@@ -266,35 +255,11 @@ static int verify_archive_mount(const char *host, const char *guest) {
         __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: sigaction(SIGSYS) errno=%d", errno);
         return EPROTO;
     }
-    int fd = open(host, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return errno;
-    const struct stat *expected = map_apk ? &guest_archive : &host_archive;
-    int ok = matches(fd, expected);
-    close(fd);
-    if (!ok) {
-        __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: host APK open mismatch");
-        return EPROTO;
-    }
     struct stat other;
-    if (stat(host, &other) || !same_file(&other, expected)) {
-        __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: host APK stat mismatch");
-        return EPROTO;
-    }
     struct statx stx;
-    memset(&stx, 0, sizeof(stx));
-    long stx_rc = syscall(__NR_statx, AT_FDCWD, host, 0, STATX_BASIC_STATS, &stx);
-    if (stx_rc == 0) {
-        if (stx.stx_ino != (uint64_t)expected->st_ino) {
-            __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: host APK statx mismatch");
-            return EPROTO;
-        }
-    } else if (errno != ENOSYS) {
-        __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: host APK statx errno=%d", errno);
-        return EPROTO;
-    }
-    fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    int fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return errno;
-    ok = fstat(fd, &other) == 0 && S_ISCHR(other.st_mode);
+    int ok = fstat(fd, &other) == 0 && S_ISCHR(other.st_mode);
     close(fd);
     if (!ok || stat("/dev/null", &other) || !S_ISCHR(other.st_mode)) {
         __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: /dev/null");
@@ -302,10 +267,6 @@ static int verify_archive_mount(const char *host, const char *guest) {
     }
     if (open("", O_RDONLY) != -1 || errno != ENOENT || stat("", &other) != -1 || errno != ENOENT) {
         __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: ENOENT errno=%d", errno);
-        return EPROTO;
-    }
-    if (!reader_count && (stat(guest, &other) || other.st_ino != guest_archive.st_ino)) {
-        __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: guest APK stat");
         return EPROTO;
     }
     for (size_t i = 0; i < expansion_count; ++i) {
@@ -320,7 +281,7 @@ static int verify_archive_mount(const char *host, const char *guest) {
             return EPROTO;
         }
         memset(&stx, 0, sizeof(stx));
-        stx_rc = syscall(__NR_statx, AT_FDCWD, obb->path, 0, STATX_BASIC_STATS, &stx);
+        long stx_rc = syscall(__NR_statx, AT_FDCWD, obb->path, 0, STATX_BASIC_STATS, &stx);
         if (stx_rc == 0) {
             if (stx.stx_size != (uint64_t)obb->source.st_size ||
                 stx.stx_ino != (uint64_t)obb->source.st_ino) {
@@ -388,25 +349,8 @@ static int verify_archive_mount(const char *host, const char *guest) {
 }
 
 // Port of FUN_00335138 with SIGSYS mask protection and unified raw_svc_resume allow check.
-static int mount_archive(const char *host, const char *guest, unsigned int count, int native_activity) {
-    if (mounted) return strcmp(archive_path, guest) == 0 ? 0 : EBUSY;
-    if (strlcpy(archive_path, guest, sizeof archive_path) >= sizeof archive_path) return ENAMETOOLONG;
-    if (stat(host, &host_archive) || lstat(guest, &guest_archive)) return errno;
-    // Only mask the host APK when the caller explicitly requests map_apk (map_apk_arg != false).
-    // Under Sanbuff's real BIND_APPLICATION, guests already point sourceDir at guestApk,
-    // while Venture's host APK must remain readable for GuestPlatformInit and venture_quest_layer.json.
-    map_apk = !native_activity;
-    if (!S_ISREG(guest_archive.st_mode) || (guest_archive.st_mode & 0222)) return EINVAL;
-    for (unsigned int i = 0; i < count; ++i) {
-        int view = readers[i];
-        char magic[4];
-        if (!expansion_count || (fcntl(view, F_GETFL) & O_ACCMODE) != O_RDONLY ||
-            pread(view, magic, 4, 0) != 4 || memcmp(magic, "PK\003\004", 4) ||
-            fstat(view, &reader_info[i]) || !S_ISREG(reader_info[i].st_mode)) return EINVAL;
-        clients[i] = -1;
-    }
-    reader_count = count;
-    if (count) guest_archive = reader_info[0];
+static int mount_virtual_fs(void) {
+    if (mounted) return 0;
     struct sock_filter rules[96];
     struct sock_fprog program = {(unsigned short)build_archive_rules(rules), rules};
     struct sigaction action = {.sa_sigaction = archive_dispatch, .sa_flags = SA_SIGINFO | SA_NODEFER};
@@ -419,43 +363,26 @@ static int mount_archive(const char *host, const char *guest, unsigned int count
         return error;
     }
     scrub_sigsys_handlers();
-    error = verify_archive_mount(host, guest);
+    error = verify_archive_mount();
     if (error) return error;
     mounted = 1;
     return 0;
 }
 
-JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_mountArchive(
-        JNIEnv *env, jclass clazz, jstring host, jstring guest, jintArray views, jboolean map_apk_arg) {
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_mountVirtualFs(
+        JNIEnv *env, jclass clazz) {
     (void)clazz;
-    jsize count = views ? (*env)->GetArrayLength(env, views) : 0;
-    if (mounted || count > MAX_READERS) {
-        (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"), "Invalid reader table");
-        return;
-    }
-    if (count) (*env)->GetIntArrayRegion(env, views, 0, count, readers);
-    if ((*env)->ExceptionCheck(env)) return;
-    const char *src = (*env)->GetStringUTFChars(env, host, NULL);
-    if (!src) return;
-    const char *dst = (*env)->GetStringUTFChars(env, guest, NULL);
-    int error = dst ? mount_archive(src, dst, count, map_apk_arg ? 0 : 1) : ENOMEM;
-    (*env)->ReleaseStringUTFChars(env, host, src);
-    if (!dst) return;
-    (*env)->ReleaseStringUTFChars(env, guest, dst);
+    int error = mount_virtual_fs();
     if (error) {
-        __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "APK view failed: %d", error);
-        (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"), "APK view failed");
-    } else if (map_apk) {
-        __android_log_print(ANDROID_LOG_INFO, "XRdroid", "seccomp openat + newfstatat TRAP verified guest APK inode, /dev/null and ENOENT");
+        __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "Virtual FS mount failed: %d", error);
+        (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"),
+                         "Virtual FS mount failed");
     }
 }
 
-JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_reportArchive(JNIEnv *env, jclass type) {
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_reportVirtualFs(JNIEnv *env, jclass type) {
     (void)env;
     (void)type;
-    if (reader_count)
-        __android_log_print(ANDROID_LOG_INFO, "XRdroid", "Unity proxy readers=%u exhausted=%u",
-            reader_count, __atomic_load_n(&exhausted, __ATOMIC_RELAXED));
     if (expansion_count)
         __android_log_print(ANDROID_LOG_INFO, "XRdroid", "OBB view openat=%u fstatat=%u (includes self-test)",
             __atomic_load_n(&expansion_reads, __ATOMIC_RELAXED), __atomic_load_n(&expansion_stats, __ATOMIC_RELAXED));
@@ -472,6 +399,4 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_reportArchive(JNI
                             "Save dir view dirs=%zu openat=%u rewrites=%u",
                             dir_maps, total_opens, total_rewrites);
     }
-    __android_log_print(ANDROID_LOG_INFO, "XRdroid", "APK view openat=%u fstatat=%u (includes self-test)",
-        __atomic_load_n(&archive_reads, __ATOMIC_RELAXED), __atomic_load_n(&archive_stats, __ATOMIC_RELAXED));
 }

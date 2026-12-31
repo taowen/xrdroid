@@ -58,7 +58,7 @@ public final class StubActivity extends Activity {
     @Override protected void onDestroy() {
         super.onDestroy();
         SandboxLifecycle.onHostDestroy();
-        SandboxRuntime.reportArchive();
+        SandboxRuntime.reportVirtualFs();
         exitIfFinished(this);
     }
 

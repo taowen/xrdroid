@@ -10,6 +10,7 @@
 #include <android/log.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #define AM_IFACE  "android.app.IActivityManager"
 #define AM_STUB   "android/app/IActivityManager$Stub"
@@ -17,16 +18,6 @@
 #define ATM_STUB  "android/app/IActivityTaskManager$Stub"
 #define ACC_IFACE "android.app.IActivityClientController"
 #define ACC_STUB  "android/app/IActivityClientController$Stub"
-
-static jint resolve_tx(JNIEnv *env, const char *stub, const char *field) {
-    jclass cls = (*env)->FindClass(env, stub);
-    if (!cls) { (*env)->ExceptionClear(env); return -1; }
-    jfieldID fid = (*env)->GetStaticFieldID(env, cls, field, "I");
-    jint v = fid ? (*env)->GetStaticIntField(env, cls, fid) : -1;
-    (*env)->ExceptionClear(env);
-    (*env)->DeleteLocalRef(env, cls);
-    return v;
-}
 
 static void rewrite_package_uri_on_intent(JNIEnv *env, jobject intent) {
     if (!intent || !g_sb_jni.intent_get_data_str || !g_sb_jni.intent_set_data || !g_sb_jni.uri_parse) return;
@@ -408,7 +399,9 @@ static int am_post_running_processes(JNIEnv *env, SbBinderNode *n, transaction_c
             jmethodID get_m = (*env)->GetMethodID(env, list_cls, "get", "(I)Ljava/lang/Object;");
             jfieldID pname_f = (*env)->GetFieldID(env, rpi_cls, "processName", "Ljava/lang/String;");
             jfieldID pkglist_f = (*env)->GetFieldID(env, rpi_cls, "pkgList", "[Ljava/lang/String;");
+            jfieldID pid_f = (*env)->GetFieldID(env, rpi_cls, "pid", "I");
             jint count = (*env)->CallIntMethod(env, list, sz_m);
+            jint self_pid = (jint)getpid();
             char stub_name[300];
             snprintf(stub_name, sizeof(stub_name), "%s:stub1", sb_host_pkg());
             int modified = 0;
@@ -416,7 +409,8 @@ static int am_post_running_processes(JNIEnv *env, SbBinderNode *n, transaction_c
                 jobject info = (*env)->CallObjectMethod(env, list, get_m, i);
                 if (!info) continue;
                 jstring pn = (jstring)(*env)->GetObjectField(env, info, pname_f);
-                if (pn && sb_jstring_equals(env, pn, stub_name)) {
+                jint info_pid = pid_f ? (*env)->GetIntField(env, info, pid_f) : -1;
+                if ((info_pid == self_pid) || (pn && sb_jstring_equals(env, pn, stub_name))) {
                     jstring gp = (*env)->NewStringUTF(env, sb_guest_pkg());
                     (*env)->SetObjectField(env, info, pname_f, gp);
                     jclass str_cls = (*env)->FindClass(env, "java/lang/String");
@@ -456,18 +450,18 @@ static int am_post_running_processes(JNIEnv *env, SbBinderNode *n, transaction_c
 }
 
 SB_HIDDEN void sb_install_activity_hooks(JNIEnv *env) {
-    sb_register_pre_hook(ATM_IFACE, resolve_tx(env, ATM_STUB, "TRANSACTION_startActivity"), handle_start_activity);
-    sb_register_pre_hook(ATM_IFACE, resolve_tx(env, ATM_STUB, "TRANSACTION_startActivityAsUser"), handle_start_activity);
-    sb_register_pre_hook(AM_IFACE, resolve_tx(env, AM_STUB, "TRANSACTION_startActivity"), handle_start_activity);
-    sb_register_pre_hook(AM_IFACE, resolve_tx(env, AM_STUB, "TRANSACTION_startActivityAsUser"), handle_start_activity);
-    sb_register_pre_hook(AM_IFACE, resolve_tx(env, AM_STUB, "TRANSACTION_registerReceiver"), am_on_register_receiver);
-    sb_register_pre_hook(AM_IFACE, resolve_tx(env, AM_STUB, "TRANSACTION_registerReceiverWithFeature"), am_on_register_receiver);
-    sb_register_pre_hook(AM_IFACE, resolve_tx(env, AM_STUB, "TRANSACTION_publishContentProviders"), am_on_publish_providers);
-    sb_register_post_hook(AM_IFACE, resolve_tx(env, AM_STUB, "TRANSACTION_getContentProvider"), am_post_get_content_provider);
-    sb_register_post_hook(AM_IFACE, resolve_tx(env, AM_STUB, "TRANSACTION_getContentProviderExternal"), am_post_get_content_provider);
-    sb_register_post_hook(AM_IFACE, resolve_tx(env, AM_STUB, "TRANSACTION_getRunningAppProcesses"), am_post_running_processes);
-    sb_register_pre_hook(ACC_IFACE, resolve_tx(env, ACC_STUB, "TRANSACTION_finishActivity"), acc_on_finish_activity);
-    sb_register_pre_hook(ACC_IFACE, resolve_tx(env, ACC_STUB, "TRANSACTION_activityDestroyed"), acc_on_activity_destroyed);
-    sb_register_pre_hook(ACC_IFACE, resolve_tx(env, ACC_STUB, "TRANSACTION_activityStopped"), acc_on_activity_stopped);
+    sb_register_pre_hook(ATM_IFACE, sb_resolve_tx(env, ATM_STUB, "TRANSACTION_startActivity"), handle_start_activity);
+    sb_register_pre_hook(ATM_IFACE, sb_resolve_tx(env, ATM_STUB, "TRANSACTION_startActivityAsUser"), handle_start_activity);
+    sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_startActivity"), handle_start_activity);
+    sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_startActivityAsUser"), handle_start_activity);
+    sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_registerReceiver"), am_on_register_receiver);
+    sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_registerReceiverWithFeature"), am_on_register_receiver);
+    sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_publishContentProviders"), am_on_publish_providers);
+    sb_register_post_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_getContentProvider"), am_post_get_content_provider);
+    sb_register_post_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_getContentProviderExternal"), am_post_get_content_provider);
+    sb_register_post_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_getRunningAppProcesses"), am_post_running_processes);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_finishActivity"), acc_on_finish_activity);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_activityDestroyed"), acc_on_activity_destroyed);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_activityStopped"), acc_on_activity_stopped);
     __android_log_print(ANDROID_LOG_INFO, SB_TAG, "Installed native AIBinder ATM/AM/ACC hooks");
 }

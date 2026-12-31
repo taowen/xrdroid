@@ -56,15 +56,12 @@ typedef struct {
     jclass lifecycle_cls;
     jclass binder_bridge_cls;
     jclass intent_cls;
-    jclass bundle_cls;
     jclass uri_cls;
     jclass lp_cls;
     jclass attr_src_cls;
     jclass attr_state_cls;
     jclass comp_name_cls;
     jclass ver_pkg_cls;
-    jclass pkg_info_cls;
-    jclass app_info_cls;
 
     jmethodID parcel_obtain;
     jmethodID parcel_recycle;
@@ -90,24 +87,16 @@ typedef struct {
     jmethodID parcel_write_strong_binder;
     jmethodID parcel_read_typed_object;
     jmethodID parcel_write_typed_object;
-    jmethodID parcel_read_bundle;
-    jmethodID parcel_write_bundle;
     jmethodID parcel_write_no_exception;
     jfieldID parcel_native_ptr;
 
     jobject intent_creator;
-    jobject pkg_info_creator;
-    jobject app_info_creator;
-    jobject act_info_creator;
-    jobject prov_info_creator;
-    jobject svc_info_creator;
     jobject lp_creator;
     jobject cn_creator;
     jobject vp_creator;
     jobject attr_src_creator;
     jobject attr_state_creator;
     jobject cp_holder_creator;
-    jobject parceled_list_creator;
 
     jmethodID cn_get_pkg;
     jmethodID cn_get_cls;
@@ -116,6 +105,8 @@ typedef struct {
     jfieldID attr_state_pkg;
     jfieldID attr_state_tag;
     jfieldID attr_state_uid;
+    jfieldID attr_state_pid;
+    jfieldID attr_state_next;
     jfieldID lp_pkg_name;
     jfieldID lp_token;
     jfieldID lp_title;
@@ -125,7 +116,6 @@ typedef struct {
     jmethodID intent_get_component;
     jmethodID intent_get_data_str;
     jmethodID intent_set_data;
-    jmethodID intent_get_flags;
     jmethodID intent_get_str_array_extra;
     jmethodID uri_parse;
 
@@ -140,7 +130,6 @@ typedef struct {
     jmethodID ps_make_install_source;
 
     jmethodID lc_is_virtual_token;
-    jmethodID lc_get_host_token;
     jmethodID lc_launch_activity;
     jmethodID lc_finish_activity;
     jmethodID lc_activity_destroyed;
@@ -173,7 +162,7 @@ SB_HIDDEN int sb_write_typed_reply(JNIEnv *env, AParcel *out, jobject obj);
 SB_HIDDEN int sb_write_string_reply(JNIEnv *env, AParcel *out, const char *value);
 SB_HIDDEN int sb_write_int_reply(AParcel *out, int32_t value);
 SB_HIDDEN int sb_write_empty_ok_reply(AParcel *out);
-SB_HIDDEN int sb_parcel_read_iface_token(const AParcel *in, char *buf, size_t cap);
+SB_HIDDEN jint sb_resolve_tx(JNIEnv *env, const char *stub, const char *field);
 SB_HIDDEN int sb_jstring_equals(JNIEnv *env, jstring s, const char *utf8);
 SB_HIDDEN jstring sb_replace_pkg_in_jstring(JNIEnv *env, jstring s, int *changed);
 SB_HIDDEN int sb_rewrite_attr_source_obj(JNIEnv *env, jobject attr_or_state, int is_state);
@@ -187,7 +176,6 @@ SB_HIDDEN const char *sb_lookup_tx_sig(const char *iface, int32_t code);
 SB_HIDDEN SbBinderNode *sb_wrap_binder_node(JNIEnv *env, const char *svc_name,
                                             const char *iface_desc, AIBinder *remote,
                                             int is_provider);
-SB_HIDDEN AIBinder *sb_wrap_provider_binder(JNIEnv *env, AIBinder *remote, const char *authority);
 
 // Generic signature-driven request rewriter + AttributionSource/pkg helper.
 SB_HIDDEN int sb_rewrite_request_by_sig(JNIEnv *env, SbBinderNode *node, transaction_code_t code,

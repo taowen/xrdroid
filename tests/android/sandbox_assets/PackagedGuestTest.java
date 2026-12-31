@@ -99,8 +99,6 @@ public final class PackagedGuestTest {
     }
 
     private static void prepare(Base base, File build, String pkg, int value) throws Exception {
-        Files.write(new File(build, "activity").toPath(), ACTIVITY.getBytes(StandardCharsets.UTF_8));
-        GuestArchive.prepareComponents(base, build);
         Path library = Files.createDirectories(base.root.toPath().resolve("library").resolve(pkg));
         Path main = library.resolve("main.1." + pkg + ".obb");
         Path patch = library.resolve("patch.1." + pkg + ".obb");
@@ -613,10 +611,7 @@ public final class PackagedGuestTest {
         File apk = new File(GameStore.active(base.getFilesDir()), "base.apk");
         ActivityInfo dex = new ActivityInfo();
         dex.name = ACTIVITY;
-        Path marker = apk.toPath().resolveSibling("activity");
-        Files.write(marker, new byte[]{1});
         GuestArchive.prepareEntry(apk.getParentFile(), dex);
-        check(ACTIVITY.equals(new String(Files.readAllBytes(marker), StandardCharsets.UTF_8)), "DEX activity repair");
 
         FeatureInfo hand = new FeatureInfo();
         hand.name = "oculus.software.handtracking";
@@ -661,7 +656,7 @@ public final class PackagedGuestTest {
                 SandboxRuntime.registerExpansion(new File(obbDir, src.getName()).getPath(), p);
             }
         }
-        SandboxRuntime.mountArchive(base.getPackageCodePath(), apk.getPath(), new int[0], false);
+        SandboxRuntime.mountVirtualFs();
 
         // Verify /proc/self/cmdline reports the guest package name!
         byte[] cmdBytes = Files.readAllBytes(new File("/proc/self/cmdline").toPath());

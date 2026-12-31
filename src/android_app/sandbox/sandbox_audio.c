@@ -29,11 +29,27 @@ typedef void (*sb_mediaplayer_setup_fn)(
     JNIEnv *, jobject, jobject, jobject, jint);
 typedef jint (*sb_soundpool_setup_fn)(
     JNIEnv *, jobject, jint, jobject, jstring);
+typedef void (*sb_tonegenerator_setup_fn)(
+    JNIEnv *, jobject, jint, jint, jstring);
+typedef void (*sb_mediarecorder_setup_fn)(
+    JNIEnv *, jobject, jobject, jstring, jobject);
+typedef jint (*sb_audioeffect_setup_fn)(
+    JNIEnv *, jobject, jobject, jstring, jstring, jint, jint, jint, jstring,
+    jintArray, jobjectArray, jobject, jboolean);
+typedef jint (*sb_visualizer_setup_fn)(
+    JNIEnv *, jobject, jobject, jint, jintArray, jobject);
+typedef void (*sb_mediadrm_setup_fn)(
+    JNIEnv *, jobject, jobject, jbyteArray, jstring);
 
 static sb_audiotrack_setup_fn s_orig_audiotrack_setup = NULL;
 static sb_audiorecord_setup_fn s_orig_audiorecord_setup = NULL;
 static sb_mediaplayer_setup_fn s_orig_mediaplayer_setup = NULL;
 static sb_soundpool_setup_fn s_orig_soundpool_setup = NULL;
+static sb_tonegenerator_setup_fn s_orig_tonegenerator_setup = NULL;
+static sb_mediarecorder_setup_fn s_orig_mediarecorder_setup = NULL;
+static sb_audioeffect_setup_fn s_orig_audioeffect_setup = NULL;
+static sb_visualizer_setup_fn s_orig_visualizer_setup = NULL;
+static sb_mediadrm_setup_fn s_orig_mediadrm_setup = NULL;
 static int s_audio_hooks_installed = 0;
 static jfieldID s_art_method_fid = NULL;
 
@@ -73,7 +89,7 @@ static jobject obtain_host_attr_parcel(JNIEnv *env) {
                 clear_exc(env);
                 if (b2) (*env)->DeleteLocalRef(env, b2);
             }
-            jstring hpkg = (*env)->NewStringUTF(env, "com.xrdroid.venture");
+            jstring hpkg = (*env)->NewStringUTF(env, sb_host_pkg());
             if (hpkg) {
                 jobject b3 = (*env)->CallObjectMethod(env, bldr, set_pkg, hpkg);
                 clear_exc(env);
@@ -133,7 +149,7 @@ static jint JNICALL hook_audiotrack_setup(
     jint encapsulation_mode, jobject tuner_config, jstring op_pkg_name) {
     if (!s_orig_audiotrack_setup) return -1;
     jobject host_parcel = attrib_parcel ? obtain_host_attr_parcel(env) : NULL;
-    jstring host_pkg = (*env)->NewStringUTF(env, "com.xrdroid.venture");
+    jstring host_pkg = (*env)->NewStringUTF(env, sb_host_pkg());
     clear_exc(env);
     jint rc = s_orig_audiotrack_setup(
         env, thiz, weak_this, attributes, sample_rate, channel_mask,
@@ -178,13 +194,80 @@ static jint JNICALL hook_soundpool_setup(
     JNIEnv *env, jobject thiz, jint max_streams, jobject attributes,
     jstring op_pkg_name) {
     if (!s_orig_soundpool_setup) return -1;
-    jstring host_pkg = (*env)->NewStringUTF(env, "com.xrdroid.venture");
+    jstring host_pkg = (*env)->NewStringUTF(env, sb_host_pkg());
     clear_exc(env);
     jint rc = s_orig_soundpool_setup(
         env, thiz, max_streams, attributes,
         host_pkg ? host_pkg : op_pkg_name);
     if (host_pkg) (*env)->DeleteLocalRef(env, host_pkg);
     return rc;
+}
+
+static void JNICALL hook_tonegenerator_setup(
+    JNIEnv *env, jobject thiz, jint stream_type, jint volume,
+    jstring op_pkg_name) {
+    if (!s_orig_tonegenerator_setup) return;
+    jstring host_pkg = (*env)->NewStringUTF(env, sb_host_pkg());
+    clear_exc(env);
+    s_orig_tonegenerator_setup(
+        env, thiz, stream_type, volume,
+        host_pkg ? host_pkg : op_pkg_name);
+    if (host_pkg) (*env)->DeleteLocalRef(env, host_pkg);
+}
+
+static void JNICALL hook_mediarecorder_setup(
+    JNIEnv *env, jobject thiz, jobject weak_this, jstring client_name,
+    jobject attrib_parcel) {
+    if (!s_orig_mediarecorder_setup) return;
+    jstring host_pkg = (*env)->NewStringUTF(env, sb_host_pkg());
+    clear_exc(env);
+    jobject host_parcel = attrib_parcel ? obtain_host_attr_parcel(env) : NULL;
+    s_orig_mediarecorder_setup(
+        env, thiz, weak_this,
+        host_pkg ? host_pkg : client_name,
+        host_parcel ? host_parcel : attrib_parcel);
+    if (host_pkg) (*env)->DeleteLocalRef(env, host_pkg);
+    if (host_parcel) recycle_parcel(env, host_parcel);
+}
+
+static jint JNICALL hook_audioeffect_setup(
+    JNIEnv *env, jobject thiz, jobject weak_this, jstring type, jstring uuid,
+    jint priority, jint audio_session, jint device_type, jstring device_address,
+    jintArray id, jobjectArray descriptor, jobject attrib_parcel,
+    jboolean probe_only) {
+    if (!s_orig_audioeffect_setup) return -1;
+    // NOTE: device_address must NOT be rewritten; only attrib_parcel.
+    jobject host_parcel = attrib_parcel ? obtain_host_attr_parcel(env) : NULL;
+    jint rc = s_orig_audioeffect_setup(
+        env, thiz, weak_this, type, uuid, priority, audio_session,
+        device_type, device_address, id, descriptor,
+        host_parcel ? host_parcel : attrib_parcel, probe_only);
+    if (host_parcel) recycle_parcel(env, host_parcel);
+    return rc;
+}
+
+static jint JNICALL hook_visualizer_setup(
+    JNIEnv *env, jobject thiz, jobject weak_this, jint audio_session,
+    jintArray id, jobject attrib_parcel) {
+    if (!s_orig_visualizer_setup) return -1;
+    jobject host_parcel = attrib_parcel ? obtain_host_attr_parcel(env) : NULL;
+    jint rc = s_orig_visualizer_setup(
+        env, thiz, weak_this, audio_session, id,
+        host_parcel ? host_parcel : attrib_parcel);
+    if (host_parcel) recycle_parcel(env, host_parcel);
+    return rc;
+}
+
+static void JNICALL hook_mediadrm_setup(
+    JNIEnv *env, jobject thiz, jobject weak_this, jbyteArray uuid,
+    jstring app_pkg_name) {
+    if (!s_orig_mediadrm_setup) return;
+    jstring host_pkg = (*env)->NewStringUTF(env, sb_host_pkg());
+    clear_exc(env);
+    s_orig_mediadrm_setup(
+        env, thiz, weak_this, uuid,
+        host_pkg ? host_pkg : app_pkg_name);
+    if (host_pkg) (*env)->DeleteLocalRef(env, host_pkg);
 }
 
 static uintptr_t resolve_art_method(
@@ -291,6 +374,26 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxCompat_nativeInstallAudio
             env, "android/media/SoundPool", "native_setup",
             "(ILjava/lang/Object;Ljava/lang/String;)I",
             (void *)hook_soundpool_setup, (void **)&s_orig_soundpool_setup, jni_off);
+        count += bind_one_jni_hook(
+            env, "android/media/ToneGenerator", "native_setup",
+            "(IILjava/lang/String;)V",
+            (void *)hook_tonegenerator_setup, (void **)&s_orig_tonegenerator_setup, jni_off);
+        count += bind_one_jni_hook(
+            env, "android/media/MediaRecorder", "native_setup",
+            "(Ljava/lang/Object;Ljava/lang/String;Landroid/os/Parcel;)V",
+            (void *)hook_mediarecorder_setup, (void **)&s_orig_mediarecorder_setup, jni_off);
+        count += bind_one_jni_hook(
+            env, "android/media/audiofx/AudioEffect", "native_setup",
+            "(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/String;IIILjava/lang/String;[I[Ljava/lang/Object;Landroid/os/Parcel;Z)I",
+            (void *)hook_audioeffect_setup, (void **)&s_orig_audioeffect_setup, jni_off);
+        count += bind_one_jni_hook(
+            env, "android/media/audiofx/Visualizer", "native_setup",
+            "(Ljava/lang/Object;I[ILandroid/os/Parcel;)I",
+            (void *)hook_visualizer_setup, (void **)&s_orig_visualizer_setup, jni_off);
+        count += bind_one_jni_hook(
+            env, "android/media/MediaDrm", "native_setup",
+            "(Ljava/lang/Object;[BLjava/lang/String;)V",
+            (void *)hook_mediadrm_setup, (void **)&s_orig_mediadrm_setup, jni_off);
     }
     __android_log_print(ANDROID_LOG_INFO, SB_TAG,
                         "SandboxCompat audio hooks installed: count=%d (API %d, jni_off=0x%x)",
