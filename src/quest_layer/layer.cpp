@@ -100,8 +100,16 @@ constexpr Extension kEmulated[] = {
 #include "quest_layer/extensions.inc"
 };
 
-std::set<std::string, std::less<>> runtime_extensions(PFN_xrGetInstanceProcAddr next) {
-  std::set<std::string, std::less<>> names;
+using ExtensionSet = std::set<std::string, std::less<>>;
+
+bool has_ext(const XrInstanceCreateInfo& info, std::string_view name) {
+  for (std::uint32_t i = 0; i < info.enabledExtensionCount; ++i)
+    if (info.enabledExtensionNames[i] == name) return true;
+  return false;
+}
+
+ExtensionSet runtime_extensions(PFN_xrGetInstanceProcAddr next) {
+  ExtensionSet names;
   const auto list = resolve<PFN_xrEnumerateInstanceExtensionProperties>(
       next, XR_NULL_HANDLE, "xrEnumerateInstanceExtensionProperties");
   std::uint32_t count = 0;
@@ -263,11 +271,28 @@ XRAPI_ATTR XrResult XRAPI_CALL get_instance_proc_addr(XrInstance handle, const c
 
 PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
   const auto fn = [](auto pointer) { return reinterpret_cast<PFN_xrVoidFunction>(pointer); };
+  struct Entry {
+    std::string_view name;
+    PFN_xrVoidFunction fn;
+  };
+  static const Entry kCore[] = {
+      {"xrGetCurrentInteractionProfile", reinterpret_cast<PFN_xrVoidFunction>(&current_profile)},
+      {"xrSuggestInteractionProfileBindings", reinterpret_cast<PFN_xrVoidFunction>(&suggest_simple)},
+      {"xrGetInstanceProcAddr", reinterpret_cast<PFN_xrVoidFunction>(&get_instance_proc_addr)},
+      {"xrGetInstanceProperties", reinterpret_cast<PFN_xrVoidFunction>(&instance_properties)},
+      {"xrGetSystemProperties", reinterpret_cast<PFN_xrVoidFunction>(&system_properties)},
+      {"xrDestroyInstance", reinterpret_cast<PFN_xrVoidFunction>(&destroy_instance)},
+      {"xrCreateSession", reinterpret_cast<PFN_xrVoidFunction>(&create_session)},
+      {"xrCreateSwapchain", reinterpret_cast<PFN_xrVoidFunction>(&create_swapchain)},
+      {"xrDestroySession", reinterpret_cast<PFN_xrVoidFunction>(&destroy_session)},
+      {"xrWaitFrame", reinterpret_cast<PFN_xrVoidFunction>(&wait_frame)},
+      {"xrEndFrame", reinterpret_cast<PFN_xrVoidFunction>(&end_frame)},
+      {"xrCreateReferenceSpace", reinterpret_cast<PFN_xrVoidFunction>(&create_reference_space)},
+  };
+  for (const auto& entry : kCore)
+    if (entry.name == name) return entry.fn;
+
   if (name == "xrEnumerateViewConfigurationViews" && instance.display.resizes()) return fn(&enumerate_views);
-  if (name == "xrGetCurrentInteractionProfile") return fn(&current_profile);
-  if (name == "xrSuggestInteractionProfileBindings") return fn(&suggest_simple);
-  if (name == "xrGetInstanceProcAddr") return fn(&get_instance_proc_addr);
-  if (name == "xrGetInstanceProperties") return fn(&instance_properties);
   if (instance.hand_tracking.active()) {
     if (instance.hand_tracking.actions) {
       if (name == "xrAttachSessionActionSets") return fn(&attach_action_sets);
@@ -278,7 +303,6 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
     if (name == "xrLocateHandJointsEXT") return fn(&hands::locate);
     if (instance.hand_tracking.mesh && name == "xrGetHandMeshFB") return fn(&hands::mesh);
   }
-  if (name == "xrGetSystemProperties") return fn(&system_properties);
   if (name == "xrGetDeviceSampleRateFB" && instance.haptics.pcm) return fn(&sample_rate);
   if (name == "xrApplyHapticFeedback" && instance.haptics.vibrate) return fn(&apply_haptics);
   if (name == "xrStopHapticFeedback" && instance.haptics.cancel) return fn(&stop_haptics);
@@ -288,9 +312,6 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
   if (instance.poll && instance.spatial.active()) {
     if (auto handler = anchors::function(instance.spatial, name)) return handler;
   }
-  if (name == "xrDestroyInstance") return fn(&destroy_instance);
-  if (name == "xrCreateSession") return fn(&create_session);
-  if (name == "xrCreateSwapchain") return fn(&create_swapchain);
   if (instance.create_surface && name == "xrCreateSwapchainAndroidSurfaceKHR") return fn(&create_surface);
   if (instance.destroy_chain && name == "xrDestroySwapchain") return fn(&destroy_swapchain);
   if (instance.create_passthrough_layer && instance.destroy_passthrough_layer && instance.set_style) {
@@ -309,14 +330,7 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
     if (name == "xrCreateFoveationProfileFB") return fn(&create_profile);
     if (name == "xrDestroyFoveationProfileFB") return fn(&destroy_profile);
   }
-  if (name == "xrDestroySession") return fn(&destroy_session);
-  const bool emulated_refresh = instance.emulates("XR_FB_display_refresh_rate");
-  // Every session's frame timing (frame_timing.h), and the display rate an
-  // emulated XR_FB_display_refresh_rate reports.
-  if (name == "xrWaitFrame") return fn(&wait_frame);
-  if (name == "xrEndFrame") return fn(&end_frame);
   if (instance.pico_runtime && instance.locate_views && name == "xrLocateViews") return fn(&locate_views);
-  if (name == "xrCreateReferenceSpace") return fn(&create_reference_space);
   if (name == "xrDestroySpace" && instance.destroy_space) return fn(&destroy_space);
   if (instance.spatial.entities) {
     if (name == "xrLocateSpace") return fn(&locate_space);
@@ -328,9 +342,8 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
     if (name == "xrEnumerateReferenceSpaces") return fn(&enumerate_reference_spaces);
   }
   if (name == "xrLocateSpacesKHR" && instance.emulates("XR_KHR_locate_spaces")) return fn(&locate_spaces);
-  if (emulated_refresh) {
-    if (name == "xrEnumerateDisplayRefreshRatesFB") return fn(&enumerate_refresh_rates);
-  }
+  const bool emulated_refresh = instance.emulates("XR_FB_display_refresh_rate");
+  if (emulated_refresh && name == "xrEnumerateDisplayRefreshRatesFB") return fn(&enumerate_refresh_rates);
   if (name == "xrGetDisplayRefreshRateFB" && (emulated_refresh || (instance.runtime_refresh && instance.get_refresh_rate)))
     return fn(&get_refresh_rate);
   if (name == "xrRequestDisplayRefreshRateFB" && (emulated_refresh || instance.runtime_refresh))
@@ -400,71 +413,41 @@ JavaVM* game_looper_vm(const XrInstanceCreateInfo& info) {
 }
 #endif
 
-XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateInfo* info,
-                                                        const XrApiLayerCreateInfo* layer_info, XrInstance* handle) {
-  if (!info || !layer_info || !layer_info->nextInfo || !handle) return XR_ERROR_INITIALIZATION_FAILED;
-  records::start(*info);
-  {
-    const auto& app = info->applicationInfo;
-    std::vector<std::string_view> asked(info->enabledExtensionNames,
-                                        info->enabledExtensionNames + info->enabledExtensionCount);
-    records::write(std::string("instance: ") + app.applicationName + " " + std::to_string(app.applicationVersion) +
-                   ", engine " + app.engineName + " " + std::to_string(app.engineVersion) + ", OpenXR " +
-                   version_text(app.apiVersion) + "; extensions: " + joined(asked));
-  }
-  const auto* link = layer_info->nextInfo;
-  auto state = std::make_shared<Instance>();
+void load_instance_settings(Instance& state, const XrInstanceCreateInfo& info) {
   try {
-    const auto [file, hz] = records::launch_context(*info);
+    const auto [file, hz] = records::launch_context(info);
     if (hz >= 30 && hz <= 240)
-      state->display_period.store(std::llround(1e9 / hz), std::memory_order_relaxed);
+      state.display_period.store(std::llround(1e9 / hz), std::memory_order_relaxed);
     if (!file.empty() && std::filesystem::exists(file)) {
       const auto settings = parse_json(paths::read(file, 512 * 1024));
-      state->mappings = controls::decode(str(settings, "controls"));
+      state.mappings = controls::decode(str(settings, "controls"));
 #ifdef __ANDROID__
-      state->show_stats = str(settings, "overlay") == "on";
+      state.show_stats = str(settings, "overlay") == "on";
 #endif
       const auto controller = str(settings, "controller");
-      if (controller == "touch") state->preferred_profile = controls::kTouchProfilePath;
-      if (controller == "touch_plus") state->preferred_profile = controls::kTouchPlusProfilePath;
-      if (controller == "touch_pro") state->preferred_profile = controls::kTouchProProfilePath;
-      if (const auto* selected = named_device_identity(str(settings, "headset"))) state->device = selected;
-      records::write("Game settings loaded for " + std::string(state->device->manifest_name));
-      state->display = xr::parse_display_override(str(settings, "resolution"), str(settings, "rate"));
+      if (controller == "touch") state.preferred_profile = controls::kTouchProfilePath;
+      if (controller == "touch_plus") state.preferred_profile = controls::kTouchPlusProfilePath;
+      if (controller == "touch_pro") state.preferred_profile = controls::kTouchProProfilePath;
+      if (const auto* selected = named_device_identity(str(settings, "headset"))) state.device = selected;
+      records::write("Game settings loaded for " + std::string(state.device->manifest_name));
+      state.display = xr::parse_display_override(str(settings, "resolution"), str(settings, "rate"));
     }
   } catch (...) {
     records::write("Could not read game settings, using runtime defaults");
   }
-  state->next = link->nextGetInstanceProcAddr;
-  global_next.store(state->next, std::memory_order_release);
-  auto available = runtime_extensions(state->next);
-#ifdef VENTURE_TEST_XR_FALLBACKS
-  // Match the test runtime's configured period even for requests made
-  // before xrWaitFrame supplies the first frame timestamp.
-  state->display_period.store(0, std::memory_order_relaxed);
-  if (const auto* value = std::getenv("VENTURE_MOCK_REFRESH_HZ")) {
-    const auto hz = std::strtol(value, nullptr, 10);
-    if (hz >= 30 && hz <= 240) state->display_period.store(1'000'000'000 / hz, std::memory_order_relaxed);
-  }
-  // Exercise Venture's implementation even when it is native here.
-  for (const auto& extension : kEmulated) available.erase(extension.name);
-  records::write("Test build: portable OpenXR with Venture extension fallbacks");
-#endif
+}
 
+XrResult negotiate_extensions(Instance& state, const XrInstanceCreateInfo& info, ExtensionSet& available,
+                              std::vector<const char*>& names, bool& use_hand_actions) {
   // Some Unity clients request the function directly without listing the
   // extension at instance creation. Only answer on hosts without native
   // discovery. Advertise the capability bit only when enabled by the game.
-  state->spatial.discovery = !available.contains("XR_META_spatial_entity_discovery");
+  state.spatial.discovery = !available.contains("XR_META_spatial_entity_discovery");
 
   // Extensions the runtime has go down; the ones it lacks and this layer
   // answers stay here. Anything else goes down too, for the runtime to refuse.
-  const auto requested_extension = [&](std::string_view extension) {
-    for (std::uint32_t i = 0; i < info->enabledExtensionCount; ++i)
-      if (info->enabledExtensionNames[i] == extension) return true;
-    return false;
-  };
   if (!available.contains("XR_FB_swapchain_update_state") ||
-      (requested_extension("XR_FB_foveation_configuration") && !available.contains("XR_FB_foveation_configuration")))
+      (has_ext(info, "XR_FB_foveation_configuration") && !available.contains("XR_FB_foveation_configuration")))
     available.erase("XR_FB_foveation");
   if (!available.contains("XR_FB_foveation")) available.erase("XR_FB_foveation_configuration");
 #ifndef VENTURE_TEST_XR_FALLBACKS
@@ -473,22 +456,20 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   const bool block_pico_eye_foveation = pico && eye_env && std::string_view(eye_env) == "0";
   bool needs_scene = false;
 #endif
-  std::vector<const char*> names;
   const auto has = [&](const char* ext) { return available.contains(ext); };
-  const bool hand_joints = requested_extension(pico_hands::provider) && pico_hands::supported(has);
-  for (std::uint32_t i = 0; i < info->enabledExtensionCount; ++i) {
-    const std::string_view name = info->enabledExtensionNames[i];
+  const bool hand_joints = has_ext(info, pico_hands::provider) && pico_hands::supported(has);
+  for (std::uint32_t i = 0; i < info.enabledExtensionCount; ++i) {
+    const std::string_view name = info.enabledExtensionNames[i];
 #ifndef VENTURE_TEST_XR_FALLBACKS
     if (block_pico_eye_foveation && name == "XR_META_foveation_eye_tracked") {
-      state->emulated.emplace(name);
+      state.emulated.emplace(name);
       continue;
     }
 #endif
-    if ((name == pico_surface::extension && requested_extension(pico_surface::provider) &&
-         pico_surface::supported(has)) ||
+    if ((name == pico_surface::extension && has_ext(info, pico_surface::provider) && pico_surface::supported(has)) ||
         (hand_joints && !available.contains(name) &&
          std::ranges::any_of(pico_hands::extensions, [&](auto e) { return name == e.name; }))) {
-      state->emulated.emplace(name);
+      state.emulated.emplace(name);
       continue;
     }
 #ifdef VENTURE_TEST_XR_FALLBACKS
@@ -502,70 +483,68 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
     if (pico && (name != pico_scene::mesh || available.contains(pico_scene::mesh_provider)) &&
         std::ranges::any_of(pico_scene::extensions, [&](const auto& e) { return name == e.name; })) {
       needs_scene = true;
-      state->emulated.emplace(name);
+      state.emulated.emplace(name);
       continue;
     }
 #endif
-    if (!available.contains(name) && emulated_extension(name)) state->emulated.emplace(name);
-    else names.push_back(info->enabledExtensionNames[i]);
+    if (!available.contains(name) && emulated_extension(name)) state.emulated.emplace(name);
+    else names.push_back(info.enabledExtensionNames[i]);
   }
-  state->runtime_space_warp = std::ranges::any_of(names, [](const char* name) {
-    return std::string_view(name) == "XR_FB_space_warp";
-  });
-  state->runtime_foveation = std::ranges::any_of(names, [](const char* name) {
-    return std::string_view(name) == "XR_FB_foveation";
-  });
-  state->runtime_refresh = available.contains("XR_FB_display_refresh_rate") &&
-      std::ranges::any_of(names, [](const char* name) { return std::string_view(name) == "XR_FB_display_refresh_rate"; });
-  bool use_hand_actions = false;
+  const auto enabled = [&](std::string_view ext) {
+    return std::ranges::any_of(names, [&](const char* n) { return std::string_view(n) == ext; });
+  };
+  state.runtime_space_warp = enabled("XR_FB_space_warp");
+  state.runtime_foveation = enabled("XR_FB_foveation");
+  state.runtime_refresh = available.contains("XR_FB_display_refresh_rate") && enabled("XR_FB_display_refresh_rate");
+  use_hand_actions = false;
 #if !defined(VENTURE_TEST_XR_FALLBACKS) || defined(VENTURE_TEST_FIXED_POSE)
   auto enable = [&](const char* extension) {
     if (!available.contains(extension)) return false;
-    if (std::ranges::none_of(names, [&](const char* name) { return std::string_view(name) == extension; }))
-      names.push_back(extension);
+    if (!enabled(extension)) names.push_back(extension);
     return true;
   };
 #ifndef VENTURE_TEST_XR_FALLBACKS
   // Merge our PICO hand interaction bindings into the game's profile
   // suggestions via Actions::suggest when both request EXT hand interaction.
-  use_hand_actions = state->emulates(pico_hands::aim) && enable("XR_EXT_hand_interaction");
+  use_hand_actions = state.emulates(pico_hands::aim) && enable("XR_EXT_hand_interaction");
   if (needs_scene)
     for (const auto* extension : pico_scene::required) enable(extension);
-  if (state->emulates(pico_scene::mesh)) enable(pico_scene::mesh_provider);
+  if (state.emulates(pico_scene::mesh)) enable(pico_scene::mesh_provider);
 #endif
   for (const auto& profile : controls::kProfiles) {
     if (controls::is_touch(profile.path)) continue;
     if (profile.extension.empty() || enable(profile.extension.data()))
-      state->host_profiles.push_back(&profile);
+      state.host_profiles.push_back(&profile);
   }
-  if (state->display.rate > 0) state->runtime_refresh = enable("XR_FB_display_refresh_rate");
+  if (state.display.rate > 0) state.runtime_refresh = enable("XR_FB_display_refresh_rate");
 #endif
+  return XR_SUCCESS;
+}
 
-  XrApiLayerCreateInfo next_info = *layer_info;
-  next_info.nextInfo = link->next;
-  XrInstanceCreateInfo forwarded = *info;
 #ifdef __ANDROID__
-  XrInstanceCreateInfoAndroidKHR synthesized_android{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
+JavaVM* prepare_android_create_info(Instance& state, const XrInstanceCreateInfo& info,
+                                    const XrApiLayerCreateInfo& layer_info, const ExtensionSet& available,
+                                    std::vector<const char*>& names, XrInstanceCreateInfo& forwarded,
+                                    XrInstanceCreateInfoAndroidKHR& synthesized_android) {
   bool has_android_info = false;
-  for (auto* item = static_cast<const XrBaseInStructure*>(info->next); item; item = item->next) {
-    if (item->type == XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR) {
-      has_android_info = true;
-      const auto* android_info = reinterpret_cast<const XrInstanceCreateInfoAndroidKHR*>(item);
-      if (auto* app_vm = static_cast<JavaVM*>(android_info->applicationVM)) {
-        install_unity_pause_bridge(app_vm);
-        if (static_cast<const XrBaseInStructure*>(info->next)->type == XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR) {
-          if (jobject stub_ref = android_activity::find_stub(app_vm)) {
-            state->android_vm = app_vm;
-            state->android_activity_ref = stub_ref;
-            synthesized_android = *android_info;
-            synthesized_android.applicationActivity = stub_ref;
-            forwarded.next = &synthesized_android;
-            records::write("shim: bound XrInstanceCreateInfoAndroidKHR to host StubActivity");
-          }
+  for (auto* item = static_cast<const XrBaseInStructure*>(info.next); item; item = item->next) {
+    if (item->type != XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR) continue;
+    has_android_info = true;
+    const auto* android_info = reinterpret_cast<const XrInstanceCreateInfoAndroidKHR*>(item);
+    if (auto* app_vm = static_cast<JavaVM*>(android_info->applicationVM)) {
+      install_unity_pause_bridge(app_vm);
+      if (static_cast<const XrBaseInStructure*>(info.next)->type == XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR) {
+        if (jobject stub_ref = android_activity::find_stub(app_vm)) {
+          state.android_vm = app_vm;
+          state.android_activity_ref = stub_ref;
+          synthesized_android = *android_info;
+          synthesized_android.applicationActivity = stub_ref;
+          forwarded.next = &synthesized_android;
+          records::write("shim: bound XrInstanceCreateInfoAndroidKHR to host StubActivity");
         }
       }
-      break;
     }
+    break;
   }
   const bool android_ext_listed = std::ranges::any_of(names, [](const char* name) {
     return std::string_view(name) == XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME;
@@ -589,8 +568,8 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
         std::string activity_class;
         jobject activity_ref = android_activity::find_resumed(app_vm, activity_class);
         if (activity_ref) {
-          state->android_vm = app_vm;
-          state->android_activity_ref = activity_ref;
+          state.android_vm = app_vm;
+          state.android_activity_ref = activity_ref;
           synthesized_android.applicationActivity = activity_ref;
         } else {
           synthesized_android.applicationActivity = ctx_ptr;
@@ -608,9 +587,146 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
       }
     }
   }
-  auto* vm = !link->next && available.contains("XR_BD_controller_interaction") &&
-                     requested_extension("XR_KHR_android_create_instance")
-                 ? game_looper_vm(*info) : nullptr;
+  return !layer_info.nextInfo->next && available.contains("XR_BD_controller_interaction") &&
+                 has_ext(info, "XR_KHR_android_create_instance")
+             ? game_looper_vm(info)
+             : nullptr;
+}
+#endif
+
+bool resolve_instance_functions(Instance& state, XrInstance handle, const ExtensionSet& available,
+                                const XrInstanceCreateInfo& info, std::string& runtime_summary) {
+  const auto next = state.next;
+  XrInstanceProperties properties{XR_TYPE_INSTANCE_PROPERTIES};
+  PFN_xrGetInstanceProperties get_properties = nullptr;
+  const bool have_properties = resolve(next, handle, "xrGetInstanceProperties", get_properties) &&
+                               XR_SUCCEEDED(get_properties(handle, &properties));
+  const std::string_view runtime_name = have_properties ? properties.runtimeName : "";
+  state.pico_runtime = runtime_name.starts_with("Pico ") || runtime_name.starts_with("PICO ");
+  if (state.pico_runtime && has_ext(info, "XR_FB_passthrough")) {
+    resolve(next, handle, "xrCreatePassthroughLayerFB", state.create_passthrough_layer);
+    resolve(next, handle, "xrDestroyPassthroughLayerFB", state.destroy_passthrough_layer);
+    resolve(next, handle, "xrPassthroughLayerSetStyleFB", state.set_style);
+  }
+  auto& hand = state.hand_tracking;
+  hand.aim = state.emulates(pico_hands::aim);
+  hand.mesh = state.emulates(pico_hands::mesh);
+  hand.capsules = state.emulates(pico_hands::capsules);
+  if (hand.active()) {
+    resolve(next, handle, "xrCreateHandTrackerEXT", hand.create);
+    resolve(next, handle, "xrDestroyHandTrackerEXT", hand.destroy);
+    resolve(next, handle, "xrLocateHandJointsEXT", hand.locate);
+  }
+  state.haptics.pcm = state.emulates("XR_FB_haptic_pcm");
+  state.haptics.envelope = state.emulates("XR_FB_haptic_amplitude_envelope");
+  if (state.haptics.pcm || state.haptics.envelope) {
+    resolve(next, handle, "xrApplyHapticFeedback", state.haptics.vibrate);
+    resolve(next, handle, "xrStopHapticFeedback", state.haptics.cancel);
+  }
+  // Eye crops need the actual allocation size even when the game enables
+  // no resolution or foveation extensions.
+  resolve(next, handle, "xrDestroySwapchain", state.destroy_chain);
+  if (has_ext(info, pico_surface::provider))
+    resolve(next, handle, "xrCreateSwapchainAndroidSurfaceKHR", state.create_surface);
+  const bool pico_vulkan = state.pico_runtime && available.contains("XR_FB_swapchain_update_state_vulkan") &&
+      (has_ext(info, "XR_KHR_vulkan_enable") || has_ext(info, "XR_KHR_vulkan_enable2"));
+  if ((pico_vulkan || state.emulates("XR_FB_foveation")) && !state.emulates("XR_FB_swapchain_update_state") &&
+      has_ext(info, "XR_FB_swapchain_update_state")) {
+    resolve(next, handle, "xrUpdateSwapchainFB", state.update_chain);
+    resolve(next, handle, "xrGetSwapchainStateFB", state.read_chain);
+    state.pico_sampler = pico_vulkan && state.update_chain && state.read_chain;
+  }
+  resolve(next, handle, "xrDestroySpace", state.destroy_space);
+  resolve(next, handle, "xrDestroyInstance", state.destroy_instance);
+  resolve(next, handle, "xrCreateSession", state.create_session);
+  resolve(next, handle, "xrDestroySession", state.destroy_session);
+  resolve(next, handle, "xrPollEvent", state.poll);
+  resolve(next, handle, "xrWaitFrame", state.wait_frame);
+  resolve(next, handle, "xrEndFrame", state.end_frame);
+  resolve(next, handle, "xrLocateViews", state.locate_views);
+  resolve(next, handle, "xrLocateSpace", state.locate_space);
+  resolve(next, handle, "xrCreateReferenceSpace", state.create_reference_space);
+  resolve(next, handle, "xrEnumerateReferenceSpaces", state.enumerate_reference_spaces);
+  state.spatial.instance = handle;
+  state.spatial.create = state.create_reference_space;
+  state.spatial.locate = state.locate_space;
+  state.spatial.destroy = state.destroy_space;
+  state.spatial.entities = state.emulates("XR_FB_spatial_entity");
+  if (state.spatial.entities) {
+    state.batch_core = info.applicationInfo.apiVersion >= XR_MAKE_VERSION(1, 1, 0);
+    state.batch_khr = has_ext(info, "XR_KHR_locate_spaces");
+    if (state.batch_core && !state.lowered) resolve(next, handle, "xrLocateSpaces", state.locate_many);
+    if (!state.locate_many && state.batch_khr && !state.emulates("XR_KHR_locate_spaces"))
+      resolve(next, handle, "xrLocateSpacesKHR", state.locate_many);
+  }
+  state.spatial.query = state.emulates("XR_FB_spatial_entity_query");
+  state.spatial.storage = state.emulates("XR_FB_spatial_entity_storage");
+  state.spatial.next = next;
+  state.spatial.scene = state.emulates("XR_FB_scene");
+  state.spatial.container = state.emulates("XR_FB_spatial_entity_container");
+  state.spatial.capture = state.emulates("XR_FB_scene_capture");
+  state.spatial.mesh = state.emulates(pico_scene::mesh);
+  if (!state.emulates("XR_EXT_performance_settings") && has_ext(info, "XR_EXT_performance_settings"))
+    resolve(next, handle, "xrPerfSettingsSetPerformanceLevelEXT", state.set_perf_level);
+  if (state.runtime_refresh) {
+    resolve(next, handle, "xrEnumerateDisplayRefreshRatesFB", state.enumerate_refresh_rates);
+    resolve(next, handle, "xrGetDisplayRefreshRateFB", state.get_refresh_rate);
+    resolve(next, handle, "xrRequestDisplayRefreshRateFB", state.request_refresh_rate);
+    state.runtime_refresh = state.enumerate_refresh_rates && state.request_refresh_rate;
+  }
+  if (have_properties)
+    runtime_summary = std::string(properties.runtimeName) + " " + version_text(properties.runtimeVersion);
+  return state.destroy_instance && state.create_session && state.destroy_session && state.wait_frame &&
+         (!hand.active() || (hand.create && hand.destroy && hand.locate)) &&
+         state.end_frame &&
+         (!(state.spatial.entities || state.spatial.reads_scene() || state.spatial.mesh) || state.destroy_space) &&
+         (state.poll || !(state.spatial.entities || state.spatial.query || state.spatial.storage ||
+                          state.spatial.capture || state.spatial.reads_scene() || state.spatial.mesh ||
+                          state.emulates("XR_META_spatial_entity_discovery"))) &&
+         state.locate_space && state.create_reference_space && state.enumerate_reference_spaces;
+}
+
+XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateInfo* info,
+                                                        const XrApiLayerCreateInfo* layer_info, XrInstance* handle) {
+  if (!info || !layer_info || !layer_info->nextInfo || !handle) return XR_ERROR_INITIALIZATION_FAILED;
+  records::start(*info);
+  {
+    const auto& app = info->applicationInfo;
+    std::vector<std::string_view> asked(info->enabledExtensionNames,
+                                        info->enabledExtensionNames + info->enabledExtensionCount);
+    records::write(std::string("instance: ") + app.applicationName + " " + std::to_string(app.applicationVersion) +
+                   ", engine " + app.engineName + " " + std::to_string(app.engineVersion) + ", OpenXR " +
+                   version_text(app.apiVersion) + "; extensions: " + joined(asked));
+  }
+  const auto* link = layer_info->nextInfo;
+  auto state = std::make_shared<Instance>();
+  load_instance_settings(*state, *info);
+  state->next = link->nextGetInstanceProcAddr;
+  global_next.store(state->next, std::memory_order_release);
+  auto available = runtime_extensions(state->next);
+#ifdef VENTURE_TEST_XR_FALLBACKS
+  // Match the test runtime's configured period even for requests made
+  // before xrWaitFrame supplies the first frame timestamp.
+  state->display_period.store(0, std::memory_order_relaxed);
+  if (const auto* value = std::getenv("VENTURE_MOCK_REFRESH_HZ")) {
+    const auto hz = std::strtol(value, nullptr, 10);
+    if (hz >= 30 && hz <= 240) state->display_period.store(1'000'000'000 / hz, std::memory_order_relaxed);
+  }
+  // Exercise Venture's implementation even when it is native here.
+  for (const auto& extension : kEmulated) available.erase(extension.name);
+  records::write("Test build: portable OpenXR with Venture extension fallbacks");
+#endif
+  std::vector<const char*> names;
+  bool use_hand_actions = false;
+  if (const auto err = negotiate_extensions(*state, *info, available, names, use_hand_actions); XR_FAILED(err))
+    return err;
+
+  XrApiLayerCreateInfo next_info = *layer_info;
+  next_info.nextInfo = link->next;
+  XrInstanceCreateInfo forwarded = *info;
+#ifdef __ANDROID__
+  XrInstanceCreateInfoAndroidKHR synthesized_android{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR};
+  JavaVM* vm = prepare_android_create_info(*state, *info, *layer_info, available, names, forwarded, synthesized_android);
 #endif
   forwarded.enabledExtensionCount = static_cast<std::uint32_t>(names.size());
   forwarded.enabledExtensionNames = names.data();
@@ -628,11 +744,8 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
     return link->nextCreateApiLayerInstance(&forwarded, &next_info, handle);
   };
   auto result = create();
-
   const auto requested = info->applicationInfo.apiVersion;
   if (result == XR_ERROR_API_VERSION_UNSUPPORTED && XR_VERSION_MAJOR(requested) == 1 && XR_VERSION_MINOR(requested) == 1) {
-    // A 1.0 runtime: create the instance at 1.0 and answer the 1.1 core here.
-    // Its XR_EXT_local_floor serves LOCAL_FLOOR where it has one.
     state->lowered = true;
     forwarded.applicationInfo.apiVersion = XR_API_VERSION_1_0;
     const bool floor_listed = std::ranges::any_of(names, [](const char* name) {
@@ -656,113 +769,22 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   }
 
   state->handle = *handle;
-  const auto next = state->next;
-  XrInstanceProperties properties{XR_TYPE_INSTANCE_PROPERTIES};
-  const auto get_properties = resolve<PFN_xrGetInstanceProperties>(next, *handle, "xrGetInstanceProperties");
-  const bool have_properties = get_properties && XR_SUCCEEDED(get_properties(*handle, &properties));
-  const std::string_view runtime_name = have_properties ? properties.runtimeName : "";
-  state->pico_runtime = runtime_name.starts_with("Pico ") || runtime_name.starts_with("PICO ");
-  if (state->pico_runtime && requested_extension("XR_FB_passthrough")) {
-    state->create_passthrough_layer = resolve<PFN_xrCreatePassthroughLayerFB>(next, *handle, "xrCreatePassthroughLayerFB");
-    state->destroy_passthrough_layer = resolve<PFN_xrDestroyPassthroughLayerFB>(next, *handle, "xrDestroyPassthroughLayerFB");
-    state->set_style = resolve<PFN_xrPassthroughLayerSetStyleFB>(next, *handle, "xrPassthroughLayerSetStyleFB");
-  }
-  auto& hand = state->hand_tracking;
-  hand.aim = state->emulates(pico_hands::aim);
-  hand.mesh = state->emulates(pico_hands::mesh);
-  hand.capsules = state->emulates(pico_hands::capsules);
-  if (hand.active()) {
-    hand.create = resolve<PFN_xrCreateHandTrackerEXT>(next, *handle, "xrCreateHandTrackerEXT");
-    hand.destroy = resolve<PFN_xrDestroyHandTrackerEXT>(next, *handle, "xrDestroyHandTrackerEXT");
-    hand.locate = resolve<PFN_xrLocateHandJointsEXT>(next, *handle, "xrLocateHandJointsEXT");
-  }
-  state->haptics.pcm = state->emulates("XR_FB_haptic_pcm");
-  state->haptics.envelope = state->emulates("XR_FB_haptic_amplitude_envelope");
-  if (state->haptics.pcm || state->haptics.envelope) {
-    state->haptics.vibrate = resolve<PFN_xrApplyHapticFeedback>(next, *handle, "xrApplyHapticFeedback");
-    state->haptics.cancel = resolve<PFN_xrStopHapticFeedback>(next, *handle, "xrStopHapticFeedback");
-  }
-  // Eye crops need the actual allocation size even when the game enables
-  // no resolution or foveation extensions.
-  state->destroy_chain = resolve<PFN_xrDestroySwapchain>(next, *handle, "xrDestroySwapchain");
-  if (requested_extension(pico_surface::provider))
-    state->create_surface = resolve<CreateSurface>(next, *handle, "xrCreateSwapchainAndroidSurfaceKHR");
-  const bool pico_vulkan = state->pico_runtime && available.contains("XR_FB_swapchain_update_state_vulkan") &&
-      (requested_extension("XR_KHR_vulkan_enable") || requested_extension("XR_KHR_vulkan_enable2"));
-  if ((pico_vulkan || state->emulates("XR_FB_foveation")) && !state->emulates("XR_FB_swapchain_update_state") &&
-      requested_extension("XR_FB_swapchain_update_state")) {
-    state->update_chain = resolve<PFN_xrUpdateSwapchainFB>(next, *handle, "xrUpdateSwapchainFB");
-    state->read_chain = resolve<PFN_xrGetSwapchainStateFB>(next, *handle, "xrGetSwapchainStateFB");
-    state->pico_sampler = pico_vulkan && state->update_chain && state->read_chain;
-  }
-  state->destroy_space = resolve<PFN_xrDestroySpace>(next, *handle, "xrDestroySpace");
-  state->destroy_instance = resolve<PFN_xrDestroyInstance>(next, *handle, "xrDestroyInstance");
-  state->create_session = resolve<PFN_xrCreateSession>(next, *handle, "xrCreateSession");
-  state->destroy_session = resolve<PFN_xrDestroySession>(next, *handle, "xrDestroySession");
-  state->poll = resolve<PFN_xrPollEvent>(next, *handle, "xrPollEvent");
-  state->wait_frame = resolve<PFN_xrWaitFrame>(next, *handle, "xrWaitFrame");
-  state->end_frame = resolve<PFN_xrEndFrame>(next, *handle, "xrEndFrame");
-  state->locate_views = resolve<PFN_xrLocateViews>(next, *handle, "xrLocateViews");
-  state->locate_space = resolve<PFN_xrLocateSpace>(next, *handle, "xrLocateSpace");
-  state->create_reference_space = resolve<PFN_xrCreateReferenceSpace>(next, *handle, "xrCreateReferenceSpace");
-  state->spatial.instance = *handle;
-  state->spatial.create = state->create_reference_space;
-  state->spatial.locate = state->locate_space;
-  state->spatial.destroy = state->destroy_space;
-  state->spatial.entities = state->emulates("XR_FB_spatial_entity");
-  if (state->spatial.entities) {
-    state->batch_core = requested >= XR_MAKE_VERSION(1, 1, 0);
-    state->batch_khr = requested_extension("XR_KHR_locate_spaces");
-    if (state->batch_core && !state->lowered)
-      state->locate_many = resolve<PFN_xrLocateSpaces>(next, *handle, "xrLocateSpaces");
-    if (!state->locate_many && state->batch_khr && !state->emulates("XR_KHR_locate_spaces"))
-      state->locate_many = resolve<PFN_xrLocateSpaces>(next, *handle, "xrLocateSpacesKHR");
-  }
-  state->spatial.query = state->emulates("XR_FB_spatial_entity_query");
-  state->spatial.storage = state->emulates("XR_FB_spatial_entity_storage");
-  state->spatial.next = next;
-  state->spatial.scene = state->emulates("XR_FB_scene");
-  state->spatial.container = state->emulates("XR_FB_spatial_entity_container");
-  state->spatial.capture = state->emulates("XR_FB_scene_capture");
-  state->spatial.mesh = state->emulates(pico_scene::mesh);
-  state->enumerate_reference_spaces =
-      resolve<PFN_xrEnumerateReferenceSpaces>(next, *handle, "xrEnumerateReferenceSpaces");
-  if (!state->emulates("XR_EXT_performance_settings") && requested_extension("XR_EXT_performance_settings"))
-    state->set_perf_level =
-        resolve<PFN_xrPerfSettingsSetPerformanceLevelEXT>(next, *handle, "xrPerfSettingsSetPerformanceLevelEXT");
-  if (state->runtime_refresh) {
-    state->enumerate_refresh_rates =
-        resolve<PFN_xrEnumerateDisplayRefreshRatesFB>(next, *handle, "xrEnumerateDisplayRefreshRatesFB");
-    state->get_refresh_rate =
-        resolve<PFN_xrGetDisplayRefreshRateFB>(next, *handle, "xrGetDisplayRefreshRateFB");
-    state->request_refresh_rate =
-        resolve<PFN_xrRequestDisplayRefreshRateFB>(next, *handle, "xrRequestDisplayRefreshRateFB");
-    state->runtime_refresh = state->enumerate_refresh_rates && state->request_refresh_rate;
-  }
-  if (!state->destroy_instance || !state->create_session || !state->destroy_session || !state->wait_frame ||
-      (hand.active() && (!hand.create || !hand.destroy || !hand.locate)) ||
-      !state->end_frame || ((state->spatial.entities || state->spatial.reads_scene() ||
-                             state->spatial.mesh) && !state->destroy_space) ||
-      (!state->poll && (state->spatial.entities || state->spatial.query || state->spatial.storage ||
-                        state->spatial.capture || state->spatial.reads_scene() || state->spatial.mesh ||
-                        state->emulates("XR_META_spatial_entity_discovery"))) ||
-      !state->locate_space || !state->create_reference_space || !state->enumerate_reference_spaces) {
+  std::string runtime_summary;
+  if (!resolve_instance_functions(*state, *handle, available, *info, runtime_summary)) {
     if (state->destroy_instance) state->destroy_instance(*handle);
     records::write("instance creation failed: the runtime lacks a core function the layer calls");
     return XR_ERROR_INITIALIZATION_FAILED;
   }
-  if (use_hand_actions) hand.actions = hands::Actions::prepare(*handle, next);
-  {
-    std::string line = "created";
-    if (have_properties)
-      line += std::string(" on ") + properties.runtimeName + " " + version_text(properties.runtimeVersion);
-    if (state->lowered)
-      line += std::string("; at OpenXR 1.0, the runtime's version: the layer answers xrLocateSpaces and LOCAL_FLOOR") +
-              (state->runtime_local_floor ? " (with the runtime's XR_EXT_local_floor)" : " (from STAGE)");
-    line += "; answered here: " + joined(state->emulated);
-    if (state->runtime_refresh) line += "; refresh rates the runtime lists but refuses are granted";
-    records::write(line);
-  }
+  if (use_hand_actions) state->hand_tracking.actions = hands::Actions::prepare(*handle, state->next);
+  std::string line = "created";
+  if (!runtime_summary.empty()) line += " on " + runtime_summary;
+  if (state->lowered)
+    line += std::string("; at OpenXR 1.0, the runtime's version: the layer answers xrLocateSpaces and LOCAL_FLOOR") +
+            (state->runtime_local_floor ? " (with the runtime's XR_EXT_local_floor)" : " (from STAGE)");
+  line += "; answered here: " + joined(state->emulated);
+  if (state->runtime_refresh) line += "; refresh rates the runtime lists but refuses are granted";
+  records::write(line);
+
   std::unique_lock lock(registry_mutex);
   newest = state;
   next_locate.store(newest->locate_space, std::memory_order_release);

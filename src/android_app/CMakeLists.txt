@@ -218,6 +218,34 @@ foreach(abi arm64-v8a armeabi-v7a)
   list(APPEND venture_test_game_apks ${apk})
 endforeach()
 add_custom_target(venture_test_game_apks DEPENDS ${venture_test_game_apks})
+
+# Self-verifying Quest 3 OpenXR probe APK (arm64-v8a) for tools/android/xr_probe_test.py.
+set(venture_xr_probe_dir ${CMAKE_BINARY_DIR}/xr_probe)
+file(MAKE_DIRECTORY ${venture_xr_probe_dir}/res)
+set(venture_xr_probe_apk ${venture_xr_probe_dir}/xrprobe-arm64-v8a.apk)
+add_custom_command(OUTPUT ${venture_xr_probe_apk}
+  COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
+    --build-tools ${VENTURE_ANDROID_BUILD_TOOLS}
+    --android-jar ${VENTURE_ANDROID_JAR}
+    --java-home ${VENTURE_ANDROID_JAVA_HOME}
+    --manifest ${PROJECT_SOURCE_DIR}/tests/android/xr_probe/AndroidManifest.xml
+    --res ${venture_xr_probe_dir}/res
+    --java ${PROJECT_SOURCE_DIR}/tests/android/xr_probe/ProbeActivity.java
+    --abi arm64-v8a
+    --lib $<TARGET_FILE:venture_xr_probe>
+    --lib $<TARGET_FILE:venture_test_game_openxr_loader>
+    --strip ${CMAKE_STRIP}
+    --min-sdk 29 --target-sdk 32 --version 1.0
+    --work ${venture_xr_probe_dir}/work
+    --out ${venture_xr_probe_apk}
+  DEPENDS venture_xr_probe venture_test_game_openxr_loader
+    ${PROJECT_SOURCE_DIR}/tests/android/xr_probe/AndroidManifest.xml
+    ${PROJECT_SOURCE_DIR}/tests/android/xr_probe/ProbeActivity.java
+    ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
+  COMMENT "Packaging the Quest OpenXR probe APK"
+  VERBATIM)
+add_custom_target(venture_xr_probe_apk DEPENDS ${venture_xr_probe_apk})
+
 add_subdirectory(sandbox)
 # The tools that sign them, for headset_play_test.py --direct, which signs a
 # game adapted on the PC.

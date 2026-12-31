@@ -182,3 +182,10 @@ endforeach()
 set_target_properties(venture_test_game venture_test_game_vrapi venture_test_game_ovrplatformloader
   venture_test_game_openxr_loader PROPERTIES
   LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test_game/lib)
+
+# Self-verifying Quest 3 OpenXR probe APK (tests/android/xr_probe) for
+# tools/android/xr_probe_test.py.
+add_library(venture_xr_probe SHARED EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/tests/android/xr_probe/probe.cpp)
+target_link_libraries(venture_xr_probe PRIVATE android log EGL GLESv3 OpenXR::headers)
+set_target_properties(venture_xr_probe PROPERTIES OUTPUT_NAME xrprobe
+  LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/xr_probe/lib)

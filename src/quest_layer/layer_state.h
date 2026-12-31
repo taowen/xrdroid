@@ -152,6 +152,12 @@ inline F resolve(PFN_xrGetInstanceProcAddr next, XrInstance instance, const char
   return reinterpret_cast<F>(function);
 }
 
+template <typename F>
+inline bool resolve(PFN_xrGetInstanceProcAddr next, XrInstance instance, const char* name, F& out) {
+  out = resolve<F>(next, instance, name);
+  return out != nullptr;
+}
+
 // Core registry accessors defined in layer.cpp.
 std::shared_ptr<Instance> find_instance(XrInstance handle);
 std::shared_ptr<Session> find_session_state(XrSession handle);
