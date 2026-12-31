@@ -1,0 +1,21 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="org.example.sandboxprobe">
+    <application android:name=".Probe$App" android:appComponentFactory=".Probe$Factory">
+        <!-- A second MAIN makes a first/only-MAIN heuristic insufficient. -->
+        <activity android:name="android.app.Activity" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+        <activity android:name=".Probe" android:exported="false" />
+        <activity-alias android:name=".Play" android:targetActivity=".Probe" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="com.oculus.intent.category.VR" />
+            </intent-filter>
+        </activity-alias>
+    </application>
+</manifest>

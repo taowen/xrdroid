@@ -46,6 +46,9 @@ set_target_properties(venture_quest_layer PROPERTIES PREFIX "lib" CXX_VISIBILITY
 if(ANDROID)
   target_link_options(venture_quest_layer PRIVATE -Wl,--no-undefined)
   target_link_libraries(venture_quest_layer PRIVATE log)
+  if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+    set_source_files_properties(records.cpp PROPERTIES COMPILE_DEFINITIONS VENTURE_DEBUG_INPUT)
+  endif()
 endif()
 
 # The implicit manifest as the APK ships it, next to the library. Android's

@@ -65,7 +65,8 @@
         android:allowBackup="false"
         android:networkSecurityConfig="@xml/network_security_config"
         android:requestLegacyExternalStorage="true"
-        android:extractNativeLibs="false"
+        android:appComponentFactory="com.xrdroid.sandbox.GuestFactory"
+        android:extractNativeLibs="true"
         android:hardwareAccelerated="true"
         android:resizeableActivity="true"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
@@ -109,6 +110,21 @@
         <activity android:name=".PicoSignInActivity" android:exported="false"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
+
+        <!-- The library and Meta sign-in stay in Venture's default process. -->
+        <provider android:name="org.venture_emu.game.PlatformInit$WithOpenXr"
+            android:authorities="com.xrdroid.venture.xr" android:process=":stub1"
+            android:initOrder="100" android:exported="false" />
+        <provider android:name="com.xrdroid.sandbox.GuestFactory$Startup"
+            android:authorities="com.xrdroid.venture.startup" android:process=":stub1" android:exported="false" />
+        <activity android:name="com.xrdroid.sandbox.StubActivity" android:exported="false"
+            android:process=":stub1" android:launchMode="singleTask"
+            android:taskAffinity="com.xrdroid.venture.game" android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+            android:configChanges="fontScale|density|smallestScreenSize|screenSize|uiMode|screenLayout|orientation|navigation|keyboardHidden|keyboard|locale">
+            <meta-data android:name="pvr.app.type" android:value="vr" />
+            <meta-data android:name="android.app.lib_name" android:value="guest_entry" />
+        </activity>
 
         <service android:name=".DownloadService" android:exported="false"
             android:foregroundServiceType="dataSync" android:stopWithTask="true" />

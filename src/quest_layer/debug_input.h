@@ -1,0 +1,228 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include "quest_layer/records.h"
+#include <chrono>
+#include <cmath>
+#include <fstream>
+#include <map>
+#include <mutex>
+#include <sys/system_properties.h>
+#include <type_traits>
+#include <unistd.h>
+
+namespace venture::quest_layer::debug_input {
+using Clock = std::chrono::steady_clock;
+inline std::mutex mutex;
+inline std::filesystem::path command;
+inline std::string session;
+inline std::atomic_bool enabled{false};
+inline std::map<XrAction, std::string> names;
+inline std::map<XrAction, XrActionType> types;
+inline std::map<XrPath, std::string> hands;
+inline std::map<XrSpace, XrActionSpaceCreateInfo> spaces;
+inline Clock::time_point next_check, until;
+inline std::string name, hand;
+inline float x, y;
+inline bool changed, release, reported;
+inline bool controller, pose_checked, location_checked;
+
+inline void configure(const std::filesystem::path& folder) {
+  if (folder.parent_path().filename() != "com.xrdroid.venture") return;
+  session = std::to_string(getpid()) + "-" + std::to_string(Clock::now().time_since_epoch().count());
+  command = folder / ("input-" + session + ".txt");
+}
+
+inline bool apply(XrInstance, const char* path, XrPath* out) {
+  std::lock_guard lock(mutex);
+  if (std::string_view(path) == "/user/hand/left") hands[*out] = "left";
+  if (std::string_view(path) == "/user/hand/right") hands[*out] = "right";
+  return false;
+}
+inline bool apply(XrActionSet, const XrActionCreateInfo* info, XrAction* out) {
+  std::lock_guard lock(mutex);
+  names[*out] = info->actionName;
+  types[*out] = info->actionType;
+  if (enabled) records::write("DEBUG input action " + names[*out] + " type=" + std::to_string(info->actionType));
+  return false;
+}
+inline bool apply(XrAction action) {
+  std::lock_guard lock(mutex);
+  names.erase(action);
+  types.erase(action);
+  return false;
+}
+inline bool apply(XrSession, const XrActionSpaceCreateInfo* info, XrSpace* out) {
+  std::lock_guard lock(mutex);
+  spaces[*out] = *info;
+  spaces[*out].next = nullptr;
+  return false;
+}
+inline bool apply(XrSpace space) {
+  std::lock_guard lock(mutex);
+  spaces.erase(space);
+  return false;
+}
+
+// Read at sync boundaries so repeated queries within one frame agree.
+inline bool apply(XrSession, const XrActionsSyncInfo*) {
+  std::lock_guard lock(mutex);
+  const auto now = Clock::now();
+  changed = false;
+  if (release) {
+    name.clear();
+    release = false;
+  }
+  if (!name.empty()) {
+    if (now >= until) {
+      release = changed = true;
+      records::write("DEBUG input release " + name + (reported ? "" : location_checked
+          ? " (orientation unavailable)" : pose_checked ? " (location not queried)" : " (not queried)"));
+    }
+    return false;
+  }
+  if (now < next_check || command.empty()) return false;
+  next_check = now + std::chrono::milliseconds(100);
+  char value[PROP_VALUE_MAX]{};
+  __system_property_get("debug.xrdroid.input", value);
+  if (session != value) {
+    if (enabled.exchange(false)) records::write("DEBUG input disabled");
+    return false;
+  }
+  if (!enabled.exchange(true)) {
+    records::write("DEBUG input enabled for " + session);
+    for (const auto& [key, action] : names)
+      records::write("DEBUG input action " + action + " type=" + std::to_string(types.at(key)));
+  }
+  std::ifstream in(command);
+  if (!in) return false;
+  if (unlink(command.c_str()) != 0) return false;
+  std::string action, side;
+  int ms, virtual_controller;
+  float a, b;
+  in.width(XR_MAX_ACTION_NAME_SIZE);
+  if (!(in >> action) || !(in.width(8), in >> side >> ms >> a >> b >> virtual_controller) ||
+      (virtual_controller != 0 && virtual_controller != 1) ||
+      (side != "left" && side != "right" && side != "any") ||
+      ms < 30 || ms > 2000 || !std::isfinite(a) || !std::isfinite(b) ||
+      std::abs(a) > 1 || std::abs(b) > 1) {
+    records::write("DEBUG input rejected invalid command");
+    return false;
+  }
+  for (const auto& [key, value] : names) {
+    if (action != value) continue;
+    if (virtual_controller && (side == "any" || types.at(key) != XR_ACTION_TYPE_POSE_INPUT)) break;
+    controller = virtual_controller;
+    pose_checked = location_checked = false;
+    name = action;
+    hand = side;
+    x = a;
+    y = b;
+    until = now + std::chrono::milliseconds(ms);
+    changed = true;
+    reported = false;
+    records::write("DEBUG input begin " + name + " " + hand + (controller ? " virtual controller" : ""));
+    return false;
+  }
+  records::write("DEBUG input rejected unknown action");
+  return false;
+}
+
+inline bool selected(XrAction action, XrPath path) {
+  if (name.empty()) return false;
+  const auto it = names.find(action);
+  if (it == names.end() || it->second != name) return false;
+  const auto side = hands.find(path);
+  if (hand != "any" && (side == hands.end() || side->second != hand)) return false;
+  return true;
+}
+
+inline void report() {
+  if (!reported && !release) records::write("DEBUG input simulated " + name);
+  reported = true;
+}
+
+inline bool apply(XrSession, const XrActionStateGetInfo* info, XrActionStatePose* out) {
+  if (!enabled) return false;
+  std::lock_guard lock(mutex);
+  if (release || !selected(info->action, info->subactionPath)) return false;
+  if (!pose_checked) {
+    records::write(out->isActive ? "DEBUG input pose action active" : "DEBUG input pose action inactive");
+    pose_checked = true;
+  }
+  if (controller) out->isActive = XR_TRUE;
+  return controller;
+}
+
+template<class State>
+bool apply(XrSession, const XrActionStateGetInfo* info, State* out) {
+  if (!enabled) return false;
+  std::lock_guard lock(mutex);
+  if (!selected(info->action, info->subactionPath)) return false;
+  report();
+  out->isActive = XR_TRUE;
+  out->changedSinceLastSync = changed;
+  if constexpr (std::is_same_v<State, XrActionStateVector2f>)
+    out->currentState = release ? XrVector2f{} : XrVector2f{x, y};
+  else if constexpr (std::is_same_v<State, XrActionStateBoolean>)
+    out->currentState = !release && x > 0;
+  else
+    out->currentState = release ? 0 : x;
+  return true;
+}
+
+template<class Location>
+bool adjust(XrSpace space, Location* out) {
+  if (release || name.empty()) return false;
+  const auto it = spaces.find(space);
+  if (it == spaces.end() || !selected(it->second.action, it->second.subactionPath)) return false;
+  bool valid = out->locationFlags & XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+  if (!location_checked) {
+    records::write(valid ? "DEBUG input pose orientation valid" : "DEBUG input pose orientation unavailable");
+    location_checked = true;
+  }
+  if (!valid && !controller) return false;
+  if (controller) {
+    // Explicit virtual hand controller in the caller's base space. Never
+    // report its position or orientation as physically tracked.
+    out->pose = {{0, 0, 0, 1}, {hand == "right" ? .22f : -.22f, -.18f, -.35f}};
+    out->locationFlags = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+  }
+  report();
+  // Relative yaw/pitch in radians for an already valid aim or gaze action.
+  const auto q = out->pose.orientation;
+  const float a = std::cos(x/2), b = std::sin(x/2), c = std::cos(y/2), d = std::sin(y/2);
+  const XrQuaternionf r{a*d, b*c, -b*d, a*c};
+  out->pose.orientation = {q.w*r.x + q.x*r.w + q.y*r.z - q.z*r.y,
+                           q.w*r.y - q.x*r.z + q.y*r.w + q.z*r.x,
+                           q.w*r.z + q.x*r.y - q.y*r.x + q.z*r.w,
+                           q.w*r.w - q.x*r.x - q.y*r.y - q.z*r.z};
+  out->locationFlags &= ~XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+  return true;
+}
+
+inline bool apply(XrSpace space, XrSpace, XrTime, XrSpaceLocation* out) {
+  if (!enabled) return false;
+  std::lock_guard lock(mutex);
+  if (!adjust(space, out)) return false;
+  for (auto* node = static_cast<XrBaseOutStructure*>(out->next); node; node = node->next)
+    if (node->type == XR_TYPE_SPACE_VELOCITY)
+      reinterpret_cast<XrSpaceVelocity*>(node)->velocityFlags = 0;
+  return true;
+}
+
+inline bool apply(XrSession, const XrSpacesLocateInfo* info, XrSpaceLocations* out) {
+  if (!enabled) return false;
+  std::lock_guard lock(mutex);
+  bool modified = false;
+  for (uint32_t i = 0; i < info->spaceCount && i < out->locationCount; ++i) {
+    if (!adjust(info->spaces[i], &out->locations[i])) continue;
+    modified = true;
+    for (auto* node = static_cast<XrBaseOutStructure*>(out->next); node; node = node->next) {
+      if (node->type != XR_TYPE_SPACE_VELOCITIES) continue;
+      auto* v = reinterpret_cast<XrSpaceVelocities*>(node);
+      if (i < v->velocityCount) v->velocities[i].velocityFlags = 0;
+    }
+  }
+  return modified;
+}
+}  // namespace venture::quest_layer::debug_input

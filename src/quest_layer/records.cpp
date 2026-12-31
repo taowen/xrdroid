@@ -13,6 +13,9 @@
 #define XR_USE_GRAPHICS_API_OPENGL_ES
 #endif
 #include "quest_layer/records.h"
+#ifdef VENTURE_DEBUG_INPUT
+#include "quest_layer/debug_input.h"
+#endif
 
 #include <openxr/openxr_platform.h>
 #include <openxr/openxr_reflection.h>
@@ -125,13 +128,77 @@ std::map<std::pair<std::size_t, XrResult>, std::uint64_t> errors;  // under chec
 
 void failed(std::size_t index, XrResult result);
 
+// Record capabilities actually observed by this process, without storing
+// poses, input values, controller IDs or the contents of a frame.
+void observed(XrSession, const XrViewLocateInfo* info, XrViewState* state,
+              uint32_t capacity, uint32_t* count, XrView* views) {
+  if (!info || info->viewConfigurationType != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO ||
+      !state || !views || capacity < 2 || !count || *count != 2) return;
+  constexpr XrViewStateFlags tracked = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT |
+                                       XR_VIEW_STATE_ORIENTATION_TRACKED_BIT | XR_VIEW_STATE_POSITION_TRACKED_BIT;
+  if ((state->viewStateFlags & tracked) == tracked)
+    VENTURE_QUEST_RECORD_ONCE("stereo views: orientation and position valid and tracked");
+}
+
+void observed(XrSession, const XrActionStateGetInfo*, XrActionStateBoolean* state) {
+  if (state && state->isActive && state->changedSinceLastSync && state->currentState)
+    VENTURE_QUEST_RECORD_ONCE("input: active boolean action pressed");
+}
+
+void observed(XrSession, const XrFrameEndInfo* frame) {
+  if (!frame || !frame->layers) return;
+  static std::atomic_bool seen{false};
+  if (seen.load(std::memory_order_relaxed)) return;
+  for (uint32_t i = 0; i < frame->layerCount; ++i) {
+    const auto* layer = frame->layers[i];
+    if (!layer || layer->type != XR_TYPE_COMPOSITION_LAYER_PROJECTION) continue;
+    const auto& projection = *reinterpret_cast<const XrCompositionLayerProjection*>(layer);
+    if (projection.viewCount != 2 || !projection.views) continue;
+    const auto& left = projection.views[0].subImage;
+    const auto& right = projection.views[1].subImage;
+    if (!left.swapchain || !right.swapchain ||
+        (left.swapchain == right.swapchain && left.imageArrayIndex == right.imageArrayIndex &&
+         left.imageRect.offset.x == right.imageRect.offset.x && left.imageRect.offset.y == right.imageRect.offset.y))
+      continue;
+    if (!seen.exchange(true, std::memory_order_relaxed))
+      write("stereo projection accepted: distinct left and right subimages");
+    return;
+  }
+}
+
+XrResult locate_joints(PFN_xrLocateHandJointsEXT target, XrHandTrackerEXT tracker,
+                       const XrHandJointsLocateInfoEXT* info, XrHandJointLocationsEXT* joints) {
+  // Do not send a null tracker to the device runtime on every frame. Keep
+  // the invalid-handle result visible to the caller and the error counter.
+  if (!tracker) {
+    VENTURE_QUEST_RECORD_ONCE("hand tracking: null tracker supplied by application");
+    return XR_ERROR_HANDLE_INVALID;
+  }
+  return target(tracker, info, joints);
+}
+
 template <typename F, std::size_t I>
 struct Wrap;
 template <typename... A, std::size_t I>
 struct Wrap<XrResult(XRAPI_PTR*)(A...), I> {
   static XRAPI_ATTR XrResult XRAPI_CALL call(A... args) {
     const auto target = reinterpret_cast<XrResult(XRAPI_PTR*)(A...)>(targets[I].load(std::memory_order_acquire));
-    const XrResult result = target(args...);
+    XrResult result;
+    if constexpr (I == kLocateHandJointsEXT)
+      result = locate_joints(target, args...);
+    else
+      result = target(args...);
+#ifdef VENTURE_DEBUG_INPUT
+    if constexpr (I == kCreateAction || I == kDestroyAction || I == kSyncActions || I == kStringToPath ||
+                  I == kGetActionStateBoolean || I == kGetActionStateFloat || I == kGetActionStateVector2f ||
+                  I == kCreateActionSpace || I == kLocateSpace || I == kDestroySpace ||
+                  I == kGetActionStatePose || I == kLocateSpaces || I == kLocateSpacesKHR) {
+      if (result == XR_SUCCESS && debug_input::apply(args...)) return result;
+    }
+#endif
+    if constexpr (I == kLocateViews || I == kGetActionStateBoolean || I == kEndFrame) {
+      if (result == XR_SUCCESS) observed(args...);
+    }
     if (XR_FAILED(result)) [[unlikely]]
       failed(I, result);
     return result;
@@ -297,6 +364,9 @@ void start(const XrInstanceCreateInfo& info) {
   if (path.empty()) return;
   std::error_code ec;
   const auto folder = path.parent_path();
+#ifdef VENTURE_DEBUG_INPUT
+  debug_input::configure(folder);
+#endif
   if (!folder.empty()) std::filesystem::create_directories(folder, ec);
   // The loader unloads the layer with each instance, so a game that makes
   // several instances loads it several times: the file is this process's when
@@ -325,6 +395,10 @@ void start(const XrInstanceCreateInfo& info) {
 #endif
   if (!file) return;
   if (!ours) std::fputs(header.c_str(), file);
+#ifdef VENTURE_DEBUG_INPUT
+  if (!debug_input::session.empty())
+    std::fprintf(file, "input debug session %s (off by default)\n", debug_input::session.c_str());
+#endif
 #if defined(__ANDROID__)
   // As game_log.cpp: readable by the Venture app, which reads the game's OBB
   // folder through its group.

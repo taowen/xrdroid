@@ -30,6 +30,7 @@ void use_runtime(const std::filesystem::path& file);
 
 // Drop the previous launch's cached Platform identity before a new launch.
 void reset_platform_session(const std::string& package);
+void install_in_sandbox(const library::Install& install, bool launch);
 
 // Installs `install` on the headset if this version is not installed yet (or
 // Venture's adaptation changed), then starts it. Records it for the Platform

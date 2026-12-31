@@ -6,6 +6,7 @@
 include(${PROJECT_SOURCE_DIR}/cmake/AndroidSdk.cmake)
 
 file(GLOB_RECURSE venture_app_java CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/java/*.java
+  ${CMAKE_CURRENT_SOURCE_DIR}/sandbox/java/*.java
   ${CMAKE_CURRENT_SOURCE_DIR}/shared/*.java)
 # Classes the APK adds to the games it installs (assets/game/classes.dex):
 # Venture's Platform glue, the shared HTTPS helper and the Meta OS classes a
@@ -129,6 +130,8 @@ add_custom_command(OUTPUT ${venture_apk}
     --res ${CMAKE_CURRENT_SOURCE_DIR}/res
     --icon-svg ${PROJECT_SOURCE_DIR}/src/launcher/assets/venture.svg
     --java ${CMAKE_CURRENT_SOURCE_DIR}/java
+    --java ${CMAKE_CURRENT_SOURCE_DIR}/sandbox/java
+    --java ${CMAKE_CURRENT_SOURCE_DIR}/game
     --java ${CMAKE_CURRENT_SOURCE_DIR}/shared
     --java ${venture_sdl_java}
     --jar-classes ${VENTURE_ANDROID_BUILD_TOOLS}/lib/apksigner.jar=com/android/apksig/
@@ -144,8 +147,11 @@ add_custom_command(OUTPUT ${venture_apk}
     ${venture_a32_assets}
     --strip ${CMAKE_STRIP}
     --lib $<TARGET_FILE:venture>
-    # Keep the 2D launcher free of VR entry libraries (#264). The headset
-    # check loads the same page-aligned asset that ARM64 games receive.
+    --lib $<TARGET_FILE:xrdroid_seccomp>
+    --lib $<TARGET_FILE:venture_vrapi> --lib $<TARGET_FILE:venture_openxr_loader>
+    --lib $<TARGET_FILE:venture_platform_loader> --lib $<TARGET_FILE:venture_gles>
+    --lib $<TARGET_FILE:venture_quest_layer> --lib $<TARGET_FILE:venture_vrintegration>
+    --asset openxr/1/api_layers/implicit.d/venture_quest_layer.json=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/venture_quest_layer.json
     --stored-asset game/lib/arm64-v8a/libopenxr_loader.so=$<TARGET_FILE:venture_openxr_loader>
     --asset quest_layer/$<TARGET_FILE_NAME:venture_quest_layer>=$<TARGET_FILE:venture_quest_layer>
     --asset quest_layer/venture_quest_layer.json=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/venture_quest_layer.json
@@ -154,7 +160,7 @@ add_custom_command(OUTPUT ${venture_apk}
     --version ${PROJECT_VERSION}
     --work ${CMAKE_CURRENT_BINARY_DIR}/apk-work
     --out ${venture_apk}
-  DEPENDS venture venture_quest_layer venture_platform_loader venture_vrapi venture_vrintegration venture_openxr_loader
+  DEPENDS venture xrdroid_seccomp venture_quest_layer venture_platform_loader venture_vrapi venture_vrintegration venture_openxr_loader
     venture_gles venture_horizon_audio
     ${venture_audit_target} ${venture_audit_java}
     venture_platform_alias venture_game_libraries_a32 ${venture_a32_outputs} ${CMAKE_CURRENT_SOURCE_DIR}/AndroidManifest.xml
@@ -211,6 +217,7 @@ foreach(abi arm64-v8a armeabi-v7a)
   list(APPEND venture_test_game_apks ${apk})
 endforeach()
 add_custom_target(venture_test_game_apks DEPENDS ${venture_test_game_apks})
+add_subdirectory(sandbox)
 # The tools that sign them, for headset_play_test.py --direct, which signs a
 # game adapted on the PC.
 file(GENERATE OUTPUT ${venture_test_game_dir}/tools.json CONTENT

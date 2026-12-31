@@ -224,6 +224,12 @@ protected:
   };
   std::map<std::string, Running> running_;
   std::set<std::string> launch_pending_;
+#ifdef __ANDROID__
+  void sandbox_game(const library::Install&, bool launch, const library::LaunchChoice&);
+  std::set<std::string> sandbox_jobs_;
+  std::map<std::string, std::string> sandbox_pending_;
+  std::map<std::string, std::string> sandbox_results_;
+#endif
   // First-launch preparation (venture-runtime --prepare, see common/first_launch.h):
   // one new install at a time, at idle priority, while no game runs or starts.
   struct Preparation {
@@ -353,10 +359,8 @@ protected:
   std::optional<fs::path> import_adb_; // adb found for the last scan
   std::unique_ptr<Worker> import_worker_;
   std::unique_ptr<Worker> backup_worker_;
-  // Adapting and installing games on a headset (headset_play.h), off the UI thread.
+  // Prepare headset games off the UI thread.
   std::unique_ptr<Worker> headset_worker_;
-  std::mutex headset_status_mutex_;
-  std::string headset_status_;  // the install's latest step, shown as the notice
   mutable std::mutex adb_mutex_;       // read by the download thread
   // trial(): records read from disk at most every few seconds, by app id.
   struct TrialSeen {

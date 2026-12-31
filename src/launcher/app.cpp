@@ -458,6 +458,10 @@ void App::smoke_install() {
   auto install = installed(app, false);
   if (!install || !install->complete)
     return finish("The installed files did not pass the size check.");
+#ifdef __ANDROID__
+  if (!sandbox_results_.contains(app)) return;
+  if (!sandbox_results_.at(app).empty()) return finish(sandbox_results_.at(app));
+#endif
   finish({});
 }
 // --smoke-import-start: imports what the --smoke-import scan found, as the
@@ -493,6 +497,10 @@ void App::smoke_import() {
     if (job->state == download::State::failed || job->state == download::State::paused)
       return finish(job->error.empty() ? "The import of " + id + " did not finish." : job->error);
     if (job->state != download::State::complete) return;
+#ifdef __ANDROID__
+    if (!sandbox_results_.contains(id)) return;
+    if (!sandbox_results_.at(id).empty()) return finish(sandbox_results_.at(id));
+#endif
   }
   finish({});
 }

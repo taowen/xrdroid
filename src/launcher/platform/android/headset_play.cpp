@@ -449,6 +449,29 @@ HostFeatures host_features() { return device_app_features(); }
 namespace venture::launcher::headset {
 void use_runtime(const fs::path& file) { g_runtime_file = file; }
 
+void install_in_sandbox(const library::Install& install, bool launch) {
+  const auto* apk = first(install.plan, "apk");
+  if (!apk || std::ranges::count(install.plan.files, "apk", &meta::File::kind) != 1)
+    throw std::runtime_error("The sandbox requires a single game APK.");
+  Json request{{"package", install.plan.package}, {"launch", launch}, {"files", Json::array()},
+               {"sha256", apk->sha256}, {"size", apk->size}, {"versionCode", install.plan.version_code}};
+  for (const auto& file : install.plan.files) {
+    if (file.kind != "apk" && file.kind != "obb" && file.kind != "asset") continue;
+    const auto path = paths::from_utf8(file.name);
+    if (path.empty() || path.has_parent_path() || path == "." || path == "..")
+      throw std::runtime_error("Invalid game filename.");
+    const auto source = install.directory / path;
+    if (!file.required && !fs::is_regular_file(source)) continue;
+    if (!fs::is_regular_file(source) || fs::is_symlink(source))
+      throw std::runtime_error("Missing game file: " + file.name);
+    if (file.kind == "apk") request["apk"] = paths::utf8(source);
+    else request["files"].push_back(paths::utf8(source));
+  }
+  auto* env = jni::env();
+  jni::LocalFrame frame(env);
+  check(call("installInSandbox", "(Ljava/lang/String;)Ljava/lang/String;", text(env, request.dump())));
+}
+
 void play(const library::Install& install, const std::string& account, const fs::path& data,
           const Json& settings, const nh::LayerApprovals& approvals,
           std::function<Json(const Json&)> assets, std::stop_token stop,

@@ -1094,6 +1094,19 @@ void Core::rescan() {
           installs_ = result;
           ++library_revision_;
           remove_superseded(installs_);
+#ifdef __ANDROID__
+          for (const auto& [id, account] : std::exchange(sandbox_pending_, {})) {
+            try {
+              const auto* item = installed(id);
+              if (!item) throw std::runtime_error("Cannot find the completed game in the library.");
+              sandbox_game(*item, false, account == "local" ? library::LaunchChoice{}
+                                                           : launch_choice(id, account));
+            } catch (...) {
+              sandbox_results_[id] = exception_text();
+              error(sandbox_results_[id]);
+            }
+          }
+#endif
           steam_scan_reliable_ = reliable;
           if (!options_.launch_requested) sync_steam();
           log::info("library", "Found {} complete installations.",
@@ -1842,6 +1855,34 @@ void Core::install_all_owned_addons(std::string_view app) {
       install_addon(app, addon.sku);
 }
 void Core::play(const meta::Game &g) { play_as(g.id, play_key(g.id)); }
+#ifdef __ANDROID__
+void Core::sandbox_game(const library::Install& install, bool launch, const library::LaunchChoice& choice) {
+  const std::string id = install.id();
+  if (launch_pending_.contains(id)) throw std::runtime_error("This game is still being installed in the sandbox.");
+  const auto* game = account_game(id, choice.account_key);
+  if (!install.plan.local && (!game || choice.status == library::LaunchStatus::reconnect))
+    throw std::runtime_error("Sign in with the Meta account that owns this game.");
+  if (game && game->trial_seconds)
+    throw std::runtime_error("Time-limited trials are not supported in the sandbox.");
+  launch_pending_.insert(id);
+  notice_ = "正在安装到沙盒…";
+  headset_worker_->submit([this, install, id, launch](std::stop_token stop) -> Worker::Completion {
+    std::string failure;
+    try {
+      if (!stop.stop_requested()) headset::install_in_sandbox(install, launch);
+    } catch (...) {
+      failure = exception_text();
+    }
+    return [this, id, launch, failure] {
+      launch_pending_.erase(id);
+      notice_.clear();
+      if (!launch) sandbox_results_[id] = failure;
+      if (!failure.empty()) error(failure);
+      else if (!launch) notice_ = "已安装到沙盒";
+    };
+  });
+}
+#endif
 std::string Core::play_key(std::string_view app_id) const {
   auto pick = owner_pick_.find(std::string(app_id));
   return pick == owner_pick_.end() ? std::string{} : pick->second;
@@ -1973,55 +2014,8 @@ void Core::launch_game(std::string_view id, std::string_view requested,
     trial_seconds = g->trial_seconds;
   }
 #ifdef __ANDROID__
-  // On a headset a game runs as its own app, adapted and installed on the
-  // device (headset_play.h), not through venture-runtime.
-  if (launch_pending_.contains(game_id))
-    throw std::runtime_error(i18n::tr("This game is already starting."));
-  launch_pending_.insert(game_id);
-  notice_ = i18n::tr("Preparing the game for this headset\xE2\x80\xA6");
-  // The asset files the game downloads while it runs, as the PC runtime's pipe gets them.
-  PipeChannel::Handler assets;
-  if (!i->plan.local && !choice.account_key.empty()) {
-    try {
-      assets = download::asset_launcher_handler(*downloads_, data_, root_of(*i), i->directory, choice.account_key);
-    } catch (const std::exception& e) {
-      log::warn("launcher", "{} gets no asset downloads: {}", game_id, e.what());
-    }
-  }
-  const auto override_it = settings_.game_display.find(game_id);
-  const auto display = library::effective_display(settings_.display,
-      override_it == settings_.game_display.end() ? nullptr : &override_it->second);
-  Json headset_settings{{"controls", controls::encode(settings_.controls_for(game_id))},
-                        {"gear", controls::encode(settings_.gear_controls_for(game_id))},
-                        {"headset", settings_.emulated_for(game_id).headset},
-                        {"controller", settings_.emulated_for(game_id).controller},
-                        {"identity", settings_.emulated_for(game_id).identity},
-                        {"language", settings_.game_language},
-                        {"resolution", library::resolution_environment(display)},
-                        {"rate", library::frame_rate_environment(display)},
-                        {"scale", library::eye_scale_environment(display)},
-                        {"overlay", library::overlay_environment(display)}};
-  headset_worker_->submit([this, install = *i, account = choice.account_key, game_id, headset_settings,
-                           approvals = settings_.approved_openxr_layers,
-                           assets = std::move(assets)](std::stop_token stop) mutable -> Worker::Completion {
-    std::string failure;
-    try {
-      headset::play(install, account, data_, headset_settings, approvals, std::move(assets), stop, [this](std::string step) {
-        std::lock_guard lock(headset_status_mutex_);
-        headset_status_ = std::move(step);
-        wake();
-      });
-    } catch (...) {
-      failure = exception_text();
-    }
-    return [this, game_id, failure] {
-      launch_pending_.erase(game_id);
-      if (failure.empty())
-        notice_.clear();
-      else
-        error(failure);
-    };
-  });
+  if (trial_seconds) throw std::runtime_error("Time-limited trials are not supported in the sandbox.");
+  sandbox_game(*i, true, choice);
   return;
 #endif
   // A manifest another installer wrote (the legacy CLI) lacks the launcher's
@@ -2673,12 +2667,6 @@ void Core::tick() {
   worker_->drain();
   import_worker_->drain();
   if (backup_worker_) backup_worker_->drain();
-  {
-    // Steps first: a finished install's own notice (or error) comes after them.
-    std::lock_guard lock(headset_status_mutex_);
-    if (!headset_status_.empty())
-      notice_ = std::exchange(headset_status_, {});
-  }
   headset_worker_->drain();
   if ((steam_pending_ || steam_restart_) && !steam_busy_ && now_ms() - steam_poll_ > 2000) {
     steam_poll_ = now_ms();
@@ -2825,8 +2813,23 @@ void Core::tick() {
     auto jobs = downloads_->snapshot();
     auto complete = std::ranges::count_if(
         jobs, [](auto &j) { return j.state == download::State::complete; });
+#ifdef __ANDROID__
+    bool sandbox_changed = false;
+    for (const auto& job : jobs) {
+      if (job.state != download::State::complete || !job.sku.empty() || !job.asset_id.empty()) continue;
+      const auto id = job.pinned ? meta::version_id(job.app_id, job.binary_id) : job.app_id;
+      const auto key = id + "/" + std::to_string(job.generation);
+      if (sandbox_jobs_.insert(key).second) {
+        sandbox_results_.erase(id);
+        sandbox_pending_[id] = job.account;
+        sandbox_changed = true;
+      }
+    }
+#else
+    constexpr bool sandbox_changed = false;
+#endif
     const auto discarded = downloads_->discarded();
-    if (size_t(complete) != last_completed_ || discarded != last_discarded_) {
+    if (sandbox_changed || size_t(complete) != last_completed_ || discarded != last_discarded_) {
       last_completed_ = complete;
       last_discarded_ = discarded;
       rescan();

@@ -61,6 +61,10 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class Installer {
     private Installer() {}
 
+    static String installInSandbox(String request) {
+        return com.xrdroid.sandbox.GameStore.install(Device.context(), request);
+    }
+
     private static final AtomicInteger sessions = new AtomicInteger();
     // How long an install waits for the user to confirm it.
     private static final long CONFIRM_MINUTES = 30;
