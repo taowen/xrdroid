@@ -394,11 +394,11 @@ struct AssetRoute {
 std::mutex g_routes_mutex;
 std::map<std::string, AssetRoute, std::less<>> g_routes;
 // Unity's OculusLoader checks the manufacturer before initializing OpenXR.
-// A generic Unity or OpenXR title need not use this loader.
+// Detect libOculusXRPlugin.so directly because OBB-backed builds may place
+// UnitySubsystemsManifest.json outside base.apk.
 bool uses_unity_oculus_plugin(const android::Archive& archive) {
-  return archive.find("assets/bin/Data/UnitySubsystems/OculusXRPlugin/UnitySubsystemsManifest.json") &&
-         (archive.find("lib/arm64-v8a/libOculusXRPlugin.so") ||
-          archive.find("lib/armeabi-v7a/libOculusXRPlugin.so"));
+  return archive.find("lib/arm64-v8a/libOculusXRPlugin.so") ||
+         archive.find("lib/armeabi-v7a/libOculusXRPlugin.so");
 }
 }  // namespace
 

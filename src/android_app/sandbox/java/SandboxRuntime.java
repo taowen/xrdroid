@@ -49,17 +49,23 @@ final class SandboxRuntime {
     private static final class GuestClassLoader extends PathClassLoader {
         private final String entryLib;
         private final File entryFile;
+        private final File ignoredStub;
 
         GuestClassLoader(String dexPath, String libraryPath, ClassLoader parent,
-                         String entryLib, File entryFile) {
+                         String entryLib, File entryFile, File ignoredStub) {
             super(dexPath, libraryPath, parent);
             this.entryLib = (entryLib != null && !entryLib.isEmpty()) ? entryLib : "main";
             this.entryFile = entryFile;
+            this.ignoredStub = ignoredStub;
         }
 
         @Override public String findLibrary(String name) {
             String actual = "guest_entry".equals(name) ? entryLib : name;
             if (GuestArchive.excludedLibrary(actual)) {
+                if (ignoredStub != null && ignoredStub.isFile()) {
+                    Log.i(TAG, "Redirected excluded guest library " + actual + " to no-op stub");
+                    return ignoredStub.getPath();
+                }
                 Log.w(TAG, "Rejected guest library " + actual);
                 throw new UnsatisfiedLinkError(System.mapLibraryName(actual));
             }
@@ -126,8 +132,21 @@ final class SandboxRuntime {
                     + File.pathSeparator + guestApk.getPath() + "!/lib/arm64-v8a";
             ClassLoader boot = Object.class.getClassLoader();
             File entrySo = new File(buildDir, "entry.so");
+            File ignoredStub = new File(hostAi.nativeLibraryDir, "libxrdroid_ignored.so");
             guestLoader = new GuestClassLoader(
-                    dexPath, libPath, boot, SandboxPackageStore.nativeLibName(), entrySo);
+                    dexPath, libPath, boot, SandboxPackageStore.nativeLibName(), entrySo, ignoredStub);
+            File metaJar = prepareMetaFrameworkJar(appCtx);
+            if (metaJar != null) {
+                PathClassLoader metaLoader = new PathClassLoader(metaJar.getPath(), boot);
+                installMetaFrameworkFallback(guestLoader, metaLoader);
+                installMetaFrameworkFallback(ClassLoader.getSystemClassLoader(), metaLoader);
+                try {
+                    ClassLoader.getSystemClassLoader().loadClass("com.oculus.os.AnalyticsEvent");
+                    Log.i(TAG, "Meta framework fallback installed (guest + system)");
+                } catch (ClassNotFoundException e) {
+                    Log.w(TAG, "Meta framework fallback check failed", e);
+                }
+            }
             setField(loadedApk, "mClassLoader", guestLoader);
             setField(loadedApk, "mDefaultClassLoader", guestLoader);
 
@@ -171,6 +190,86 @@ final class SandboxRuntime {
         PhotonMedia.attachIfNeeded(appCtx, guestPkg, guestLoader);
     }
 
+    // Supply Horizon/Oculus framework DEX shims (assets/game/meta/*.dex) as a
+    // single read-only JAR (required by API 34+ DCL rules).
+    private static File prepareMetaFrameworkJar(Context appCtx) {
+        try {
+            String[] names = appCtx.getAssets().list("game/meta");
+            if (names == null || names.length == 0) return null;
+            java.util.Arrays.sort(names);
+            File dir = new File(appCtx.getDataDir(), "files/virtual/meta-dex");
+            Files.createDirectories(dir.toPath());
+            File jar = new File(dir, "meta-framework.jar");
+            long hostStamp = new File(appCtx.getPackageCodePath()).lastModified();
+            if (!jar.isFile() || jar.length() == 0 || jar.lastModified() < hostStamp) {
+                File temp = File.createTempFile("meta-framework-", ".tmp", dir);
+                try {
+                    try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(
+                            new java.io.FileOutputStream(temp))) {
+                        int idx = 1;
+                        byte[] buf = new byte[16384];
+                        for (String name : names) {
+                            if (!name.endsWith(".dex")) continue;
+                            String entryName = idx == 1 ? "classes.dex" : ("classes" + idx + ".dex");
+                            ++idx;
+                            java.util.zip.ZipEntry ze = new java.util.zip.ZipEntry(entryName);
+                            zos.putNextEntry(ze);
+                            try (java.io.InputStream in = appCtx.getAssets().open("game/meta/" + name)) {
+                                int n;
+                                while ((n = in.read(buf)) != -1) zos.write(buf, 0, n);
+                            }
+                            zos.closeEntry();
+                        }
+                    }
+                    if (!temp.setReadOnly()) {
+                        Log.w(TAG, "Could not seal meta-framework.jar");
+                    }
+                    Files.move(temp.toPath(), jar.toPath(),
+                            java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                } finally {
+                    Files.deleteIfExists(temp.toPath());
+                }
+            }
+            return jar;
+        } catch (Throwable t) {
+            Log.w(TAG, "Meta framework JAR fallback unavailable: " + t.getMessage());
+            return null;
+        }
+    }
+
+    // Native engine threads with no Java frame (e.g. libMetaXRAudioUnity.so)
+    // resolve JNI FindClass calls against ClassLoader.getSystemClassLoader().
+    // Append a filtered fallback loader after guest/device classes so real
+    // implementations always win (mirrors arctrl QuestPlatformSupplements.kt).
+    private static void installMetaFrameworkFallback(ClassLoader target, final ClassLoader metaLoader) {
+        if (!(target instanceof dalvik.system.BaseDexClassLoader)) return;
+        try {
+            Field field = dalvik.system.BaseDexClassLoader.class
+                    .getDeclaredField("sharedLibraryLoadersAfter");
+            field.setAccessible(true);
+            ClassLoader[] existing = (ClassLoader[]) field.get(target);
+            int len = existing == null ? 0 : existing.length;
+            ClassLoader[] updated = new ClassLoader[len + 1];
+            if (len > 0) System.arraycopy(existing, 0, updated, 0, len);
+            updated[len] = new ClassLoader(null) {
+                @Override protected Class<?> loadClass(String name, boolean resolve)
+                        throws ClassNotFoundException {
+                    if (!name.startsWith("com.oculus.os.")
+                            && !name.startsWith("horizonos.")
+                            && !name.startsWith("metavr.os.")) {
+                        throw new ClassNotFoundException(name);
+                    }
+                    return metaLoader.loadClass(name);
+                }
+            };
+            field.set(target, updated);
+        } catch (Throwable t) {
+            Log.w(TAG, "Could not install meta fallback on " + target.getClass().getName()
+                    + ": " + t.getMessage());
+        }
+    }
+
     private static void mountVirtualFilesystem(Context appCtx, File buildDir, File guestApk,
                                                String guestPkg, XrGuestLayout layout) {
         File hostFiles = appCtx.getFilesDir();
@@ -198,9 +297,11 @@ final class SandboxRuntime {
             registerOptionalPrefix("/sdcard/Android/data/" + guestPkg + "/cache",
                     layout.externalCache, false);
         }
-        if (layout.obb != null) {
-            registerOptionalPrefix("/storage/emulated/0/Android/obb/" + guestPkg, layout.obb, false);
-            registerOptionalPrefix("/sdcard/Android/obb/" + guestPkg, layout.obb, false);
+        File obbDir = new File(buildDir, "obb_view");
+        if (!obbDir.isDirectory()) obbDir = layout.obb;
+        if (obbDir != null) {
+            registerOptionalPrefix("/storage/emulated/0/Android/obb/" + guestPkg, obbDir, false);
+            registerOptionalPrefix("/sdcard/Android/obb/" + guestPkg, obbDir, false);
         }
 
         // Redirect /proc/self/cmdline and /proc/<pid>/cmdline -> .cmdline.<pid>.
@@ -214,15 +315,18 @@ final class SandboxRuntime {
             Log.w(TAG, "Cannot prepare virtual cmdline: " + e.getMessage());
         }
 
-        // Register real guest-named OBB markers inside layout.obb.
+        // Register real guest-named OBB markers inside obbDir (or legacy layout.obb).
         File index = new File(buildDir, "expansions");
-        if (index.isFile() && layout.obb != null) {
+        if (index.isFile() && (obbDir != null || layout.obb != null)) {
             try {
                 for (String path : Files.readAllLines(index.toPath())) {
                     File source = new File(path);
                     if (!source.isAbsolute() || !source.getName().endsWith(".obb")) continue;
-                    File marker = new File(layout.obb, source.getName());
-                    if (marker.isFile()) registerExpansion(marker.getPath(), path);
+                    File marker = obbDir != null ? new File(obbDir, source.getName()) : null;
+                    if ((marker == null || !marker.isFile()) && layout.obb != null) {
+                        marker = new File(layout.obb, source.getName());
+                    }
+                    if (marker != null && marker.isFile()) registerExpansion(marker.getPath(), path);
                 }
             } catch (IOException e) {
                 throw new IllegalStateException("Cannot prepare OBB view", e);

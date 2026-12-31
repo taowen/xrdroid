@@ -7,10 +7,13 @@
 
 namespace venture::download {
 // The whole size a Unity bundle's header records, or nothing for any other file.
-// A copy of a different size was cut short or padded on its way to this PC, and
+// A copy shorter than its header size was cut short on its way to this PC, and
 // Unity fails it only when the game loads it ("Failed to read data for the
-// AssetBundle"). Layout: "UnityFS\0", u32 format, player version, engine
-// version, then the size as a big-endian 64-bit integer.
+// AssetBundle"). Some games append a footer after the UnityFS payload (for
+// example, Assassin's Creed Nexus VR appends a 13-byte trailer to `persistent`),
+// so callers reject only files shorter than the recorded size. Layout:
+// "UnityFS\0", u32 format, player version, engine version, then the size as a
+// big-endian 64-bit integer.
 inline std::optional<std::uint64_t> unity_bundle_size(const std::filesystem::path& file) {
   std::ifstream in(file, std::ios::binary);
   char head[256]{};

@@ -12,6 +12,9 @@ add_library(xrdroid_seccomp SHARED
 target_link_libraries(xrdroid_seccomp PRIVATE log binder_ndk)
 target_compile_options(xrdroid_seccomp PRIVATE -Wall -Wextra -Werror)
 target_link_options(xrdroid_seccomp PRIVATE -Wl,-z,nodelete)
+
+add_library(xrdroid_ignored SHARED ignored_library.c)
+target_compile_options(xrdroid_ignored PRIVATE -Wall -Wextra -Werror)
 set(probe_dir ${PROJECT_SOURCE_DIR}/tests/android/sandbox_guest)
 file(MAKE_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/probe-res)
 function(venture_probe name manifest)

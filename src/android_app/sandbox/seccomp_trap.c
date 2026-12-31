@@ -66,6 +66,16 @@ static const struct save_map *find_save_map_by_inode(const struct stat *st) {
 static int rewrite_save_path(unsigned long raw_path, char out[PATH_MAX]) {
     if ((!save_map_count && !exact_map_count) || !valid_user_ptr(raw_path)) return 0;
     const char *path = (const char *)raw_path;
+    // Normalize Unity root-relative storage paths (arctrl cd284a8f9).
+    char norm[PATH_MAX];
+    if (strncmp(path, "sdcard/", 7) == 0 || strncmp(path, "storage/emulated/0/", 19) == 0) {
+        size_t plen = strlen(path);
+        if (plen + 2 <= PATH_MAX) {
+            norm[0] = '/';
+            memcpy(norm + 1, path, plen + 1);
+            path = norm;
+        }
+    }
     for (size_t i = 0; i < exact_map_count; ++i) {
         struct exact_map *em = &exact_maps[i];
         if (!em->enabled) continue;

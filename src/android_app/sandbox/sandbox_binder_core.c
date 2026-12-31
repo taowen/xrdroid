@@ -328,7 +328,8 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.lc_activity_stopped = find_static_method(
         env, lc, "onStoppedFromBinder", "(Landroid/os/IBinder;)Z");
     g_sb_jni.lc_request_permissions = find_static_method(
-        env, lc, "requestPermissionsFromBinder", "([Ljava/lang/String;)I");
+        env, lc, "requestPermissionsFromBinder",
+        "([Ljava/lang/String;Landroid/os/IBinder;Ljava/lang/String;I)I");
 
     g_sb_jni.bb_wrap_provider = find_static_method(
         env, g_sb_jni.binder_bridge_cls, "wrapProviderBinder",

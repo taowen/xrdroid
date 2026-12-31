@@ -106,8 +106,7 @@ public final class PackagedGuestTest {
         Path patch = library.resolve("patch.1." + pkg + ".obb");
         Files.write(main, new byte[]{(byte) value});
         Files.write(patch, new byte[]{(byte) (value + 1)});
-        XrGuestLayout layout = new XrGuestLayout(base, pkg);
-        Path folder = layout.obb.toPath();
+        Path folder = Files.createDirectories(build.toPath().resolve("obb_view"));
         Path old = folder.resolve("main.1." + pkg + ".obb");
         Path conflict = folder.resolve("patch.1." + pkg + ".obb");
         if (!Files.exists(old)) {
@@ -126,12 +125,18 @@ public final class PackagedGuestTest {
             System.out.println("PASS rejected conflicting patch before migrating main");
         }
         Path plan = library.resolve("plan.json");
+        Path extra = library.resolve("dlc.bundle");
         Files.write(plan, ("{\"package\":\"" + pkg + "\"}").getBytes(StandardCharsets.UTF_8));
+        Files.write(extra, new byte[]{(byte) (value + 2)});
         GameStore.expansions(base, build, pkg,
-                new JSONArray().put(patch.toString()).put(main.toString()).put(plan.toString()));
+                new JSONArray().put(patch.toString()).put(main.toString())
+                        .put(extra.toString()).put(plan.toString()));
         check(Files.readAllLines(build.toPath().resolve("expansions")).equals(
                 Arrays.asList(main.toString(), patch.toString())), "expansion order");
         check(Files.size(old) == 0 && Files.size(conflict) == 0, "duplicate OBB retained");
+        check(Files.isSymbolicLink(folder.resolve("dlc.bundle")), "non-OBB asset not symlinked");
+        check(Files.readAllBytes(folder.resolve("dlc.bundle"))[0] == (byte) (value + 2),
+                "symlinked non-OBB asset unreadable");
         check(!Files.exists(folder.resolve("plan.json")), "plan.json leaked into guest OBB dir");
         check(Files.isRegularFile(base.getObbDir().toPath().resolve("plan.json")),
                 "plan.json missing in host OBB dir");
@@ -648,11 +653,12 @@ public final class PackagedGuestTest {
         File cmdFile = new File(layout.tmpDir, ".cmdline." + Process.myPid());
         Files.write(cmdFile.toPath(), (pkg + "\0").getBytes(StandardCharsets.UTF_8));
         SandboxRuntime.registerExactFile("/proc/self/cmdline", cmdFile.getPath());
+        File obbDir = new File(apk.getParentFile(), "obb_view");
         if (!noObb) {
             Path index = apk.toPath().resolveSibling("expansions");
             for (String p : Files.readAllLines(index)) {
                 File src = new File(p);
-                SandboxRuntime.registerExpansion(new File(layout.obb, src.getName()).getPath(), p);
+                SandboxRuntime.registerExpansion(new File(obbDir, src.getName()).getPath(), p);
             }
         }
         SandboxRuntime.mountArchive(base.getPackageCodePath(), apk.getPath(), new int[0], false);
@@ -664,11 +670,14 @@ public final class PackagedGuestTest {
 
         // Verify OBB markers contain the real guest-named file with redirected bytes.
         if (!noObb) {
-            try (InputStream data = Files.newInputStream(new File(layout.obb, "main.1." + pkg + ".obb").toPath())) {
+            try (InputStream data = Files.newInputStream(new File(obbDir, "main.1." + pkg + ".obb").toPath())) {
                 check(data.read() == value && data.read() == -1, "seccomp main OBB view");
             }
-            try (InputStream data = Files.newInputStream(new File(layout.obb, "patch.1." + pkg + ".obb").toPath())) {
+            try (InputStream data = Files.newInputStream(new File(obbDir, "patch.1." + pkg + ".obb").toPath())) {
                 check(data.read() == value + 1 && data.read() == -1, "seccomp patch OBB view");
+            }
+            try (InputStream data = Files.newInputStream(new File(obbDir, "dlc.bundle").toPath())) {
+                check(data.read() == value + 2 && data.read() == -1, "seccomp dlc.bundle symlink view");
             }
         }
 

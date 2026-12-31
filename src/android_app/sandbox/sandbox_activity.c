@@ -125,17 +125,27 @@ static int handle_start_activity(JNIEnv *env, SbBinderNode *node, transaction_co
         ? (jstring)(*env)->CallObjectMethod(env, intent, g_sb_jni.intent_get_action) : NULL;
     (*env)->ExceptionClear(env);
 
-    // 1) In-process permission request routing via StubActivity.
-    if (action && sb_jstring_equals(env, action, "android.content.pm.action.REQUEST_PERMISSIONS")
+    // 1) In-process permission request routing via StubActivity (handles both
+    //    standard Android and PICO OS VR permission request actions).
+    if (action && (sb_jstring_equals(env, action, "android.content.pm.action.REQUEST_PERMISSIONS")
+                   || sb_jstring_equals(env, action, "android.content.pm.action.REQUEST_PERMISSIONS_VR"))
         && g_sb_jni.intent_get_str_array_extra && g_sb_jni.lc_request_permissions) {
         jstring key = (*env)->NewStringUTF(env, "android.content.pm.extra.REQUEST_PERMISSIONS");
         jobjectArray perms = key ? (jobjectArray)(*env)->CallObjectMethod(
             env, intent, g_sb_jni.intent_get_str_array_extra, key) : NULL;
         if (key) (*env)->DeleteLocalRef(env, key);
         (*env)->ExceptionClear(env);
+        if (!perms) {
+            jstring alt = (*env)->NewStringUTF(env, "android.content.pm.extra.REQUEST_PERMISSIONS_NAMES");
+            perms = alt ? (jobjectArray)(*env)->CallObjectMethod(
+                env, intent, g_sb_jni.intent_get_str_array_extra, alt) : NULL;
+            if (alt) (*env)->DeleteLocalRef(env, alt);
+            (*env)->ExceptionClear(env);
+        }
         if (perms) {
             jint rc = (*env)->CallStaticIntMethod(env, g_sb_jni.lifecycle_cls,
-                                                  g_sb_jni.lc_request_permissions, perms);
+                                                  g_sb_jni.lc_request_permissions,
+                                                  perms, result_to, result_who, req_code);
             (*env)->ExceptionClear(env);
             (*env)->DeleteLocalRef(env, perms);
             if (rc >= 0) {

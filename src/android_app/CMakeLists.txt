@@ -148,6 +148,7 @@ add_custom_command(OUTPUT ${venture_apk}
     --strip ${CMAKE_STRIP}
     --lib $<TARGET_FILE:venture>
     --lib $<TARGET_FILE:xrdroid_seccomp>
+    --lib $<TARGET_FILE:xrdroid_ignored>
     --lib $<TARGET_FILE:venture_vrapi> --lib $<TARGET_FILE:venture_openxr_loader>
     --lib $<TARGET_FILE:venture_platform_loader> --lib $<TARGET_FILE:venture_gles>
     --lib $<TARGET_FILE:venture_quest_layer> --lib $<TARGET_FILE:venture_vrintegration>
@@ -160,7 +161,7 @@ add_custom_command(OUTPUT ${venture_apk}
     --version ${PROJECT_VERSION}
     --work ${CMAKE_CURRENT_BINARY_DIR}/apk-work
     --out ${venture_apk}
-  DEPENDS venture xrdroid_seccomp venture_quest_layer venture_platform_loader venture_vrapi venture_vrintegration venture_openxr_loader
+  DEPENDS venture xrdroid_seccomp xrdroid_ignored venture_quest_layer venture_platform_loader venture_vrapi venture_vrintegration venture_openxr_loader
     venture_gles venture_horizon_audio
     ${venture_audit_target} ${venture_audit_java}
     venture_platform_alias venture_game_libraries_a32 ${venture_a32_outputs} ${CMAKE_CURRENT_SOURCE_DIR}/AndroidManifest.xml

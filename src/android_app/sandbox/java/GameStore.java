@@ -141,7 +141,7 @@ public final class GameStore {
     }
 
     // Validate the whole plan before converting any previous installation.
-    // The native registration table in seccomp.c has 16 entries.
+    // The native registration table in seccomp_internal.h has 48 entries.
     private static TreeMap<String, String> planExpansions(Path folder, JSONArray files,
             java.util.Map<Path, BasicFileAttributes> copies) throws Exception {
         TreeMap<String, String> archives = new TreeMap<>();
@@ -169,13 +169,31 @@ public final class GameStore {
                 }
             }
             archives.put(name, source.getPath());
-            if (archives.size() > 16) throw new IOException("Too many OBB mappings");
+            if (archives.size() > 48) throw new IOException("Too many OBB mappings");
         }
         return archives;
     }
 
+    private static void pruneObbView(Path obbView, java.util.Set<String> wantedNames) throws IOException {
+        if (!Files.isDirectory(obbView)) return;
+        try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(obbView)) {
+            for (Path existing : entries) {
+                String name = existing.getFileName().toString();
+                if (wantedNames != null && wantedNames.contains(name)) continue;
+                if (Files.isSymbolicLink(existing)) {
+                    Files.deleteIfExists(existing);
+                } else if (name.endsWith(".obb")
+                        && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)
+                        && Files.size(existing) == 0) {
+                    Files.deleteIfExists(existing);
+                }
+            }
+        }
+    }
+
     static void expansions(Context context, File guest, String pkg, JSONArray files) throws Exception {
         Path index = guest.toPath().resolve("expansions");
+        Path obbView = guest.toPath().resolve("obb_view");
         XrGuestLayout layout = new XrGuestLayout(context, pkg);
         File obb = layout.obb;
         File hostObb = context.getObbDir();
@@ -197,26 +215,34 @@ public final class GameStore {
             Files.deleteIfExists(new File(hostObb, "venture-settings.json").toPath());
         }
         if (files.length() == 0) {
+            pruneObbView(obbView, null);
             Files.deleteIfExists(index);
             return;
         }
-        if (obb == null) throw new IOException("Expansion storage unavailable");
-        Path folder = Files.createDirectories(obb.toPath());
+        Path folder = Files.createDirectories(obbView);
         java.util.Map<Path, BasicFileAttributes> copies = new java.util.HashMap<>();
         TreeMap<String, String> archives = planExpansions(folder, files, copies);
-        java.util.HashSet<String> wantedObbs = new java.util.HashSet<>(archives.keySet());
-        try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(folder)) {
-            for (Path existing : entries) {
-                String name = existing.getFileName().toString();
-                if (name.endsWith(".obb") && !wantedObbs.contains(name)
-                        && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)
-                        && Files.size(existing) == 0) {
-                    Files.deleteIfExists(existing);
+        java.util.HashSet<String> wantedNames = new java.util.HashSet<>(archives.keySet());
+        for (int i = 0; i < files.length(); ++i) {
+            String name = new File(files.getString(i)).getName();
+            if (name.endsWith(".obb") || "plan.json".equals(name) || "venture-settings.json".equals(name)) continue;
+            wantedNames.add(name);
+        }
+        pruneObbView(folder, wantedNames);
+        // Clean legacy 0-byte OBB markers from layout.obb and Venture's top-level OBB directory.
+        if (obb != null && obb.isDirectory() && !obb.toPath().equals(folder)) {
+            try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(obb.toPath())) {
+                for (Path existing : entries) {
+                    String name = existing.getFileName().toString();
+                    if (name.endsWith(".obb")
+                            && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)
+                            && Files.size(existing) == 0) {
+                        Files.deleteIfExists(existing);
+                    }
                 }
             }
         }
-        // Clean legacy 0-byte OBB markers from Venture's top-level OBB directory.
-        if (hostObb != null && hostObb.isDirectory() && !hostObb.equals(obb)) {
+        if (hostObb != null && hostObb.isDirectory() && !hostObb.toPath().equals(folder)) {
             try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(hostObb.toPath())) {
                 for (Path existing : entries) {
                     String name = existing.getFileName().toString();
@@ -231,9 +257,10 @@ public final class GameStore {
         Path assetFolder = hostObb != null ? Files.createDirectories(hostObb.toPath()) : null;
         for (int i = 0; i < files.length(); ++i) {
             File source = new File(files.getString(i));
-            if (source.getName().endsWith(".obb")) {
-                Path dest = folder.resolve(source.getName());
-                if (!archives.containsKey(source.getName())) continue;
+            String name = source.getName();
+            if (name.endsWith(".obb")) {
+                Path dest = folder.resolve(name);
+                if (!archives.containsKey(name)) continue;
                 BasicFileAttributes before = copies.get(dest);
                 if (before == null && !Files.exists(dest)) Files.createFile(dest);
                 BasicFileAttributes now = Files.readAttributes(dest, BasicFileAttributes.class,
@@ -253,21 +280,33 @@ public final class GameStore {
                 }
                 continue;
             }
-            // Keep guest layout.obb strictly OBB-only (e.g., Gorilla Tag exits if extra files exist).
-            // Route plan.json and non-OBB asset files to Venture's host OBB directory for AssetService.
-            if (assetFolder == null) continue;
-            String name = source.getName();
-            Path dest = assetFolder.resolve(name);
-            boolean alwaysCopy = "venture-settings.json".equals(name) || "plan.json".equals(name);
-            if (!alwaysCopy && Files.isRegularFile(dest) && dest.toFile().length() == source.length()
-                    && dest.toFile().lastModified() == source.lastModified()) continue;
-            Path temp = Files.createTempFile(assetFolder, ".venture-", ".tmp");
+            // Route plan.json and venture-settings.json strictly to Venture's host OBB directory
+            // (never into obb_view, so games like Gorilla Tag see a clean OBB folder).
+            if ("venture-settings.json".equals(name) || "plan.json".equals(name)) {
+                if (assetFolder == null) continue;
+                Path dest = assetFolder.resolve(name);
+                Path temp = Files.createTempFile(assetFolder, ".venture-", ".tmp");
+                try {
+                    Files.copy(source.toPath(), temp, StandardCopyOption.REPLACE_EXISTING);
+                    temp.toFile().setLastModified(source.lastModified());
+                    Files.move(temp, dest, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                } finally {
+                    Files.deleteIfExists(temp);
+                }
+                continue;
+            }
+            // Zero-copy POSIX symlink in internal obb_view for non-.obb game data files
+            // (e.g. Beat Saber DLC, Real VR Fishing bundles, ACNexusVR data, H3VR2 .hdog).
+            if (!source.isAbsolute() || Files.isSymbolicLink(source.toPath())) continue;
+            Path dest = folder.resolve(name);
+            if (Files.isSymbolicLink(dest) && Files.readSymbolicLink(dest).equals(source.toPath())) continue;
+            Path tempLink = folder.resolve(".lnk-" + i + "-" + System.nanoTime() + ".tmp");
+            Files.deleteIfExists(tempLink);
             try {
-                Files.copy(source.toPath(), temp, StandardCopyOption.REPLACE_EXISTING);
-                temp.toFile().setLastModified(source.lastModified());
-                Files.move(temp, dest, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                Files.createSymbolicLink(tempLink, source.toPath());
+                Files.move(tempLink, dest, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
             } finally {
-                Files.deleteIfExists(temp);
+                Files.deleteIfExists(tempLink);
             }
         }
         if (!archives.isEmpty()) {

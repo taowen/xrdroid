@@ -95,7 +95,7 @@ AssetService::AssetService(AppIdentity app, std::filesystem::path install,
     std::error_code ec;
     if (!paths::within(install_, file) || !std::filesystem::is_regular_file(file, ec)) continue;
     const auto size = std::filesystem::file_size(file, ec);
-    if (const auto whole = download::unity_bundle_size(file); !ec && whole && *whole != size)
+    if (const auto whole = download::unity_bundle_size(file); !ec && whole && *whole > size)
       log::error("facts", "Game file {} is damaged: {} bytes of {}. Install or import the game again.", f.name,
                  size, *whole);
   }

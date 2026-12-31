@@ -1145,7 +1145,7 @@ uint64_t Manager::run_import(Entry &e, meta::Store *store, std::stop_token stop)
     auto target = target_of(f);
     // A bundle cut short at an earlier source is copied again.
     return fs::is_regular_file(target, ec) && fs::file_size(target, ec) == f.size &&
-           unity_bundle_size(target).value_or(f.size) == f.size;
+           unity_bundle_size(target).value_or(0) <= f.size;
   };
   // Saves go to the importing account's storage for the game ("local" for
   // none), only when it has none yet: saves made on this computer are never
@@ -1215,7 +1215,7 @@ uint64_t Manager::run_import(Entry &e, meta::Store *store, std::stop_token stop)
     if (step.from) {
       auto part = paths::from_utf8(paths::utf8(target) + ".part");
       const auto hash = copy(*source, *step.from, part, stop, report, true);
-      if (const auto whole = unity_bundle_size(part); whole && *whole != step.from->size) {
+      if (const auto whole = unity_bundle_size(part); whole && *whole > step.from->size) {
         std::error_code ec;
         fs::remove(part, ec);
         throw std::runtime_error(std::format(
