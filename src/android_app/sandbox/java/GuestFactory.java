@@ -355,7 +355,7 @@ public final class GuestFactory extends AppComponentFactory {
                         guest.activities = new GuestActivity.Routes(info, app.getPackageName(), guest.activity);
                         GuestActivity.installHook(guest.activities);
                         // Expose guest version/meta-data while preserving host UID/paths.
-                        GuestPackageCompat.install(app, guest.apk, info);
+                        GuestPackageCompat.install(app, guest.apk, info, guest.activity);
                         // The first game provider can already open the APK or OBB.
                         mountFiles(app, guest.apk, guest.assetView);
                         GuestProviders.initializeProviders(app, guest, info);

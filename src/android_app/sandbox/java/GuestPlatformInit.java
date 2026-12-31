@@ -54,7 +54,10 @@ public final class GuestPlatformInit extends PlatformInit.WithOpenXr {
     }
 
     @Override protected Context storageContext(Context app) {
-        Context storage = app instanceof GuestApplication ? app : XrStubContext.forGame(app);
+        // GuestApplication is loaded in JavaGuest's child ClassLoader, so
+        // instanceof GuestApplication would always be false here.
+        Context storage = GuestApplication.class.getName().equals(app.getClass().getName())
+                ? app : XrStubContext.forGame(app);
         Log.i("XRdroid", "Platform game storage " + storage.getFilesDir());
         return storage;
     }

@@ -24,6 +24,7 @@ typedef struct {
     jmethodID parcel_data_size;
     jmethodID parcel_append_from;
     jmethodID parcel_read_int;
+    jmethodID parcel_write_int;
     jmethodID parcel_read_string;
     jmethodID parcel_write_string;
     jmethodID parcel_read_strong_binder;
@@ -35,6 +36,11 @@ typedef struct {
 
     jobject intent_creator;
     jobject pkg_info_creator;
+    jobject app_info_creator;
+    jobject act_info_creator;
+    jobject component_name_creator;
+    jmethodID component_name_get_pkg;
+    jmethodID component_name_get_cls;
     jobject versioned_pkg_creator;
     jmethodID versioned_pkg_get_name;
     jfieldID pkg_info_app_info;
@@ -43,6 +49,9 @@ typedef struct {
     jmethodID route_intent;
     jclass guest_pm_compat_cls;
     jmethodID patch_host_pkg_info;
+    jmethodID patch_host_app_info;
+    jmethodID patch_host_act_info;
+    jmethodID find_guest_act_info;
 } BpJniCache;
 
 extern BP_HIDDEN pthread_mutex_t g_bp_lock;
@@ -63,6 +72,8 @@ BP_HIDDEN void bp_copy_jstring(JNIEnv *env, jstring jstr, char *dst, size_t cap)
 
 BP_HIDDEN int bp_copy_reply(JNIEnv *env, const AParcel *src, AParcel *dst);
 BP_HIDDEN int bp_write_typed_reply(JNIEnv *env, AParcel *out, jobject obj);
+BP_HIDDEN int bp_write_string_reply(JNIEnv *env, AParcel *out, const char *value);
+BP_HIDDEN int bp_write_int_reply(JNIEnv *env, AParcel *out, jint value);
 BP_HIDDEN binder_status_t bp_transact_and_copy(JNIEnv *env, const char *iface, AIBinder *remote,
                                                transaction_code_t code, AParcel **fwd,
                                                AParcel *out);

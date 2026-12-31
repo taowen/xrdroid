@@ -28,9 +28,24 @@ BP_HIDDEN void bp_ensure_vm(JNIEnv *env) {
 }
 
 BP_HIDDEN void bp_log_clear_exc(JNIEnv *env, const char *where) {
-    if ((*env)->ExceptionCheck(env)) {
+    if (!(*env)->ExceptionCheck(env)) return;
+    jthrowable exc = (*env)->ExceptionOccurred(env);
+    (*env)->ExceptionClear(env);
+    if (exc) {
+        jclass obj_cls = (*env)->FindClass(env, "java/lang/Object");
+        jmethodID to_str = obj_cls ? (*env)->GetMethodID(env, obj_cls, "toString",
+                                                         "()Ljava/lang/String;") : NULL;
+        jstring msg = to_str ? (jstring)(*env)->CallObjectMethod(env, exc, to_str) : NULL;
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        const char *utf = msg ? (*env)->GetStringUTFChars(env, msg, NULL) : NULL;
+        __android_log_print(ANDROID_LOG_WARN, BP_TAG, "AIBinder proxy JNI exception in %s: %s",
+                            where, utf ? utf : "<unknown>");
+        if (utf) (*env)->ReleaseStringUTFChars(env, msg, utf);
+        if (msg) (*env)->DeleteLocalRef(env, msg);
+        if (obj_cls) (*env)->DeleteLocalRef(env, obj_cls);
+        (*env)->DeleteLocalRef(env, exc);
+    } else {
         __android_log_print(ANDROID_LOG_WARN, BP_TAG, "AIBinder proxy JNI exception in %s", where);
-        (*env)->ExceptionClear(env);
     }
 }
 
@@ -82,9 +97,10 @@ BP_HIDDEN int bp_init_jni(JNIEnv *env) {
     jclass parcel_local = (*env)->FindClass(env, "android/os/Parcel");
     jclass vp_local = (*env)->FindClass(env, "android/content/pm/VersionedPackage");
     jclass pi_local = (*env)->FindClass(env, "android/content/pm/PackageInfo");
+    jclass cn_local = (*env)->FindClass(env, "android/content/ComponentName");
     jclass ga_local = (*env)->FindClass(env, "com/xrdroid/sandbox/GuestActivity");
     jclass gp_local = (*env)->FindClass(env, "com/xrdroid/sandbox/GuestPackageCompat");
-    if (!parcel_local || !vp_local || !pi_local || !ga_local || !gp_local) {
+    if (!parcel_local || !vp_local || !pi_local || !cn_local || !ga_local || !gp_local) {
         bp_log_clear_exc(env, "bp_init_jni FindClass");
         goto fail;
     }
@@ -100,6 +116,7 @@ BP_HIDDEN int bp_init_jni(JNIEnv *env) {
     g_bp_jni.parcel_data_size = (*env)->GetMethodID(env, parcel_local, "dataSize", "()I");
     g_bp_jni.parcel_append_from = (*env)->GetMethodID(env, parcel_local, "appendFrom", "(Landroid/os/Parcel;II)V");
     g_bp_jni.parcel_read_int = (*env)->GetMethodID(env, parcel_local, "readInt", "()I");
+    g_bp_jni.parcel_write_int = (*env)->GetMethodID(env, parcel_local, "writeInt", "(I)V");
     g_bp_jni.parcel_read_string = (*env)->GetMethodID(env, parcel_local, "readString", "()Ljava/lang/String;");
     g_bp_jni.parcel_write_string = (*env)->GetMethodID(env, parcel_local, "writeString", "(Ljava/lang/String;)V");
     g_bp_jni.parcel_read_strong_binder = (*env)->GetMethodID(env, parcel_local, "readStrongBinder", "()Landroid/os/IBinder;");
@@ -113,6 +130,11 @@ BP_HIDDEN int bp_init_jni(JNIEnv *env) {
 
     g_bp_jni.intent_creator = load_creator(env, "android/content/Intent");
     g_bp_jni.pkg_info_creator = load_creator(env, "android/content/pm/PackageInfo");
+    g_bp_jni.app_info_creator = load_creator(env, "android/content/pm/ApplicationInfo");
+    g_bp_jni.act_info_creator = load_creator(env, "android/content/pm/ActivityInfo");
+    g_bp_jni.component_name_creator = load_creator(env, "android/content/ComponentName");
+    g_bp_jni.component_name_get_pkg = (*env)->GetMethodID(env, cn_local, "getPackageName", "()Ljava/lang/String;");
+    g_bp_jni.component_name_get_cls = (*env)->GetMethodID(env, cn_local, "getClassName", "()Ljava/lang/String;");
     g_bp_jni.versioned_pkg_creator = load_creator(env, "android/content/pm/VersionedPackage");
     g_bp_jni.versioned_pkg_get_name = (*env)->GetMethodID(env, vp_local, "getPackageName", "()Ljava/lang/String;");
     g_bp_jni.pkg_info_app_info = (*env)->GetFieldID(env, pi_local, "applicationInfo",
@@ -123,17 +145,31 @@ BP_HIDDEN int bp_init_jni(JNIEnv *env) {
     g_bp_jni.patch_host_pkg_info = (*env)->GetStaticMethodID(
         env, gp_local, "patchHostPackageInfo",
         "(Landroid/content/pm/PackageInfo;Landroid/content/pm/PackageInfo;)V");
+    g_bp_jni.patch_host_app_info = (*env)->GetStaticMethodID(
+        env, gp_local, "patchHostApplicationInfo",
+        "(Landroid/content/pm/ApplicationInfo;Landroid/content/pm/PackageInfo;)V");
+    g_bp_jni.patch_host_act_info = (*env)->GetStaticMethodID(
+        env, gp_local, "patchHostActivityInfo",
+        "(Landroid/content/pm/ActivityInfo;Landroid/content/pm/PackageInfo;Ljava/lang/String;)V");
+    g_bp_jni.find_guest_act_info = (*env)->GetStaticMethodID(
+        env, gp_local, "findGuestActivityInfo",
+        "(Landroid/content/pm/PackageInfo;Ljava/lang/String;Ljava/lang/String;)Landroid/content/pm/ActivityInfo;");
 
     if ((*env)->ExceptionCheck(env) || !g_bp_jni.parcel_cls || !g_bp_jni.parcel_obtain ||
         !g_bp_jni.parcel_recycle || !g_bp_jni.parcel_data_pos || !g_bp_jni.parcel_set_data_pos ||
         !g_bp_jni.parcel_data_size || !g_bp_jni.parcel_append_from || !g_bp_jni.parcel_read_int ||
-        !g_bp_jni.parcel_read_string || !g_bp_jni.parcel_write_string ||
+        !g_bp_jni.parcel_write_int || !g_bp_jni.parcel_read_string || !g_bp_jni.parcel_write_string ||
         !g_bp_jni.parcel_read_strong_binder || !g_bp_jni.parcel_write_strong_binder ||
         !g_bp_jni.parcel_read_typed_object || !g_bp_jni.parcel_write_typed_object ||
         !g_bp_jni.parcel_write_no_exception || !g_bp_jni.parcel_native_ptr ||
         !g_bp_jni.intent_creator || !g_bp_jni.pkg_info_creator ||
-        !g_bp_jni.versioned_pkg_creator || !g_bp_jni.versioned_pkg_get_name ||
-        !g_bp_jni.pkg_info_app_info || !g_bp_jni.route_intent || !g_bp_jni.patch_host_pkg_info) {
+        !g_bp_jni.app_info_creator || !g_bp_jni.act_info_creator ||
+        !g_bp_jni.component_name_creator || !g_bp_jni.component_name_get_pkg ||
+        !g_bp_jni.component_name_get_cls || !g_bp_jni.versioned_pkg_creator ||
+        !g_bp_jni.versioned_pkg_get_name || !g_bp_jni.pkg_info_app_info ||
+        !g_bp_jni.route_intent || !g_bp_jni.patch_host_pkg_info ||
+        !g_bp_jni.patch_host_app_info || !g_bp_jni.patch_host_act_info ||
+        !g_bp_jni.find_guest_act_info) {
         bp_log_clear_exc(env, "bp_init_jni members");
         goto fail;
     }
@@ -141,6 +177,7 @@ BP_HIDDEN int bp_init_jni(JNIEnv *env) {
     (*env)->DeleteLocalRef(env, parcel_local);
     (*env)->DeleteLocalRef(env, vp_local);
     (*env)->DeleteLocalRef(env, pi_local);
+    (*env)->DeleteLocalRef(env, cn_local);
     (*env)->DeleteLocalRef(env, ga_local);
     (*env)->DeleteLocalRef(env, gp_local);
     g_bp_jni.ready = 1;
@@ -151,6 +188,7 @@ fail:
     if (parcel_local) (*env)->DeleteLocalRef(env, parcel_local);
     if (vp_local) (*env)->DeleteLocalRef(env, vp_local);
     if (pi_local) (*env)->DeleteLocalRef(env, pi_local);
+    if (cn_local) (*env)->DeleteLocalRef(env, cn_local);
     if (ga_local) (*env)->DeleteLocalRef(env, ga_local);
     if (gp_local) (*env)->DeleteLocalRef(env, gp_local);
     g_bp_jni.failed = 1;
@@ -298,6 +336,42 @@ BP_HIDDEN int bp_write_typed_reply(JNIEnv *env, AParcel *out, jobject obj) {
                                obj, (jint)BP_PARCELABLE_WRITE_RETURN_VALUE);
         ok = !(*env)->ExceptionCheck(env);
         if (!ok) bp_log_clear_exc(env, "bp_write_typed_reply");
+        bp_unwrap_parcel(env, jout, out_saved);
+    }
+    if (ok) AParcel_setDataPosition(out, 0);
+    return ok;
+}
+
+BP_HIDDEN int bp_write_string_reply(JNIEnv *env, AParcel *out, const char *value) {
+    if (!out || !bp_aparcel_native_ptr(out)) return 1;
+    jlong out_saved = 0;
+    jobject jout = bp_wrap_parcel(env, out, &out_saved);
+    int ok = 0;
+    if (jout) {
+        jstring jval = value ? (*env)->NewStringUTF(env, value) : NULL;
+        (*env)->CallVoidMethod(env, jout, g_bp_jni.parcel_set_data_pos, (jint)0);
+        (*env)->CallVoidMethod(env, jout, g_bp_jni.parcel_write_no_exception);
+        (*env)->CallVoidMethod(env, jout, g_bp_jni.parcel_write_string, jval);
+        if (jval) (*env)->DeleteLocalRef(env, jval);
+        ok = !(*env)->ExceptionCheck(env);
+        if (!ok) bp_log_clear_exc(env, "bp_write_string_reply");
+        bp_unwrap_parcel(env, jout, out_saved);
+    }
+    if (ok) AParcel_setDataPosition(out, 0);
+    return ok;
+}
+
+BP_HIDDEN int bp_write_int_reply(JNIEnv *env, AParcel *out, jint value) {
+    if (!out || !bp_aparcel_native_ptr(out)) return 1;
+    jlong out_saved = 0;
+    jobject jout = bp_wrap_parcel(env, out, &out_saved);
+    int ok = 0;
+    if (jout) {
+        (*env)->CallVoidMethod(env, jout, g_bp_jni.parcel_set_data_pos, (jint)0);
+        (*env)->CallVoidMethod(env, jout, g_bp_jni.parcel_write_no_exception);
+        (*env)->CallVoidMethod(env, jout, g_bp_jni.parcel_write_int, value);
+        ok = !(*env)->ExceptionCheck(env);
+        if (!ok) bp_log_clear_exc(env, "bp_write_int_reply");
         bp_unwrap_parcel(env, jout, out_saved);
     }
     if (ok) AParcel_setDataPosition(out, 0);

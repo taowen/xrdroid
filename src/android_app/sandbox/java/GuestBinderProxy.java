@@ -17,12 +17,35 @@ final class GuestBinderProxy {
 
     private GuestBinderProxy() {}
 
+    static final int PM_TX_GET_PKG = 0;
+    static final int PM_TX_GET_PKG_VERSIONED = 1;
+    static final int PM_TX_GET_APP = 2;
+    static final int PM_TX_GET_ACT = 3;
+    static final int PM_TX_GET_INSTALLER = 4;
+    static final int PM_TX_GET_UID = 5;
+    static final int PM_TX_CHECK_PERM = 6;
+
     static native IBinder wrapActivityTaskManager(IBinder realBinder, String guestPkg, String hostPkg,
                                                     int txStartActivity, int txStartActivityAsUser);
 
     static native IBinder wrapPackageManager(IBinder realBinder, String guestPkg, String hostPkg,
-                                             PackageInfo guestInfo, int txGetPackageInfo,
-                                             int txGetPackageInfoVersioned, int txGetApplicationInfo);
+                                             PackageInfo guestInfo, String primaryActivity,
+                                             int[] txCodes);
+
+    static int[] resolvePackageManagerTxCodes() {
+        String pmStub = "android.content.pm.IPackageManager$Stub";
+        int txUid = resolveTransactionCode(pmStub, "getPackageUid");
+        if (txUid <= 0) txUid = resolveTransactionCode(pmStub, "getPackageUidAsUser");
+        return new int[]{
+            resolveTransactionCode(pmStub, "getPackageInfo"),
+            resolveTransactionCode(pmStub, "getPackageInfoVersioned"),
+            resolveTransactionCode(pmStub, "getApplicationInfo"),
+            resolveTransactionCode(pmStub, "getActivityInfo"),
+            resolveTransactionCode(pmStub, "getInstallerPackageName"),
+            txUid,
+            resolveTransactionCode(pmStub, "checkPermission"),
+        };
+    }
 
     static int resolveTransactionCode(String stubClassName, String methodName) {
         try {

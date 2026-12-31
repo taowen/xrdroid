@@ -176,6 +176,120 @@ public final class PackagedGuestTest {
         System.out.println("PASS ARM64 cache reuse, same-size corruption, missing entry, symlink target preserved");
     }
 
+    private static Method findPmMethod(Class<?> cls, String name, int arity) {
+        for (Method m : cls.getMethods()) {
+            if (name.equals(m.getName()) && m.getParameterCount() == arity) return m;
+        }
+        throw new AssertionError("Missing IPackageManager method " + name + "/" + arity);
+    }
+
+    private static Object invokeWithFlags(Object proxy, String name, Object target, int flags, int userId)
+            throws Exception {
+        Method m = findPmMethod(proxy.getClass(), name, 3);
+        Class<?> flagType = m.getParameterTypes()[1];
+        Object boxedFlags = flagType == long.class ? (Object) Long.valueOf(flags) : Integer.valueOf(flags);
+        return m.invoke(proxy, target, boxedFlags, Integer.valueOf(userId));
+    }
+
+    private static void checkNativePackageManagerProxy(File root, String pkg, File apk) throws Exception {
+        Class<?> sm = Class.forName("android.os.ServiceManager");
+        android.os.IBinder realBinder = (android.os.IBinder) sm.getMethod("getService", String.class)
+                .invoke(null, "package");
+        check(realBinder != null, "missing system package binder");
+
+        PackageInfo guestInfo = new PackageInfo();
+        guestInfo.packageName = pkg;
+        guestInfo.versionName = "9.8.7";
+        guestInfo.versionCode = 987;
+        guestInfo.setLongVersionCode(987L);
+        ApplicationInfo guestApp = new ApplicationInfo();
+        guestApp.packageName = pkg;
+        guestApp.sourceDir = apk.getPath();
+        guestApp.publicSourceDir = apk.getPath();
+        guestApp.nativeLibraryDir = apk.getParent();
+        guestApp.dataDir = new File(root, "virtual/default/" + pkg).getPath();
+        guestApp.uid = android.os.Process.myUid();
+        guestApp.metaData = new android.os.Bundle();
+        guestApp.metaData.putString("xrdroid.test.meta", "guest-val");
+        guestInfo.applicationInfo = guestApp;
+
+        ActivityInfo guestAct = new ActivityInfo();
+        guestAct.packageName = pkg;
+        guestAct.name = ACTIVITY;
+        guestAct.applicationInfo = guestApp;
+        guestAct.metaData = new android.os.Bundle();
+        guestAct.metaData.putString("xrdroid.test.act", "guest-act");
+        guestAct.metaData.putString("pvr.app.type", "guest-override");
+        guestAct.metaData.putString("android.app.lib_name", "guest_override");
+        guestInfo.activities = new ActivityInfo[]{guestAct};
+
+        int[] txCodes = GuestBinderProxy.resolvePackageManagerTxCodes();
+        for (int i = 0; i < txCodes.length; ++i) {
+            check(txCodes[i] > 0, "unresolved PM tx code index " + i);
+        }
+        android.os.IBinder proxyBinder = GuestBinderProxy.wrapPackageManager(
+                realBinder, pkg, HOST, guestInfo, ACTIVITY, txCodes);
+        check(proxyBinder != null, "wrapPackageManager returned null");
+        Object pmProxy = GuestBinderProxy.asInterface("android.content.pm.IPackageManager$Stub", proxyBinder);
+        check(pmProxy != null && !java.lang.reflect.Proxy.isProxyClass(pmProxy.getClass())
+                && "android.content.pm.IPackageManager$Stub$Proxy".equals(pmProxy.getClass().getName()),
+                "unexpected PM proxy class: " + (pmProxy == null ? "null" : pmProxy.getClass().getName()));
+
+        PackageInfo gp = (PackageInfo) invokeWithFlags(pmProxy, "getPackageInfo", pkg,
+                PackageManager.GET_META_DATA, 0);
+        check(gp != null && pkg.equals(gp.packageName) && "9.8.7".equals(gp.versionName)
+                && gp.versionCode == 987, "guest getPackageInfo mismatch");
+
+        PackageInfo hp = (PackageInfo) invokeWithFlags(pmProxy, "getPackageInfo", HOST,
+                PackageManager.GET_META_DATA, 0);
+        check(hp != null && HOST.equals(hp.packageName) && "9.8.7".equals(hp.versionName)
+                && hp.versionCode == 987 && hp.applicationInfo != null
+                && hp.applicationInfo.metaData != null
+                && "guest-val".equals(hp.applicationInfo.metaData.getString("xrdroid.test.meta")),
+                "host getPackageInfo patch mismatch");
+
+        ApplicationInfo ga = (ApplicationInfo) invokeWithFlags(pmProxy, "getApplicationInfo", pkg,
+                PackageManager.GET_META_DATA, 0);
+        check(ga != null && pkg.equals(ga.packageName) && guestApp.dataDir.equals(ga.dataDir),
+                "guest getApplicationInfo mismatch");
+
+        ApplicationInfo ha = (ApplicationInfo) invokeWithFlags(pmProxy, "getApplicationInfo", HOST,
+                PackageManager.GET_META_DATA, 0);
+        check(ha != null && HOST.equals(ha.packageName) && ha.metaData != null
+                && "guest-val".equals(ha.metaData.getString("xrdroid.test.meta")),
+                "host getApplicationInfo patch mismatch");
+
+        ActivityInfo gAct = (ActivityInfo) invokeWithFlags(pmProxy, "getActivityInfo",
+                new ComponentName(pkg, ACTIVITY), PackageManager.GET_META_DATA, 0);
+        check(gAct != null && ACTIVITY.equals(gAct.name) && gAct.metaData != null
+                && "guest-act".equals(gAct.metaData.getString("xrdroid.test.act")),
+                "guest getActivityInfo mismatch");
+
+        ActivityInfo hAct = (ActivityInfo) invokeWithFlags(pmProxy, "getActivityInfo",
+                new ComponentName(HOST, StubActivity.class.getName()), PackageManager.GET_META_DATA, 0);
+        check(hAct != null && hAct.metaData != null
+                && "guest-act".equals(hAct.metaData.getString("xrdroid.test.act"))
+                && "vr".equals(hAct.metaData.getString("pvr.app.type"))
+                && "guest_entry".equals(hAct.metaData.getString("android.app.lib_name")),
+                "host getActivityInfo patch mismatch");
+
+        Method getInstaller = findPmMethod(pmProxy.getClass(), "getInstallerPackageName", 1);
+        String installer = (String) getInstaller.invoke(pmProxy, pkg);
+        check("com.oculus.ocms".equals(installer), "getInstallerPackageName mismatch: " + installer);
+
+        int uid = ((Integer) invokeWithFlags(pmProxy, "getPackageUid", pkg, 0, 0)).intValue();
+        check(uid == android.os.Process.myUid(), "getPackageUid mismatch: " + uid);
+
+        Method checkPerm = findPmMethod(pmProxy.getClass(), "checkPermission", 3);
+        int granted = ((Integer) checkPerm.invoke(pmProxy, "android.permission.INTERNET", pkg, 0)).intValue();
+        int denied = ((Integer) checkPerm.invoke(pmProxy, "com.xrdroid.test.DENIED", pkg, 0)).intValue();
+        check(granted == PackageManager.PERMISSION_GRANTED
+                && denied == PackageManager.PERMISSION_DENIED,
+                "checkPermission mismatch: granted=" + granted + " denied=" + denied);
+
+        System.out.println("PASS native AIBinder IPackageManager$Stub$Proxy (pkg/app/act/installer/uid/perm)");
+    }
+
     private static void exercise(String[] args) throws Exception {
         if (Looper.myLooper() == null) Looper.prepareMainLooper();
         com.xrdroid.venture.SandboxSessionTest.run();
@@ -220,6 +334,7 @@ public final class PackagedGuestTest {
         Method filter = StubActivity.class.getDeclaredMethod("installGuestFilter");
         filter.setAccessible(true);
         filter.invoke(null);
+        if (GAME.equals(pkg) && "create".equals(args[2])) checkNativePackageManagerProxy(root, pkg, apk);
         System.out.println("Base filter installed");
 
         // Exercise the production DEX loader in an app_process without the

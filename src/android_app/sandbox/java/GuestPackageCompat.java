@@ -2,6 +2,8 @@
 package com.xrdroid.sandbox;
 
 import android.content.Context;
+import android.content.pm.ActivityInfo;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Bundle;
@@ -28,6 +30,11 @@ final class GuestPackageCompat {
     private GuestPackageCompat() {}
 
     static synchronized void install(Context app, File guestApk, PackageInfo parsedInfo) {
+        install(app, guestApk, parsedInfo, null);
+    }
+
+    static synchronized void install(Context app, File guestApk, PackageInfo parsedInfo,
+                                     String primaryActivity) {
         if (installed || app == null || guestApk == null) return;
         try {
             String hostPkg = app.getPackageName();
@@ -59,12 +66,9 @@ final class GuestPackageCompat {
             IBinder realBinder = ((IInterface) origPm).asBinder();
             if (realBinder == null) return;
 
-            int txGetPkg = GuestBinderProxy.resolveTransactionCode(PM_STUB, "getPackageInfo");
-            int txGetPkgVer = GuestBinderProxy.resolveTransactionCode(PM_STUB, "getPackageInfoVersioned");
-            int txGetApp = GuestBinderProxy.resolveTransactionCode(PM_STUB, "getApplicationInfo");
-
+            int[] txCodes = GuestBinderProxy.resolvePackageManagerTxCodes();
             IBinder proxyBinder = GuestBinderProxy.wrapPackageManager(
-                    realBinder, guestPkg, hostPkg, guestInfo, txGetPkg, txGetPkgVer, txGetApp);
+                    realBinder, guestPkg, hostPkg, guestInfo, primaryActivity, txCodes);
             Object stubProxy = GuestBinderProxy.asInterface(PM_STUB, proxyBinder);
             if (stubProxy == null || java.lang.reflect.Proxy.isProxyClass(stubProxy.getClass())) {
                 Log.w(TAG, "GuestPackageCompat AIBinder proxy rejected: "
@@ -84,26 +88,65 @@ final class GuestPackageCompat {
             installed = true;
             Log.i(TAG, "GuestPackageCompat AIBinder proxy installed for " + guestPkg
                     + " v" + guestInfo.versionName + " (" + stubProxy.getClass().getName()
-                    + ", txPkg=" + txGetPkg + ", txPkgVer=" + txGetPkgVer
-                    + ", txApp=" + txGetApp + ")");
+                    + ", txPkg=" + txCodes[GuestBinderProxy.PM_TX_GET_PKG]
+                    + ", txPkgVer=" + txCodes[GuestBinderProxy.PM_TX_GET_PKG_VERSIONED]
+                    + ", txApp=" + txCodes[GuestBinderProxy.PM_TX_GET_APP]
+                    + ", txAct=" + txCodes[GuestBinderProxy.PM_TX_GET_ACT]
+                    + ", txInst=" + txCodes[GuestBinderProxy.PM_TX_GET_INSTALLER]
+                    + ", txUid=" + txCodes[GuestBinderProxy.PM_TX_GET_UID]
+                    + ", txPerm=" + txCodes[GuestBinderProxy.PM_TX_CHECK_PERM] + ")");
         } catch (Throwable t) {
             Log.w(TAG, "GuestPackageCompat unavailable: " + t.getMessage());
         }
     }
 
-    // Invoked from native binder_proxy.c after forwarding host getPackageInfo*.
+    // Invoked from native binder_proxy_pm.c after forwarding host getPackageInfo*.
     @SuppressWarnings("deprecation")
     static void patchHostPackageInfo(PackageInfo host, PackageInfo guest) {
         if (guest.versionName != null) host.versionName = guest.versionName;
         host.versionCode = guest.versionCode;
         host.setLongVersionCode(guest.getLongVersionCode());
-        if (host.applicationInfo != null && guest.applicationInfo != null
+        patchHostApplicationInfo(host.applicationInfo, guest);
+    }
+
+    // Invoked from native binder_proxy_pm.c after forwarding host getApplicationInfo.
+    static void patchHostApplicationInfo(ApplicationInfo host, PackageInfo guest) {
+        if (host != null && guest != null && guest.applicationInfo != null
                 && guest.applicationInfo.metaData != null) {
             Bundle merged = new Bundle();
-            if (host.applicationInfo.metaData != null) merged.putAll(host.applicationInfo.metaData);
+            if (host.metaData != null) merged.putAll(host.metaData);
             merged.putAll(guest.applicationInfo.metaData);
-            host.applicationInfo.metaData = merged;
+            host.metaData = merged;
         }
+    }
+
+    // Invoked from native binder_proxy_pm.c after forwarding host getActivityInfo.
+    static void patchHostActivityInfo(ActivityInfo host, PackageInfo guest, String primaryActivity) {
+        if (host == null || guest == null) return;
+        if (!StubActivity.class.getName().equals(host.name) && !GuestActivity.isStub(host.name)) return;
+        String pvrType = host.metaData != null ? host.metaData.getString("pvr.app.type") : null;
+        String libName = host.metaData != null ? host.metaData.getString("android.app.lib_name") : null;
+        ActivityInfo guestAct = findGuestActivityInfo(guest, primaryActivity, host.name);
+        if (guestAct != null && guestAct.metaData != null) {
+            Bundle merged = new Bundle();
+            if (host.metaData != null) merged.putAll(host.metaData);
+            merged.putAll(guestAct.metaData);
+            if (pvrType != null) merged.putString("pvr.app.type", pvrType);
+            if (libName != null) merged.putString("android.app.lib_name", libName);
+            host.metaData = merged;
+        }
+        patchHostApplicationInfo(host.applicationInfo, guest);
+    }
+
+    // Invoked from native binder_proxy_pm.c for guest getActivityInfo.
+    static ActivityInfo findGuestActivityInfo(PackageInfo guest, String primaryActivity, String clsName) {
+        if (guest == null || guest.activities == null || clsName == null) return null;
+        String wanted = StubActivity.class.getName().equals(clsName) && primaryActivity != null
+                ? primaryActivity : clsName;
+        for (ActivityInfo info : guest.activities) {
+            if (info != null && wanted.equals(info.name)) return info;
+        }
+        return null;
     }
 
     private static void disableCache(String methodName) {

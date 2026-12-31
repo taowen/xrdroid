@@ -1,16 +1,37 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Native AIBinder proxy for android.content.pm.IPackageManager.
-// Serves guest package queries from the imported archive and patches host
-// PackageInfo responses via GuestPackageCompat.patchHostPackageInfo() while
-// keeping ActivityThread.sPackageManager as a genuine IPackageManager$Stub$Proxy.
+// Serves guest package/application/activity/installer/uid queries from the
+// imported archive, rewrites guest checkPermission package arguments to the
+// host package, and patches host PackageInfo/ApplicationInfo/ActivityInfo
+// responses via GuestPackageCompat while keeping ActivityThread.sPackageManager
+// as a genuine IPackageManager$Stub$Proxy.
 
 #include "binder_proxy_internal.h"
 
 #include <android/binder_ibinder_jni.h>
 #include <android/log.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #define PM_IFACE "android.content.pm.IPackageManager"
+#define PM_INSTALLER_PKG "com.oculus.ocms"
+
+enum {
+    PM_TX_GET_PKG = 0,
+    PM_TX_GET_PKG_VERSIONED = 1,
+    PM_TX_GET_APP = 2,
+    PM_TX_GET_ACT = 3,
+    PM_TX_GET_INSTALLER = 4,
+    PM_TX_GET_UID = 5,
+    PM_TX_CHECK_PERM = 6,
+    PM_TX_COUNT = 7,
+};
+
+typedef enum {
+    PM_PATCH_PKG = 0,
+    PM_PATCH_APP = 1,
+    PM_PATCH_ACT = 2,
+} PmPatchKind;
 
 typedef struct {
     AIBinder *remote;
@@ -19,11 +40,16 @@ typedef struct {
     AIBinder_Class *proxy_cls;
     char guest_pkg[256];
     char host_pkg[256];
+    char primary_activity[256];
     jobject guest_info;
     jobject guest_app_info;
     int32_t tx_get_pkg;
     int32_t tx_get_pkg_versioned;
     int32_t tx_get_app;
+    int32_t tx_get_act;
+    int32_t tx_get_installer;
+    int32_t tx_get_uid;
+    int32_t tx_check_perm;
 } PmProxyNode;
 
 static PmProxyNode *g_pm_node;
@@ -52,9 +78,38 @@ static jstring read_target_pkg(JNIEnv *env, const AParcel *in, int32_t start_pos
     return target;
 }
 
-static binder_status_t forward_and_patch_host_pkg(JNIEnv *env, PmProxyNode *node,
-                                                  transaction_code_t code, const AParcel *in,
-                                                  int32_t start_pos, AParcel *out) {
+static int read_component_name(JNIEnv *env, const AParcel *in, int32_t start_pos,
+                               jstring *out_pkg, jstring *out_cls) {
+    *out_pkg = NULL;
+    *out_cls = NULL;
+    jlong in_saved = 0;
+    jobject jin = bp_wrap_parcel(env, in, &in_saved);
+    if (!jin) return 0;
+    (*env)->CallVoidMethod(env, jin, g_bp_jni.parcel_set_data_pos, (jint)start_pos);
+    jobject cn = (*env)->CallObjectMethod(env, jin, g_bp_jni.parcel_read_typed_object,
+                                          g_bp_jni.component_name_creator);
+    int ok = 0;
+    if (!(*env)->ExceptionCheck(env) && cn) {
+        *out_pkg = (jstring)(*env)->CallObjectMethod(env, cn, g_bp_jni.component_name_get_pkg);
+        *out_cls = (jstring)(*env)->CallObjectMethod(env, cn, g_bp_jni.component_name_get_cls);
+        ok = !(*env)->ExceptionCheck(env) && *out_pkg != NULL && *out_cls != NULL;
+        if (!ok) {
+            *out_pkg = NULL;
+            *out_cls = NULL;
+            bp_log_clear_exc(env, "pm read ComponentName fields");
+        }
+    } else if ((*env)->ExceptionCheck(env)) {
+        bp_log_clear_exc(env, "pm read ComponentName");
+    }
+    bp_unwrap_parcel(env, jin, in_saved);
+    AParcel_setDataPosition(in, start_pos);
+    return ok;
+}
+
+static binder_status_t forward_and_patch_typed(JNIEnv *env, PmProxyNode *node,
+                                               transaction_code_t code, const AParcel *in,
+                                               int32_t start_pos, AParcel *out,
+                                               PmPatchKind kind) {
     AParcel *fwd = NULL;
     binder_status_t rc = AIBinder_prepareTransaction(node->remote, &fwd);
     if (rc != STATUS_OK || !fwd) {
@@ -81,6 +136,10 @@ static binder_status_t forward_and_patch_host_pkg(JNIEnv *env, PmProxyNode *node
         return STATUS_FAILED_TRANSACTION;
     }
 
+    jobject creator = kind == PM_PATCH_PKG ? g_bp_jni.pkg_info_creator
+                    : kind == PM_PATCH_APP ? g_bp_jni.app_info_creator
+                    : g_bp_jni.act_info_creator;
+
     AParcel *remote_reply = NULL;
     int has_reply = (out != NULL && bp_aparcel_native_ptr(out) != 0);
     binder_flags_t flags = has_reply ? 0 : FLAG_ONEWAY;
@@ -93,19 +152,32 @@ static binder_status_t forward_and_patch_host_pkg(JNIEnv *env, PmProxyNode *node
             (*env)->CallVoidMethod(env, jrep, g_bp_jni.parcel_set_data_pos, (jint)0);
             jint ex = (*env)->CallIntMethod(env, jrep, g_bp_jni.parcel_read_int);
             if (!(*env)->ExceptionCheck(env) && ex == 0) {
-                jobject pi = (*env)->CallObjectMethod(env, jrep, g_bp_jni.parcel_read_typed_object,
-                                                      g_bp_jni.pkg_info_creator);
-                if (!(*env)->ExceptionCheck(env) && pi) {
-                    (*env)->CallStaticVoidMethod(env, g_bp_jni.guest_pm_compat_cls,
-                                                 g_bp_jni.patch_host_pkg_info,
-                                                 pi, node->guest_info);
-                    if (!(*env)->ExceptionCheck(env)) {
-                        patched = bp_write_typed_reply(env, out, pi);
+                jobject obj = (*env)->CallObjectMethod(env, jrep, g_bp_jni.parcel_read_typed_object,
+                                                       creator);
+                if (!(*env)->ExceptionCheck(env) && obj) {
+                    if (kind == PM_PATCH_PKG) {
+                        (*env)->CallStaticVoidMethod(env, g_bp_jni.guest_pm_compat_cls,
+                                                     g_bp_jni.patch_host_pkg_info,
+                                                     obj, node->guest_info);
+                    } else if (kind == PM_PATCH_APP) {
+                        (*env)->CallStaticVoidMethod(env, g_bp_jni.guest_pm_compat_cls,
+                                                     g_bp_jni.patch_host_app_info,
+                                                     obj, node->guest_info);
                     } else {
-                        bp_log_clear_exc(env, "pm patchHostPackageInfo");
+                        jstring jprimary = node->primary_activity[0]
+                                ? (*env)->NewStringUTF(env, node->primary_activity) : NULL;
+                        (*env)->CallStaticVoidMethod(env, g_bp_jni.guest_pm_compat_cls,
+                                                     g_bp_jni.patch_host_act_info,
+                                                     obj, node->guest_info, jprimary);
+                        if (jprimary) (*env)->DeleteLocalRef(env, jprimary);
+                    }
+                    if (!(*env)->ExceptionCheck(env)) {
+                        patched = bp_write_typed_reply(env, out, obj);
+                    } else {
+                        bp_log_clear_exc(env, "pm patch host reply");
                     }
                 } else if ((*env)->ExceptionCheck(env)) {
-                    bp_log_clear_exc(env, "pm read host PackageInfo");
+                    bp_log_clear_exc(env, "pm read host typed object");
                 }
             } else if ((*env)->ExceptionCheck(env)) {
                 bp_log_clear_exc(env, "pm read host exception header");
@@ -118,6 +190,60 @@ static binder_status_t forward_and_patch_host_pkg(JNIEnv *env, PmProxyNode *node
     }
     if (remote_reply) AParcel_delete(remote_reply);
     return rc;
+}
+
+static int rewrite_check_permission(JNIEnv *env, PmProxyNode *node, transaction_code_t code,
+                                    const AParcel *in, int32_t start_pos, AParcel *out,
+                                    binder_status_t *out_rc) {
+    jlong in_saved = 0;
+    jobject jin = bp_wrap_parcel(env, in, &in_saved);
+    if (!jin) return 0;
+
+    (*env)->CallVoidMethod(env, jin, g_bp_jni.parcel_set_data_pos, (jint)start_pos);
+    jstring perm = (jstring)(*env)->CallObjectMethod(env, jin, g_bp_jni.parcel_read_string);
+    jstring pkg = (jstring)(*env)->CallObjectMethod(env, jin, g_bp_jni.parcel_read_string);
+    jint after_pkg_pos = (*env)->CallIntMethod(env, jin, g_bp_jni.parcel_data_pos);
+    jint in_size = (*env)->CallIntMethod(env, jin, g_bp_jni.parcel_data_size);
+    if ((*env)->ExceptionCheck(env) || !pkg || !bp_jstring_equals(env, pkg, node->guest_pkg)) {
+        if ((*env)->ExceptionCheck(env)) bp_log_clear_exc(env, "pm checkPermission read");
+        bp_unwrap_parcel(env, jin, in_saved);
+        AParcel_setDataPosition(in, start_pos);
+        return 0;
+    }
+
+    AParcel *fwd = NULL;
+    binder_status_t rc = AIBinder_prepareTransaction(node->remote, &fwd);
+    if (rc != STATUS_OK || !fwd) {
+        bp_unwrap_parcel(env, jin, in_saved);
+        *out_rc = rc == STATUS_OK ? STATUS_FAILED_TRANSACTION : rc;
+        return 1;
+    }
+
+    jlong fwd_saved = 0;
+    jobject jfwd = bp_wrap_parcel(env, fwd, &fwd_saved);
+    int ok = 0;
+    if (jfwd) {
+        jstring jhost = (*env)->NewStringUTF(env, node->host_pkg);
+        (*env)->CallVoidMethod(env, jfwd, g_bp_jni.parcel_write_string, perm);
+        (*env)->CallVoidMethod(env, jfwd, g_bp_jni.parcel_write_string, jhost);
+        if (jhost) (*env)->DeleteLocalRef(env, jhost);
+        if (in_size > after_pkg_pos) {
+            (*env)->CallVoidMethod(env, jfwd, g_bp_jni.parcel_append_from,
+                                   jin, after_pkg_pos, (jint)(in_size - after_pkg_pos));
+        }
+        ok = !(*env)->ExceptionCheck(env);
+        if (!ok) bp_log_clear_exc(env, "pm checkPermission rewrite");
+        bp_unwrap_parcel(env, jfwd, fwd_saved);
+    }
+    bp_unwrap_parcel(env, jin, in_saved);
+    if (!ok) {
+        AParcel_delete(fwd);
+        *out_rc = STATUS_FAILED_TRANSACTION;
+        return 1;
+    }
+
+    *out_rc = bp_transact_and_copy(env, PM_IFACE, node->remote, code, &fwd, out);
+    return 1;
 }
 
 static binder_status_t pm_on_transact(AIBinder *binder, transaction_code_t code,
@@ -139,12 +265,12 @@ static binder_status_t pm_on_transact(AIBinder *binder, transaction_code_t code,
 
     int32_t start_pos = AParcel_getDataPosition(in);
     int32_t scode = (int32_t)code;
-    int is_pkg = scode > 0 && scode == node->tx_get_pkg;
-    int is_pkg_ver = scode > 0 && scode == node->tx_get_pkg_versioned;
-    int is_app = scode > 0 && scode == node->tx_get_app;
     binder_status_t rc;
 
-    if (is_pkg || is_pkg_ver || is_app) {
+    if (scode > 0 && (scode == node->tx_get_pkg || scode == node->tx_get_pkg_versioned
+                      || scode == node->tx_get_app)) {
+        int is_pkg_ver = scode == node->tx_get_pkg_versioned;
+        int is_app = scode == node->tx_get_app;
         jstring target = read_target_pkg(env, in, start_pos, is_pkg_ver);
         if (target && bp_jstring_equals(env, target, node->guest_pkg)) {
             jobject reply_obj = is_app ? node->guest_app_info : node->guest_info;
@@ -153,8 +279,57 @@ static binder_status_t pm_on_transact(AIBinder *binder, transaction_code_t code,
             bp_release_env(did_attach);
             return rc;
         }
-        if (target && bp_jstring_equals(env, target, node->host_pkg) && (is_pkg || is_pkg_ver)) {
-            rc = forward_and_patch_host_pkg(env, node, code, in, start_pos, out);
+        if (target && bp_jstring_equals(env, target, node->host_pkg)) {
+            rc = forward_and_patch_typed(env, node, code, in, start_pos, out,
+                                         is_app ? PM_PATCH_APP : PM_PATCH_PKG);
+            (*env)->PopLocalFrame(env, NULL);
+            bp_release_env(did_attach);
+            return rc;
+        }
+    } else if (scode > 0 && scode == node->tx_get_act) {
+        jstring pkg = NULL, cls = NULL;
+        if (read_component_name(env, in, start_pos, &pkg, &cls)) {
+            if (bp_jstring_equals(env, pkg, node->guest_pkg)) {
+                jstring jprimary = node->primary_activity[0]
+                        ? (*env)->NewStringUTF(env, node->primary_activity) : NULL;
+                jobject act = (*env)->CallStaticObjectMethod(
+                    env, g_bp_jni.guest_pm_compat_cls, g_bp_jni.find_guest_act_info,
+                    node->guest_info, jprimary, cls);
+                if (jprimary) (*env)->DeleteLocalRef(env, jprimary);
+                if (!(*env)->ExceptionCheck(env) && act) {
+                    rc = bp_write_typed_reply(env, out, act) ? STATUS_OK : STATUS_FAILED_TRANSACTION;
+                    (*env)->PopLocalFrame(env, NULL);
+                    bp_release_env(did_attach);
+                    return rc;
+                }
+                if ((*env)->ExceptionCheck(env)) bp_log_clear_exc(env, "pm findGuestActivityInfo");
+            } else if (bp_jstring_equals(env, pkg, node->host_pkg)) {
+                rc = forward_and_patch_typed(env, node, code, in, start_pos, out, PM_PATCH_ACT);
+                (*env)->PopLocalFrame(env, NULL);
+                bp_release_env(did_attach);
+                return rc;
+            }
+        }
+    } else if (scode > 0 && scode == node->tx_get_installer) {
+        jstring target = read_target_pkg(env, in, start_pos, 0);
+        if (target && bp_jstring_equals(env, target, node->guest_pkg)) {
+            rc = bp_write_string_reply(env, out, PM_INSTALLER_PKG)
+                    ? STATUS_OK : STATUS_FAILED_TRANSACTION;
+            (*env)->PopLocalFrame(env, NULL);
+            bp_release_env(did_attach);
+            return rc;
+        }
+    } else if (scode > 0 && scode == node->tx_get_uid) {
+        jstring target = read_target_pkg(env, in, start_pos, 0);
+        if (target && bp_jstring_equals(env, target, node->guest_pkg)) {
+            rc = bp_write_int_reply(env, out, (jint)getuid())
+                    ? STATUS_OK : STATUS_FAILED_TRANSACTION;
+            (*env)->PopLocalFrame(env, NULL);
+            bp_release_env(did_attach);
+            return rc;
+        }
+    } else if (scode > 0 && scode == node->tx_check_perm) {
+        if (rewrite_check_permission(env, node, code, in, start_pos, out, &rc)) {
             (*env)->PopLocalFrame(env, NULL);
             bp_release_env(did_attach);
             return rc;
@@ -172,10 +347,13 @@ static binder_status_t pm_on_transact(AIBinder *binder, transaction_code_t code,
 
 JNIEXPORT jobject JNICALL Java_com_xrdroid_sandbox_GuestBinderProxy_wrapPackageManager(
         JNIEnv *env, jclass clazz, jobject real_binder, jstring guest_pkg, jstring host_pkg,
-        jobject guest_info, jint tx_get_pkg, jint tx_get_pkg_versioned, jint tx_get_app) {
+        jobject guest_info, jstring primary_activity, jintArray tx_codes) {
     (void)clazz;
     bp_ensure_vm(env);
-    if (!real_binder || !guest_pkg || !host_pkg || !guest_info || !bp_init_jni(env)) return NULL;
+    if (!real_binder || !guest_pkg || !host_pkg || !guest_info || !tx_codes || !bp_init_jni(env)) {
+        return NULL;
+    }
+    if ((*env)->GetArrayLength(env, tx_codes) < PM_TX_COUNT) return NULL;
 
     pthread_mutex_lock(&g_bp_lock);
     if (g_pm_node && g_pm_node->proxy) {
@@ -184,6 +362,13 @@ JNIEXPORT jobject JNICALL Java_com_xrdroid_sandbox_GuestBinderProxy_wrapPackageM
         return existing;
     }
     pthread_mutex_unlock(&g_bp_lock);
+
+    jint codes[PM_TX_COUNT];
+    (*env)->GetIntArrayRegion(env, tx_codes, 0, PM_TX_COUNT, codes);
+    if ((*env)->ExceptionCheck(env)) {
+        bp_log_clear_exc(env, "wrapPackageManager tx_codes");
+        return NULL;
+    }
 
     jobject app_info = (*env)->GetObjectField(env, guest_info, g_bp_jni.pkg_info_app_info);
     if (!app_info) {
@@ -209,11 +394,16 @@ JNIEXPORT jobject JNICALL Java_com_xrdroid_sandbox_GuestBinderProxy_wrapPackageM
     node->guest_info = (*env)->NewGlobalRef(env, guest_info);
     node->guest_app_info = (*env)->NewGlobalRef(env, app_info);
     (*env)->DeleteLocalRef(env, app_info);
-    node->tx_get_pkg = tx_get_pkg;
-    node->tx_get_pkg_versioned = tx_get_pkg_versioned;
-    node->tx_get_app = tx_get_app;
+    node->tx_get_pkg = codes[PM_TX_GET_PKG];
+    node->tx_get_pkg_versioned = codes[PM_TX_GET_PKG_VERSIONED];
+    node->tx_get_app = codes[PM_TX_GET_APP];
+    node->tx_get_act = codes[PM_TX_GET_ACT];
+    node->tx_get_installer = codes[PM_TX_GET_INSTALLER];
+    node->tx_get_uid = codes[PM_TX_GET_UID];
+    node->tx_check_perm = codes[PM_TX_CHECK_PERM];
     bp_copy_jstring(env, guest_pkg, node->guest_pkg, sizeof(node->guest_pkg));
     bp_copy_jstring(env, host_pkg, node->host_pkg, sizeof(node->host_pkg));
+    bp_copy_jstring(env, primary_activity, node->primary_activity, sizeof(node->primary_activity));
 
     node->proxy = bp_create_proxy(PM_IFACE, pm_on_transact, node, &node->proxy_cls);
     if (!node->proxy) {

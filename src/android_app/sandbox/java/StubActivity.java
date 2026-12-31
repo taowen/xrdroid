@@ -52,6 +52,7 @@ public final class StubActivity extends NativeActivity {
             ResourcesLoader resources = new ResourcesLoader();
             resources.addProvider(ResourcesProvider.loadFromApk(fd));
             getResources().addLoaders(resources);
+            GuestPackageCompat.install(getApplicationContext(), apk, null, null);
             GuestFactory.mountFiles(this, apk, null);
         } catch (IOException e) {
             throw new IllegalStateException("Cannot mount guest assets", e);
