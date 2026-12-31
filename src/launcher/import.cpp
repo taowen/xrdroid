@@ -189,17 +189,30 @@ void Core::start_import(bool device, const fs::path &root, std::optional<bool> s
     auto match = import_match(item);
     if (!match.importable) continue;
     // A signed-in owner, else the active account, lets Meta supply missing
-    // files; with neither the import is local.
-    const auto id = match.game ? match.game->id : item.package;
-    std::string key = match.game ? owner_for(id) : std::string{};
-    auto usable = [&](const std::string &k) {
-      const auto *a = k.empty() ? nullptr : account(k);
-      return a && a->signed_in && !a->needs_reauth;
-    };
-    if (!usable(key)) key = usable(account_key_) ? account_key_ : std::string{};
-    decltype(vault_.load(key)) session;
-    if (!key.empty()) session = vault_.load(key);
-    if (!session) key = "local";
+    // files; with neither the import is local. On Android headsets, imported
+    // APKs stay pure-offline local installs (separate from Meta Store games).
+    std::string id;
+    std::string key;
+    std::string token;
+#ifdef __ANDROID__
+    if (!device) {
+      id = item.package;
+      key = "local";
+    } else
+#endif
+    {
+      id = match.game ? match.game->id : item.package;
+      key = match.game ? owner_for(id) : std::string{};
+      auto usable = [&](const std::string &k) {
+        const auto *a = k.empty() ? nullptr : account(k);
+        return a && a->signed_in && !a->needs_reauth;
+      };
+      if (!usable(key)) key = usable(account_key_) ? account_key_ : std::string{};
+      decltype(vault_.load(key)) session;
+      if (!key.empty()) session = vault_.load(key);
+      if (!session) key = "local";
+      else token = session->access_token;
+    }
     auto target = root.empty() ? settings_.games : root.lexically_normal();
     const auto *current = installed_package(item.package);
     if (current) target = root_of(*current);
@@ -210,9 +223,9 @@ void Core::start_import(bool device, const fs::path &root, std::optional<bool> s
       next.libraries.push_back(target);
       apply_settings(std::move(next), false);
     }
-    downloads_->enqueue_import(id, match.game ? match.game->name : item.label.empty() ? item.package : item.label,
-                               target,
-                               session ? session->access_token : std::string{}, key, item.spec, item.package);
+    const bool pure_local = key == "local" && token.empty() && id == item.package;
+    downloads_->enqueue_import(id, (!pure_local && match.game) ? match.game->name : item.label.empty() ? item.package : item.label,
+                               target, std::move(token), key, item.spec, item.package);
     // A new game takes the Steam choice, as an install does.
     if (!current && settings_.add_games_to_steam && steam_sync_allowed_)
       set_in_steam(id, steam.value_or(settings_.steam_add_new));

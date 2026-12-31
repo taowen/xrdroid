@@ -281,6 +281,10 @@ final class SandboxPackageStore {
         String pkg = pi.packageName;
         for (ProviderInfo p : pi.providers) {
             if (p == null) continue;
+            if (p.name != null && p.name.startsWith("org.venture_emu.game.PlatformInit")) {
+                Log.i(TAG, "Skipping guest standalone provider " + p.name);
+                continue;
+            }
             String proc = p.processName;
             if (proc == null || proc.isEmpty() || pkg.equals(proc)) {
                 out.add(p);

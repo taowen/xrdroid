@@ -21,6 +21,7 @@ struct Options {
   std::string smoke_view,
       smoke_select,                  // smoke_select: app id whose page to open
       smoke_install,                 // app id to install through the Install action
+      smoke_uninstall,               // app id to uninstall through Core::uninstall
       smoke_version;                 // a version shown as this build's (a pre-release's look); not saved
   fs::path smoke_report, screenshot; // screenshot: PNG of the last smoke frame
   fs::path smoke_import;             // a path scanned as if dropped on the window
@@ -32,7 +33,7 @@ struct Options {
   bool interactive() const {
     return !automation && !cli && !launch_requested && smoke_seconds == 0 &&
            !smoke_play && !smoke_auth && !smoke_details && smoke_view.empty() &&
-           smoke_select.empty() && smoke_install.empty() && smoke_report.empty() &&
+           smoke_select.empty() && smoke_install.empty() && smoke_uninstall.empty() && smoke_report.empty() &&
            screenshot.empty() && smoke_import.empty() && smoke_drops.empty();
   }
 };
@@ -77,6 +78,8 @@ inline Options parse_options(const std::vector<std::string> &args) {
       out.smoke_version = args[++i];
     else if (args[i] == "--smoke-install" && i + 1 < args.size())
       out.smoke_install = args[++i];
+    else if (args[i] == "--smoke-uninstall" && i + 1 < args.size())
+      out.smoke_uninstall = args[++i];
     else if (args[i] == "--smoke-import" && i + 1 < args.size())
       out.smoke_import = paths::from_utf8(args[++i]);
     else if (args[i] == "--smoke-debug-report" && i + 1 < args.size())

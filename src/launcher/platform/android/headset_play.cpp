@@ -587,19 +587,21 @@ GameSettings write_game_settings(const library::Install& install, const fs::path
 
 void install_in_sandbox(const library::Install& install, bool launch, const std::string& owner_scope,
                         const std::string& account, const Json& settings) {
-  if (launch && !install.plan.local && owner_scope.empty())
+  const bool offline = install.plan.local;
+  if (launch && !offline && owner_scope.empty())
     throw std::runtime_error("Missing sandbox owner session.");
   const auto* apk = first(install.plan, "apk");
   if (!apk || std::ranges::count(install.plan.files, "apk", &meta::File::kind) != 1)
     throw std::runtime_error("The sandbox requires a single game APK.");
-  Json request{{"package", install.plan.package}, {"launch", launch}, {"ownerScope", owner_scope},
+  Json request{{"package", install.plan.package}, {"launch", launch},
+               {"ownerScope", offline ? std::string{} : owner_scope},
                {"files", Json::array()},
                {"sha256", apk->sha256}, {"size", apk->size}, {"versionCode", install.plan.version_code}};
   if (launch) {
     request["appId"] = install.plan.app_id;
     request["binaryId"] = install.plan.binary_id;
     request["versionName"] = install.plan.version;
-    request["account"] = account.empty() ? "local" : account;
+    request["account"] = (offline || account.empty()) ? "local" : account;
   }
   fs::path apk_source;
   for (const auto& file : install.plan.files) {
@@ -624,7 +626,9 @@ void install_in_sandbox(const library::Install& install, bool launch, const std:
     request["files"].push_back(paths::utf8(install.directory / "plan.json"));
   }
   if (launch && !apk_source.empty()) {
-    const auto written = write_game_settings(install, apk_source, settings, host_identity());
+    auto effective_settings = settings.is_object() ? settings : Json::object();
+    effective_settings["offline"] = offline;
+    const auto written = write_game_settings(install, apk_source, effective_settings, host_identity());
     request["files"].push_back(paths::utf8(written.path));
   }
   auto* env = jni::env();

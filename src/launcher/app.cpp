@@ -482,7 +482,11 @@ void App::smoke_import() {
     for (const auto &item : import_local_.items)
       if (item.selected)
         if (auto match = import_match(item); match.importable)
+#ifdef __ANDROID__
+          smoke_import_jobs_.push_back(item.package);
+#else
           smoke_import_jobs_.push_back(match.game ? match.game->id : item.package);
+#endif
     try {
       start_import(false);
     } catch (...) {
@@ -503,6 +507,25 @@ void App::smoke_import() {
 #endif
   }
   finish({});
+}
+void App::smoke_uninstall() {
+  if (options_.smoke_uninstall.empty() || smoke_exit_ || smoke_uninstalled_ || refreshing_ || scanning_) return;
+  smoke_uninstalled_ = true;
+  auto install = installed(options_.smoke_uninstall, false);
+  if (!install) {
+    log::info("launcher", "Smoke uninstall: {} is not installed.", options_.smoke_uninstall);
+    smoke_exit_ = 0;
+    return;
+  }
+  try {
+    uninstall(*install);
+    log::info("launcher", "Smoke uninstall of {} completed.", options_.smoke_uninstall);
+    smoke_exit_ = 0;
+  } catch (...) {
+    smoke_uninstall_error_ = exception_text();
+    log::warn("launcher", "Smoke uninstall of {} failed: {}", options_.smoke_uninstall, smoke_uninstall_error_);
+    smoke_exit_ = 1;
+  }
 }
 void App::save_settings(bool announce) {
   auto next = settings_;
@@ -1309,6 +1332,7 @@ int App::run() {
       }
     }
     smoke_import();
+    smoke_uninstall();
     if (!options_.smoke_drops.empty() && !smoke_dropped_ && !installs_.empty() &&
         (options_.smoke_select.empty() || selected_ == options_.smoke_select)) {
       smoke_dropped_ = true;
@@ -1352,6 +1376,7 @@ int App::run() {
     if (timed_out || smoke_exit_) {
       if (exit_reason_.empty())
         exit_reason_ = timed_out ? "timeout"
+                       : !options_.smoke_uninstall.empty() ? (*smoke_exit_ == 0 ? "uninstall_complete" : "uninstall_failed")
                        : options_.smoke_import_start ? (*smoke_exit_ == 0 ? "import_complete" : "import_failed")
                        : (*smoke_exit_ == 0 ? "install_complete" : "install_failed");
       if (!options_.screenshot.empty())

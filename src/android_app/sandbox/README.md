@@ -36,6 +36,11 @@ adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActi
   - **Gorilla Tag（`4979055762136823`）**：701 MB OBB 通过 `Found 1 OBB files in folder!` 校验，Entitlement 通过并获取 Meta user nonce（`http=200`），持续提交双目投影帧（175+ 帧），`xr_input.py on`/`list` 列出 70+ 个动作；受限于非 Quest 3 设备无官方设备证明令牌，`ovr_DeviceApplicationIntegrity_GetIntegrityToken` 返回 `-20009`（在线 Mothership 登录预期限制）。
   - **自动化回归**：`tests/android_apk_test.py` 64/64 PASS、`venture_packaged_test.py` 6/6 阶段 PASS（含 `plan.json` 隔离断言）、`save_dir.c` 语法检查 PASS、`venture_sandbox_test.py` 适配新沙盒路径与类名。
 
+- **双路径支持（Meta 商店在线 / 本地 APK 导入纯离线）与 Photon 3.3.3 适配**：
+  - **Meta 商店在线路径**：保持 `CredentialBroker` / `PlatformService`、权益核实与 `AssetService` 完整在线流程；`headset_play.cpp` 为 Unity Oculus XR Plugin 自动生成 `venture-settings.json`（含 `androidBuild` Quest 3 身份，修复自带 `libvrapi.so` 垫片误判，仅检测系统分区 `libvrapi.so`）。
+  - **本地 APK 导入纯离线路径**：`import.cpp` 在 Android 端本地导入（`!device`）强制标记为纯本地（`plan.local = true`、`account = "local"`、不访问 Meta）；`core.cpp` 与 `headset_play.cpp` 跳过 `check_sandbox_entitlement`、`sandbox_owner_scope` 与 `serve_assets` 并写入 `offline: true`；`GuestPlatformInit.java` 以 `broker = null` 调用 `nativeAttach`（不启动 `PlatformBroker`）；`src/runtime/hle/ovrplatform/offline_provider.cpp` 移植自 `arctrl/OvrPlatformHook.cpp`（离线用户 `10000000000000001`、本地 `Entitlement`/`UserProof`/空成就与资产列表/排行榜 `1001`），零 Binder IPC、零 HTTP。
+  - **模块化拆分**：`PhotonGlowPatcher.java`（Photon `libvulkansurface.so` `AHardwareBuffer_acquire` 泄漏补丁，Build ID + ELF64 符号/PLT 双模式）、`sandbox_audio.c`（Sanbuff JNI `RegisterNatives` 音频 `AttributionSource` 改写，修复 Android 16 `AudioFlinger EX_SECURITY` / `errorCode=5001`）、`src/quest_layer/android_activity.h`（为 `OVRPlugin` `xrCreateInstance` 补齐 `XR_KHR_android_create_instance` 与当前 resumed 客体 `Activity`）。
+
 ## 对照 sanbuff-cpp
 
 | 来源 | 当前实现及差异 |

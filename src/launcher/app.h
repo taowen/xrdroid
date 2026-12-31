@@ -249,10 +249,12 @@ private:
   std::optional<std::string> smoke_install_home_;  // active account at start
   std::optional<int> smoke_exit_;
   bool smoke_import_started_ = false;
+  bool smoke_uninstalled_ = false;
   bool smoke_debug_reported_ = false;  // --smoke-debug-report written
   bool smoke_dropped_ = false;  // --smoke-drop files taken, once the library is read
   std::vector<std::string> smoke_import_jobs_;  // the queued imports' job ids
   std::string smoke_import_error_;
+  std::string smoke_uninstall_error_;
   std::string exit_reason_;
   float scale_ = 1;
   chrome::Frame chrome_{};  // last frame's window chrome, for the hit test
@@ -446,6 +448,7 @@ private:
   void draw_owner(const meta::Game &game, bool installed, float width);
   void smoke_install();
   void smoke_import();
+  void smoke_uninstall();
   // Settings' text fields applied (launcher::Core::apply_settings).
   void save_settings(bool announce = true);
   void report_smoke();

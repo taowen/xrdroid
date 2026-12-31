@@ -12,6 +12,7 @@ add_library(venture_ovrplatform STATIC
   model.cpp
   identity_iap.cpp
   local_store.cpp
+  offline_provider.cpp
   broker.cpp
   social.cpp
   horizon.cpp

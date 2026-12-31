@@ -9,6 +9,7 @@
 #include "cpu/native_entry.h"
 #include "hle/ovrplatform/asset_service.h"
 #include "hle/ovrplatform/hle.h"
+#include "hle/ovrplatform/offline_provider.h"
 #include "hle/ovrplatform/progression.h"
 
 namespace venture::ovrplatform {
@@ -71,41 +72,50 @@ NativePlatform::~NativePlatform() {
 
 void NativePlatform::start() {
   auto config = configure_();
-  identity_ = broker_identity(config.broker);
-  if (identity_.error != ErrorCode::none)
-    log::warn("ovrplatform", "the Venture app did not identify this game (error {}); Platform calls will fail",
-              static_cast<int>(identity_.error));
-  else
-    log::info("ovrplatform", "serving {} (app {}) account_selected={}", identity_.app.package, identity_.app.app_id,
-              !identity_.account.empty() && identity_.account != "local");
-  BrokerCall broker = config.broker;
-  if (!broker || identity_.error != ErrorCode::none) {
-    const auto error = identity_.error == ErrorCode::none ? ErrorCode::unavailable : identity_.error;
-    broker = [error](const Json&) { return Json{{"error", static_cast<int>(error)}}; };
-  }
-  auto provider = brokered_provider(identity_.app, identity_.account, broker, config.http);
   // Guest and host share the address space: handles are ordinary allocations.
   Memory memory{
       [](std::size_t size) { return static_cast<Handle>(reinterpret_cast<std::uintptr_t>(std::calloc(1, size))); },
       [](Handle address) { std::free(reinterpret_cast<void*>(static_cast<std::uintptr_t>(address))); },
   };
-  session_ = std::make_unique<Session>(identity_.app, provider, std::move(memory));
-  register_progression_handlers(*session_);
-  // Asset files: the catalog the Venture app copied beside the OBBs. Without
-  // it (or for another build's) the asset calls stay unanswered, as the HLE
-  // leaves them without an install.
-  if (std::error_code ec; !config.obb_dir.empty() && std::filesystem::is_regular_file(config.obb_dir / "plan.json", ec)) {
-    try {
-      register_asset_handlers(
-          *session_, std::make_shared<AssetService>(identity_.app, config.obb_dir, config.obb_dir.string(),
-                                                    asset_ownership_reader(provider, config.http),
-                                                    AssetLauncherCall(broker), config.language_state));
-    } catch (const std::exception& e) {
-      log::warn("ovrplatform", "asset files are unavailable: {}", e.what());
+  if (config.offline) {
+    identity_ = {};
+    session_ = std::make_unique<Session>(AppIdentity{}, offline_provider(), std::move(memory));
+    register_offline_handlers(*session_);
+    if (!config.cloud_dir.empty())
+      register_cloud_storage_handler(*session_, config.cloud_dir.string(), config.cloud_dir);
+    log::info("ovrplatform", "serving pure-offline local import (no Meta broker/network)");
+  } else {
+    identity_ = broker_identity(config.broker);
+    if (identity_.error != ErrorCode::none)
+      log::warn("ovrplatform", "the Venture app did not identify this game (error {}); Platform calls will fail",
+                static_cast<int>(identity_.error));
+    else
+      log::info("ovrplatform", "serving {} (app {}) account_selected={}", identity_.app.package, identity_.app.app_id,
+                !identity_.account.empty() && identity_.account != "local");
+    BrokerCall broker = config.broker;
+    if (!broker || identity_.error != ErrorCode::none) {
+      const auto error = identity_.error == ErrorCode::none ? ErrorCode::unavailable : identity_.error;
+      broker = [error](const Json&) { return Json{{"error", static_cast<int>(error)}}; };
     }
+    auto provider = brokered_provider(identity_.app, identity_.account, broker, config.http);
+    session_ = std::make_unique<Session>(identity_.app, provider, std::move(memory));
+    register_progression_handlers(*session_);
+    // Asset files: the catalog the Venture app copied beside the OBBs. Without
+    // it (or for another build's) the asset calls stay unanswered, as the HLE
+    // leaves them without an install.
+    if (std::error_code ec; !config.obb_dir.empty() && std::filesystem::is_regular_file(config.obb_dir / "plan.json", ec)) {
+      try {
+        register_asset_handlers(
+            *session_, std::make_shared<AssetService>(identity_.app, config.obb_dir, config.obb_dir.string(),
+                                                      asset_ownership_reader(provider, config.http),
+                                                      AssetLauncherCall(broker), config.language_state));
+      } catch (const std::exception& e) {
+        log::warn("ovrplatform", "asset files are unavailable: {}", e.what());
+      }
+    }
+    if (!config.cloud_dir.empty())
+      register_cloud_storage_handler(*session_, config.cloud_dir.string(), config.cloud_dir);
   }
-  if (!config.cloud_dir.empty())
-    register_cloud_storage_handler(*session_, config.cloud_dir.string(), config.cloud_dir);
 
   std::unordered_map<std::string_view, hle::Handler> handlers;
   for (const auto& entry : exports()) handlers.emplace(entry.name, entry.handler);

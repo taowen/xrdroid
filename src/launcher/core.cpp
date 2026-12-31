@@ -1895,13 +1895,15 @@ static void check_sandbox_entitlement(const meta::Plan& plan, const std::string&
 void Core::sandbox_game(const library::Install& install, bool launch, const library::LaunchChoice& choice) {
   const std::string id = install.id();
   if (launch_pending_.contains(id)) throw std::runtime_error("This game is still being installed in the sandbox.");
-  const auto* game = account_game(id, choice.account_key);
-  if (!install.plan.local && (!game || choice.status == library::LaunchStatus::reconnect))
+  const bool offline = install.plan.local;
+  const std::string account_key = offline ? std::string("local") : choice.account_key;
+  const auto* game = offline ? nullptr : account_game(id, account_key);
+  if (!offline && (!game || choice.status == library::LaunchStatus::reconnect))
     throw std::runtime_error("Sign in with the Meta account that owns this game.");
   if (game && game->trial_seconds)
     throw std::runtime_error("Time-limited trials are not supported in the sandbox.");
-  const auto scope = launch && !install.plan.local
-                         ? headset::sandbox_owner_scope(choice.account_key, false) : std::string{};
+  const auto scope = launch && !offline
+                         ? headset::sandbox_owner_scope(account_key, false) : std::string{};
   Json headset_settings = Json::object();
   if (launch) {
     const auto override_it = settings_.game_display.find(id);
@@ -1916,17 +1918,18 @@ void Core::sandbox_game(const library::Install& install, bool launch, const libr
                             {"resolution", library::resolution_environment(display)},
                             {"rate", library::frame_rate_environment(display)},
                             {"scale", library::eye_scale_environment(display)},
-                            {"overlay", library::overlay_environment(display)}};
+                            {"overlay", library::overlay_environment(display)},
+                            {"offline", offline}};
   }
   launch_pending_.insert(id);
-  notice_ = launch && !install.plan.local ? "正在向 Meta 核实游戏权益…" : "正在安装到沙盒…";
-  headset_worker_->submit([this, install, id, launch, scope, key = choice.account_key,
+  notice_ = launch && !offline ? "正在向 Meta 核实游戏权益…" : "正在安装到沙盒…";
+  headset_worker_->submit([this, install, id, launch, offline, scope, key = account_key,
                            headset_settings = std::move(headset_settings)](std::stop_token stop) -> Worker::Completion {
     std::string failure;
     try {
-      if (launch && !install.plan.local && !stop.stop_requested())
+      if (launch && !offline && !stop.stop_requested())
         check_sandbox_entitlement(install.plan, key, stop);
-      if (launch && downloads_)
+      if (launch && !offline && downloads_)
         headset::serve_assets(
             install.plan.package, install.directory,
             download::asset_launcher_handler(*downloads_, data_, root_of(install), install.directory, key),
@@ -2033,14 +2036,20 @@ std::optional<std::uint64_t> Core::android_2d_download(std::string_view id) cons
 }
 void Core::launch_game(std::string_view id, std::string_view requested,
                        const LaunchDetails& details, std::shared_ptr<LaunchRequest> reply) {
+  const std::string game_id(id);
+  auto i = installed(game_id);
+#ifdef __ANDROID__
+  if (i && i->plan.local) {
+    sandbox_game(*i, true, library::LaunchChoice{});
+    return;
+  }
+#endif
   // Any installed game launches; the account only decides whose platform
   // answers the game gets.
   auto choice = requested == "local" ? library::LaunchChoice{}
                                      : launch_choice(id, requested);
   if (choice.status == library::LaunchStatus::reconnect)
     throw std::runtime_error(i18n::tr("Reconnect that account before playing, or choose another."));
-  const std::string game_id(id);
-  auto i = installed(game_id);
   if (!i) {
     // Name an expansion file the plan requires and the install lacks, rather
     // than leaving the game to fail on it later without saying which.

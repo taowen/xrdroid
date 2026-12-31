@@ -31,6 +31,7 @@ const char* const kNames[] = {
 
 jclass g_broker = nullptr;
 jmethodID g_call = nullptr;
+bool g_offline = false;
 std::filesystem::path g_cloud, g_obb, g_files;
 
 Json broker_call(const Json& request) {
@@ -46,9 +47,13 @@ Json broker_call(const Json& request) {
 
 ovrplatform::NativePlatformConfig configure() {
   ovrplatform::NativePlatformConfig config;
-  if (g_broker) config.broker = broker_call;
-  else log::warn("ovrplatform", "Venture's PlatformInit did not run in this game: no Meta account is available");
-  config.http = ovrplatform::meta_http_transport();
+  if (g_offline) {
+    config.offline = true;
+  } else {
+    if (g_broker) config.broker = broker_call;
+    else log::warn("ovrplatform", "Venture's PlatformInit did not run in this game: no Meta account is available");
+    config.http = ovrplatform::meta_http_transport();
+  }
   config.cloud_dir = g_cloud;
   config.obb_dir = g_obb;
   config.extra_exports = ovrplatform::native_microphone_exports();
@@ -75,13 +80,18 @@ extern "C" JNIEXPORT void JNICALL Java_org_venture_1emu_game_PlatformInit_native
     JNIEnv* env, jclass, jobject context, jstring files, jstring cache, jstring external, jstring obb, jint sdk,
     jclass broker) {
   android::attach(env, context, {android::utf8(env, files), android::utf8(env, cache), {}, sdk});
-  if (!g_broker) {
-    g_broker = static_cast<jclass>(env->NewGlobalRef(broker));
-    g_call = env->GetStaticMethodID(g_broker, "call", "(Ljava/lang/String;)Ljava/lang/String;");
-    if (!g_call) {
-      android::take_exception(env);
-      env->DeleteGlobalRef(g_broker);
-      g_broker = nullptr;
+  if (!broker) {
+    g_offline = true;
+  } else {
+    g_offline = false;
+    if (!g_broker) {
+      g_broker = static_cast<jclass>(env->NewGlobalRef(broker));
+      g_call = env->GetStaticMethodID(g_broker, "call", "(Ljava/lang/String;)Ljava/lang/String;");
+      if (!g_call) {
+        android::take_exception(env);
+        env->DeleteGlobalRef(g_broker);
+        g_broker = nullptr;
+      }
     }
   }
   if (external) g_cloud = std::filesystem::path(android::utf8(env, external)) / "cloud" / "data";
