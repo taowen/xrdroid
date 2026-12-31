@@ -110,6 +110,7 @@ final class SandboxRuntime {
         SandboxCompat.nativeInstallAudioHooks();
 
         // 4) Pre-create genuine guest LoadedApk + single shared PathClassLoader.
+        ClassLoader guestLoader;
         try {
             Object at = Class.forName("android.app.ActivityThread")
                     .getMethod("currentActivityThread").invoke(null);
@@ -125,7 +126,7 @@ final class SandboxRuntime {
                     + File.pathSeparator + guestApk.getPath() + "!/lib/arm64-v8a";
             ClassLoader boot = Object.class.getClassLoader();
             File entrySo = new File(buildDir, "entry.so");
-            ClassLoader guestLoader = new GuestClassLoader(
+            guestLoader = new GuestClassLoader(
                     dexPath, libPath, boot, SandboxPackageStore.nativeLibName(), entrySo);
             setField(loadedApk, "mClassLoader", guestLoader);
             setField(loadedApk, "mDefaultClassLoader", guestLoader);
@@ -167,6 +168,7 @@ final class SandboxRuntime {
         }
         Log.i(TAG, "Starting Sanbuff-virtualized guest " + guestPkg + "/" + mainActivity);
         SandboxLifecycle.launchMainActivity(guestPkg, mainActivity);
+        PhotonMedia.attachIfNeeded(appCtx, guestPkg, guestLoader);
     }
 
     private static void mountVirtualFilesystem(Context appCtx, File buildDir, File guestApk,
