@@ -7,7 +7,8 @@ include(${PROJECT_SOURCE_DIR}/cmake/OpenXRSdk.cmake)
 
 include(${PROJECT_SOURCE_DIR}/cmake/QuestLayerExtensions.cmake)
 
-add_library(venture_quest_layer_core STATIC layer.cpp anchors.cpp scene.cpp records.cpp frame_timing.cpp
+add_library(venture_quest_layer_core STATIC layer.cpp layer_frame.cpp layer_swapchain.cpp
+  layer_profiles.cpp layer_extensions.cpp anchors.cpp scene.cpp records.cpp frame_timing.cpp
   hands.cpp hand_actions.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/xr/hands.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/core/device_identity.cpp)
