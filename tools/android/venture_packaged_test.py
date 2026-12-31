@@ -81,6 +81,7 @@ def main():
                     print(line)
                     log.append(line)
             shell(f"cd {root} && test ! -s obb/main.obb && test ! -s obb/patch.obb && test ! -e files/save "
+                  f"&& test ! -e files/sym && test ! -e files/tmp-ops && test ! -e files/tmp-link "
                   f"&& test ! -e external/ext-save && test ! -e external-cache/ext-cache")
         finally:
             shell(f"rm -r {root}")

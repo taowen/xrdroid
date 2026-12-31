@@ -290,6 +290,56 @@ public final class PackagedGuestTest {
         System.out.println("PASS native AIBinder IPackageManager$Stub$Proxy (pkg/app/act/installer/uid/perm)");
     }
 
+    private static void checkNativeAppOpsProxy(String pkg) throws Exception {
+        Class<?> sm = Class.forName("android.os.ServiceManager");
+        android.os.IBinder realBinder = (android.os.IBinder) sm.getMethod("getService", String.class)
+                .invoke(null, "appops");
+        check(realBinder != null, "missing system appops binder");
+
+        int[] txCodes = GuestBinderProxy.resolveAppOpsTxCodes();
+        for (int i = 0; i < txCodes.length; ++i) {
+            check(txCodes[i] > 0, "unresolved AppOps tx code index " + i);
+        }
+
+        int uid = android.os.Process.myUid();
+        String effectiveHostPkg = uid == 2000 ? "com.android.shell" : HOST;
+        Object rawAppOps = GuestBinderProxy.asInterface(
+                "com.android.internal.app.IAppOpsService$Stub", realBinder);
+        Method rawCheckPkg = findPmMethod(rawAppOps.getClass(), "checkPackage", 2);
+        boolean rawRejected = false;
+        try {
+            int rawMode = ((Integer) rawCheckPkg.invoke(rawAppOps, Integer.valueOf(uid), pkg)).intValue();
+            rawRejected = rawMode != 0;
+        } catch (java.lang.reflect.InvocationTargetException e) {
+            rawRejected = e.getCause() instanceof SecurityException;
+        }
+        check(rawRejected, "raw IAppOpsService.checkPackage unexpectedly allowed guest pkg");
+
+        android.os.IBinder proxyBinder = GuestBinderProxy.wrapAppOps(
+                realBinder, pkg, effectiveHostPkg, txCodes);
+        check(proxyBinder != null, "wrapAppOps returned null");
+        Object appOpsProxy = GuestBinderProxy.asInterface(
+                "com.android.internal.app.IAppOpsService$Stub", proxyBinder);
+        check(appOpsProxy != null && !java.lang.reflect.Proxy.isProxyClass(appOpsProxy.getClass())
+                && "com.android.internal.app.IAppOpsService$Stub$Proxy".equals(appOpsProxy.getClass().getName()),
+                "unexpected AppOps proxy class: " + (appOpsProxy == null ? "null" : appOpsProxy.getClass().getName()));
+
+        Method checkPkg = findPmMethod(appOpsProxy.getClass(), "checkPackage", 2);
+        int mode = ((Integer) checkPkg.invoke(appOpsProxy, Integer.valueOf(uid), pkg)).intValue();
+        check(mode == 0, "proxied checkPackage failed: mode=" + mode);
+
+        Method checkOp = findPmMethod(appOpsProxy.getClass(), "checkOperation", 3);
+        Method checkOpRaw = findPmMethod(appOpsProxy.getClass(), "checkOperationRaw", 4);
+        int opMode = ((Integer) checkOp.invoke(appOpsProxy, Integer.valueOf(3),
+                Integer.valueOf(uid), pkg)).intValue();
+        int opRawMode = ((Integer) checkOpRaw.invoke(appOpsProxy, Integer.valueOf(3),
+                Integer.valueOf(uid), pkg, null)).intValue();
+        check(opMode >= 0 && opRawMode >= 0,
+                "proxied checkOperation/Raw failed: op=" + opMode + " raw=" + opRawMode);
+
+        System.out.println("PASS native AIBinder IAppOpsService$Stub$Proxy (checkPackage/checkOperation/checkOperationRaw)");
+    }
+
     private static void exercise(String[] args) throws Exception {
         if (Looper.myLooper() == null) Looper.prepareMainLooper();
         com.xrdroid.venture.SandboxSessionTest.run();
@@ -334,7 +384,10 @@ public final class PackagedGuestTest {
         Method filter = StubActivity.class.getDeclaredMethod("installGuestFilter");
         filter.setAccessible(true);
         filter.invoke(null);
-        if (GAME.equals(pkg) && "create".equals(args[2])) checkNativePackageManagerProxy(root, pkg, apk);
+        if (GAME.equals(pkg) && "create".equals(args[2])) {
+            checkNativePackageManagerProxy(root, pkg, apk);
+            checkNativeAppOpsProxy(pkg);
+        }
         System.out.println("Base filter installed");
 
         // Exercise the production DEX loader in an app_process without the
@@ -394,6 +447,45 @@ public final class PackagedGuestTest {
             try (OutputStream out = Files.newOutputStream(new File(base.getExternalCacheDir(), "ext-cache").toPath())) {
                 out.write(value);
             }
+            File hostSave = new File(base.getFilesDir(), "save");
+            check(Os.access(hostSave.getPath(), OsConstants.R_OK), "faccessat/faccessat2 failed");
+            check(Os.statvfs(hostSave.getPath()).f_bsize > 0, "statfs failed");
+            Path sym = new File(base.getFilesDir(), "sym").toPath();
+            Os.symlink("save", sym.toString());
+            check("save".equals(Files.readSymbolicLink(sym).toString()), "readlinkat mismatch");
+            check(Files.isSymbolicLink(new File(app.getFilesDir(), "sym").toPath()), "symlink not redirected");
+            Files.delete(sym);
+            File tmpOps = new File(base.getFilesDir(), "tmp-ops");
+            File tmpLink = new File(base.getFilesDir(), "tmp-link");
+            Files.write(tmpOps.toPath(), new byte[]{1, 2, 3, 4});
+            Os.chmod(tmpOps.getPath(), 0600);
+            check(tmpOps.setLastModified(1700000000000L), "utimensat failed");
+            boolean usedPathTruncate = false;
+            try {
+                Object libcoreOs = Class.forName("libcore.io.Libcore").getField("os").get(null);
+                libcoreOs.getClass().getMethod("truncate", String.class, long.class)
+                        .invoke(libcoreOs, tmpOps.getPath(), Long.valueOf(2L));
+                usedPathTruncate = true;
+            } catch (NoSuchMethodException | ClassNotFoundException ignored) {
+                try (java.io.RandomAccessFile raf = new java.io.RandomAccessFile(tmpOps, "rw")) {
+                    raf.setLength(2L);
+                }
+            }
+            check(Files.size(tmpOps.toPath()) == 2, "truncate size mismatch (pathTruncate=" + usedPathTruncate + ")");
+            try {
+                Os.link(tmpOps.getPath(), tmpLink.getPath());
+                check(new File(app.getFilesDir(), "tmp-link").exists(), "hardlink not redirected");
+                check(tmpLink.delete(), "cleanup tmp-link");
+            } catch (android.system.ErrnoException e) {
+                // Android SELinux denies linkat() in /data/local/tmp for shell.
+                check(e.errno == OsConstants.EACCES || e.errno == OsConstants.EPERM,
+                        "unexpected linkat error: " + e.errno);
+            }
+            check(tmpOps.renameTo(tmpLink), "renameat failed");
+            check(new File(app.getFilesDir(), "tmp-link").exists()
+                    && !new File(app.getFilesDir(), "tmp-ops").exists(), "renameat not redirected");
+            check(tmpLink.delete(), "cleanup tmp-link after rename");
+            System.out.println("PASS seccomp Android 16 path syscalls (access/statfs/symlink/readlink/chmod/utimensat/truncate/link)");
         }
         try (InputStream in = app.openFileInput("save")) {
             check(in.read() == value && in.read() == -1, "restore");

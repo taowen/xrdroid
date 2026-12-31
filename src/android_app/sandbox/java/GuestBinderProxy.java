@@ -6,6 +6,7 @@ import android.os.IBinder;
 import android.util.Log;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.Map;
 
 /**
  * Bridge to the native libbinder_ndk proxy layer (binder_proxy.c).
@@ -25,12 +26,22 @@ final class GuestBinderProxy {
     static final int PM_TX_GET_UID = 5;
     static final int PM_TX_CHECK_PERM = 6;
 
+    static final int APPOPS_TX_CHECK_OP = 0;
+    static final int APPOPS_TX_CHECK_OP_RAW = 1;
+    static final int APPOPS_TX_NOTE_OP = 2;
+    static final int APPOPS_TX_CHECK_PKG = 3;
+    static final int APPOPS_TX_START_OP = 4;
+    static final int APPOPS_TX_FINISH_OP = 5;
+
     static native IBinder wrapActivityTaskManager(IBinder realBinder, String guestPkg, String hostPkg,
                                                     int txStartActivity, int txStartActivityAsUser);
 
     static native IBinder wrapPackageManager(IBinder realBinder, String guestPkg, String hostPkg,
                                              PackageInfo guestInfo, String primaryActivity,
                                              int[] txCodes);
+
+    static native IBinder wrapAppOps(IBinder realBinder, String guestPkg, String hostPkg,
+                                     int[] txCodes);
 
     static int[] resolvePackageManagerTxCodes() {
         String pmStub = "android.content.pm.IPackageManager$Stub";
@@ -45,6 +56,34 @@ final class GuestBinderProxy {
             txUid,
             resolveTransactionCode(pmStub, "checkPermission"),
         };
+    }
+
+    static int[] resolveAppOpsTxCodes() {
+        String stub = "com.android.internal.app.IAppOpsService$Stub";
+        return new int[]{
+            resolveTransactionCode(stub, "checkOperation"),
+            resolveTransactionCode(stub, "checkOperationRaw"),
+            resolveTransactionCode(stub, "noteOperation"),
+            resolveTransactionCode(stub, "checkPackage"),
+            resolveTransactionCode(stub, "startOperation"),
+            resolveTransactionCode(stub, "finishOperation"),
+        };
+    }
+
+    @SuppressWarnings("unchecked")
+    static void cacheServiceBinder(String serviceName, IBinder proxyBinder) {
+        if (serviceName == null || proxyBinder == null) return;
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            Field sCacheField = sm.getDeclaredField("sCache");
+            sCacheField.setAccessible(true);
+            Object cache = sCacheField.get(null);
+            if (cache instanceof Map) {
+                ((Map<String, IBinder>) cache).put(serviceName, proxyBinder);
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Cannot update ServiceManager.sCache[" + serviceName + "]: " + t.getMessage());
+        }
     }
 
     static int resolveTransactionCode(String stubClassName, String methodName) {

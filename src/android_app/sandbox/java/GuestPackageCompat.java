@@ -25,6 +25,7 @@ import java.lang.reflect.Method;
 final class GuestPackageCompat {
     private static final String TAG = "XRdroid";
     private static final String PM_STUB = "android.content.pm.IPackageManager$Stub";
+    private static final String APPOPS_STUB = "com.android.internal.app.IAppOpsService$Stub";
     private static boolean installed;
 
     private GuestPackageCompat() {}
@@ -82,6 +83,7 @@ final class GuestPackageCompat {
                 if (mPmField != null) mPmField.set(pm, stubProxy);
             } catch (Throwable ignored) {
             }
+            GuestBinderProxy.cacheServiceBinder("package", proxyBinder);
             disableCache("disablePackageInfoCache");
             disableCache("disableApplicationInfoCache");
             disableCache("clearPackageNameCache");
@@ -95,8 +97,51 @@ final class GuestPackageCompat {
                     + ", txInst=" + txCodes[GuestBinderProxy.PM_TX_GET_INSTALLER]
                     + ", txUid=" + txCodes[GuestBinderProxy.PM_TX_GET_UID]
                     + ", txPerm=" + txCodes[GuestBinderProxy.PM_TX_CHECK_PERM] + ")");
+            installAppOpsProxy(app, guestPkg, hostPkg);
         } catch (Throwable t) {
             Log.w(TAG, "GuestPackageCompat unavailable: " + t.getMessage());
+        }
+    }
+
+    private static void installAppOpsProxy(Context app, String guestPkg, String hostPkg) {
+        try {
+            IBinder realBinder = null;
+            Object appOps = app.getSystemService(Context.APP_OPS_SERVICE);
+            Field serviceField = appOps != null ? findField(appOps.getClass(), "mService") : null;
+            try {
+                Class<?> sm = Class.forName("android.os.ServiceManager");
+                Object b = sm.getMethod("getService", String.class).invoke(null, "appops");
+                if (b instanceof IBinder) realBinder = (IBinder) b;
+            } catch (Throwable ignored) {
+            }
+            if (realBinder == null && serviceField != null) {
+                Object svc = serviceField.get(appOps);
+                if (svc instanceof IInterface) realBinder = ((IInterface) svc).asBinder();
+            }
+            if (realBinder == null) return;
+
+            int[] txCodes = GuestBinderProxy.resolveAppOpsTxCodes();
+            IBinder proxyBinder = GuestBinderProxy.wrapAppOps(realBinder, guestPkg, hostPkg, txCodes);
+            Object stubProxy = GuestBinderProxy.asInterface(APPOPS_STUB, proxyBinder);
+            if (stubProxy == null || java.lang.reflect.Proxy.isProxyClass(stubProxy.getClass())) {
+                Log.w(TAG, "GuestPackageCompat IAppOpsService proxy rejected: "
+                        + (stubProxy == null ? "null" : stubProxy.getClass().getName()));
+                return;
+            }
+            GuestBinderProxy.cacheServiceBinder("appops", proxyBinder);
+            if (serviceField != null) {
+                serviceField.set(appOps, stubProxy);
+            }
+            Log.i(TAG, "GuestPackageCompat IAppOpsService AIBinder proxy installed for " + guestPkg
+                    + " (" + stubProxy.getClass().getName()
+                    + ", txCheck=" + txCodes[GuestBinderProxy.APPOPS_TX_CHECK_OP]
+                    + ", txRaw=" + txCodes[GuestBinderProxy.APPOPS_TX_CHECK_OP_RAW]
+                    + ", txNote=" + txCodes[GuestBinderProxy.APPOPS_TX_NOTE_OP]
+                    + ", txPkg=" + txCodes[GuestBinderProxy.APPOPS_TX_CHECK_PKG]
+                    + ", txStart=" + txCodes[GuestBinderProxy.APPOPS_TX_START_OP]
+                    + ", txFinish=" + txCodes[GuestBinderProxy.APPOPS_TX_FINISH_OP] + ")");
+        } catch (Throwable t) {
+            Log.w(TAG, "GuestPackageCompat IAppOpsService unavailable: " + t.getMessage());
         }
     }
 

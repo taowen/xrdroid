@@ -4,7 +4,8 @@ add_library(xrdroid_seccomp SHARED
   seccomp_trap.c
   binder_proxy_core.c
   binder_proxy_atm.c
-  binder_proxy_pm.c)
+  binder_proxy_pm.c
+  binder_proxy_appops.c)
 target_link_libraries(xrdroid_seccomp PRIVATE log binder_ndk)
 target_compile_options(xrdroid_seccomp PRIVATE -Wall -Wextra -Werror)
 target_link_options(xrdroid_seccomp PRIVATE -Wl,-z,nodelete)

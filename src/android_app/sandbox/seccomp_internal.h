@@ -20,6 +20,13 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#ifndef __NR_faccessat2
+#define __NR_faccessat2 439
+#endif
+#ifndef __NR_fchmodat2
+#define __NR_fchmodat2 452
+#endif
+
 #ifdef XRDROID_SECCOMP_SINGLE_TU
 #define SC_INTERNAL static
 #else

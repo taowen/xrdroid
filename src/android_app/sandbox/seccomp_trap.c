@@ -207,6 +207,27 @@ static __attribute__((noinline)) long handle_statx(const unsigned long *args) {
                    (long)args[3], (long)args[4], 0);
 }
 
+static __attribute__((noinline)) long handle_path0(int nr, const unsigned long *args) {
+    char mapped[PATH_MAX];
+    if (rewrite_save_path(args[0], mapped))
+        return raw_svc(nr, (long)mapped, (long)args[1], 0, 0, 0, 0);
+    return raw_svc(nr, (long)args[0], (long)args[1], 0, 0, 0, 0);
+}
+
+static __attribute__((noinline)) long handle_inotify_watch(const unsigned long *args) {
+    char mapped[PATH_MAX];
+    if (rewrite_save_path(args[1], mapped))
+        return raw_svc(__NR_inotify_add_watch, (long)args[0], (long)mapped, (long)args[2], 0, 0, 0);
+    return raw_svc(__NR_inotify_add_watch, (long)args[0], (long)args[1], (long)args[2], 0, 0, 0);
+}
+
+static __attribute__((noinline)) long handle_symlinkat(const unsigned long *args) {
+    char mapped[PATH_MAX];
+    if (rewrite_save_path(args[2], mapped))
+        return raw_svc(__NR_symlinkat, (long)args[0], AT_FDCWD, (long)mapped, 0, 0, 0);
+    return raw_svc(__NR_symlinkat, (long)args[0], (long)args[1], (long)args[2], 0, 0, 0);
+}
+
 static __attribute__((noinline)) long handle_path_at(int nr, const unsigned long *args) {
     char mapped[PATH_MAX];
     if (rewrite_save_path(args[1], mapped))
@@ -214,7 +235,7 @@ static __attribute__((noinline)) long handle_path_at(int nr, const unsigned long
     return raw_svc(nr, (long)args[0], (long)args[1], (long)args[2], (long)args[3], 0, 0);
 }
 
-static __attribute__((noinline)) long handle_rename(int nr, const unsigned long *args) {
+static __attribute__((noinline)) long handle_dual_path(int nr, const unsigned long *args) {
     char old_mapped[PATH_MAX], new_mapped[PATH_MAX];
     int old_rw = rewrite_save_path(args[1], old_mapped);
     int new_rw = rewrite_save_path(args[3], new_mapped);
@@ -222,7 +243,7 @@ static __attribute__((noinline)) long handle_rename(int nr, const unsigned long 
     long old_p = old_rw ? (long)old_mapped : (long)args[1];
     long new_dir = new_rw ? AT_FDCWD : (long)args[2];
     long new_p = new_rw ? (long)new_mapped : (long)args[3];
-    long rflags = (nr == __NR_renameat2) ? (long)args[4] : 0;
+    long rflags = (nr == __NR_renameat2 || nr == __NR_linkat) ? (long)args[4] : 0;
     return raw_svc(nr, old_dir, old_p, new_dir, new_p, rflags, 0);
 }
 
@@ -316,10 +337,18 @@ SC_INTERNAL void archive_dispatch(int sig, siginfo_t *info, void *context) {
         args[0] = (unsigned long)handle_statx(args);
     } else if (nr == __NR_openat) {
         args[0] = (unsigned long)handle_openat(args);
-    } else if (nr == __NR_mkdirat || nr == __NR_unlinkat || nr == __NR_faccessat) {
+    } else if (nr == __NR_mkdirat || nr == __NR_unlinkat || nr == __NR_faccessat ||
+               nr == __NR_faccessat2 || nr == __NR_fchmodat || nr == __NR_fchmodat2 ||
+               nr == __NR_readlinkat || nr == __NR_utimensat) {
         args[0] = (unsigned long)handle_path_at(nr, args);
-    } else if (nr == __NR_renameat || nr == __NR_renameat2) {
-        args[0] = (unsigned long)handle_rename(nr, args);
+    } else if (nr == __NR_statfs || nr == __NR_truncate) {
+        args[0] = (unsigned long)handle_path0(nr, args);
+    } else if (nr == __NR_inotify_add_watch) {
+        args[0] = (unsigned long)handle_inotify_watch(args);
+    } else if (nr == __NR_symlinkat) {
+        args[0] = (unsigned long)handle_symlinkat(args);
+    } else if (nr == __NR_renameat || nr == __NR_renameat2 || nr == __NR_linkat) {
+        args[0] = (unsigned long)handle_dual_path(nr, args);
     } else {
         args[0] = (unsigned long)raw_svc(nr, (long)args[0], (long)args[1], (long)args[2],
                                           (long)args[3], (long)args[4], (long)args[5]);

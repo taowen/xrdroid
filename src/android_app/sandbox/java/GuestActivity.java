@@ -65,6 +65,7 @@ public abstract class GuestActivity extends Activity {
                     return;
                 }
                 instanceField.set(singleton, stubProxy);
+                GuestBinderProxy.cacheServiceBinder("activity_task", proxyBinder);
                 hooked = true;
                 Log.i("XRdroid", "GuestActivity AIBinder proxy installed: "
                         + stubProxy.getClass().getName()

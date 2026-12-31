@@ -164,7 +164,7 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_registerExpansion(
     ++expansion_count;
 }
 
-static unsigned int build_archive_rules(struct sock_filter rules[64]) {
+static unsigned int build_archive_rules(struct sock_filter rules[96]) {
     uintptr_t svc_pc = (uintptr_t)raw_svc_resume;
     unsigned int n = 0;
     // Allow internal syscalls issued from raw_svc without re-trapping.
@@ -186,8 +186,10 @@ static unsigned int build_archive_rules(struct sock_filter rules[64]) {
     }
     if (save_map_count > 0) {
         static const unsigned int save_nrs[] = {
-            __NR_openat, __NR_mkdirat, __NR_unlinkat, __NR_faccessat,
-            __NR_renameat, __NR_renameat2, __NR_statx
+            __NR_openat, __NR_mkdirat, __NR_unlinkat, __NR_faccessat, __NR_faccessat2,
+            __NR_renameat, __NR_renameat2, __NR_statx, __NR_readlinkat,
+            __NR_symlinkat, __NR_linkat, __NR_truncate, __NR_statfs,
+            __NR_fchmodat, __NR_fchmodat2, __NR_utimensat, __NR_inotify_add_watch
         };
         for (size_t i = 0; i < sizeof(save_nrs) / sizeof(save_nrs[0]); ++i) {
             rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, save_nrs[i], 0, 1);
@@ -314,7 +316,7 @@ static int mount_archive(const char *host, const char *guest, unsigned int count
     }
     reader_count = count;
     if (count) guest_archive = reader_info[0];
-    struct sock_filter rules[64];
+    struct sock_filter rules[96];
     struct sock_fprog program = {(unsigned short)build_archive_rules(rules), rules};
     struct sigaction action = {.sa_sigaction = archive_dispatch, .sa_flags = SA_SIGINFO | SA_NODEFER};
     sigemptyset(&action.sa_mask);
