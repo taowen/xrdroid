@@ -23,6 +23,8 @@ SC_INTERNAL unsigned int expansion_reads;
 SC_INTERNAL unsigned int expansion_stats;
 SC_INTERNAL struct save_map save_maps[MAX_SAVE_MAPS];
 SC_INTERNAL size_t save_map_count;
+SC_INTERNAL struct exact_map exact_maps[MAX_EXACT_MAPS];
+SC_INTERNAL size_t exact_map_count;
 
 // Port of sanbuff-cpp native/restored/libnative/src/0033502c_FUN_0033502c.c.
 // TSYNC returns the offending TID on partial failure. A thread-only fallback
@@ -38,7 +40,7 @@ static int install_filter(struct sock_fprog *program) {
     BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (number), 0, 1), \
     BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES)
 
-JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_StubActivity_installGuestFilter(
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_installGuestFilter(
         JNIEnv *env, jclass clazz) {
     (void)clazz;
     struct sock_filter rules[] = {
@@ -107,11 +109,34 @@ static int add_save_map(const char *host, const char *guest, int has_inode, int 
     return 0;
 }
 
+static int add_exact_map(const char *from, const char *to) {
+    if (mounted) return EBUSY;
+    if (exact_map_count == MAX_EXACT_MAPS) return ENOSPC;
+    if (!from || !to || from[0] != '/' || to[0] != '/') return EINVAL;
+    size_t from_len = strlen(from), to_len = strlen(to);
+    if (from_len >= PATH_MAX || to_len >= PATH_MAX) return ENAMETOOLONG;
+    for (size_t i = 0; i < exact_map_count; ++i) {
+        if (strcmp(exact_maps[i].from, from) == 0) {
+            memcpy(exact_maps[i].to, to, to_len + 1);
+            exact_maps[i].to_len = to_len;
+            return 0;
+        }
+    }
+    struct exact_map *m = &exact_maps[exact_map_count++];
+    memset(m, 0, sizeof(*m));
+    memcpy(m->from, from, from_len + 1);
+    memcpy(m->to, to, to_len + 1);
+    m->from_len = from_len;
+    m->to_len = to_len;
+    m->enabled = 1;
+    return 0;
+}
+
 static int prepare_saves(const char *host, const char *guest) {
     return add_save_map(host, guest, 1, 1);
 }
 
-JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_registerSaveDirectory(
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_registerSaveDirectory(
         JNIEnv *env, jclass clazz, jstring from, jstring to) {
     (void)clazz;
     const char *host = (*env)->GetStringUTFChars(env, from, NULL);
@@ -125,7 +150,7 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_registerSaveDirecto
                                "Invalid guest save directories");
 }
 
-JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_registerPathPrefix(
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_registerPathPrefix(
         JNIEnv *env, jclass clazz, jstring from, jstring to, jboolean skip_venture) {
     (void)clazz;
     const char *src = (*env)->GetStringUTFChars(env, from, NULL);
@@ -139,7 +164,21 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_registerPathPrefix(
                                "Invalid guest path prefix");
 }
 
-JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_registerExpansion(
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_registerExactFile(
+        JNIEnv *env, jclass clazz, jstring from, jstring to) {
+    (void)clazz;
+    const char *src = (*env)->GetStringUTFChars(env, from, NULL);
+    if (!src) return;
+    const char *dst = (*env)->GetStringUTFChars(env, to, NULL);
+    int error = dst ? add_exact_map(src, dst) : ENOMEM;
+    (*env)->ReleaseStringUTFChars(env, from, src);
+    if (!dst) return;
+    (*env)->ReleaseStringUTFChars(env, to, dst);
+    if (error) (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"),
+                               "Invalid exact file mapping");
+}
+
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_registerExpansion(
         JNIEnv *env, jclass clazz, jstring marker, jstring source) {
     (void)clazz;
     if (mounted || expansion_count == MAX_EXPANSIONS) {
@@ -178,18 +217,18 @@ static unsigned int build_archive_rules(struct sock_filter rules[96]) {
     rules[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
     // Always protect SIGSYS from being blocked or replaced by guest code.
     static const unsigned int always_trap_nrs[] = {
-        __NR_rt_sigaction, __NR_rt_sigprocmask, __NR_rt_sigsuspend, __NR_newfstatat
+        __NR_rt_sigaction, __NR_rt_sigprocmask, __NR_rt_sigsuspend, __NR_newfstatat, __NR_statx
     };
     for (size_t i = 0; i < sizeof(always_trap_nrs) / sizeof(always_trap_nrs[0]); ++i) {
         rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, always_trap_nrs[i], 0, 1);
         rules[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | APK_TRAP);
     }
-    if (save_map_count > 0) {
+    if (save_map_count > 0 || exact_map_count > 0) {
         static const unsigned int save_nrs[] = {
-            __NR_openat, __NR_mkdirat, __NR_unlinkat, __NR_faccessat, __NR_faccessat2,
-            __NR_renameat, __NR_renameat2, __NR_statx, __NR_readlinkat,
+            __NR_openat, __NR_openat2, __NR_mkdirat, __NR_unlinkat, __NR_faccessat, __NR_faccessat2,
+            __NR_renameat, __NR_renameat2, __NR_readlinkat,
             __NR_symlinkat, __NR_linkat, __NR_truncate, __NR_statfs,
-            __NR_fchmodat, __NR_fchmodat2, __NR_utimensat, __NR_inotify_add_watch
+            __NR_fchmodat, __NR_fchmodat2, __NR_fchownat, __NR_utimensat, __NR_inotify_add_watch
         };
         for (size_t i = 0; i < sizeof(save_nrs) / sizeof(save_nrs[0]); ++i) {
             rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, save_nrs[i], 0, 1);
@@ -241,6 +280,18 @@ static int verify_archive_mount(const char *host, const char *guest) {
         __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: host APK stat mismatch");
         return EPROTO;
     }
+    struct statx stx;
+    memset(&stx, 0, sizeof(stx));
+    long stx_rc = syscall(__NR_statx, AT_FDCWD, host, 0, STATX_BASIC_STATS, &stx);
+    if (stx_rc == 0) {
+        if (stx.stx_ino != (uint64_t)expected->st_ino) {
+            __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: host APK statx mismatch");
+            return EPROTO;
+        }
+    } else if (errno != ENOSYS) {
+        __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: host APK statx errno=%d", errno);
+        return EPROTO;
+    }
     fd = open("/dev/null", O_RDONLY | O_CLOEXEC);
     if (fd < 0) return errno;
     ok = fstat(fd, &other) == 0 && S_ISCHR(other.st_mode);
@@ -268,6 +319,18 @@ static int verify_archive_mount(const char *host, const char *guest) {
             __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: OBB %zu", i);
             return EPROTO;
         }
+        memset(&stx, 0, sizeof(stx));
+        stx_rc = syscall(__NR_statx, AT_FDCWD, obb->path, 0, STATX_BASIC_STATS, &stx);
+        if (stx_rc == 0) {
+            if (stx.stx_size != (uint64_t)obb->source.st_size ||
+                stx.stx_ino != (uint64_t)obb->source.st_ino) {
+                __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: OBB statx %zu", i);
+                return EPROTO;
+            }
+        } else if (errno != ENOSYS) {
+            __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: OBB statx %zu errno=%d", i, errno);
+            return EPROTO;
+        }
         __android_log_print(ANDROID_LOG_INFO, "XRdroid", "OBB TRAP verified library inode, bytes=%lld",
                             (long long)other.st_size);
     }
@@ -290,10 +353,36 @@ static int verify_archive_mount(const char *host, const char *guest) {
         }
         ++dir_maps;
     }
-    if (dir_maps || prefix_maps) {
+    for (size_t i = 0; i < exact_map_count; ++i) {
+        const struct exact_map *em = &exact_maps[i];
+        if (!em->enabled) continue;
+        int efd = open(em->from, O_RDONLY | O_CLOEXEC);
+        int tfd = open(em->to, O_RDONLY | O_CLOEXEC);
+        if (efd < 0 || tfd < 0) {
+            int err = errno;
+            if (efd >= 0) close(efd);
+            if (tfd >= 0) close(tfd);
+            __android_log_print(ANDROID_LOG_ERROR, "XRdroid",
+                                "seccomp self-test failed: exact map open %s -> %s errno=%d",
+                                em->from, em->to, err);
+            return err;
+        }
+        char eb[256], tb[256];
+        ssize_t en = read(efd, eb, sizeof(eb));
+        ssize_t tn = read(tfd, tb, sizeof(tb));
+        close(efd);
+        close(tfd);
+        if (en <= 0 || en != tn || memcmp(eb, tb, (size_t)en) != 0) {
+            __android_log_print(ANDROID_LOG_ERROR, "XRdroid",
+                                "seccomp self-test failed: exact map mismatch %s (%zd vs %zd)",
+                                em->from, en, tn);
+            return EPROTO;
+        }
+    }
+    if (dir_maps || prefix_maps || exact_map_count) {
         __android_log_print(ANDROID_LOG_INFO, "XRdroid",
-                            "seccomp save isolation verified dirs=%zu prefixes=%zu (SIGSYS guard active)",
-                            dir_maps, prefix_maps);
+                            "seccomp save isolation verified dirs=%zu prefixes=%zu exact=%zu (SIGSYS guard active)",
+                            dir_maps, prefix_maps, exact_map_count);
     }
     return 0;
 }
@@ -303,8 +392,10 @@ static int mount_archive(const char *host, const char *guest, unsigned int count
     if (mounted) return strcmp(archive_path, guest) == 0 ? 0 : EBUSY;
     if (strlcpy(archive_path, guest, sizeof archive_path) >= sizeof archive_path) return ENAMETOOLONG;
     if (stat(host, &host_archive) || lstat(guest, &guest_archive)) return errno;
-    // NativeActivity without expansions keeps its normal Android APK view.
-    map_apk = !native_activity || expansion_count != 0;
+    // Only mask the host APK when the caller explicitly requests map_apk (map_apk_arg != false).
+    // Under Sanbuff's real BIND_APPLICATION, guests already point sourceDir at guestApk,
+    // while Venture's host APK must remain readable for GuestPlatformInit and venture_quest_layer.json.
+    map_apk = !native_activity;
     if (!S_ISREG(guest_archive.st_mode) || (guest_archive.st_mode & 0222)) return EINVAL;
     for (unsigned int i = 0; i < count; ++i) {
         int view = readers[i];
@@ -334,10 +425,10 @@ static int mount_archive(const char *host, const char *guest, unsigned int count
     return 0;
 }
 
-JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_mountArchive(
-        JNIEnv *env, jclass clazz, jstring host, jstring guest, jintArray views, jboolean native_activity) {
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_mountArchive(
+        JNIEnv *env, jclass clazz, jstring host, jstring guest, jintArray views, jboolean map_apk_arg) {
     (void)clazz;
-    jsize count = (*env)->GetArrayLength(env, views);
+    jsize count = views ? (*env)->GetArrayLength(env, views) : 0;
     if (mounted || count > MAX_READERS) {
         (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"), "Invalid reader table");
         return;
@@ -347,7 +438,7 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_mountArchive(
     const char *src = (*env)->GetStringUTFChars(env, host, NULL);
     if (!src) return;
     const char *dst = (*env)->GetStringUTFChars(env, guest, NULL);
-    int error = dst ? mount_archive(src, dst, count, native_activity) : ENOMEM;
+    int error = dst ? mount_archive(src, dst, count, map_apk_arg ? 0 : 1) : ENOMEM;
     (*env)->ReleaseStringUTFChars(env, host, src);
     if (!dst) return;
     (*env)->ReleaseStringUTFChars(env, guest, dst);
@@ -359,7 +450,7 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_mountArchive(
     }
 }
 
-JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_GuestFactory_reportArchive(JNIEnv *env, jclass type) {
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_reportArchive(JNIEnv *env, jclass type) {
     (void)env;
     (void)type;
     if (reader_count)

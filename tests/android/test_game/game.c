@@ -105,7 +105,7 @@ static void check_loader(ANativeActivity* activity) {
 // process must see the counter left by the first, even after a DEX launch.
 static void check_save(ANativeActivity* activity) {
   const char* root = activity->internalDataPath;
-  if (!root || !strstr(root, "/virtual/default/org.venture_emu.testgame.a64/files")) return;
+  if (!root || !strstr(root, "/org.venture_emu.testgame.a64/files")) return;
   char path[PATH_MAX];
   const char* name = "venture-storage-probe";
   int n = snprintf(path, sizeof(path), "%s/%s", root, name);

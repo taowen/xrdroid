@@ -6,10 +6,10 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 
-// From XRDroid 923a288e XrGuestLayout, using Sanbuff 1.6's
-// virtual/<profile>/<package> convention inside Venture storage.
+// Sanbuff 1.6 virtual/<profile>/<package> directory layout inside Venture storage.
 final class XrGuestLayout {
-    final File files, cache, externalFiles, externalCache, obb;
+    final File root, files, cache, databases, sharedPrefs, codeCache, noBackup, tmpDir;
+    final File externalRoot, externalFiles, externalCache, obb;
 
     private static File directory(File root, String child) throws IOException {
         File dir = new File(root, child);
@@ -29,10 +29,18 @@ final class XrGuestLayout {
 
     XrGuestLayout(Context base, String pkg) throws IOException {
         String path = relative(pkg);
-        files = saveDirectory(base.getDataDir(), pkg);
+        File dataDir = base.getDataDir();
+        root = directory(dataDir, path);
+        files = saveDirectory(dataDir, pkg);
         cache = directory(base.getCacheDir(), path);
+        databases = directory(root, "databases");
+        sharedPrefs = directory(root, "shared_prefs");
+        codeCache = directory(root, "code_cache");
+        noBackup = directory(root, "no_backup");
+        tmpDir = directory(root, "f_tmp_f");
         File external = base.getExternalFilesDir(null);
         File cacheRoot = base.getExternalCacheDir();
+        externalRoot = external == null ? null : directory(external, path);
         externalFiles = external == null ? null : directory(external, path + "/files");
         externalCache = cacheRoot == null ? null : directory(cacheRoot, path);
         obb = external == null ? null : directory(external, path + "/obb");

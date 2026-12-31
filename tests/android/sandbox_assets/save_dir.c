@@ -49,6 +49,13 @@ int main(int argc, char **argv) {
         char bytes[3];
         CHECK(expansion >= 0 && read(expansion, bytes, 3) == 3 && !memcmp(bytes, "obb", 3));
         CHECK(!close(expansion));
+        struct statx stx;
+        memset(&stx, 0, sizeof(stx));
+        if (syscall(__NR_statx, AT_FDCWD, "marker.obb", 0, STATX_BASIC_STATS, &stx) == 0) {
+            CHECK(stx.stx_size == 3 && stx.stx_ino == (uint64_t)expansions[0].source.st_ino);
+        } else {
+            CHECK(errno == ENOSYS);
+        }
     }
     int dir = open(from, O_DIRECTORY | O_PATH | O_CLOEXEC);
     CHECK(dir >= 0 && matches(dir, &saves.guest));

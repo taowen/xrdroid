@@ -226,7 +226,7 @@ final class GuestArchive {
         }
     }
 
-    private static ActivityInfo launcher(PackageManager pm, File apk) throws IOException {
+    static ActivityInfo launcher(PackageManager pm, File apk) throws IOException {
         PackageInfo info = pm.getPackageArchiveInfo(apk.getPath(),
                 PackageManager.GET_ACTIVITIES | PackageManager.GET_META_DATA);
         if (info == null || info.activities == null) throw new IOException("Invalid game APK");

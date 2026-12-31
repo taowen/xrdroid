@@ -174,19 +174,14 @@ public final class GameStore {
         return archives;
     }
 
-    static String hostObbAlias(String obbName, String guestPkg) {
-        if (obbName == null || guestPkg == null || HOST.equals(guestPkg)) return null;
-        if (!obbName.startsWith("main.") && !obbName.startsWith("patch.")) return null;
-        String suffix = "." + guestPkg + ".obb";
-        if (!obbName.endsWith(suffix)) return null;
-        return obbName.substring(0, obbName.length() - suffix.length()) + "." + HOST + ".obb";
-    }
-
     static void expansions(Context context, File guest, String pkg, JSONArray files) throws Exception {
-        boolean dex = new File(guest, "activity").isFile();
         Path index = guest.toPath().resolve("expansions");
-        File obb = dex ? context.getObbDir()
-                : new XrGuestLayout(context, pkg).obb;
+        XrGuestLayout layout = new XrGuestLayout(context, pkg);
+        File obb = layout.obb;
+        File hostObb = context.getObbDir();
+        if (obb != null) {
+            Files.deleteIfExists(new File(obb, "plan.json").toPath());
+        }
         boolean hasPlan = false;
         for (int i = 0; i < files.length(); ++i) {
             if ("plan.json".equals(new File(files.getString(i)).getName())) {
@@ -194,8 +189,8 @@ public final class GameStore {
                 break;
             }
         }
-        if (!hasPlan && obb != null) {
-            Files.deleteIfExists(new File(obb, "plan.json").toPath());
+        if (!hasPlan && hostObb != null) {
+            Files.deleteIfExists(new File(hostObb, "plan.json").toPath());
         }
         if (files.length() == 0) {
             Files.deleteIfExists(index);
@@ -205,29 +200,23 @@ public final class GameStore {
         Path folder = Files.createDirectories(obb.toPath());
         java.util.Map<Path, BasicFileAttributes> copies = new java.util.HashMap<>();
         TreeMap<String, String> archives = planExpansions(folder, files, copies);
-        java.util.HashSet<String> wantedAliases = new java.util.HashSet<>();
-        Path isolatedObb = null;
-        if (dex) {
-            isolatedObb = Files.createDirectories(new XrGuestLayout(context, pkg).obb.toPath());
-            for (String obbName : archives.keySet()) {
-                String alias = hostObbAlias(obbName, pkg);
-                wantedAliases.add(alias != null ? alias : obbName);
-            }
-            String hostSuffix = "." + HOST + ".obb";
-            try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(folder)) {
-                for (Path existing : entries) {
-                    String name = existing.getFileName().toString();
-                    if (name.endsWith(hostSuffix)
-                            && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)
-                            && Files.size(existing) == 0) {
-                        Files.deleteIfExists(existing);
-                    }
+        java.util.HashSet<String> wantedObbs = new java.util.HashSet<>(archives.keySet());
+        try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(folder)) {
+            for (Path existing : entries) {
+                String name = existing.getFileName().toString();
+                if (name.endsWith(".obb") && !wantedObbs.contains(name)
+                        && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)
+                        && Files.size(existing) == 0) {
+                    Files.deleteIfExists(existing);
                 }
             }
-            try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(isolatedObb)) {
+        }
+        // Clean legacy 0-byte OBB markers from Venture's top-level OBB directory.
+        if (hostObb != null && hostObb.isDirectory() && !hostObb.equals(obb)) {
+            try (java.nio.file.DirectoryStream<Path> entries = Files.newDirectoryStream(hostObb.toPath())) {
                 for (Path existing : entries) {
                     String name = existing.getFileName().toString();
-                    if (name.endsWith(".obb") && !wantedAliases.contains(name)
+                    if (name.endsWith(".obb")
                             && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)
                             && Files.size(existing) == 0) {
                         Files.deleteIfExists(existing);
@@ -235,10 +224,11 @@ public final class GameStore {
                 }
             }
         }
+        Path assetFolder = hostObb != null ? Files.createDirectories(hostObb.toPath()) : null;
         for (int i = 0; i < files.length(); ++i) {
             File source = new File(files.getString(i));
-            Path dest = folder.resolve(source.getName());
             if (source.getName().endsWith(".obb")) {
+                Path dest = folder.resolve(source.getName());
                 if (!archives.containsKey(source.getName())) continue;
                 BasicFileAttributes before = copies.get(dest);
                 if (before == null && !Files.exists(dest)) Files.createFile(dest);
@@ -257,16 +247,15 @@ public final class GameStore {
                         Files.deleteIfExists(marker);
                     }
                 }
-                if (dex && isolatedObb != null) {
-                    String alias = hostObbAlias(source.getName(), pkg);
-                    Path aliasPath = isolatedObb.resolve(alias != null ? alias : source.getName());
-                    if (!Files.exists(aliasPath, LinkOption.NOFOLLOW_LINKS)) Files.createFile(aliasPath);
-                }
                 continue;
             }
+            // Keep guest layout.obb strictly OBB-only (e.g., Gorilla Tag exits if extra files exist).
+            // Route plan.json and non-OBB asset files to Venture's host OBB directory for AssetService.
+            if (assetFolder == null) continue;
+            Path dest = assetFolder.resolve(source.getName());
             if (Files.isRegularFile(dest) && dest.toFile().length() == source.length()
                     && dest.toFile().lastModified() == source.lastModified()) continue;
-            Path temp = Files.createTempFile(folder, ".venture-", ".tmp");
+            Path temp = Files.createTempFile(assetFolder, ".venture-", ".tmp");
             try {
                 Files.copy(source.toPath(), temp, StandardCopyOption.REPLACE_EXISTING);
                 temp.toFile().setLastModified(source.lastModified());

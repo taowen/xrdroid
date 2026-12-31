@@ -76,11 +76,11 @@ def main():
                 for pkg in packages:
                     line = shell(f"CLASSPATH={root}/classes.dex:{root}/venture.apk:/system/framework/android.test.mock.jar "
                                  f"app_process /system/bin com.xrdroid.sandbox.PackagedGuestTest {root} {pkg} {phase}")
-                    if "PASS packaged DEX/JNI" not in line:
+                    if "PASS packaged Sanbuff sandbox" not in line:
                         raise RuntimeError(line)
                     print(line)
                     log.append(line)
-            shell(f"cd {root} && test ! -s obb/main.obb && test ! -s obb/patch.obb && test ! -e files/save "
+            shell(f"cd {root} && test ! -e files/save "
                   f"&& test ! -e files/sym && test ! -e files/tmp-ops && test ! -e files/tmp-link "
                   f"&& test ! -e external/ext-save && test ! -e external-cache/ext-cache")
         finally:

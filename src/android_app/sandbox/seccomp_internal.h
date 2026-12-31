@@ -10,6 +10,7 @@
 #include <linux/audit.h>
 #include <linux/filter.h>
 #include <linux/seccomp.h>
+#include <linux/stat.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -20,6 +21,9 @@
 #include <ucontext.h>
 #include <unistd.h>
 
+#ifndef __NR_openat2
+#define __NR_openat2 437
+#endif
 #ifndef __NR_faccessat2
 #define __NR_faccessat2 439
 #endif
@@ -33,7 +37,7 @@
 #define SC_INTERNAL __attribute__((visibility("hidden")))
 #endif
 
-enum { MAX_READERS = 32, MAX_EXPANSIONS = 16, MAX_SAVE_MAPS = 24 };
+enum { MAX_READERS = 32, MAX_EXPANSIONS = 48, MAX_SAVE_MAPS = 24, MAX_EXACT_MAPS = 8 };
 #define APK_TRAP 0x5852
 #define SIGSYS_BIT (1UL << (SIGSYS - 1))
 
@@ -54,6 +58,13 @@ struct save_map {
     unsigned int opens, rewrites;
     int has_inode;
     int skip_venture;
+    int enabled;
+};
+
+struct exact_map {
+    char from[PATH_MAX], to[PATH_MAX];
+    size_t from_len, to_len;
+    unsigned int rewrites;
     int enabled;
 };
 
@@ -91,6 +102,8 @@ SC_DECL(unsigned int expansion_reads);
 SC_DECL(unsigned int expansion_stats);
 SC_DECL(struct save_map save_maps[MAX_SAVE_MAPS]);
 SC_DECL(size_t save_map_count);
+SC_DECL(struct exact_map exact_maps[MAX_EXACT_MAPS]);
+SC_DECL(size_t exact_map_count);
 // Preserve single-map alias for standalone tests/android/sandbox_assets/save_dir.c.
 #define saves (save_maps[0])
 

@@ -64,8 +64,17 @@ static const struct save_map *find_save_map_by_inode(const struct stat *st) {
 }
 
 static int rewrite_save_path(unsigned long raw_path, char out[PATH_MAX]) {
-    if (!save_map_count || !valid_user_ptr(raw_path)) return 0;
+    if ((!save_map_count && !exact_map_count) || !valid_user_ptr(raw_path)) return 0;
     const char *path = (const char *)raw_path;
+    for (size_t i = 0; i < exact_map_count; ++i) {
+        struct exact_map *em = &exact_maps[i];
+        if (!em->enabled) continue;
+        if (strcmp(path, em->from) == 0) {
+            memcpy(out, em->to, em->to_len + 1);
+            __atomic_fetch_add(&em->rewrites, 1, __ATOMIC_RELAXED);
+            return 1;
+        }
+    }
     for (size_t i = 0; i < expansion_count; ++i) {
         if (strcmp(path, expansions[i].path) == 0) return 0;
     }
@@ -87,6 +96,23 @@ static int rewrite_save_path(unsigned long raw_path, char out[PATH_MAX]) {
         memcpy(out + m->to_len, suffix, suffix_len + 1);
         __atomic_fetch_add(&m->rewrites, 1, __ATOMIC_RELAXED);
         return 1;
+    }
+    return 0;
+}
+
+static int reverse_translate_path(const char *host_path, size_t len, char out[PATH_MAX]) {
+    if (!save_map_count || len == 0 || len >= PATH_MAX) return 0;
+    for (size_t i = 0; i < save_map_count; ++i) {
+        const struct save_map *m = &save_maps[i];
+        if (!m->enabled || m->to_len == 0 || len < m->to_len) continue;
+        if (strncmp(host_path, m->to, m->to_len) != 0) continue;
+        if (len > m->to_len && host_path[m->to_len] != '/') continue;
+        size_t suffix_len = len - m->to_len;
+        if (m->from_len + suffix_len >= PATH_MAX) continue;
+        memcpy(out, m->from, m->from_len);
+        if (suffix_len > 0) memcpy(out + m->from_len, host_path + m->to_len, suffix_len);
+        out[m->from_len + suffix_len] = '\0';
+        return (int)(m->from_len + suffix_len);
     }
     return 0;
 }
@@ -198,11 +224,34 @@ static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
 
 static __attribute__((noinline)) long handle_statx(const unsigned long *args) {
     char mapped[PATH_MAX];
-    if (rewrite_save_path(args[1], mapped)) {
-        return raw_svc(__NR_statx, AT_FDCWD, (long)mapped, (long)args[2],
-                       (long)args[3], (long)args[4], 0);
+    int rw = rewrite_save_path(args[1], mapped);
+    long dirfd = rw ? AT_FDCWD : (long)args[0];
+    long path = rw ? (long)mapped : (long)args[1];
+    long probe_flags = (long)(args[2] & (AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH));
+    struct stat resolved;
+    long rc = raw_svc(__NR_newfstatat, dirfd, path, (long)&resolved, probe_flags, 0, 0);
+    if (!rc) {
+        long nofollow_flags = ((long)args[2] & ~AT_EMPTY_PATH) | AT_SYMLINK_NOFOLLOW;
+        const struct save_map *sm = find_save_map_by_inode(&resolved);
+        const struct expansion *obb = expansion_for(&resolved);
+        if (sm) {
+            return raw_svc(__NR_statx, AT_FDCWD, (long)sm->to, nofollow_flags,
+                           (long)args[3], (long)args[4], 0);
+        } else if (obb) {
+            __atomic_fetch_add(&expansion_stats, 1, __ATOMIC_RELAXED);
+            return raw_svc(__NR_statx, AT_FDCWD, (long)obb->target, nofollow_flags,
+                           (long)args[3], (long)args[4], 0);
+        } else if (map_apk && same_file(&resolved, &host_archive)) {
+            __atomic_fetch_add(&archive_stats, 1, __ATOMIC_RELAXED);
+            if (reader_count) {
+                return raw_svc(__NR_statx, readers[0], (long)"", AT_EMPTY_PATH,
+                               (long)args[3], (long)args[4], 0);
+            }
+            return raw_svc(__NR_statx, AT_FDCWD, (long)archive_path, nofollow_flags,
+                           (long)args[3], (long)args[4], 0);
+        }
     }
-    return raw_svc(__NR_statx, (long)args[0], (long)args[1], (long)args[2],
+    return raw_svc(__NR_statx, dirfd, path, (long)args[2],
                    (long)args[3], (long)args[4], 0);
 }
 
@@ -225,6 +274,72 @@ static __attribute__((noinline)) long handle_symlinkat(const unsigned long *args
     if (rewrite_save_path(args[2], mapped))
         return raw_svc(__NR_symlinkat, (long)args[0], AT_FDCWD, (long)mapped, 0, 0, 0);
     return raw_svc(__NR_symlinkat, (long)args[0], (long)args[1], (long)args[2], 0, 0, 0);
+}
+
+static __attribute__((noinline)) long handle_openat2(const unsigned long *args) {
+    char mapped[PATH_MAX];
+    int rw = rewrite_save_path(args[1], mapped);
+    long dirfd = rw ? AT_FDCWD : (long)args[0];
+    long path = rw ? (long)mapped : (long)args[1];
+    long result = raw_svc(__NR_openat2, dirfd, path, (long)args[2], (long)args[3], 0, 0);
+    if (result < 0 || !valid_user_ptr(args[2]) || args[3] < 8) return result;
+    uint64_t flags64 = 0;
+    memcpy(&flags64, (const void *)args[2], sizeof(flags64));
+    int flags = (int)flags64;
+    int read_only = !(flags & (O_ACCMODE | O_CREAT | O_TRUNC));
+    if (!read_only) return result;
+    struct stat opened;
+    if (fstat((int)result, &opened) != 0) return result;
+    const struct expansion *obb = expansion_for(&opened);
+    const struct save_map *sm = find_save_map_by_inode(&opened);
+    if (sm) {
+        close((int)result);
+        result = raw_svc(__NR_openat, AT_FDCWD, (long)sm->to,
+                         flags | O_DIRECTORY | O_NOFOLLOW, 0, 0, 0);
+        if (result >= 0 && !matches((int)result, &sm->guest)) {
+            close((int)result);
+            result = -ESTALE;
+        }
+        if (result >= 0) __atomic_fetch_add((unsigned int *)&sm->opens, 1, __ATOMIC_RELAXED);
+    } else if (!(flags & O_PATH) && (obb || (map_apk && same_file(&opened, &host_archive)))) {
+        __atomic_fetch_add(obb ? &expansion_reads : &archive_reads, 1, __ATOMIC_RELAXED);
+        close((int)result);
+        if (!obb && reader_count) {
+            result = open_asset(flags);
+        } else {
+            result = raw_svc(__NR_openat, AT_FDCWD,
+                             (long)(obb ? obb->target : archive_path),
+                             flags | O_NOFOLLOW, 0, 0, 0);
+        }
+        if (result >= 0 && (obb || !reader_count) &&
+            !matches((int)result, obb ? &obb->source : &guest_archive)) {
+            close((int)result);
+            result = -ESTALE;
+        }
+    }
+    return result;
+}
+
+static __attribute__((noinline)) long handle_readlinkat(const unsigned long *args) {
+    char mapped[PATH_MAX];
+    int rw = rewrite_save_path(args[1], mapped);
+    long dirfd = rw ? AT_FDCWD : (long)args[0];
+    long path = rw ? (long)mapped : (long)args[1];
+    long rc = raw_svc(__NR_readlinkat, dirfd, path, (long)args[2], (long)args[3], 0, 0);
+    if (rc > 0 && rc < PATH_MAX && valid_user_ptr(args[2]) && (size_t)args[3] > 0) {
+        char tmp[PATH_MAX];
+        char rev[PATH_MAX];
+        size_t got = (size_t)rc;
+        memcpy(tmp, (const void *)args[2], got);
+        tmp[got] = '\0';
+        int rev_len = reverse_translate_path(tmp, got, rev);
+        if (rev_len > 0) {
+            size_t copy = (size_t)rev_len < (size_t)args[3] ? (size_t)rev_len : (size_t)args[3];
+            memcpy((void *)args[2], rev, copy);
+            return (long)copy;
+        }
+    }
+    return rc;
 }
 
 static __attribute__((noinline)) long handle_path_at(int nr, const unsigned long *args) {
@@ -336,9 +451,13 @@ SC_INTERNAL void archive_dispatch(int sig, siginfo_t *info, void *context) {
         args[0] = (unsigned long)handle_statx(args);
     } else if (nr == __NR_openat) {
         args[0] = (unsigned long)handle_openat(args);
+    } else if (nr == __NR_openat2) {
+        args[0] = (unsigned long)handle_openat2(args);
+    } else if (nr == __NR_readlinkat) {
+        args[0] = (unsigned long)handle_readlinkat(args);
     } else if (nr == __NR_mkdirat || nr == __NR_unlinkat || nr == __NR_faccessat ||
                nr == __NR_faccessat2 || nr == __NR_fchmodat || nr == __NR_fchmodat2 ||
-               nr == __NR_readlinkat || nr == __NR_utimensat) {
+               nr == __NR_fchownat || nr == __NR_utimensat) {
         args[0] = (unsigned long)handle_path_at(nr, args);
     } else if (nr == __NR_statfs || nr == __NR_truncate) {
         args[0] = (unsigned long)handle_path0(nr, args);

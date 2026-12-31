@@ -31,6 +31,11 @@ def main():
         return
     pid = shell("pidof com.xrdroid.venture:stub1 || true")
     if not pid.isdecimal():
+        lru = shell("dumpsys activity lru || true")
+        match = re.search(r"\b(\d+):com\.xrdroid\.venture:stub1/", lru)
+        if match:
+            pid = match.group(1)
+    if not pid.isdecimal():
         parser.error("Launch the game in Venture first")
     log = ROOT + "/questlayer.log"
     matches = re.findall(rf"^input debug session ({pid}-\d+) ",

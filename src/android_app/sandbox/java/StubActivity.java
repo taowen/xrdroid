@@ -1,85 +1,85 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.xrdroid.sandbox;
 
-import android.app.NativeActivity;
-import android.content.Context;
+import android.app.Activity;
 import android.content.Intent;
-import android.content.pm.PackageInfo;
-import android.content.res.loader.ResourcesLoader;
-import android.content.res.loader.ResourcesProvider;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.util.Log;
+import android.view.WindowManager;
 
-import java.io.File;
-import java.io.IOException;
-
-// Adapted from sanbuff-cpp com.sanbuff.stub.StubActivity. NativeActivity
-// dispatches surface, input, pause and resume callbacks to the guest.
-public final class StubActivity extends NativeActivity {
-    private static boolean filtered;
-
-    static synchronized void ensureFiltered() {
-        if (!filtered) {
-            System.loadLibrary("xrdroid_seccomp");
-            installGuestFilter();
-            filtered = true;
-        }
-    }
-
-    private static native void installGuestFilter();
-
-    private File apk;
-
-    @Override protected void attachBaseContext(Context base) {
-        ensureFiltered();
-        File dir = GameStore.active(base.getFilesDir());
-        apk = new File(dir, "base.apk");
-        PackageInfo guest = base.getPackageManager().getPackageArchiveInfo(apk.getPath(), 0);
-        if (guest == null) throw new IllegalStateException("Unreadable guest manifest");
-        try {
-            super.attachBaseContext(new XrStubContext(base, guest.packageName));
-        } catch (IOException e) {
-            throw new IllegalStateException("Cannot prepare guest storage", e);
-        }
-    }
+/**
+ * Lightweight host VR curtain Activity adapted from sanbuff-cpp's
+ * com.sanbuff.stub.StubActivity. Holds pvr.app.type=vr so PICO OS creates a
+ * Full-Space VR container and WindowToken while guest Activities run under
+ * their own real LoadedApk via ClientTransaction / LaunchActivityItem.
+ */
+public final class StubActivity extends Activity {
+    private static final String TAG = "XRdroid";
+    static volatile StubActivity sInstance;
+    private static volatile boolean sFinishing;
 
     @Override protected void onCreate(Bundle state) {
-        try (ParcelFileDescriptor fd = ParcelFileDescriptor.open(apk, ParcelFileDescriptor.MODE_READ_ONLY)) {
-            ResourcesLoader resources = new ResourcesLoader();
-            resources.addProvider(ResourcesProvider.loadFromApk(fd));
-            getResources().addLoaders(resources);
-            GuestPackageCompat.install(getApplicationContext(), apk, null, null);
-            GuestFactory.mountFiles(this, apk, null);
-        } catch (IOException e) {
-            throw new IllegalStateException("Cannot mount guest assets", e);
-        }
-        Log.i("XRdroid", "Starting guest in " + android.app.Application.getProcessName());
         super.onCreate(state);
+        sInstance = this;
+        sFinishing = false;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+                | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
+        try {
+            SandboxRuntime.startGuest(this);
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed to start guest in :stub1", t);
+            finish();
+        }
     }
 
-    @Override protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        if (intent != null) setIntent(intent);
+    @Override protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        SandboxLifecycle.onHostActivityResult(requestCode, resultCode, data);
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        SandboxLifecycle.onHostRequestPermissionsResult(requestCode, permissions, grantResults);
+    }
+
+    @Override protected void onPause() {
+        super.onPause();
+        SandboxLifecycle.onHostPause();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        SandboxLifecycle.onHostResume();
     }
 
     @Override protected void onDestroy() {
         super.onDestroy();
+        SandboxLifecycle.onHostDestroy();
+        SandboxRuntime.reportArchive();
         exitIfFinished(this);
     }
 
-    static void exitIfFinished(android.app.Activity activity) {
-        // Dispose of guest globals only after NativeActivity has joined its workers.
-        if (activity.isFinishing() && !activity.isChangingConfigurations())
-            new Handler(Looper.getMainLooper()).post(new ExitProcessTask());
+    static void finishHost() {
+        final StubActivity inst = sInstance;
+        if (inst == null || inst.isFinishing() || sFinishing) return;
+        sFinishing = true;
+        inst.runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (!inst.isFinishing()) inst.finish();
+            }
+        });
     }
 
-    private static final class ExitProcessTask implements Runnable {
-        @Override public void run() {
-            Process.killProcess(Process.myPid());
+    static void exitIfFinished(Activity activity) {
+        if (activity.isFinishing() && !activity.isChangingConfigurations()) {
+            new Handler(Looper.getMainLooper()).post(new Runnable() {
+                @Override public void run() {
+                    Process.killProcess(Process.myPid());
+                }
+            });
         }
     }
 }
