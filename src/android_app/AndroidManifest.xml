@@ -21,9 +21,10 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
-    <!-- Storage, media, and audio permissions declared for sandboxed Quest apps
-         (e.g. 4XVR, UNDERDOGS) running inside :stub1. Venture's launcher UI
-         never asks for these permissions on its own. -->
+    <!-- Storage, media, audio, and network-state permissions declared for
+         sandboxed Quest apps (e.g. 4XVR, UNDERDOGS, Virtual Desktop) running
+         inside :stub1. Venture's launcher UI never asks for these permissions
+         on its own. -->
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" android:maxSdkVersion="32" />
     <uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
     <uses-permission android:name="android.permission.READ_MEDIA_AUDIO" />
@@ -31,6 +32,8 @@
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-permission android:name="android.permission.CHANGE_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_STATE" />
     <!-- Adapted games are installed through the system PackageInstaller; the
          user confirms each install. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
