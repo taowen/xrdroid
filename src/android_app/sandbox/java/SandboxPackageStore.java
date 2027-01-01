@@ -94,7 +94,7 @@ final class SandboxPackageStore {
         } catch (Throwable ignored) {
         }
         ai.uid = Process.myUid();
-        ai.flags |= ApplicationInfo.FLAG_HAS_CODE;
+        ai.flags |= ApplicationInfo.FLAG_HAS_CODE | ApplicationInfo.FLAG_EXTRACT_NATIVE_LIBS;
 
         try {
             sParsedManifest = ManifestXml.parseApk(guestApk);
@@ -124,7 +124,9 @@ final class SandboxPackageStore {
                 a.applicationInfo = ai;
                 a.packageName = pkg;
                 if (a.processName == null || a.processName.isEmpty()) a.processName = pkg;
-                if (vrMode && a.name != null && a.name.equals(sPrimaryActivity)) {
+                boolean needsVrMeta = (vrMode && a.name != null && a.name.equals(sPrimaryActivity))
+                        || (a.name != null && SandboxLifecycle.needsVrWindow(pkg, a.name, sParsedManifest));
+                if (needsVrMeta) {
                     Bundle md = a.metaData != null ? new Bundle(a.metaData) : new Bundle();
                     md.putString("pvr.app.type", "vr");
                     a.metaData = md;

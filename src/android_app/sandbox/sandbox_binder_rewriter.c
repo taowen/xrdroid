@@ -93,7 +93,7 @@ static int rewrite_one_field(JNIEnv *env, jobject jin, jobject jfwd, const char 
         }
         jobject out_b = b;
         if (b && sb_is_virtual_token(env, b)) {
-            jobject host_tok = sb_get_host_token();
+            jobject host_tok = sb_get_host_token(env, b);
             if (host_tok) {
                 out_b = host_tok;
                 if (modified) *modified = 1;

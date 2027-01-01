@@ -117,8 +117,19 @@ SB_HIDDEN void sb_set_host_token(JNIEnv *env, jobject token) {
     pthread_mutex_unlock(&g_sb_lock);
 }
 
-SB_HIDDEN jobject sb_get_host_token(void) {
-    return g_host_token;
+// The transaction's JNI local frame owns the returned reference. Keep the
+// original root token stable even when another window is in the foreground.
+SB_HIDDEN jobject sb_get_host_token(JNIEnv *env, jobject guest) {
+    if (guest && g_sb_jni.lc_host_token) {
+        jobject host = (*env)->CallStaticObjectMethod(env, g_sb_jni.lifecycle_cls,
+                                                    g_sb_jni.lc_host_token, guest);
+        if ((*env)->ExceptionCheck(env)) sb_log_clear_exc(env, "hostTokenFor");
+        else if (host) return host;
+    }
+    pthread_mutex_lock(&g_sb_lock);
+    jobject fallback = g_host_token ? (*env)->NewLocalRef(env, g_host_token) : NULL;
+    pthread_mutex_unlock(&g_sb_lock);
+    return fallback;
 }
 
 SB_HIDDEN int sb_is_virtual_token(JNIEnv *env, jobject token) {

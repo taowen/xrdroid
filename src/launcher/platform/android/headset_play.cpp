@@ -393,26 +393,9 @@ struct AssetRoute {
 };
 std::mutex g_routes_mutex;
 std::map<std::string, AssetRoute, std::less<>> g_routes;
-// Unity's OculusXRPlugin, Unreal Engine's Android Vulkan/device-profile checks
-// (IsStandaloneStereoOnlyDevice checks Build.MANUFACTURER == "Oculus"), and
-// Oculus Mobile VrApi/OVRPlugin expect the selected Quest Build identity.
-// Detect the native libraries directly because OBB-backed builds may place
-// engine manifests outside base.apk.
-bool needs_quest_android_build(const android::Archive& archive) {
-  static constexpr const char* kLibs[] = {
-      "libOculusXRPlugin.so",
-      "libUE4.so",
-      "libUnreal.so",
-      "libOVRPlugin.so",
-      "libvrapi.so",
-  };
-  for (const char* lib : kLibs) {
-    if (archive.find(std::string("lib/arm64-v8a/") + lib) ||
-        archive.find(std::string("lib/armeabi-v7a/") + lib))
-      return true;
-  }
-  return false;
-}
+// Default every sandboxed Quest app to the selected Quest Build identity unless
+// explicitly overridden to "device", so apps (including Xamarin/Mono OpenXR apps
+// like Virtual Desktop) do not detect "Pico" and try to load libpxrplatformloader.
 }  // namespace
 
 void serve_assets(std::string package, fs::path install, std::function<Json(const Json&)> handler, bool sandbox) {
@@ -558,22 +541,19 @@ GameSettings write_game_settings(const library::Install& install, const fs::path
   auto identity = str(effective, "identity");
   if (auto_headset || identity.empty()) {
     // Match the desktop runtime's automatic compatibility mode on every
-    // launch. A manually selected headset always takes precedence.
-    try {
-      android::Archive archive(apk);
-      if (identity.empty() && needs_quest_android_build(archive)) {
-        identity = "headset";
-        log::info("headset", "Quest engine/SDK plugin detected, using the selected headset profile");
-      }
-      if (auto_headset) {
+    // launch. A manually selected headset or identity always takes precedence.
+    if (identity.empty()) identity = "headset";
+    if (auto_headset) {
+      try {
+        android::Archive archive(apk);
         if (const auto* entry = archive.find("AndroidManifest.xml")) {
           const auto xml = archive.read(*entry);
           const auto supported = manifest_supported_devices(std::as_bytes(std::span(xml)));
           effective["headset"] = game_headset("", supported).manifest_name;
         }
+      } catch (const std::exception&) {
+        log::warn("headset", "Could not resolve automatic headset from the manifest");
       }
-    } catch (const std::exception&) {
-      log::warn("headset", "Could not resolve automatic headset from the manifest");
     }
   }
   // A native host keeps its own Android, yet the game's Java asks

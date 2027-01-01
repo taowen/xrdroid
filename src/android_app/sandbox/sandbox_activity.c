@@ -180,7 +180,7 @@ static int handle_start_activity(JNIEnv *env, SbBinderNode *node, transaction_co
     rewrite_package_uri_on_intent(env, intent);
     jobject out_result_to = result_to;
     if (result_to && sb_is_virtual_token(env, result_to)) {
-        jobject host_tok = sb_get_host_token();
+        jobject host_tok = sb_get_host_token(env, result_to);
         if (host_tok) {
             out_result_to = host_tok;
             modified = 1;
@@ -374,8 +374,8 @@ static int acc_on_get_task_for_activity(JNIEnv *env, SbBinderNode *n, transactio
             return sb_write_int_reply(out, -1) ? 1 : -1;
         }
     }
+    jobject host_tok = sb_get_host_token(env, token);
     (*env)->DeleteLocalRef(env, token);
-    jobject host_tok = sb_get_host_token();
     if (!host_tok) return sb_write_int_reply(out, 1) ? 1 : -1;
     jobject jfwd = sb_wrap_parcel(env, fwd, &fwd_saved);
     int ok = 0;

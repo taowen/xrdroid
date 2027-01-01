@@ -158,6 +158,7 @@ typedef struct {
     jmethodID bc_dispatch_static;
     jmethodID bc_finish_receiver;
 
+    jmethodID lc_host_token;
     jmethodID lc_is_virtual_token;
     jmethodID lc_is_root_token;
     jmethodID lc_is_top_token;
@@ -205,7 +206,7 @@ SB_HIDDEN const char *sb_guest_pkg(void);
 SB_HIDDEN const char *sb_host_pkg(void);
 SB_HIDDEN void sb_set_packages(const char *guest_pkg, const char *host_pkg);
 SB_HIDDEN void sb_set_host_token(JNIEnv *env, jobject token);
-SB_HIDDEN jobject sb_get_host_token(void);
+SB_HIDDEN jobject sb_get_host_token(JNIEnv *env, jobject guest);
 SB_HIDDEN int sb_is_virtual_token(JNIEnv *env, jobject token);
 
 SB_HIDDEN jlong sb_aparcel_native_ptr(const AParcel *p);

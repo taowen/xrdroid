@@ -204,6 +204,107 @@ final class GuestArchive {
         }
     }
 
+    private static final long PLATFORM_LOADER_SCAN_LIMIT = 16L << 20;
+    private static final List<String> PLATFORM_LOADER_ALIASES = Arrays.asList(
+            "libovrplatform.so", "libOVRPlatform64_1.so", "libovrplatform64_1.so");
+    private static final byte[] EXPORT_PLATFORM_INIT =
+            "ovr_PlatformInitializeAndroid".getBytes(StandardCharsets.US_ASCII);
+    private static final byte[] EXPORT_PLATFORM_INIT_ASYNC =
+            "ovr_PlatformInitializeAndroidAsynchronous".getBytes(StandardCharsets.US_ASCII);
+
+    private static int readU16(byte[] b, int off) {
+        return (b[off] & 0xFF) | ((b[off + 1] & 0xFF) << 8);
+    }
+
+    private static long readU32(byte[] b, int off) {
+        return (b[off] & 0xFFL)
+                | ((b[off + 1] & 0xFFL) << 8)
+                | ((b[off + 2] & 0xFFL) << 16)
+                | ((b[off + 3] & 0xFFL) << 24);
+    }
+
+    private static long readI64(byte[] b, int off) {
+        return (b[off] & 0xFFL)
+                | ((b[off + 1] & 0xFFL) << 8)
+                | ((b[off + 2] & 0xFFL) << 16)
+                | ((b[off + 3] & 0xFFL) << 24)
+                | ((b[off + 4] & 0xFFL) << 32)
+                | ((b[off + 5] & 0xFFL) << 40)
+                | ((b[off + 6] & 0xFFL) << 48)
+                | ((b[off + 7] & 0xFFL) << 56);
+    }
+
+    private static boolean rangeOk(int len, long off, long size) {
+        return off >= 0 && size >= 0 && off <= len && size <= len - off;
+    }
+
+    private static boolean matchesCString(byte[] b, int off, int limit, byte[] needle) {
+        if (off < 0 || off + needle.length >= limit) return false;
+        for (int i = 0; i < needle.length; i++) {
+            if (b[off + i] != needle[i]) return false;
+        }
+        return b[off + needle.length] == 0;
+    }
+
+    // Mirrors src/common/android/native_host.cpp + elf.cpp (is_platform_loader).
+    private static boolean hasPlatformInitExport(byte[] b) {
+        if (b.length < 64 || b[0] != 0x7F || b[1] != 'E' || b[2] != 'L' || b[3] != 'F'
+                || b[4] != 2 || b[5] != 1) {
+            return false;
+        }
+        long shoff = readI64(b, 0x28);
+        int shentsize = readU16(b, 0x3A);
+        int shnum = readU16(b, 0x3C);
+        if (shentsize < 64 || shnum <= 0 || !rangeOk(b.length, shoff, (long) shentsize * shnum)) {
+            return false;
+        }
+        for (int i = 0; i < shnum; i++) {
+            int sh = (int) (shoff + (long) i * shentsize);
+            if (readU32(b, sh + 4) != 11L) continue; // SHT_DYNSYM
+            int link = (int) readU32(b, sh + 0x28);
+            long symOff = readI64(b, sh + 0x18);
+            long symSize = readI64(b, sh + 0x20);
+            long symEntSize = readI64(b, sh + 0x38);
+            if (link < 0 || link >= shnum || symEntSize < 24 || !rangeOk(b.length, symOff, symSize)) {
+                continue;
+            }
+            int strSh = (int) (shoff + (long) link * shentsize);
+            if (readU32(b, strSh + 4) != 3L) continue; // SHT_STRTAB
+            long strOff = readI64(b, strSh + 0x18);
+            long strSize = readI64(b, strSh + 0x20);
+            if (!rangeOk(b.length, strOff, strSize)) continue;
+            int strLimit = (int) (strOff + strSize);
+            long end = symOff + symSize;
+            for (long at = symOff + symEntSize; at + symEntSize <= end; at += symEntSize) {
+                int pos = (int) at;
+                long stName = readU32(b, pos);
+                int stInfo = b[pos + 4] & 0xFF;
+                int stShndx = readU16(b, pos + 6);
+                int binding = (stInfo >> 4) & 0xF;
+                int type = stInfo & 0xF;
+                if (stShndx == 0 || (binding != 1 && binding != 2) || (type != 1 && type != 2)) {
+                    continue;
+                }
+                if (stName >= strSize) continue;
+                int nameOff = (int) (strOff + stName);
+                if (matchesCString(b, nameOff, strLimit, EXPORT_PLATFORM_INIT)
+                        || matchesCString(b, nameOff, strLimit, EXPORT_PLATFORM_INIT_ASYNC)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean isPlatformLoaderCopy(ZipFile archive, ZipEntry item,
+                                                String name, byte[] buffer) throws IOException {
+        if (PLATFORM_LOADER_ALIASES.contains(name)) return true;
+        if (name.startsWith("libaot-")) return false;
+        long size = item.getSize();
+        if (size <= 0 || size > PLATFORM_LOADER_SCAN_LIMIT) return false;
+        return hasPlatformInitExport(readExactEntry(archive, item, buffer));
+    }
+
     // Unity resolves some libraries relative to the plugin's dladdr path,
     // outside ClassLoader.findLibrary. Link to the installed files so both
     // lookup routes use one loader instance. Android moves them on updates.
@@ -216,6 +317,29 @@ final class GuestArchive {
             Path link = dir.resolve(name);
             if (!Files.isRegularFile(target)) throw new IOException("Missing adapter " + name);
             ensureSymlink(link, target);
+        }
+        Path platformTarget = host.resolve("libovrplatformloader.so");
+        if (Files.isRegularFile(platformTarget)) {
+            ensureSymlink(dir.resolve("libovrplatform.so"), platformTarget);
+            File apk = dir.resolve("base.apk").toFile();
+            if (apk.isFile()) {
+                byte[] buffer = new byte[65536];
+                try (ZipFile archive = new ZipFile(apk)) {
+                    Enumeration<? extends ZipEntry> entries = archive.entries();
+                    while (entries.hasMoreElements()) {
+                        ZipEntry item = entries.nextElement();
+                        if (item.isDirectory() || !item.getName().startsWith(ABI)) continue;
+                        String name = item.getName().substring(ABI.length());
+                        if (!name.matches("lib[A-Za-z0-9_+.~-]+[.]so")) continue;
+                        if (HOST_LIBRARIES.contains(name) || excludedFile(name, archive)) continue;
+                        if (isPlatformLoaderCopy(archive, item, name, buffer)) {
+                            ensureSymlink(dir.resolve(name), platformTarget);
+                            Log.i("XRdroid", "Redirected bundled Meta platform loader "
+                                    + name + " -> libovrplatformloader.so");
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -231,15 +355,19 @@ final class GuestArchive {
             String name = item.getName().substring(ABI.length());
             if (!name.matches("lib[A-Za-z0-9_+.~-]+[.]so")) continue;
             if (HOST_LIBRARIES.contains(name) || excludedFile(name, archive)) continue;
+            if (isPlatformLoaderCopy(archive, item, name, buffer)) {
+                Log.i("XRdroid", "Skipped bundled Meta platform loader " + name);
+                continue;
+            }
             if (!seen.add(name)) throw new IOException("Duplicate " + name);
             Path file = dir.resolve(name);
             if (intact(file, item, buffer, name)) continue;
             Path temp = Files.createTempFile(dir, "library", ".tmp");
             try {
-            if (PhotonGlowPatcher.LIBRARY_NAME.equals(name)
-                    && item.getSize() > 0 && item.getSize() <= PhotonGlowPatcher.MAX_BYTES) {
-                byte[] data = readExactEntry(archive, item, buffer);
-                PhotonGlowPatcher.patch(data);
+                if (PhotonGlowPatcher.LIBRARY_NAME.equals(name)
+                        && item.getSize() > 0 && item.getSize() <= PhotonGlowPatcher.MAX_BYTES) {
+                    byte[] data = readExactEntry(archive, item, buffer);
+                    PhotonGlowPatcher.patch(data);
                     try (FileOutputStream out = new FileOutputStream(temp.toFile())) {
                         if (!temp.toFile().setReadOnly()) throw new IOException("Could not seal " + name);
                         out.write(data);

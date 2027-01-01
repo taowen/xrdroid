@@ -45,6 +45,8 @@ final class SandboxRuntime {
 
     private SandboxRuntime() {}
 
+    static synchronized boolean isStarted() { return sStarted; }
+
     static synchronized void startGuest(StubActivity host) {
         if (sStarted) return;
         sStarted = true;

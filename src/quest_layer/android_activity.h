@@ -109,8 +109,9 @@ inline jobject find_activity(JavaVM* vm, std::string& out_class_name, bool stub_
           }
           if (cls) env->DeleteLocalRef(cls);
         }
-        const bool is_stub = (name == "com.xrdroid.sandbox.StubActivity"
-                              || name == "com.xrdroid.sandbox.StubActivity2D");
+        // A resumed panel and VR host may coexist on different displays.
+        // Only the VR host declares pvr.app.type=vr to the PICO runtime.
+        const bool is_stub = name == "com.xrdroid.sandbox.StubActivity";
         const int score = stub_only
                               ? (is_stub ? (!paused ? 2 : 1) : 0)
                               : ((!paused && is_stub) ? 4 : (!paused ? 3 : (is_stub ? 2 : 1)));

@@ -16,10 +16,24 @@ set(venture_framework ${PROJECT_SOURCE_DIR}/src/runtime/java/framework)
 set(venture_game_meta_java
   ${venture_framework}/com/oculus/os/AnalyticsEvent.java
   ${venture_framework}/com/oculus/os/UnifiedTelemetryLogger.java
+  ${venture_framework}/horizonos/app/ActivityExt.java
+  ${venture_framework}/horizonos/app/ControlBar.java
+  ${venture_framework}/horizonos/app/ControlBarExtension.java
+  ${venture_framework}/horizonos/app/ControlBarMenu.java
+  ${venture_framework}/horizonos/app/ControlBarMenuItem.java
+  ${venture_framework}/horizonos/app/volumetricwindow/VolumetricWindowManager.java
   ${venture_framework}/horizonos/os/Build.java
+  ${venture_framework}/horizonos/os/telemetry/TelemetryManager.java
+  ${venture_framework}/horizonos/rdk/R.java
   ${venture_framework}/horizonos/supplement/hzplatformclientcore/AndroidHorizonPlatformConfig.java
+  ${venture_framework}/horizonos/supplement/hzplatformclientcore/HorizonPlatformConfig.java
   ${venture_framework}/horizonos/supplement/hzplatformclientcore/HorizonPlatformCore.java
-  ${venture_framework}/metavr/os/Build.java)
+  ${venture_framework}/horizonos/supplement/hzplatformclientcore/HzPlatformCoreRuntimeException.java
+  ${venture_framework}/horizonos/supplement/hzplatformclientcore/Message.java
+  ${venture_framework}/horizonos/view/VolumetricWindowToken.java
+  ${venture_framework}/metavr/os/Build.java
+  ${venture_framework}/vros/os/VrosBuild.java
+  ${venture_framework}/vros/spatial/input/SpatialInputManager.java)
 # One dex per Java package of Meta classes: the adapter adds each only to
 # games that define none of its classes themselves (common/android/game_adapter.cpp).
 set(venture_game_meta_packages)

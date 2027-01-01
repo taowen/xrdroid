@@ -13,7 +13,7 @@ adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActi
 ```
 
 在 Venture 内支持两条独立路径：
-- **Meta 商店在线路径**：通过 `PlatformService`（`android:exported="false"`）和 `CredentialBroker` 转发 Meta 登录、权益核实、Platform SDK 与 `AssetService`；`headset_play.cpp` 通过 `needs_quest_android_build()` 为 Unity Oculus XR / UE4 / VrApi 游戏自动生成 `venture-settings.json`（含 Quest `androidBuild` 身份）。
+- **Meta 商店在线路径**：通过 `PlatformService`（`android:exported="false"`）和 `CredentialBroker` 转发 Meta 登录、权益核实、Platform SDK 与 `AssetService`；`headset_play.cpp` 默认为沙盒应用生成 `venture-settings.json`（含 Quest `androidBuild` 身份，除非显式设置为 `device`）。
 - **本地 APK 导入纯离线路径**：`import.cpp` 标记 `plan.local = true`、`account = "local"`，跳过 Meta 权益和在线服务，写入 `offline: true`；`GuestPlatformInit.java` 以 `broker = null` 调用 `nativeAttach`，使用 `src/runtime/hle/ovrplatform/offline_provider.cpp` 提供离线身份与本地回退，零 Binder IPC、零 HTTP。
 
 仅支持 `arm64-v8a` 单 ABI 构建。游戏不交给 Android `PackageInstaller`，也不需要另外安装沙盒。应用位置为 `files/virtual/<package>/<build>/`，目录键由版本号与 APK SHA-256 组成。用户可通过 `GameDataDirs` 配置多个数据目录（本机存储或通过 SAF 授权的外置 U 盘），由 `GameDataMounter` 按优先级挂载首个非空 `<packageName>/` 子目录。切换游戏时会自动结束上一个 `:stub1` 进程并重置 `SandboxSession`。
@@ -26,18 +26,19 @@ adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActi
 
 | 文件 | 职责 |
 |---|---|
-| `StubActivity.java` / `StubActivity2D.java` | 轻量宿主容器幕布：`StubActivity` 持有 `pvr.app.type=vr` Full-Space `WindowToken`，`StubActivity2D` 供 Horizon OS 2D Panel 应用（如 YouTube VR）以普通空间 2D 窗口显示；退出时调用 `reportVirtualFs()`。 |
+| `StubActivity.java` / `StubActivity2D.java` | 对称的 2D ↔ VR 轻量宿主容器幕布：`StubActivity` 持有 `pvr.app.type=vr` Full-Space `WindowToken`，`StubActivity2D` 供 Horizon OS 2D Panel 应用（如 YouTube VR）显示；进程级单次绑定 `PlatformService` 并支持 `singleTask` `onNewIntent` 复用，退出时调用 `reportVirtualFs()`。 |
 | `SandboxRuntime.java` | 客体启动编排：安装 seccomp-bpf、挂载虚拟文件系统与 `/proc/self/cmdline` 重定向、预建真实客体 `LoadedApk` 并复用系统 `PathClassLoader`（`addDexPath` / `addNativePath`）、`GuestPlatformInit.attachInGuestLoader`、`handleBindApplication` 与主 Activity 启动。 |
 | `SandboxSharedLibs.java` | 对齐 `sanbuff-cpp` `vdesk_pkg_loader.c`（`FUN_00285db8`）：拷贝宿主 `primaryCpuAbi`/`secondaryCpuAbi`，解析 `<uses-library>`（含 `targetSdk < 28` 隐式 `org.apache.http.legacy`）填入 `ApplicationInfo.sharedLibraryInfos` 与 `sharedLibraryFiles`。 |
 | `SandboxGuestBinder.java` | 准备 `meta-framework.jar`（`assets/game/meta/*.dex`），直接作为真实 `PathClassLoader` 挂载到 `sharedLibraryLoadersAfter`，并派发 `ActivityThread.H.BIND_APPLICATION`。 |
-| `SandboxLifecycle.java` | 虚拟 Activity 栈、宿主暂停/恢复同步、`REQUEST_PERMISSIONS`/`REQUEST_PERMISSIONS_VR` 权限处理与 API 30+/33+ 存储权限兼容。 |
+| `SandboxLifecycle.java` | 虚拟 Activity 栈、按 Activity 关联宿主 `WindowToken`（`hostTokenFor`）、双向 2D ↔ VR 动态宿主切换（含过渡期空栈保活）及宿主暂停/恢复同步。 |
+| `SandboxPermissions.java` | 运行时权限解析、`REQUEST_PERMISSIONS` / `REQUEST_PERMISSIONS_VR` 路由与 API 30+/33+ 存储权限兼容（从 `SandboxLifecycle.java` 拆分）。 |
 | `SandboxTransactions.java` | 反射派发 `ClientTransaction`（`LaunchActivityItem` 含 `referrer`、`ResumeActivityItem`、`PauseActivityItem` 设 `dontReport=true`、`DestroyActivityItem`）与 API 30–36 `dispatchActivityResult`。 |
 | `SandboxPackageStore.java` | 缓存客体 `PackageInfo`（含真实签名、`InstallSourceInfo="com.oculus.ocms"`、短类名归一化与组件元数据），供 `sandbox_pm.c` 和 `AppBindData` 查询。 |
 | `SandboxBroadcasts.java` | 动态/静态 `BroadcastReceiver` 注册、匹配与投递（含 API 34+ `sentFromUid`/`sentFromPackage`、`goAsync()` 与 `finishReceiver`）。 |
 | `SandboxBinderBridge.java` | 向 `ServiceManager.sCache` 和框架单例安装原生 `AIBinder` 代理（`*$Stub$Proxy`），包含 `IUriGrantsManager`、`IRestrictionsManager` 与 `IAccountManager` 在内的 33 个系统服务及动态 `TRANSACTION_*` 签名注册。 |
 | `SandboxCompat.java` | 声明 `sandbox_compat.c` / `sandbox_audio.c` 的原生 Android 13–16 与 PICO OS 兼容接口（含 `nativeFinalizeGuestProcess`）。 |
 | `GameDataDirs.java` / `GameDataMounter.java` | 多目录游戏数据管理与零拷贝挂载：支持本机目录与 SAF 外置 U 盘持久化授权、按优先级查找并挂载至 `cache/virtual/external-game-data/`（path 或 fd-backed `seccomp-bpf` 扩展项）。 |
-| `GameStore.java` / `GuestArchive.java` / `ManifestFinder.java` / `XrGuestLayout.java` | 游戏库导入与 SHA-256 校验、ARM64 原生库提取与只读校验、OBB 零字节占位（上限 256）与 `obb_view` 符号链接视图（`plan.json` 与 `venture-settings.json` 严格路由到宿主 OBB 目录）、清单入口解析及 `virtual/default/<package>` 目录布局。 |
+| `GameStore.java` / `GuestArchive.java` / `ManifestFinder.java` / `XrGuestLayout.java` | 游戏库导入与 SHA-256 校验、ARM64 原生库提取与只读校验（含 ELF64 动态导出检测及内置 Meta Platform loader 符号链接重定向）、OBB 零字节占位（上限 256）与 `obb_view` 符号链接视图（`plan.json` 与 `venture-settings.json` 严格路由到宿主 OBB 目录）、清单入口解析及 `virtual/default/<package>` 目录布局。 |
 | `PhotonGlowPatcher.java` / `CloudflareEdges.java` / `PhotonCdn.java` / `PhotonMedia.java` | Photon `libvulkansurface.so` `AHardwareBuffer_acquire` 泄漏修补与 Cloudflare Media3 CDN 路由优化。 |
 
 ### 原生层（`src/android_app/sandbox/`）

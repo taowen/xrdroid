@@ -176,6 +176,9 @@ final class SandboxTransactions {
 
     private static Object currentConfiguration(Object at, StubActivity host)
             throws ReflectiveOperationException {
+        if (host != null) {
+            return new Configuration(host.getResources().getConfiguration());
+        }
         Field boundF = at.getClass().getDeclaredField("mBoundApplication");
         boundF.setAccessible(true);
         Object bound = boundF.get(at);
@@ -185,7 +188,7 @@ final class SandboxTransactions {
             Object cfg = cfgF.get(bound);
             if (cfg != null) return cfg;
         }
-        return host != null ? host.getResources().getConfiguration() : new Configuration();
+        return new Configuration();
     }
 
     private static Object makeClientTransaction(Object appThread, IBinder token)

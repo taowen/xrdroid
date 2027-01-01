@@ -354,7 +354,12 @@ JavaVM* prepare_android_info(Instance& state, const XrInstanceCreateInfo& info,
           synth.applicationActivity = stub_ref;
           forwarded.next = &synth;
           pico_log::write("shim: bound XrInstanceCreateInfoAndroidKHR to host StubActivity");
+        } else {
+          pico_log::write("shim: WARN find_stub returned null for XrInstanceCreateInfoAndroidKHR");
         }
+      } else {
+        pico_log::write("shim: WARN XrInstanceCreateInfoAndroidKHR is not head of info.next (head=" +
+                        std::to_string(static_cast<int>(static_cast<const XrBaseInStructure*>(info.next)->type)) + ")");
       }
     }
     break;

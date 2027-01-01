@@ -235,6 +235,8 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
                                                          "()Landroid/os/Parcelable;");
 
     jclass lc = g_sb_jni.lifecycle_cls;
+    g_sb_jni.lc_host_token = find_static_method(env, lc, "hostTokenFor",
+            "(Landroid/os/IBinder;)Landroid/os/IBinder;");
     g_sb_jni.lc_is_virtual_token = find_static_method(env, lc, "isVirtualToken",
                                                       "(Landroid/os/IBinder;)Z");
     g_sb_jni.lc_is_root_token = find_static_method(env, lc, "isRootVirtualToken",

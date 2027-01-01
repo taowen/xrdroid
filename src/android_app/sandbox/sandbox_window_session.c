@@ -133,7 +133,7 @@ static int ws_on_add_or_relayout(JNIEnv *env, SbBinderNode *node, transaction_co
     if (g_sb_jni.lp_token) {
         jobject tok = (*env)->GetObjectField(env, lp, g_sb_jni.lp_token);
         if (tok && sb_is_virtual_token(env, tok)) {
-            jobject host_tok = sb_get_host_token();
+            jobject host_tok = sb_get_host_token(env, tok);
             if (host_tok) {
                 (*env)->SetObjectField(env, lp, g_sb_jni.lp_token, host_tok);
                 modified = 1;

@@ -617,9 +617,60 @@ public final class PackagedGuestTest {
         System.out.println("PASS native AIBinder proxies (PM+sig+InstallSource/AppOps-sig-rw/AM/ATM)");
     }
 
+    private static void checkHybridWindows() {
+        ManifestXml.ParsedManifest manifest = new ManifestXml.ParsedManifest();
+        ManifestXml.ActivityEntry panel = new ManifestXml.ActivityEntry();
+        panel.name = "com.google.android.apps.youtube.vr.activities.YouTubeVrPanel2Activity";
+        panel.allCategories.add("com.oculus.intent.category.VR");
+        panel.hasLayout = true;
+        manifest.activities.add(panel);
+        String youtube = "com.google.android.apps.youtube.vr.oculus";
+        String playback = "com.google.android.apps.youtube.vr.activities.InternalYouTubeVrActivity";
+        check(!SandboxLifecycle.needsVrWindow(youtube, panel.name, manifest), "YouTube panel opened in VR");
+        check(SandboxLifecycle.needsVrWindow(youtube, playback, manifest),
+                "private playback activity missing VR window");
+        check(!SandboxLifecycle.needsVrWindow(youtube, "android.app.Settings", manifest), "unrelated activity");
+        check(!SandboxLifecycle.needsVrHost(youtube, panel.name, manifest, false),
+                "hybrid panel should stay on 2D host");
+        check(SandboxLifecycle.needsVrHost(youtube, playback, manifest, false),
+                "hybrid playback should switch to VR host");
+        check(!SandboxLifecycle.needsVrHost(GAME, panel.name, manifest, true),
+                "VR app explicit layout activity should use 2D host");
+        check(SandboxLifecycle.needsVrHost(GAME, "com.example.SecondaryActivity", manifest, true),
+                "VR app secondary activity should stay on VR host");
+        check(!SandboxLifecycle.needsVrWindow(GAME, panel.name, manifest), "layout panel");
+        panel.hasLayout = false;
+        check(SandboxLifecycle.needsVrWindow(GAME, panel.name, manifest), "immersive category");
+        panel.allCategories.add("com.oculus.intent.category.2D");
+        check(!SandboxLifecycle.needsVrWindow(GAME, panel.name, manifest), "explicit panel");
+        check(!SandboxLifecycle.needsVrHost(GAME, panel.name, manifest, true),
+                "VR app explicit 2D category should use 2D host");
+
+        check(SandboxLifecycle.isHostTransition(new Intent("com.xrdroid.venture.action.OPEN_GUEST_VR")),
+                "OPEN_VR must be recognized as host transition");
+        check(SandboxLifecycle.isHostTransition(new Intent("com.xrdroid.venture.action.OPEN_GUEST_PANEL")),
+                "OPEN_PANEL must be recognized as host transition");
+        check(!SandboxLifecycle.isHostTransition(new Intent(Intent.ACTION_MAIN)),
+                "ACTION_MAIN must not be a host transition");
+
+        SandboxLifecycle.clearStateForTest();
+        try {
+            check(SandboxLifecycle.isIdleForTest(), "empty lifecycle should be idle");
+            SandboxLifecycle.beginPendingSwitchForTest(true);
+            check(!SandboxLifecycle.isIdleForTest(),
+                    "pending host switch must keep sandbox alive when stack is empty");
+            SandboxLifecycle.clearStateForTest();
+            check(SandboxLifecycle.isIdleForTest(), "cleared lifecycle should be idle");
+        } finally {
+            SandboxLifecycle.clearStateForTest();
+        }
+        System.out.println("PASS hybrid panel and immersive activity routing");
+    }
+
     private static void exercise(String[] args) throws Exception {
         if (Looper.myLooper() == null) Looper.prepareMainLooper();
         com.xrdroid.venture.SandboxSessionTest.run();
+        checkHybridWindows();
         File root = new File(args[0]);
         String pkg = args[1];
         if (GAME.equals(pkg) && "create".equals(args[2])) {

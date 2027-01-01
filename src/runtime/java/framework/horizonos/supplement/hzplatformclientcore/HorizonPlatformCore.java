@@ -17,12 +17,22 @@ public final class HorizonPlatformCore {
         if (config == null || nativeSetup(config.appId) != 0)
             throw new IllegalStateException("Horizon Platform initialization failed");
     }
+    public void setup(HorizonPlatformConfig config, String clientVersion) {
+        if (config == null || nativeSetup(config.appId) != 0)
+            throw new IllegalStateException("Horizon Platform initialization failed");
+    }
     public long getGlobalSessionId() { return 1; }
     public long makeRequest(String module, String requestName, int apiVersion, String requestData, int cookie) {
         return request(module, requestName, apiVersion, requestData, cookie, false);
     }
+    public long makeRequest(String module, String requestName, int apiVersion, String requestData, int cookie, String extra) {
+        return makeRequest(module, requestName, apiVersion, requestData, cookie);
+    }
     public long makeSession(String module, String requestName, int apiVersion, String requestData, int cookie) {
         return request(module, requestName, apiVersion, requestData, cookie, true);
+    }
+    public long makeSession(String module, String requestName, int apiVersion, String requestData, int cookie, String extra) {
+        return makeSession(module, requestName, apiVersion, requestData, cookie);
     }
     private long request(String module, String name, int version, String data, int cookie, boolean subscription) {
         if (module == null || name == null) throw new IllegalArgumentException("Missing Horizon method");
@@ -30,6 +40,10 @@ public final class HorizonPlatformCore {
             (data == null ? "{}" : data).getBytes(StandardCharsets.UTF_8), cookie, subscription);
     }
     public void stopSession(long sessionId) { nativeStop(sessionId); }
+    public void stopSession(long sessionId, String reason) { stopSession(sessionId); }
+    public void logEvent(String name, String payload) {}
+    public void setOnMessageAvailableListener(Runnable listener) {}
+    public void tearDown() {}
     public int getMessageCount(long sessionId) { return nativeCount(sessionId); }
     public Object popMessage(long sessionId, boolean yield) {
         Object result = nativePop(sessionId);
