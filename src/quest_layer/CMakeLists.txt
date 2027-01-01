@@ -4,6 +4,7 @@ include(${PROJECT_SOURCE_DIR}/cmake/QuestLayerExtensions.cmake)
 
 add_library(venture_quest_layer SHARED
   pico_layer.cpp
+  pico_extensions.cpp
   pico_frame.cpp
   pico_input.cpp
   hands.cpp

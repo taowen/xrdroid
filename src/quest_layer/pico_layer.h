@@ -135,6 +135,27 @@ std::shared_ptr<Instance> find_session(XrSession handle);
 void invalidate_refresh_rate(const Instance* instance, float rate);
 PFN_xrDestroySpace current_destroy_space();
 
+// Identity, performance/refresh caching, eye tracking, metrics & boundary (pico_extensions.cpp).
+XRAPI_ATTR XrResult XRAPI_CALL instance_properties(XrInstance handle, XrInstanceProperties* props);
+XRAPI_ATTR XrResult XRAPI_CALL system_properties(XrInstance handle, XrSystemId system, XrSystemProperties* out);
+XRAPI_ATTR XrResult XRAPI_CALL set_performance_level(XrSession session, XrPerfSettingsDomainEXT domain,
+                                                     XrPerfSettingsLevelEXT level);
+XRAPI_ATTR XrResult XRAPI_CALL get_refresh_rate(XrSession session, float* rate);
+XRAPI_ATTR XrResult XRAPI_CALL request_refresh_rate(XrSession session, float rate);
+XRAPI_ATTR XrResult XRAPI_CALL poll_event(XrInstance handle, XrEventDataBuffer* out);
+XRAPI_ATTR XrResult XRAPI_CALL get_foveation_eye_tracked_state(XrSession session,
+                                                               XrFoveationEyeTrackedStateMETA* state);
+XRAPI_ATTR XrResult XRAPI_CALL create_eye_tracker(XrSession session, const XrEyeTrackerCreateInfoFB* info,
+                                                  XrEyeTrackerFB* tracker);
+XRAPI_ATTR XrResult XRAPI_CALL destroy_eye_tracker(XrEyeTrackerFB);
+XRAPI_ATTR XrResult XRAPI_CALL get_eye_gazes(XrEyeTrackerFB, const XrEyeGazesInfoFB*, XrEyeGazesFB*);
+XRAPI_ATTR XrResult XRAPI_CALL list_metric_paths(XrInstance handle, std::uint32_t capacity,
+                                                 std::uint32_t* count, XrPath* paths);
+XRAPI_ATTR XrResult XRAPI_CALL set_metrics(XrSession session, const XrPerformanceMetricsStateMETA* state);
+XRAPI_ATTR XrResult XRAPI_CALL get_metrics(XrSession session, XrPerformanceMetricsStateMETA* state);
+XRAPI_ATTR XrResult XRAPI_CALL query_metric(XrSession session, XrPath path, XrPerformanceMetricsCounterMETA* out);
+XRAPI_ATTR XrResult XRAPI_CALL request_boundary_visibility(XrSession session, XrBoundaryVisibilityMETA visibility);
+
 // Frame, swapchain, passthrough, view & reference-space handlers (pico_frame.cpp).
 void frame_forget_session(XrSession session);
 XRAPI_ATTR XrResult XRAPI_CALL wait_frame(XrSession session, const XrFrameWaitInfo* info, XrFrameState* state);

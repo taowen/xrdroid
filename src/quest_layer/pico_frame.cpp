@@ -356,15 +356,12 @@ XrReferenceSpaceCreateInfo emulated_floor_space(Instance& instance, XrSession se
   using ConvertTimespecFn = XrResult(XRAPI_PTR*)(XrInstance, const struct timespec*, XrTime*);
   XrTime now = instance.predicted_time.load(std::memory_order_relaxed);
   if (now <= 0) {
-    PFN_xrVoidFunction convert_fn = nullptr;
-    if (instance.next &&
-        XR_SUCCEEDED(instance.next(instance.handle, "xrConvertTimespecTimeToTimeKHR", &convert_fn)) &&
-        convert_fn) {
+    if (const auto convert = resolve<ConvertTimespecFn>(instance.next, instance.handle,
+                                                        "xrConvertTimespecTimeToTimeKHR")) {
       timespec ts{};
       if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
         XrTime converted = 0;
-        if (XR_SUCCEEDED(reinterpret_cast<ConvertTimespecFn>(convert_fn)(instance.handle, &ts, &converted)) &&
-            converted > 0)
+        if (XR_SUCCEEDED(convert(instance.handle, &ts, &converted)) && converted > 0)
           now = converted;
       }
     }

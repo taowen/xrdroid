@@ -883,7 +883,7 @@ Check check(const std::vector<library::Install>& installs,
     }
     if (installs.empty()) out.text += "\nNo games installed in Venture.\n";
     // The logs the Venture libraries in the game wrote (android_game/game_log.h,
-    // and the Quest layer's quest_layer/records.h).
+    // and the Quest layer's quest_layer/pico_log.h).
     if (!package.empty() && paths::safe_name(package)) {
       const auto folder = game_obb(package) / "venture";
       if (!folder.is_absolute()) return out;
