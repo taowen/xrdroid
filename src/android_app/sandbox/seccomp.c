@@ -294,7 +294,9 @@ static unsigned int build_archive_rules(struct sock_filter rules[128]) {
             __NR_openat, __NR_openat2, __NR_mkdirat, __NR_unlinkat, __NR_faccessat, __NR_faccessat2,
             __NR_renameat, __NR_renameat2, __NR_readlinkat,
             __NR_symlinkat, __NR_linkat, __NR_truncate, __NR_statfs,
-            __NR_fchmodat, __NR_fchmodat2, __NR_fchownat, __NR_utimensat, __NR_inotify_add_watch,
+            __NR_fchmod, __NR_fchmodat, __NR_fchmodat2, __NR_fchownat,
+            __NR_getxattr, __NR_lgetxattr,
+            __NR_utimensat, __NR_inotify_add_watch,
             __NR_chdir, __NR_getcwd
         };
         for (size_t i = 0; i < sizeof(save_nrs) / sizeof(save_nrs[0]); ++i) {
@@ -308,6 +310,14 @@ static unsigned int build_archive_rules(struct sock_filter rules[128]) {
                                                    O_ACCMODE | O_CREAT | O_TRUNC | O_PATH | O_DIRECTORY, 1, 0);
         rules[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | APK_TRAP);
     }
+    // Trap vfork/posix_spawn clone (CLONE_VM set, CLONE_THREAD clear) so
+    // interactive built-in shell execve never deadlocks a frozen parent.
+    rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone, 0, 4);
+    rules[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS,
+                                              offsetof(struct seccomp_data, args[0]));
+    rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0x00000100U, 0, 2);
+    rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, 0x00010000U, 1, 0);
+    rules[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | APK_TRAP);
     rules[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
     return n;
 }

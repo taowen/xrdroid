@@ -47,15 +47,45 @@ struct sc_open_how {
     uint64_t resolve;
 };
 
+static const char *strip_data_alias(const char *p, size_t *out_len) {
+    if (strncmp(p, "/data/user/0/", 13) == 0) {
+        *out_len = 13;
+        return p + 13;
+    }
+    if (strncmp(p, "/data/data/", 11) == 0) {
+        *out_len = 11;
+        return p + 11;
+    }
+    *out_len = 0;
+    return p;
+}
+
 static int is_readonly_apk_path(unsigned long raw_path) {
     if (!valid_user_ptr(raw_path)) return 0;
     const char *p = (const char *)raw_path;
     if (strncmp(p, "/data/app/", 10) == 0) return 1;
+    size_t p_pfx = 0;
+    const char *p_tail = strip_data_alias(p, &p_pfx);
     for (size_t i = 0; i < ro_prefix_count; ++i) {
         const struct ro_prefix *r = &ro_prefixes[i];
         if (!r->enabled || r->len == 0) continue;
+        const char *suf = NULL;
         if (strncmp(p, r->path, r->len) == 0 &&
             (p[r->len] == '\0' || p[r->len] == '/')) {
+            suf = p + r->len;
+        } else if (p_pfx > 0) {
+            size_t r_pfx = 0;
+            const char *r_tail = strip_data_alias(r->path, &r_pfx);
+            if (r_pfx > 0) {
+                size_t rt_len = r->len - r_pfx;
+                if (strncmp(p_tail, r_tail, rt_len) == 0 &&
+                    (p_tail[rt_len] == '\0' || p_tail[rt_len] == '/')) {
+                    suf = p_tail + rt_len;
+                }
+            }
+        }
+        if (suf) {
+            if (strcmp(suf, "/oat") == 0 || strncmp(suf, "/oat/", 5) == 0) return 0;
             return 1;
         }
     }
@@ -407,6 +437,44 @@ static __attribute__((noinline)) long handle_path_at(int nr, const unsigned long
     return raw_svc(nr, dirfd, path, (long)args[2], (long)args[3], 0, 0);
 }
 
+static void format_proc_fd(char buf[48], int fd) {
+    static const char kPrefix[] = "/proc/self/fd/";
+    size_t pos = sizeof(kPrefix) - 1U;
+    memcpy(buf, kPrefix, pos);
+    char rev[16];
+    size_t rlen = 0;
+    unsigned int v = (unsigned int)fd;
+    do {
+        rev[rlen++] = (char)('0' + (v % 10U));
+        v /= 10U;
+    } while (v != 0U && rlen < sizeof(rev));
+    while (rlen > 0U) buf[pos++] = rev[--rlen];
+    buf[pos] = '\0';
+}
+
+static __attribute__((noinline)) long handle_fchmod(const unsigned long *args) {
+    int fd = (int)args[0];
+    if (fd >= 0) {
+        char fd_link[48];
+        char target[SC_BUF_MAX];
+        format_proc_fd(fd_link, fd);
+        long rl = raw_svc(__NR_readlinkat, AT_FDCWD, (long)fd_link,
+                          (long)target, (long)(sizeof(target) - 1U), 0, 0);
+        if (rl > 0) {
+            target[rl < (long)sizeof(target) ? rl : (long)(sizeof(target) - 1U)] = '\0';
+            if (is_readonly_apk_path((unsigned long)target)) return -EPERM;
+        }
+    }
+    return raw_svc(__NR_fchmod, (long)fd, (long)args[1], 0, 0, 0, 0);
+}
+
+static __attribute__((noinline)) long handle_xattr(int nr, const unsigned long *args) {
+    char mapped[SC_BUF_MAX];
+    int rw = rewrite_save_path(args[0], mapped);
+    long path = rw ? (long)mapped : (long)args[0];
+    return raw_svc(nr, path, (long)args[1], (long)args[2], (long)args[3], 0, 0);
+}
+
 static __attribute__((noinline)) long handle_dual_path(int nr, const unsigned long *args) {
     char old_mapped[SC_BUF_MAX], new_mapped[SC_BUF_MAX];
     int old_rw = rewrite_save_path(args[1], old_mapped);
@@ -544,6 +612,10 @@ SC_INTERNAL void archive_dispatch(int sig, siginfo_t *info, void *context) {
         args[0] = (unsigned long)handle_path_at(nr, args);
     } else if (nr == __NR_statfs || nr == __NR_truncate || nr == __NR_chdir) {
         args[0] = (unsigned long)handle_path0(nr, args);
+    } else if (nr == __NR_fchmod) {
+        args[0] = (unsigned long)handle_fchmod(args);
+    } else if (nr == __NR_getxattr || nr == __NR_lgetxattr) {
+        args[0] = (unsigned long)handle_xattr(nr, args);
     } else if (nr == __NR_getcwd) {
         args[0] = (unsigned long)handle_getcwd(args);
     } else if (nr == __NR_inotify_add_watch) {
@@ -552,6 +624,16 @@ SC_INTERNAL void archive_dispatch(int sig, siginfo_t *info, void *context) {
         args[0] = (unsigned long)handle_symlinkat(args);
     } else if (nr == __NR_renameat || nr == __NR_renameat2 || nr == __NR_linkat) {
         args[0] = (unsigned long)handle_dual_path(nr, args);
+    } else if (nr == __NR_clone) {
+        // Convert vfork()/posix_spawn() clone into COW fork() so interactive
+        // built-in shell execve never deadlocks a frozen parent.
+        unsigned long cf = args[0] & ~0x4900UL;
+        long rc = raw_svc(__NR_clone, (long)cf, 0L, (long)args[2],
+                          (long)args[3], (long)args[4], 0L);
+        args[0] = (unsigned long)rc;
+        if (rc == 0 && args[1] != 0UL) {
+            frame->uc_mcontext.sp = args[1];
+        }
     } else if (nr == __NR_execve) {
         args[0] = (unsigned long)handle_execve_trap(args[0],
                                                     (const char *const *)args[1],

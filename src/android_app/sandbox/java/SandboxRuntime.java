@@ -201,6 +201,7 @@ final class SandboxRuntime {
         registerOptionalPrefix("/data/data/" + guestPkg, layout.root, false);
         registerOptionalPrefix("/data/user_de/0/" + guestPkg, layout.root, false);
         registerOptionalPrefix("/data/app/" + guestPkg, buildDir, false);
+        registerOptionalPrefix("/data/app/" + guestPkg + "-1", buildDir, false);
         if (layout.externalFiles != null) {
             registerOptionalPrefix("/storage/emulated/0/Android/data/" + guestPkg + "/files",
                     layout.externalFiles, false);
@@ -282,9 +283,9 @@ final class SandboxRuntime {
             }
         }
 
-        // Protect the guest APK file as read-only (while leaving sibling oat/ writable).
+        // Protect the guest APK directory as read-only (while leaving sibling oat/ writable).
         try {
-            registerReadOnlyPrefix(guestApk.getPath());
+            registerReadOnlyPrefix(buildDir.getPath());
         } catch (IllegalStateException e) {
             Log.w(TAG, "Read-only APK prefix skipped: " + e.getMessage());
         }

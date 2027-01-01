@@ -30,6 +30,21 @@
 #ifndef __NR_fchmodat2
 #define __NR_fchmodat2 452
 #endif
+#ifndef __NR_getxattr
+#define __NR_getxattr 8
+#endif
+#ifndef __NR_lgetxattr
+#define __NR_lgetxattr 9
+#endif
+#ifndef __NR_fcntl
+#define __NR_fcntl 25
+#endif
+#ifndef __NR_statfs
+#define __NR_statfs 43
+#endif
+#ifndef __NR_fchmod
+#define __NR_fchmod 52
+#endif
 #ifndef __NR_getdents64
 #define __NR_getdents64 61
 #endif
@@ -50,6 +65,9 @@
 #endif
 #ifndef __NR_munmap
 #define __NR_munmap 215
+#endif
+#ifndef __NR_clone
+#define __NR_clone 220
 #endif
 #ifndef __NR_execve
 #define __NR_execve 221

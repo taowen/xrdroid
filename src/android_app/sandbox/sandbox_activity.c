@@ -2,7 +2,7 @@
 // Native AIBinder hooks for IActivityTaskManager, IActivityManager (activity
 // launch, running processes, receivers, broadcasts), and IActivityClientController.
 // Provider/observer hooks live in sandbox_provider.c; local service hooks live
-// in sandbox_service.c.
+// in sandbox_service.c; PendingIntent hooks live in sandbox_pending_intent.c.
 
 #include "sandbox_binder_internal.h"
 
@@ -21,6 +21,16 @@
 
 static jint g_tx_broadcast_with_feature = -1;
 static jint g_tx_broadcast_intent = -1;
+
+static jobject read_virtual_token(JNIEnv *env, const AParcel *in, int32_t sp) {
+    jobject token = sb_read_leading_binder(env, in, sp);
+    if (!token) return NULL;
+    if (!sb_is_virtual_token(env, token)) {
+        (*env)->DeleteLocalRef(env, token);
+        return NULL;
+    }
+    return token;
+}
 
 static void rewrite_package_uri_on_intent(JNIEnv *env, jobject intent) {
     if (!intent || !g_sb_jni.intent_get_data_str || !g_sb_jni.intent_set_data || !g_sb_jni.uri_parse) return;
@@ -220,10 +230,16 @@ static int acc_on_finish_activity(JNIEnv *env, SbBinderNode *n, transaction_code
         : NULL;
     (*env)->ExceptionClear(env);
     sb_unwrap_parcel(env, jin, saved);
-    if (!token || !sb_is_virtual_token(env, token)) return 0;
+    if (!token || !sb_is_virtual_token(env, token)) {
+        if (token) (*env)->DeleteLocalRef(env, token);
+        if (res_data) (*env)->DeleteLocalRef(env, res_data);
+        return 0;
+    }
     jboolean ok = (*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls,
                                                   g_sb_jni.lc_finish_activity,
                                                   token, res_code, res_data);
+    (*env)->DeleteLocalRef(env, token);
+    if (res_data) (*env)->DeleteLocalRef(env, res_data);
     (*env)->ExceptionClear(env);
     return sb_write_int_reply(out, ok ? 1 : 0) ? 1 : -1;
 }
@@ -231,9 +247,10 @@ static int acc_on_finish_activity(JNIEnv *env, SbBinderNode *n, transaction_code
 static int acc_on_activity_destroyed(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                                      const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)fwd;
-    jobject token = sb_read_leading_binder(env, in, sp);
-    if (!token || !sb_is_virtual_token(env, token)) return 0;
+    jobject token = read_virtual_token(env, in, sp);
+    if (!token) return 0;
     (*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls, g_sb_jni.lc_activity_destroyed, token);
+    (*env)->DeleteLocalRef(env, token);
     (*env)->ExceptionClear(env);
     return sb_write_optional_empty_ok(out);
 }
@@ -241,9 +258,10 @@ static int acc_on_activity_destroyed(JNIEnv *env, SbBinderNode *n, transaction_c
 static int acc_on_activity_stopped(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                                    const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)fwd;
-    jobject token = sb_read_leading_binder(env, in, sp);
-    if (!token || !sb_is_virtual_token(env, token)) return 0;
+    jobject token = read_virtual_token(env, in, sp);
+    if (!token) return 0;
     (*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls, g_sb_jni.lc_activity_stopped, token);
+    (*env)->DeleteLocalRef(env, token);
     (*env)->ExceptionClear(env);
     return sb_write_optional_empty_ok(out);
 }
@@ -251,17 +269,199 @@ static int acc_on_activity_stopped(JNIEnv *env, SbBinderNode *n, transaction_cod
 static int acc_on_virtual_token_noop(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                                      const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)fwd;
-    jobject token = sb_read_leading_binder(env, in, sp);
-    if (!token || !sb_is_virtual_token(env, token)) return 0;
+    jobject token = read_virtual_token(env, in, sp);
+    if (!token) return 0;
+    (*env)->DeleteLocalRef(env, token);
     return sb_write_optional_empty_ok(out);
 }
 
 static int acc_on_get_package_for_token(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                                         const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)fwd;
-    jobject token = sb_read_leading_binder(env, in, sp);
-    if (!token || !sb_is_virtual_token(env, token)) return 0;
+    jobject token = read_virtual_token(env, in, sp);
+    if (!token) return 0;
+    (*env)->DeleteLocalRef(env, token);
     return sb_write_string_reply(env, out, sb_guest_pkg()) ? 1 : -1;
+}
+
+static int acc_on_get_launched_from_uid(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                        const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    jobject token = read_virtual_token(env, in, sp);
+    if (!token) return 0;
+    (*env)->DeleteLocalRef(env, token);
+    return sb_write_int_reply(out, (int32_t)getuid()) ? 1 : -1;
+}
+
+static int acc_on_get_calling_package(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                      const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    if (!g_sb_jni.lc_calling_pkg) return 0;
+    jobject token = read_virtual_token(env, in, sp);
+    if (!token) return 0;
+    jstring pkg = (jstring)(*env)->CallStaticObjectMethod(env, g_sb_jni.lifecycle_cls,
+                                                          g_sb_jni.lc_calling_pkg, token);
+    (*env)->DeleteLocalRef(env, token);
+    (*env)->ExceptionClear(env);
+    int ok = 0;
+    if (pkg) {
+        const char *u = (*env)->GetStringUTFChars(env, pkg, NULL);
+        ok = sb_write_string_reply(env, out, u);
+        if (u) (*env)->ReleaseStringUTFChars(env, pkg, u);
+        (*env)->DeleteLocalRef(env, pkg);
+    } else {
+        ok = sb_write_string_reply(env, out, NULL);
+    }
+    return ok ? 1 : -1;
+}
+
+static int acc_on_get_component_for_token(JNIEnv *env, const AParcel *in, int32_t sp,
+                                          AParcel *out, jmethodID mid) {
+    if (!mid) return 0;
+    jobject token = read_virtual_token(env, in, sp);
+    if (!token) return 0;
+    jobject cn = (*env)->CallStaticObjectMethod(env, g_sb_jni.lifecycle_cls, mid, token);
+    (*env)->DeleteLocalRef(env, token);
+    (*env)->ExceptionClear(env);
+    int ok = sb_write_typed_reply(env, out, cn);
+    if (cn) (*env)->DeleteLocalRef(env, cn);
+    return ok ? 1 : -1;
+}
+
+static int acc_on_get_calling_activity(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                       const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    return acc_on_get_component_for_token(env, in, sp, out, g_sb_jni.lc_calling_activity);
+}
+
+static int acc_on_get_activity_class(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                     const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    return acc_on_get_component_for_token(env, in, sp, out, g_sb_jni.lc_activity_class);
+}
+
+static int acc_on_is_top_of_task(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                 const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    if (!g_sb_jni.lc_is_top_token) return 0;
+    jobject token = read_virtual_token(env, in, sp);
+    if (!token) return 0;
+    jboolean top = (*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls,
+                                                   g_sb_jni.lc_is_top_token, token);
+    (*env)->DeleteLocalRef(env, token);
+    (*env)->ExceptionClear(env);
+    return sb_write_bool_reply(env, out, top ? 1 : 0) ? 1 : -1;
+}
+
+static int acc_on_get_task_for_activity(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                        const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c;
+    jlong in_saved = 0, fwd_saved = 0;
+    jobject jin = sb_wrap_parcel(env, in, &in_saved);
+    if (!jin) return 0;
+    (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, (jint)sp);
+    jobject token = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_strong_binder);
+    jboolean only_root = (*env)->CallBooleanMethod(env, jin, g_sb_jni.parcel_read_bool);
+    (*env)->ExceptionClear(env);
+    sb_unwrap_parcel(env, jin, in_saved);
+    if (!token || !sb_is_virtual_token(env, token)) {
+        if (token) (*env)->DeleteLocalRef(env, token);
+        return 0;
+    }
+    if (only_root && g_sb_jni.lc_is_root_token) {
+        jboolean is_root = (*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls,
+                                                           g_sb_jni.lc_is_root_token, token);
+        (*env)->ExceptionClear(env);
+        if (!is_root) {
+            (*env)->DeleteLocalRef(env, token);
+            return sb_write_int_reply(out, -1) ? 1 : -1;
+        }
+    }
+    (*env)->DeleteLocalRef(env, token);
+    jobject host_tok = sb_get_host_token();
+    if (!host_tok) return sb_write_int_reply(out, 1) ? 1 : -1;
+    jobject jfwd = sb_wrap_parcel(env, fwd, &fwd_saved);
+    int ok = 0;
+    if (jfwd) {
+        (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_strong_binder, host_tok);
+        (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_bool, JNI_FALSE);
+        ok = !(*env)->ExceptionCheck(env);
+        (*env)->ExceptionClear(env);
+        sb_unwrap_parcel(env, jfwd, fwd_saved);
+    }
+    return ok ? 2 : 0;
+}
+
+static int acc_on_finish_affinity(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                  const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    if (!g_sb_jni.lc_finish_affinity) return 0;
+    jobject token = read_virtual_token(env, in, sp);
+    if (!token) return 0;
+    jboolean ok = (*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls,
+                                                  g_sb_jni.lc_finish_affinity, token);
+    (*env)->DeleteLocalRef(env, token);
+    (*env)->ExceptionClear(env);
+    return sb_write_bool_reply(env, out, ok ? 1 : 0) ? 1 : -1;
+}
+
+static int handle_start_activities(JNIEnv *env, SbBinderNode *node, transaction_code_t code,
+                                   const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)node; (void)code; (void)fwd;
+    if (!g_sb_jni.intent_creator || !g_sb_jni.lc_launch_activity ||
+        !g_sb_jni.parcel_create_typed_arr) return 0;
+    jlong saved = 0;
+    jobject jin = sb_wrap_parcel(env, in, &saved);
+    if (!jin) return 0;
+    (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, (jint)sp);
+    jobject caller = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_strong_binder);
+    jstring calling_pkg = (jstring)(*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_string);
+    jint pos_after_pkg = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_data_pos);
+    jstring feature_id = (jstring)(*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_string);
+    jobjectArray intents = (jobjectArray)(*env)->CallObjectMethod(
+        env, jin, g_sb_jni.parcel_create_typed_arr, g_sb_jni.intent_creator);
+    if ((*env)->ExceptionCheck(env) || !intents) {
+        (*env)->ExceptionClear(env);
+        if (intents) (*env)->DeleteLocalRef(env, intents);
+        (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, pos_after_pkg);
+        intents = (jobjectArray)(*env)->CallObjectMethod(
+            env, jin, g_sb_jni.parcel_create_typed_arr, g_sb_jni.intent_creator);
+    }
+    if (caller) (*env)->DeleteLocalRef(env, caller);
+    if (calling_pkg) (*env)->DeleteLocalRef(env, calling_pkg);
+    if (feature_id) (*env)->DeleteLocalRef(env, feature_id);
+    if ((*env)->ExceptionCheck(env) || !intents) {
+        (*env)->ExceptionClear(env);
+        if (intents) (*env)->DeleteLocalRef(env, intents);
+        sb_unwrap_parcel(env, jin, saved);
+        return 0;
+    }
+    sb_unwrap_parcel(env, jin, saved);
+
+    jsize len = (*env)->GetArrayLength(env, intents);
+    int any_guest = 0;
+    for (jsize i = 0; i < len; ++i) {
+        jobject it = (*env)->GetObjectArrayElement(env, intents, i);
+        if (it && is_guest_intent(env, it)) any_guest = 1;
+        if (it) (*env)->DeleteLocalRef(env, it);
+        if (any_guest) break;
+    }
+    if (!any_guest) {
+        (*env)->DeleteLocalRef(env, intents);
+        return 0;
+    }
+    for (jsize i = 0; i < len; ++i) {
+        jobject it = (*env)->GetObjectArrayElement(env, intents, i);
+        if (it) {
+            (void)(*env)->CallStaticIntMethod(env, g_sb_jni.lifecycle_cls,
+                                              g_sb_jni.lc_launch_activity,
+                                              it, NULL, NULL, (jint)-1);
+            if ((*env)->ExceptionCheck(env)) sb_log_clear_exc(env, "handle_start_activities");
+            (*env)->DeleteLocalRef(env, it);
+        }
+    }
+    (*env)->DeleteLocalRef(env, intents);
+    return sb_write_int_reply(out, 0) ? 1 : -1;
 }
 
 static int am_on_register_receiver(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
@@ -477,8 +677,10 @@ static int am_post_running_processes(JNIEnv *env, SbBinderNode *n, transaction_c
 SB_HIDDEN void sb_install_activity_hooks(JNIEnv *env) {
     sb_register_pre_hook(ATM_IFACE, sb_resolve_tx(env, ATM_STUB, "TRANSACTION_startActivity"), handle_start_activity);
     sb_register_pre_hook(ATM_IFACE, sb_resolve_tx(env, ATM_STUB, "TRANSACTION_startActivityAsUser"), handle_start_activity);
+    sb_register_pre_hook(ATM_IFACE, sb_resolve_tx(env, ATM_STUB, "TRANSACTION_startActivities"), handle_start_activities);
     sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_startActivity"), handle_start_activity);
     sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_startActivityAsUser"), handle_start_activity);
+    sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_startActivities"), handle_start_activities);
     sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_registerReceiver"), am_on_register_receiver);
     sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_registerReceiverWithFeature"), am_on_register_receiver);
     g_tx_broadcast_with_feature = sb_resolve_tx(env, AM_STUB, "TRANSACTION_broadcastIntentWithFeature");
@@ -487,6 +689,7 @@ SB_HIDDEN void sb_install_activity_hooks(JNIEnv *env) {
     sb_register_pre_hook(AM_IFACE, g_tx_broadcast_intent, am_on_broadcast_intent);
     sb_register_post_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_getRunningAppProcesses"), am_post_running_processes);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_finishActivity"), acc_on_finish_activity);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_finishActivityAffinity"), acc_on_finish_affinity);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_activityDestroyed"), acc_on_activity_destroyed);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_activityStopped"), acc_on_activity_stopped);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_activityPaused"), acc_on_virtual_token_noop);
@@ -494,5 +697,11 @@ SB_HIDDEN void sb_install_activity_hooks(JNIEnv *env) {
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_activityTopResumedStateLost"), acc_on_virtual_token_noop);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_getPackageForToken"), acc_on_get_package_for_token);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_getLaunchedFromPackage"), acc_on_get_package_for_token);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_getLaunchedFromUid"), acc_on_get_launched_from_uid);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_getCallingPackage"), acc_on_get_calling_package);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_getCallingActivity"), acc_on_get_calling_activity);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_getActivityClassForToken"), acc_on_get_activity_class);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_isTopOfTask"), acc_on_is_top_of_task);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_getTaskForActivity"), acc_on_get_task_for_activity);
     __android_log_print(ANDROID_LOG_INFO, SB_TAG, "Installed native AIBinder ATM/AM/ACC hooks");
 }

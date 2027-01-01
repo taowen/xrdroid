@@ -33,14 +33,17 @@ final class SandboxLifecycle {
     private static final class Entry {
         final IBinder token;
         final String className;
+        final String taskAffinity;
         final IBinder callerToken;
         final String resultWho;
         final int requestCode;
         boolean paused;
 
-        Entry(IBinder token, String className, IBinder callerToken, String resultWho, int reqCode) {
+        Entry(IBinder token, String className, String taskAffinity,
+              IBinder callerToken, String resultWho, int reqCode) {
             this.token = token;
             this.className = className;
+            this.taskAffinity = taskAffinity != null ? taskAffinity : "";
             this.callerToken = callerToken;
             this.resultWho = resultWho;
             this.requestCode = reqCode;
@@ -73,6 +76,80 @@ final class SandboxLifecycle {
             if (e.token == token) return true;
         }
         return false;
+    }
+
+    static synchronized boolean isRootVirtualToken(IBinder token) {
+        return token != null && !sStack.isEmpty() && sStack.get(0).token == token;
+    }
+
+    static synchronized boolean isTopVirtualToken(IBinder token) {
+        return token != null && !sStack.isEmpty() && sStack.get(sStack.size() - 1).token == token;
+    }
+
+    static synchronized String callingPackageForToken(IBinder token) {
+        Entry e = findEntry(token);
+        if (e == null || e.callerToken == null || e.requestCode < 0) return null;
+        return SandboxPackageStore.guestPackage();
+    }
+
+    static synchronized ComponentName callingActivityForToken(IBinder token) {
+        Entry e = findEntry(token);
+        if (e == null || e.callerToken == null || e.requestCode < 0) return null;
+        Entry caller = findEntry(e.callerToken);
+        String pkg = SandboxPackageStore.guestPackage();
+        if (caller == null || pkg == null) return null;
+        return new ComponentName(pkg, caller.className);
+    }
+
+    static synchronized ComponentName activityClassForToken(IBinder token) {
+        Entry e = findEntry(token);
+        String pkg = SandboxPackageStore.guestPackage();
+        if (e == null || pkg == null) return null;
+        return new ComponentName(pkg, e.className);
+    }
+
+    static boolean finishAffinityFromBinder(IBinder token) {
+        List<Entry> victims = new ArrayList<>();
+        synchronized (SandboxLifecycle.class) {
+            int idx = -1;
+            for (int i = sStack.size() - 1; i >= 0; --i) {
+                if (sStack.get(i).token == token) {
+                    idx = i;
+                    break;
+                }
+            }
+            if (idx < 0) return false;
+            String aff = sStack.get(idx).taskAffinity;
+            for (int i = idx; i >= 0; --i) {
+                Entry e = sStack.get(i);
+                if (!aff.equals(e.taskAffinity)) break;
+                victims.add(sStack.remove(i));
+            }
+        }
+        for (Entry victim : victims) {
+            try {
+                SandboxTransactions.dispatchDestroyTransaction(victim.token, true);
+            } catch (Throwable t) {
+                Log.w(TAG, "finishAffinity destroy failed for " + victim.className + ": " + t.getMessage());
+            }
+        }
+        Entry nextTop;
+        boolean empty;
+        synchronized (SandboxLifecycle.class) {
+            empty = sStack.isEmpty();
+            nextTop = empty ? null : sStack.get(sStack.size() - 1);
+        }
+        if (empty) {
+            StubActivity.finishHost();
+        } else if (nextTop != null && nextTop.paused) {
+            nextTop.paused = false;
+            try {
+                SandboxTransactions.dispatchResumeTransaction(nextTop.token);
+            } catch (Throwable t) {
+                Log.w(TAG, "finishAffinity resume failed for " + nextTop.className + ": " + t.getMessage());
+            }
+        }
+        return true;
     }
 
     private static synchronized Entry findEntry(IBinder token) {
@@ -164,10 +241,12 @@ final class SandboxLifecycle {
         }
 
         final IBinder token = new Binder();
+        String affinity = (info.taskAffinity != null && !info.taskAffinity.isEmpty())
+                ? info.taskAffinity : info.packageName;
         Entry prevTop;
         synchronized (SandboxLifecycle.class) {
             prevTop = sStack.isEmpty() ? null : sStack.get(sStack.size() - 1);
-            sStack.add(new Entry(token, info.name, resultTo, resultWho, reqCode));
+            sStack.add(new Entry(token, info.name, affinity, resultTo, resultWho, reqCode));
         }
         if (prevTop != null && !prevTop.paused) {
             prevTop.paused = true;

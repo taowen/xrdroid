@@ -56,6 +56,7 @@ typedef struct {
     jclass pkg_store_cls;
     jclass lifecycle_cls;
     jclass services_cls;
+    jclass pending_cls;
     jclass binder_bridge_cls;
     jclass intent_cls;
     jclass uri_cls;
@@ -90,6 +91,8 @@ typedef struct {
     jmethodID parcel_write_strong_binder;
     jmethodID parcel_read_typed_object;
     jmethodID parcel_write_typed_object;
+    jmethodID parcel_create_typed_arr;
+    jmethodID parcel_create_str_arr;
     jmethodID parcel_write_no_exception;
     jfieldID parcel_native_ptr;
 
@@ -150,11 +153,23 @@ typedef struct {
     jmethodID ps_make_install_source;
 
     jmethodID lc_is_virtual_token;
+    jmethodID lc_is_root_token;
+    jmethodID lc_is_top_token;
+    jmethodID lc_calling_pkg;
+    jmethodID lc_calling_activity;
+    jmethodID lc_activity_class;
+    jmethodID lc_finish_affinity;
     jmethodID lc_launch_activity;
     jmethodID lc_finish_activity;
     jmethodID lc_activity_destroyed;
     jmethodID lc_activity_stopped;
     jmethodID lc_request_permissions;
+    jmethodID pi_should_intercept;
+    jmethodID pi_get_sender;
+    jmethodID pi_cancel_sender;
+    jmethodID pi_is_local_sender;
+    jmethodID pi_get_info;
+    jmethodID pi_send_sender;
     jmethodID svc_start;
     jmethodID svc_stop;
     jmethodID svc_stop_token;
@@ -196,6 +211,7 @@ SB_HIDDEN int sb_write_string_reply(JNIEnv *env, AParcel *out, const char *value
 SB_HIDDEN int sb_write_string_array_reply(JNIEnv *env, AParcel *out, const char *single);
 SB_HIDDEN int sb_write_int_reply(AParcel *out, int32_t value);
 SB_HIDDEN int sb_write_bool_reply(JNIEnv *env, AParcel *out, int value);
+SB_HIDDEN int sb_write_binder_reply(JNIEnv *env, AParcel *out, jobject binder);
 SB_HIDDEN int sb_write_empty_ok_reply(AParcel *out);
 SB_HIDDEN int sb_write_optional_empty_ok(AParcel *out);
 SB_HIDDEN jobject sb_read_leading_binder(JNIEnv *env, const AParcel *in, int32_t sp);
@@ -231,3 +247,4 @@ SB_HIDDEN void sb_install_window_session_hooks(JNIEnv *env);
 SB_HIDDEN void sb_install_activity_hooks(JNIEnv *env);
 SB_HIDDEN void sb_install_provider_hooks(JNIEnv *env);
 SB_HIDDEN void sb_install_service_hooks(JNIEnv *env);
+SB_HIDDEN void sb_install_pending_intent_hooks(JNIEnv *env);

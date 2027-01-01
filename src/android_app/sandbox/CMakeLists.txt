@@ -11,6 +11,7 @@ add_library(xrdroid_seccomp SHARED
   sandbox_activity.c
   sandbox_provider.c
   sandbox_service.c
+  sandbox_pending_intent.c
   sandbox_compat.c
   sandbox_audio.c)
 target_link_libraries(xrdroid_seccomp PRIVATE log binder_ndk)

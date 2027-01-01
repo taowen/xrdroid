@@ -537,6 +537,7 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxBinderBridge_nativeInstal
     sb_install_activity_hooks(env);
     sb_install_provider_hooks(env);
     sb_install_service_hooks(env);
+    sb_install_pending_intent_hooks(env);
 }
 
 JNIEXPORT jobject JNICALL Java_com_xrdroid_sandbox_SandboxBinderBridge_nativeWrapService(

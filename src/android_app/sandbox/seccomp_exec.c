@@ -4,6 +4,8 @@
 #include "seccomp_internal.h"
 #include <stdio.h>
 #include <sys/mman.h>
+#include <sys/statfs.h>
+#include <sys/system_properties.h>
 #include <sys/utsname.h>
 
 enum { SC_SHELL_MAX_OUT = 512 * 1024 };
@@ -371,9 +373,139 @@ static int sc_cmd_ls(char *args, struct sc_buf *out) {
     return 0;
 }
 
+static void sc_read_guest_pkg(char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    struct sc_buf buf = {0, 0, 0};
+    if (sc_read_file_to_buf("/proc/self/cmdline", &buf) == 0 && buf.data && buf.len > 0) {
+        size_t i = 0;
+        while (i < buf.len && i + 1U < cap && buf.data[i] != '\0' &&
+               buf.data[i] != '\n' && buf.data[i] != '\r') {
+            out[i] = buf.data[i];
+            ++i;
+        }
+        out[i] = '\0';
+    }
+    sc_buf_free(&buf);
+}
+
+static void sc_prop_read_cb(void *cookie, const char *name, const char *value, uint32_t serial) {
+    (void)serial;
+    struct sc_buf *out = (struct sc_buf *)cookie;
+    if (!out || !name || !value) return;
+    sc_buf_append(out, "[", 1);
+    sc_buf_append_str(out, name);
+    sc_buf_append(out, "]: [", 4);
+    sc_buf_append_str(out, value);
+    sc_buf_append(out, "]\n", 2);
+}
+
+static void sc_prop_foreach_cb(const prop_info *pi, void *cookie) {
+    __system_property_read_callback(pi, sc_prop_read_cb, cookie);
+}
+
+static int sc_cmd_getprop(char *args, struct sc_buf *out) {
+    if (args && *args != '\0') {
+        char *cur = args;
+        char *name = sc_next_token(&cur);
+        if (name && *name != '\0') {
+            char val[PROP_VALUE_MAX];
+            val[0] = '\0';
+            (void)__system_property_get(name, val);
+            sc_buf_append_str(out, val);
+            sc_buf_append(out, "\n", 1);
+            return 0;
+        }
+    }
+    (void)__system_property_foreach(sc_prop_foreach_cb, out);
+    return 0;
+}
+
+static int sc_cmd_df(struct sc_buf *out) {
+    struct statfs sf;
+    memset(&sf, 0, sizeof(sf));
+    if (raw_svc(__NR_statfs, (long)"/data", (long)&sf, 0, 0, 0, 0) != 0) return 0;
+    uint64_t bsize = (uint64_t)sf.f_bsize;
+    uint64_t total_kb = (sf.f_blocks * bsize) / 1024ULL;
+    uint64_t avail_kb = (sf.f_bavail * bsize) / 1024ULL;
+    uint64_t used_kb = total_kb > avail_kb ? total_kb - avail_kb : 0ULL;
+    unsigned int pct = total_kb > 0ULL ? (unsigned int)((used_kb * 100ULL) / total_kb) : 0U;
+    char line[256];
+    sc_buf_append_str(out, "Filesystem      1K-blocks     Used Available Use% Mounted on\n");
+    int n = snprintf(line, sizeof(line), "/dev/block/dm-0 %9llu %8llu %9llu %3u%% /data\n",
+                     (unsigned long long)total_kb, (unsigned long long)used_kb,
+                     (unsigned long long)avail_kb, pct);
+    if (n > 0) sc_buf_append(out, line, (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1U);
+    return 0;
+}
+
+static int sc_cmd_pm(char *args, struct sc_buf *out) {
+    char pkg[256];
+    sc_read_guest_pkg(pkg, sizeof(pkg));
+    if (pkg[0] == '\0' || !args) return 0;
+    char *cur = args;
+    char *sub = sc_next_token(&cur);
+    if (!sub) return 0;
+    if (strcmp(sub, "path") == 0) {
+        char *target = sc_next_token(&cur);
+        if (target && strcmp(target, pkg) == 0) {
+            sc_buf_append_str(out, "package:/data/app/");
+            sc_buf_append_str(out, pkg);
+            sc_buf_append_str(out, "-1/base.apk\n");
+        }
+    } else if (strcmp(sub, "list") == 0) {
+        char *what = sc_next_token(&cur);
+        if (!what || strcmp(what, "packages") == 0) {
+            sc_buf_append_str(out, "package:");
+            sc_buf_append_str(out, pkg);
+            sc_buf_append(out, "\n", 1);
+        }
+    }
+    return 0;
+}
+
+static int sc_cmd_ps(struct sc_buf *out) {
+    char pkg[256];
+    sc_read_guest_pkg(pkg, sizeof(pkg));
+    int pid = (int)raw_svc(__NR_getpid, 0, 0, 0, 0, 0, 0);
+    int uid = (int)raw_svc(__NR_getuid, 0, 0, 0, 0, 0, 0);
+    char uname[32];
+    sc_format_uid_name(uid, uname, sizeof(uname));
+    char line[384];
+    sc_buf_append_str(out, "USER           PID  PPID     VSZ    RSS WCHAN            ADDR S NAME\n");
+    int n = snprintf(line, sizeof(line), "%-10s %7d     1       0      0 0                   0 R %s\n",
+                     uname, pid, pkg[0] ? pkg : "app_process64");
+    if (n > 0) sc_buf_append(out, line, (size_t)n < sizeof(line) ? (size_t)n : sizeof(line) - 1U);
+    return 0;
+}
+
+static int sc_cmd_dumpsys(struct sc_buf *out) {
+    static const char kServices[] =
+        "Currently running services:\n"
+        "  activity\n"
+        "  activity_task\n"
+        "  audio\n"
+        "  clipboard\n"
+        "  connectivity\n"
+        "  content\n"
+        "  display\n"
+        "  input_method\n"
+        "  mount\n"
+        "  notification\n"
+        "  package\n"
+        "  permissionmgr\n"
+        "  power\n"
+        "  user\n"
+        "  wifi\n"
+        "  window\n";
+    sc_buf_append_str(out, kServices);
+    return 0;
+}
+
 static int sc_is_builtin(const char *name) {
     static const char *const kBuiltins[] = {
-        "sh", "toybox", "echo", "true", "false", "pwd", "id", "uname", "cat", "grep", "ls",
+        "sh", "toybox", "echo", "true", "false", "pwd", "id", "uname",
+        "cat", "grep", "ls", "getprop", "df", "pm", "ps", "dumpsys", "exit",
     };
     if (!name) return 0;
     for (size_t i = 0; i < sizeof(kBuiltins) / sizeof(kBuiltins[0]); ++i) {
@@ -411,6 +543,12 @@ static int sc_run_stage(char *cmdline, const char *stdin_buf, size_t stdin_len, 
     if (strcmp(base, "cat") == 0) return sc_cmd_cat(args, stdin_buf, stdin_len, out);
     if (strcmp(base, "grep") == 0) return sc_cmd_grep(args, stdin_buf, stdin_len, out);
     if (strcmp(base, "ls") == 0) return sc_cmd_ls(args, out);
+    if (strcmp(base, "getprop") == 0) return sc_cmd_getprop(args, out);
+    if (strcmp(base, "df") == 0) return sc_cmd_df(out);
+    if (strcmp(base, "pm") == 0) return sc_cmd_pm(args, out);
+    if (strcmp(base, "ps") == 0) return sc_cmd_ps(out);
+    if (strcmp(base, "dumpsys") == 0) return sc_cmd_dumpsys(out);
+    if (strcmp(base, "exit") == 0) return 0;
     return -1;
 }
 
@@ -485,6 +623,100 @@ static int sc_build_emu_cmd(const char *path, const char *const *argv, char *cmd
     return 1;
 }
 
+static void sc_write_all_stdout(const struct sc_buf *out) {
+    if (!out || !out->data || out->len == 0) return;
+    for (size_t off = 0; off < out->len; ) {
+        long w = raw_svc(__NR_write, 1, (long)(out->data + off),
+                         (long)(out->len - off), 0, 0, 0);
+        if (w <= 0) break;
+        off += (size_t)w;
+    }
+}
+
+static int sc_parse_nonneg_int(const char *s, int *out) {
+    if (!s || s[0] < '0' || s[0] > '9') return -1;
+    int val = 0;
+    for (const char *p = s; *p != '\0'; ++p) {
+        if (*p < '0' || *p > '9') return -1;
+        if (val > (INT_MAX - (*p - '0')) / 10) return -1;
+        val = val * 10 + (*p - '0');
+    }
+    *out = val;
+    return 0;
+}
+
+static void sc_close_cloexec_fds(void) {
+    long dirfd = raw_svc(__NR_openat, AT_FDCWD, (long)"/proc/self/fd",
+                         O_RDONLY | O_DIRECTORY | O_CLOEXEC, 0, 0, 0);
+    if (dirfd >= 0) {
+        char dbuf[2048];
+        for (;;) {
+            long nread = raw_svc(__NR_getdents64, dirfd, (long)dbuf,
+                                 (long)sizeof(dbuf), 0, 0, 0);
+            if (nread <= 0) break;
+            long pos = 0;
+            while (pos < nread) {
+                struct sc_linux_dirent64 *d = (struct sc_linux_dirent64 *)(dbuf + pos);
+                if (d->d_reclen == 0) break;
+                int fd = -1;
+                if (sc_parse_nonneg_int(d->d_name, &fd) == 0 && fd >= 3 && fd != (int)dirfd) {
+                    long flags = raw_svc(__NR_fcntl, (long)fd, F_GETFD, 0, 0, 0, 0);
+                    if (flags >= 0 && (flags & FD_CLOEXEC) != 0) {
+                        (void)raw_svc(__NR_close, (long)fd, 0, 0, 0, 0, 0);
+                    }
+                }
+                pos += d->d_reclen;
+            }
+        }
+        (void)raw_svc(__NR_close, dirfd, 0, 0, 0, 0, 0);
+        return;
+    }
+    for (int fd = 3; fd < 1024; ++fd) {
+        long flags = raw_svc(__NR_fcntl, (long)fd, F_GETFD, 0, 0, 0, 0);
+        if (flags >= 0 && (flags & FD_CLOEXEC) != 0) {
+            (void)raw_svc(__NR_close, (long)fd, 0, 0, 0, 0, 0);
+        }
+    }
+}
+
+static long sc_run_interactive_stdin(void) {
+    // Emulated execve never runs the kernel's close-on-exec pass, so close
+    // FD_CLOEXEC descriptors (such as Java's UNIXProcess fail pipe) before
+    // blocking on stdin to prevent parent/child deadlock.
+    sc_close_cloexec_fds();
+    struct sc_buf in = {0, 0, 0};
+    struct sc_buf out = {0, 0, 0};
+    char chunk[1024];
+    while (in.len < 65536U) {
+        long n = raw_svc(__NR_read, 0, (long)chunk, (long)sizeof(chunk), 0, 0, 0);
+        if (n == -EINTR) continue;
+        if (n <= 0) break;
+        sc_buf_append(&in, chunk, (size_t)n);
+    }
+    int last_rc = 0;
+    if (in.data && in.len > 0) {
+        size_t pos = 0;
+        while (pos < in.len) {
+            size_t end = pos;
+            while (end < in.len && in.data[end] != '\n') ++end;
+            in.data[end] = '\0';
+            char *line = in.data + pos;
+            sc_trim(line);
+            if (strcmp(line, "exit") == 0 || strncmp(line, "exit ", 5) == 0) break;
+            if (line[0] != '\0') {
+                int rc = sc_run_script(line, &out);
+                if (rc >= 0) last_rc = rc;
+            }
+            pos = end + 1U;
+        }
+    }
+    sc_write_all_stdout(&out);
+    sc_buf_free(&out);
+    sc_buf_free(&in);
+    (void)raw_svc(__NR_exit_group, (long)last_rc, 0, 0, 0, 0, 0);
+    return 0;
+}
+
 SC_INTERNAL long handle_execve_trap(unsigned long raw_path, const char *const *argv,
                                     const char *const *envp) {
     if (!valid_user_ptr(raw_path)) return -EFAULT;
@@ -499,20 +731,23 @@ SC_INTERNAL long handle_execve_trap(unsigned long raw_path, const char *const *a
     long acc = raw_svc(__NR_faccessat, AT_FDCWD, (long)exec_path, X_OK, 0, 0, 0);
     if (acc < 0) return acc;
 
+    const char *base = path;
+    for (const char *q = path; *q; ++q) {
+        if (*q == '/') base = q + 1;
+    }
+    if (strcmp(base, "sh") == 0 &&
+        (!valid_user_ptr((unsigned long)argv) || !valid_user_ptr((unsigned long)argv[1]))) {
+        return sc_run_interactive_stdin();
+    }
+
     char cmd[4096];
     cmd[0] = '\0';
     if (sc_build_emu_cmd(path, argv, cmd, sizeof(cmd))) {
         struct sc_buf out = {0, 0, 0};
         int rc = sc_run_script(cmd, &out);
         if (rc >= 0) {
-            if (out.data && out.len > 0) {
-                for (size_t off = 0; off < out.len; ) {
-                    long w = raw_svc(__NR_write, 1, (long)(out.data + off),
-                                     (long)(out.len - off), 0, 0, 0);
-                    if (w <= 0) break;
-                    off += (size_t)w;
-                }
-            }
+            sc_close_cloexec_fds();
+            sc_write_all_stdout(&out);
             sc_buf_free(&out);
             (void)raw_svc(__NR_exit_group, (long)rc, 0, 0, 0, 0, 0);
             return 0;
