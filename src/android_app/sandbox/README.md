@@ -1,6 +1,6 @@
 # XRdroid Android 沙盒架构说明
 
-正式交付只有一个 APK，包名为 `com.xrdroid.venture`。Venture 的主进程负责 Meta 登录、游戏库和下载，`:stub1` 进程运行所选游戏。两者共享 Android UID、权限及应用数据。进程分离和 seccomp 不能保护同一 UID 的账号数据免受恶意 Guest 访问，只应加载可信来源的 APK。
+正式交付只有一个 APK，显示名称为 **XRdroid**（独立版本线从 `1.0.0` 起算），包名为 `com.xrdroid.venture`。主进程负责 Meta 登录、游戏库和下载，`:stub1` 进程运行所选游戏。两者共享 Android UID、权限及应用数据。进程分离和 seccomp 不能保护同一 UID 的账号数据免受恶意 Guest 访问，只应加载可信来源的 APK。
 
 ## 构建和复现
 
@@ -8,7 +8,7 @@
 
 ```powershell
 cmake --build build/windows-android-arm64 --target venture_apk --parallel 5
-adb -s $env:ANDROID_SERIAL install -r build/windows-android-arm64/apk/venture-0.3.4.1-android-arm64.apk
+adb -s $env:ANDROID_SERIAL install -r build/windows-android-arm64/apk/xrdroid-1.0.0-android-arm64.apk
 adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActivity
 ```
 
@@ -76,7 +76,7 @@ python tests/android_apk_test.py
 
 ```powershell
 cmake --build build/windows-android-arm64 --target venture_apk venture_sandbox_fixture venture_test_game_apks --parallel 5
-python -m tools.android.venture_packaged_test --serial $env:ANDROID_SERIAL --apk build/windows-android-arm64/apk/venture-0.3.4.1-android-arm64.apk
+python -m tools.android.venture_packaged_test --serial $env:ANDROID_SERIAL --apk build/windows-android-arm64/apk/xrdroid-1.0.0-android-arm64.apk
 ```
 
 ### 3. OpenXR Probe APK 端到端测试
@@ -104,6 +104,15 @@ python -m tools.android.xr_input --serial $env:ANDROID_SERIAL list
 python -m tools.android.xr_input --serial $env:ANDROID_SERIAL send aim_pose --controller --hand right --x 0.04 --y 0 --ms 400
 python -m tools.android.xr_input --serial $env:ANDROID_SERIAL off
 ```
+
+## 自动更新与发布
+
+Android 版 XRdroid 使用与旧版 `com.taowen.xrdroid`（`xrdroid/android/latest.json`）隔离的独立更新通道：
+
+- 清单地址：`https://download.biggerdroid.com/xrdroid-pico/android/latest.json`
+- R2 路径：`arctrl-downloads/xrdroid-pico/android/xrdroid-pico-v<versionName>-<sha12>.apk`
+- 发布脚本：`scripts/publish-android-release.ps1`（支持 `-PrepareOnly` 本地暂存与 `-PublishPreparedVersion <ver>` 发布并校验 SHA-256；正式发布需要 `VENTURE_APK_KEYSTORE`）
+- 版本说明：`scripts/release-notes/xrdroid-<versionName>.txt`（从 `1.0.0` 重新开始，不继承旧版历史）
 
 ## 限制与安全说明
 

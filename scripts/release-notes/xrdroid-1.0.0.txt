@@ -1,0 +1,7 @@
+XRdroid 1.0.0（PICO Space Pro 首发版本）
+
+- 仅面向 PICO Space Pro，在独立 Android 沙盒中运行兼容的 Quest 3 游戏。
+- 支持 Meta 商店下载与在线联机（含账号登录与权益核实）。
+- 支持本地 APK 导入纯离线游玩（无网络请求、无 Binder IPC 依赖）。
+- 内置自动更新机制，独立版本线从 1.0.0 起算。
+- 不再沿用旧版 XRDroid（com.taowen.xrdroid）版本号与更新说明。

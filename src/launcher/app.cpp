@@ -141,8 +141,13 @@ App::App(Options options) : Core(std::move(options)) {
     throw std::runtime_error(std::string(video_unavailable_message()) + " (" + SDL_GetError() + ")");
   // Linux: wayland, or x11 on gamescope's Xwayland (window_style.h).
   log::info("launcher", "Video driver: {}", SDL_GetCurrentVideoDriver());
+#ifdef __ANDROID__
+  constexpr const char *kWindowTitle = "XRdroid";
+#else
+  constexpr const char *kWindowTitle = "Venture";
+#endif
   window_ = SDL_CreateWindow(
-      "Venture", 1380, 880,
+      kWindowTitle, 1380, 880,
       SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN |
           (!options_.launch_requested && client_side_decorations() ? SDL_WINDOW_BORDERLESS : 0));
   if (!window_)
@@ -1441,11 +1446,19 @@ int run(Options options) {
     }
     log::error("launcher", "Launcher initialization failed. See system "
                            "graphics configuration and folder permissions.");
+#ifdef __ANDROID__
+    if (!direct) SDL_ShowSimpleMessageBox(
+        SDL_MESSAGEBOX_ERROR, "XRdroid",
+        i18n::tr("XRdroid could not start. Check graphics drivers and access to the "
+                 "application data folder."),
+        nullptr);
+#else
     if (!direct) SDL_ShowSimpleMessageBox(
         SDL_MESSAGEBOX_ERROR, "Venture",
         i18n::tr("Venture could not start. Check graphics drivers and access to the "
                  "application data folder."),
         nullptr);
+#endif
     return 1;
   }
 }

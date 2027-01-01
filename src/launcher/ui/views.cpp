@@ -42,6 +42,12 @@ using namespace ui;
 using namespace i18n::markers;
 namespace {
 
+#ifdef __ANDROID__
+inline constexpr const char* kAppName = "XRdroid";
+#else
+inline constexpr const char* kAppName = "Venture";
+#endif
+
 std::string bytes(uint64_t n) {
   // i18n: File sizes; {0} is the number.
   if (n >= 1024ull * 1024 * 1024) return trf("{0:.1f} GB", double(n) / (1024.0 * 1024 * 1024));
@@ -806,13 +812,13 @@ void App::draw_titlebar() {
   const float title_x = std::round(mark_pos.x + mark_sz + s(8));
   const float title_size = kSmall + 1.f;
   draw_text(dl, fonts().semibold, title_size, {title_x, text_y(fonts().semibold, title_size, origin.y, bar_h)},
-            color::text, "Venture");
+            color::text, kAppName);
 
   if (update::prerelease(version_)) {
     // i18n: Tag beside the Venture name in the titlebar on a pre-release (experimental) build. Short, in capitals.
     const char* tag = tr("EXPERIMENTAL");
     const float tag_size = 10.5f;
-    const ImVec2 title_sz = measure(fonts().semibold, title_size, "Venture");
+    const ImVec2 title_sz = measure(fonts().semibold, title_size, kAppName);
     const ImVec2 tag_sz = measure(fonts().semibold, tag_size, tag);
     const float bh = std::round(s(18));
     const float bw = std::round(tag_sz.x + s(14));
@@ -994,7 +1000,7 @@ void App::draw_sidebar(const std::vector<download::Job>& jobs) {
     draw_sidebar_icon(dl, {p.x + s(21), p.y + h * 0.5f}, 15.f, collapsed, color::mix(color::text2, color::text, t));
     if (text_alpha > 0.02f)
       draw_text(dl, fonts().semibold, kBody, {std::round(p.x + s(44)), text_y(fonts().semibold, kBody, p.y, h)},
-                color::alpha(color::text, text_alpha), "Venture");
+                color::alpha(color::text, text_alpha), kAppName);
     gap(6);
   }
 
@@ -3807,7 +3813,7 @@ void App::draw_settings() {
     if (SDL_Texture* mark = logo(int(m)))
       draw_image(adl, ImTextureID(reinterpret_cast<uintptr_t>(mark)), p, {p.x + m, p.y + m});
     float tx = std::round(p.x + m + s(16)), cy = p.y + m * 0.5f;
-    draw_text(adl, fonts().semibold, kBody, {tx, text_y(fonts().semibold, kBody, cy - s(10))}, color::text, "Venture");
+    draw_text(adl, fonts().semibold, kBody, {tx, text_y(fonts().semibold, kBody, cy - s(10))}, color::text, kAppName);
     draw_text(adl, fonts().regular, kSmall, {tx, text_y(fonts().regular, kSmall, cy + s(10))}, color::text2,
               trf("Version {0}", version_));
     float bw = row_button_w(tr("Join our Discord"), icons::people);
@@ -3817,7 +3823,7 @@ void App::draw_settings() {
     ImGui::Dummy({m, m});
     float right = p.x + ImGui::GetContentRegionAvail().x;
     // Side by side when they fit beside the version, else the donate button under Discord's.
-    float text_right = tx + std::max(measure(fonts().semibold, kBody, "Venture").x,
+    float text_right = tx + std::max(measure(fonts().semibold, kBody, kAppName).x,
                                      measure(fonts().regular, kSmall, trf("Version {0}", VENTURE_VERSION)).x);
     bool beside = right - bw - s(10) - dw >= text_right + s(16);
     float top = cy - s(19), bottom = p.y + m;
@@ -6084,6 +6090,37 @@ void App::check_update() {
     lookup = update_worker_.get();
     shortcut_update_.check(SDL_GetTicks());
   }
+#ifdef __ANDROID__
+  lookup->submit([this](std::stop_token stop) -> Worker::Completion {
+    std::optional<update::AndroidManifest> manifest;
+    try {
+      if (const auto r = http::get_xrdroid_update_manifest(stop); r.status == 200)
+        manifest = update::parse_android_manifest(r.body);
+      else
+        log::info("launcher", "Update manifest returned HTTP {}", r.status);
+    } catch (...) {
+      log::info("launcher", "Update check failed: {}", exception_text());
+    }
+    return [this, manifest = std::move(manifest)] {
+      if (!manifest) return;
+      const auto current_code = update::android_version_code(version_);
+      const bool newer = current_code ? manifest->version_code > *current_code
+                                      : update::newer_version(manifest->version_name, version_);
+      if (!newer) return;
+      const auto slash = manifest->apk_url.rfind('/');
+      const std::string file_name =
+          slash == std::string::npos ? "xrdroid-update.apk" : manifest->apk_url.substr(slash + 1);
+      log::info("launcher", "XRdroid {} (code {}) is available", manifest->version_name, manifest->version_code);
+      update_ = Update{manifest->version_name, manifest->page_url};
+      update_->show_dialog = manifest->force || manifest->version_name != settings_.dismissed_update;
+      update_->method = update::Method::apk;
+      update_->file = update::Asset{file_name, manifest->apk_url, manifest->size_bytes};
+      update_->sha256 = manifest->sha256;
+      update_->notes = manifest->release_notes;
+      update_->force = manifest->force;
+    };
+  });
+#else
   const auto channel = settings_.experimental_updates ? update::Channel::experimental : update::Channel::stable;
   lookup->submit([this, channel](std::stop_token stop) -> Worker::Completion {
     std::string tag, url;
@@ -6145,6 +6182,7 @@ void App::check_update() {
       if (options_.launch_requested) shortcut_update_.checked(SDL_GetTicks(), update_->show_dialog);
     };
   });
+#endif
 }
 
 // Once per start: the newest Meta VR OS SDK, which games are told the headset runs
@@ -6171,6 +6209,7 @@ void App::check_os_sdk() {
 // Downloads and checks the update off the UI thread; then starts it and quits.
 void App::start_update() {
   if (!update_ || update_->downloading || update_->method == update::Method::page) return;
+  if (!update_->file || (update_->sha256.empty() && !update_->sums)) return;
   // A game being prepared for launch has no entry in running_ yet.
   if (!launch_pending_.empty() || std::ranges::any_of(running_, [](const auto &r) { return !r.second.exit; })) {
     update_->error = tr("Close your game first, then update.");
@@ -6178,7 +6217,7 @@ void App::start_update() {
   }
   // Check the entire queue. A filtered snapshot can omit another account.
   if (downloads_ && downloads_->busy()) {
-    update_->error = tr("Finish or pause downloads before updating Venture.");
+    update_->error = trf("Finish or pause downloads before updating {0}.", kAppName);
     return;
   }
   if (!update_worker_) update_worker_ = std::make_unique<Worker>([this] { wake(); });
@@ -6186,14 +6225,17 @@ void App::start_update() {
   update_->error.clear();
   update_->done->store(0);
   update_->total->store(update_->file->size);
-  update_worker_->submit([this, file = *update_->file, sums = *update_->sums, method = update_->method,
-                          unattended = update_->unattended, done = update_->done, total = update_->total,
-                          launch = options_.launch_package, folder = data_ / "updates"](std::stop_token stop) -> Worker::Completion {
+  update_worker_->submit([this, file = *update_->file, sums = update_->sums, sha256 = update_->sha256,
+                          method = update_->method, unattended = update_->unattended, done = update_->done,
+                          total = update_->total, launch = options_.launch_package,
+                          folder = data_ / "updates"](std::stop_token stop) -> Worker::Completion {
     try {
-      auto path = update::fetch(file, sums, folder, stop, [done, total](uint64_t d, uint64_t t) {
+      auto progress = [done, total](uint64_t d, uint64_t t) {
         done->store(d);
         if (t) total->store(t);
-      });
+      };
+      auto path = !sha256.empty() ? update::fetch_verified(file, sha256, folder, stop, progress)
+                                  : update::fetch(file, *sums, folder, stop, progress);
       if (method == update::Method::apk) {
         // Waits here for Android's confirmation; a completed install restarts Venture.
         (void)update::apply(method, path);
@@ -6253,11 +6295,11 @@ void App::draw_update() {
       // The progress variant: no buttons, Venture restarts by itself when done.
       const auto done = update_->done->load(), total = update_->total->load();
       // i18n: Title of the update dialog while the update downloads and installs; {0} is the new version.
-      dialog_text(trf("Updating to Venture {0}", version),
+      dialog_text(trf("Updating to {0} {1}", kAppName, version),
                   // i18n: Message of the update dialog while the update downloads and installs.
                   options_.launch_requested && (update_->method != update::Method::installer || update_->unattended)
                       ? tr("Your game starts after the update.")
-                      : tr("Venture restarts after updating."),
+                      : trf("{0} restarts after updating.", kAppName),
                   dialog_icon::info(icons::update));
       if (total && done >= total)
         // i18n: Update progress once the download is complete and the files are being replaced.
@@ -6288,15 +6330,17 @@ void App::draw_update() {
         // i18n: Update dialog on Windows: Update now downloads, installs and starts the new version.
         detail += tr("Venture restarts after updating. Games and saves stay.");
       else if (update_->method == update::Method::apk)
-        detail += tr("Confirm in Android to update and restart Venture.");
+        detail += trf("Confirm in Android to update and restart {0}.", kAppName);
       else
         detail += tr("Venture replaces the AppImage and restarts.");
     }
     if (update::prerelease(version))
       // i18n: Update dialog when the offered version is a pre-release (experimental channel).
       detail += std::string("\n\n") + tr("Experimental release. May contain bugs.");
+    if (update_ && !update_->notes.empty())
+      detail += "\n\n" + update_->notes;
     // i18n: Title of the update dialog; {0} is the new version.
-    dialog_text(trf("Venture {0} is available", version), detail, dialog_icon::info(icons::update));
+    dialog_text(trf("{0} {1} is available", kAppName, version), detail, dialog_icon::info(icons::update));
     if (update_ && !update_->error.empty()) {
       dialog_space(12);
       ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + g_dialog_w);
@@ -6313,17 +6357,20 @@ void App::draw_update() {
     bool skip = !settings_.shortcut_updates;
     bool skip_changed = false;
     bool news = false;
-    const int clicked = dialog_footer(
-        {{shortcut ? tr("Play now") : tr("Not now")},
-         {in_place ? tr("Update now") : tr("Download"), Tone::primary, true, in_place ? icons::update : icons::download}},
-        [&](float h) {
-          if (shortcut) {
-            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (h - s(16)) * 0.5f);
-            skip_changed = checkbox("skip-shortcut-updates", tr("Don't ask again"), &skip, {}, true);
-          } else if (in_place)
-            news = button((std::string(tr("What's new")) + "##update").c_str(), 0, Tone::secondary,
-                          {button_width(tr("What's new")), h});
-        });
+    const bool forced = update_ && update_->force && !shortcut;
+    auto extra = [&](float h) {
+      if (shortcut) {
+        ImGui::SetCursorPosY(ImGui::GetCursorPosY() + (h - s(16)) * 0.5f);
+        skip_changed = checkbox("skip-shortcut-updates", tr("Don't ask again"), &skip, {}, true);
+      } else if (in_place)
+        news = button((std::string(tr("What's new")) + "##update").c_str(), 0, Tone::secondary,
+                      {button_width(tr("What's new")), h});
+    };
+    const DialogButton primary{in_place ? tr("Update now") : tr("Download"), Tone::primary, true,
+                               in_place ? icons::update : icons::download};
+    const int clicked = forced
+                            ? (dialog_footer({primary}, extra) == 0 ? 1 : -1)
+                            : dialog_footer({{shortcut ? tr("Play now") : tr("Not now")}, primary}, extra);
     if (skip_changed) {
       try {
         // Preserve changes made in a separate launcher window since startup.

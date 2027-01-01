@@ -297,6 +297,10 @@ private:
     std::shared_ptr<std::atomic<uint64_t>> done = std::make_shared<std::atomic<uint64_t>>(0),
                                            total = std::make_shared<std::atomic<uint64_t>>(0);
     std::string error;
+    // Direct SHA-256 and release notes from the XRdroid Android latest.json manifest.
+    std::string sha256;
+    std::string notes;
+    bool force = false;
   };
   std::optional<Update> update_;
   std::unique_ptr<Worker> update_worker_;  // the update download, off the library worker

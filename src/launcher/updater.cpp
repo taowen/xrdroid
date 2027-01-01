@@ -211,16 +211,41 @@ bool offered(std::string_view tag, std::string_view current, Channel channel) {
   if (!order || prerelease(tag)) return false;
   return *order > 0 || (*order != 0 && prerelease(current));
 }
+std::optional<int64_t> android_version_code(std::string_view version) {
+  const auto parsed = parse_version(version);
+  if (!parsed) return {};
+  auto parts = parsed->parts;
+  parts.resize(std::max<std::size_t>(parts.size(), 3));
+  return int64_t(parts[0]) * 1'000'000 + int64_t(parts[1]) * 1'000 + parts[2];
+}
 bool android_refuses(std::string_view tag, std::string_view current) {
-  auto code = [](std::string_view version) -> std::optional<int64_t> {
-    const auto parsed = parse_version(version);
-    if (!parsed) return {};
-    auto parts = parsed->parts;
-    parts.resize(std::max<std::size_t>(parts.size(), 3));
-    return int64_t(parts[0]) * 1'000'000 + int64_t(parts[1]) * 1'000 + parts[2];
-  };
-  const auto a = code(tag), b = code(current);
+  const auto a = android_version_code(tag), b = android_version_code(current);
   return a && b && *a < *b;
+}
+std::optional<AndroidManifest> parse_android_manifest(std::string_view body) {
+  const auto json = Json::parse(body, nullptr, false);
+  if (!json.is_object()) return {};
+  AndroidManifest out;
+  out.version_code = json.value("versionCode", int64_t{0});
+  out.version_name = json.value("versionName", std::string{});
+  out.apk_url = json.value("apkUrl", std::string{});
+  out.page_url = json.value("pageUrl", std::string{});
+  out.sha256 = lower(json.value("sha256", std::string{}));
+  out.size_bytes = json.value("sizeBytes", uint64_t{0});
+  out.min_sdk = json.value("minSdk", 0);
+  out.release_notes = json.value("releaseNotes", std::string{});
+  out.force = json.value("force", false);
+  if (out.version_code <= 0 || out.version_name.empty() || !parse_version(out.version_name)) return {};
+  if (!http::allowed_release(out.apk_url) ||
+      !out.apk_url.starts_with("https://download.biggerdroid.com/xrdroid-pico/android/"))
+    return {};
+  if (out.size_bytes == 0) return {};
+  if (out.sha256.size() != 64 ||
+      !std::ranges::all_of(out.sha256, [](unsigned char c) { return std::isxdigit(c); }))
+    return {};
+  if (out.page_url.empty() || !out.page_url.starts_with("https://"))
+    out.page_url = "https://xrdroid.com/";
+  return out;
 }
 
 std::string expected_sum(std::string_view text, std::string_view name) {
@@ -239,11 +264,12 @@ std::string expected_sum(std::string_view text, std::string_view name) {
   }
   return {};
 }
-fs::path fetch(const Asset &file, const Asset &sums, const fs::path &folder, std::stop_token stop,
-               const http::Progress &progress) {
-  const auto expected = expected_sum(http::get_release_text(sums.url, stop), file.name);
-  // i18n: {0} is the update's file name.
-  if (expected.empty()) throw std::runtime_error(i18n::trf("The release does not list a checksum for {0}.", file.name));
+fs::path fetch_verified(const Asset &file, std::string_view expected_sha256, const fs::path &folder,
+                        std::stop_token stop, const http::Progress &progress) {
+  const auto expected = lower(std::string(expected_sha256));
+  if (expected.size() != 64 ||
+      !std::ranges::all_of(expected, [](unsigned char c) { return std::isxdigit(c); }))
+    throw std::runtime_error(i18n::trf("The release does not list a checksum for {0}.", file.name));
   fs::create_directories(folder);
   const auto path = folder / paths::from_utf8(file.name);
   http::download_release(file.url, path, file.size, stop, progress);
@@ -255,6 +281,13 @@ fs::path fetch(const Asset &file, const Asset &sums, const fs::path &folder, std
     throw std::runtime_error(i18n::tr("The downloaded update did not match its checksum. Try again."));
   }
   return path;
+}
+fs::path fetch(const Asset &file, const Asset &sums, const fs::path &folder, std::stop_token stop,
+               const http::Progress &progress) {
+  const auto expected = expected_sum(http::get_release_text(sums.url, stop), file.name);
+  // i18n: {0} is the update's file name.
+  if (expected.empty()) throw std::runtime_error(i18n::trf("The release does not list a checksum for {0}.", file.name));
+  return fetch_verified(file, expected, folder, stop, progress);
 }
 namespace {
 constexpr std::string_view kAside = ".old-update";

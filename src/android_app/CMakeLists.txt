@@ -120,7 +120,7 @@ list(APPEND venture_a32_assets
   --asset licenses/gnu-runtime/COPYING3=${venture_legacy_notices}/COPYING3
   --asset game/lib/armeabi-v7a/platform_alias.so=${venture_a32_dir}/bin/libventure_platform_alias.so)
 
-set(venture_apk ${CMAKE_BINARY_DIR}/apk/venture-${PROJECT_VERSION}-android-arm64.apk)
+set(venture_apk ${CMAKE_BINARY_DIR}/apk/xrdroid-${XRDROID_ANDROID_VERSION}-android-arm64.apk)
 add_custom_command(OUTPUT ${venture_apk}
   COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
     --build-tools ${VENTURE_ANDROID_BUILD_TOOLS}
@@ -158,7 +158,7 @@ add_custom_command(OUTPUT ${venture_apk}
     --asset quest_layer/venture_quest_layer.json=${CMAKE_RUNTIME_OUTPUT_DIRECTORY}/venture_quest_layer.json
     --min-sdk ${VENTURE_ANDROID_API}
     --target-sdk ${VENTURE_ANDROID_TARGET_SDK}
-    --version ${PROJECT_VERSION}
+    --version ${XRDROID_ANDROID_VERSION}
     --work ${CMAKE_CURRENT_BINARY_DIR}/apk-work
     --out ${venture_apk}
   DEPENDS venture xrdroid_seccomp xrdroid_ignored venture_quest_layer venture_platform_loader venture_vrapi venture_vrintegration venture_openxr_loader
@@ -167,7 +167,7 @@ add_custom_command(OUTPUT ${venture_apk}
     venture_platform_alias venture_game_libraries_a32 ${venture_a32_outputs} ${CMAKE_CURRENT_SOURCE_DIR}/AndroidManifest.xml
     ${venture_app_java} ${venture_app_res} ${venture_sdl_java_files} ${venture_game_java} ${venture_game_meta_java}
     ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py ${PROJECT_SOURCE_DIR}/src/launcher/assets/venture.svg
-  COMMENT "Packaging the Venture APK"
+  COMMENT "Packaging the XRdroid APK"
   VERBATIM)
 add_custom_target(venture_apk ALL DEPENDS ${venture_apk})
 

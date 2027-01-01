@@ -63,6 +63,10 @@ Response get_latest_release(std::stop_token stop = {});
 // included, for the experimental update channel; no account data is sent.
 inline constexpr int kReleasesPerPage = 30;
 Response get_releases(int page, std::stop_token stop = {});
+// XRdroid Android (PICO Space Pro) update manifest (arctrl-style latest.json).
+inline constexpr std::string_view kXrdroidUpdateManifestUrl =
+    "https://download.biggerdroid.com/xrdroid-pico/android/latest.json";
+Response get_xrdroid_update_manifest(std::stop_token stop = {});
 // Maven Central's listing of Meta's VR OS Java SDK (com.meta.metavr:metavr-os-jsdk):
 // each Horizon OS SDK release publishes it, so its newest version is the newest OS
 // SDK. No account data is sent.

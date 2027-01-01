@@ -27,7 +27,12 @@ if(WIN32)
   target_link_libraries(venture_launcher_core PUBLIC ws2_32)  # sign_in_diag.cpp's test page
 endif()
 # Store links are looked up again once per version (core.cpp).
-target_compile_definitions(venture_launcher_core PRIVATE VENTURE_VERSION="${VENTURE_VERSION_FULL}")
+if(ANDROID)
+  set(VENTURE_LAUNCHER_VERSION "${XRDROID_ANDROID_VERSION}")
+else()
+  set(VENTURE_LAUNCHER_VERSION "${VENTURE_VERSION_FULL}")
+endif()
+target_compile_definitions(venture_launcher_core PRIVATE VENTURE_VERSION="${VENTURE_LAUNCHER_VERSION}")
 set(venture_gui_sources main.cpp app.cpp ui/style.cpp ui/touch_scroll.cpp ui/views.cpp ui/chrome.cpp ui/logo.cpp ui/rich_text.cpp assets/texture_cache.cpp
   assets/controller_art.cpp
   assets/render_model.cpp)
@@ -71,7 +76,7 @@ file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/launcher/icon_font.h
 inline constexpr unsigned char kIconFont[] = {${ICON_FONT_BYTES}};
 " @ONLY)
 target_include_directories(venture PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/generated)
-target_compile_definitions(venture PRIVATE VENTURE_VERSION="${VENTURE_VERSION_FULL}")
+target_compile_definitions(venture PRIVATE VENTURE_VERSION="${VENTURE_LAUNCHER_VERSION}")
 target_link_libraries(venture PRIVATE venture_launcher_core venture_imgui webpdecoder)
 target_include_directories(venture SYSTEM PRIVATE ${stb_SOURCE_DIR} ${webp_SOURCE_DIR}/src ${nanosvg_SOURCE_DIR}/src)
 if(WIN32)

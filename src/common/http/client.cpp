@@ -479,7 +479,8 @@ bool allowed_release(std::string_view url) {
     if (u.scheme != "https" || !u.user.empty() || !u.password.empty() ||
         (!u.port.empty() && u.port != "443"))
       return false;
-    return u.host == "github.com" || domain(u.host, "githubusercontent.com");
+    return u.host == "github.com" || domain(u.host, "githubusercontent.com") ||
+           u.host == "download.biggerdroid.com";
   } catch (...) {
   }
   return false;
@@ -554,6 +555,10 @@ Response get_releases(int page, std::stop_token stop) {
   return memory("https://api.github.com/repos/Villagers654/Venture/releases?per_page=" +
                     std::to_string(kReleasesPerPage) + "&page=" + std::to_string(std::max(1, page)),
                 nullptr, 8 * 1024 * 1024, stop, {{"Accept", "application/vnd.github+json"}});
+}
+Response get_xrdroid_update_manifest(std::stop_token stop) {
+  return memory(kXrdroidUpdateManifestUrl, nullptr, 1024 * 1024, stop,
+                {{"Accept", "application/json"}});
 }
 Response get_metavr_os_sdk(std::stop_token stop) {
   return memory("https://repo1.maven.org/maven2/com/meta/metavr/metavr-os-jsdk/maven-metadata.xml", nullptr,
@@ -779,7 +784,7 @@ void download(std::string url, const fs::path &dest, uint64_t expected,
 void download_release(std::string url, const fs::path &dest, uint64_t expected,
                       std::stop_token stop, const Progress &progress) {
   fetch_file(std::move(url), dest, expected, stop, progress, allowed_release,
-             "Update URL is outside Venture's GitHub releases.");
+             "Update URL is outside allowed release hosts.");
 }
 void download_mod(std::string url, const fs::path &dest, std::stop_token stop) {
   fetch_file(std::move(url), dest, 0, stop, [](uint64_t, uint64_t) {}, allowed_mod_download,
@@ -793,7 +798,7 @@ void download_loopback(uint16_t port, std::string_view path, const fs::path &des
 std::string get_release_text(std::string url, std::stop_token stop) {
   for (int i = 0; i < 8; ++i) {
     if (!allowed_release(url))
-      throw std::runtime_error("Update URL is outside Venture's GitHub releases.");
+      throw std::runtime_error("Update URL is outside allowed release hosts.");
     auto r = memory(url, nullptr, 1024 * 1024, stop);
     if (redirected(r.status)) {
       url = redirect(url, r, allowed_release);

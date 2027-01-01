@@ -668,9 +668,10 @@ def main() -> int:
             args.build_dir = Path(tree)
         args.direct = True
 
-    apks = sorted((args.build_dir / "apk").glob("venture-*-android-arm64.apk"))
+    apk_dir = args.build_dir / "apk"
+    apks = sorted(apk_dir.glob("xrdroid-*-android-arm64.apk")) or sorted(apk_dir.glob("venture-*-android-arm64.apk"))
     if not apks:
-        sys.exit(f"headset_play_test: no Venture APK in {args.build_dir / 'apk'}")
+        sys.exit(f"headset_play_test: no XRdroid APK in {apk_dir}")
     games = {abi: args.build_dir / "test_game" / f"testgame-{abi}.apk" for abi in SUFFIX}
     for abi, apk in games.items():
         if not apk.exists():

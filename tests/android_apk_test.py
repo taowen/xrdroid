@@ -630,8 +630,14 @@ def complete_entries():
 class BuildApkHelpers(unittest.TestCase):
     def test_version_code(self):
         self.assertEqual(build_apk.version_code('0.2.5'), 2005)
+        self.assertEqual(build_apk.version_code('1.0.0'), 1000000)
         self.assertEqual(build_apk.version_code('1.12.3'), 1012003)
         self.assertEqual(build_apk.version_code('0.3'), 3000)
+
+    def test_app_name_is_xrdroid(self):
+        strings = ET.parse(ROOT / 'src/android_app/res/values/strings.xml').getroot()
+        app_name = next(el.text for el in strings.findall('string') if el.get('name') == 'app_name')
+        self.assertEqual(app_name, 'XRdroid')
 
     def test_icon_from_logo(self):
         xml = build_apk.vector_drawable(ROOT / 'src/launcher/assets/venture.svg')

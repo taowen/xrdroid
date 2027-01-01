@@ -24,6 +24,23 @@ struct Asset {
   std::string name, url;
   uint64_t size = 0;
 };
+// Manifest published at download.biggerdroid.com/xrdroid-pico/android/latest.json
+// (arctrl-style auto-update for the standalone XRdroid PICO Space Pro line).
+struct AndroidManifest {
+  int64_t version_code = 0;
+  std::string version_name;
+  std::string apk_url;
+  std::string page_url;
+  std::string sha256;
+  uint64_t size_bytes = 0;
+  int min_sdk = 0;
+  std::string release_notes;
+  bool force = false;
+};
+std::optional<AndroidManifest> parse_android_manifest(std::string_view body);
+// Android versionCode formula matching tools/android/build_apk.py:
+// major * 1,000,000 + minor * 1,000 + patch.
+std::optional<int64_t> android_version_code(std::string_view version);
 // The order of two versions or release tags (v1.2.3.4, 1.2.3-alpha.2): below,
 // at or above 0 as `a` is earlier than, the same as or later than `b`; none
 // when either does not parse. Missing numbers count as 0; a pre-release suffix
@@ -76,6 +93,10 @@ std::optional<Asset> pick(const Json &release, Method method, std::string_view a
 std::optional<Asset> sums(const Json &release);
 // `name`'s lowercase hex digest in a SHA256SUMS text; empty when not listed.
 std::string expected_sum(std::string_view sums, std::string_view name);
+// Downloads `file` into `folder` and checks it against `expected_sha256`
+// (64 hex chars); returns the checked file. Throws on any mismatch.
+fs::path fetch_verified(const Asset &file, std::string_view expected_sha256, const fs::path &folder,
+                        std::stop_token stop, const http::Progress &progress);
 // Downloads `file` into `folder` and checks it against the release's
 // SHA256SUMS; returns the checked file. Throws on any mismatch.
 fs::path fetch(const Asset &file, const Asset &sums, const fs::path &folder, std::stop_token stop,
