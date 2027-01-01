@@ -11,6 +11,7 @@ import android.net.Uri;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
 import android.provider.OpenableColumns;
+import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -42,23 +43,28 @@ final class Documents {
         final Intent intent;
         if (folder) {
             intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
-            if ("Pico".equalsIgnoreCase(android.os.Build.MANUFACTURER)) {
-                intent.setPackage("com.android.documentsui");
-                if (intent.resolveActivity(activity.getPackageManager()) == null) intent.setPackage(null);
-            }
         } else {
             // Expansion files have no MIME type of their own: any file, several at once.
             intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                     .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         }
+        if ("Pico".equalsIgnoreCase(android.os.Build.MANUFACTURER)) {
+            intent.setPackage("com.android.documentsui");
+            if (intent.resolveActivity(activity.getPackageManager()) == null) intent.setPackage(null);
+        }
         intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        if (intent.resolveActivity(activity.getPackageManager()) == null) return false;
+        Log.i("Venture", "Documents.pick folder=" + folder + " pkg=" + intent.getPackage());
+        if (intent.resolveActivity(activity.getPackageManager()) == null) {
+            Log.w("Venture", "Documents.pick has no handler for folder=" + folder);
+            return false;
+        }
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 try {
                     activity.startActivityForResult(intent, folder ? PICK_FOLDER : PICK_FILES);
                 } catch (Exception e) {
+                    Log.e("Venture", "Documents.pick startActivityForResult failed", e);
                     Native.documentsPicked(new String[0]);
                 }
             }
@@ -159,8 +165,16 @@ final class Documents {
             if (c == null || !c.moveToFirst()) return null;
             String name = c.getString(0);
             if (name == null || name.contains("/")) return null;
-            return new String[] {name, String.valueOf(c.isNull(1) ? 0 : c.getLong(1))};
+            long size = c.isNull(1) ? 0 : c.getLong(1);
+            if (size <= 0) {
+                try (ParcelFileDescriptor pfd = resolver.openFileDescriptor(uri, "r")) {
+                    if (pfd != null && pfd.getStatSize() > 0) size = pfd.getStatSize();
+                } catch (Exception ignored) {
+                }
+            }
+            return new String[] {name, String.valueOf(size)};
         } catch (Exception e) {
+            Log.w("Venture", "Documents.describe failed for " + uri, e);
             return null;
         }
     }
@@ -170,8 +184,16 @@ final class Documents {
         try {
             ParcelFileDescriptor fd =
                     Native.appContext.getContentResolver().openFileDescriptor(Uri.parse(uri), "r");
-            return fd == null ? -1 : fd.detachFd();
+            if (fd == null) {
+                Log.w("Venture", "Documents.open returned null for " + uri);
+                return -1;
+            }
+            long statSize = fd.getStatSize();
+            int rawFd = fd.detachFd();
+            Log.i("Venture", "Documents.open ok fd=" + rawFd + " statSize=" + statSize + " uri=" + uri);
+            return rawFd;
         } catch (Exception e) {
+            Log.e("Venture", "Documents.open failed for " + uri, e);
             return -1;
         }
     }

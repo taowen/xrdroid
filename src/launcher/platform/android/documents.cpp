@@ -70,7 +70,10 @@ public:
     jmethodID open = method(env, "open", "(Ljava/lang/String;)I");
     if (!open) return nullptr;
     const jint fd = env->CallStaticIntMethod(jni::classes().documents, open, jni::java_string(env, uri));
-    if (!jni::take_exception(env).empty() || fd < 0) return nullptr;
+    if (auto error = jni::take_exception(env); !error.empty() || fd < 0) {
+      log::warn("import", "Documents.open failed for {} (fd={}, error={})", uri, fd, error);
+      return nullptr;
+    }
     auto opened = std::make_shared<Opened>(fd);
     return {opened, &opened->path};
   }

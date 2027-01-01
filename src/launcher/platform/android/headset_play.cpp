@@ -609,7 +609,7 @@ void install_in_sandbox(const library::Install& install, bool launch, const std:
   Json request{{"package", install.plan.package}, {"launch", launch},
                {"ownerScope", offline ? std::string{} : owner_scope},
                {"files", Json::array()},
-               {"sha256", apk->sha256}, {"size", apk->size}, {"versionCode", install.plan.version_code}};
+               {"size", apk->size}, {"versionCode", install.plan.version_code}};
   if (launch) {
     request["appId"] = install.plan.app_id;
     request["binaryId"] = install.plan.binary_id;

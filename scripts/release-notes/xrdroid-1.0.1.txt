@@ -1,0 +1,8 @@
+XRdroid 1.0.1（PICO Space Pro）
+
+- 切换至 PICO 原生 OpenXR 手势追踪（XR_FB_hand_tracking_aim）并移除 Dobby 注入，修复手部骨架比例与捏合判定。
+- 进入 VR 游戏自动隐藏 2D 启动器窗口，退出游戏自动清理后台任务。
+- 修复 PICO OS 6.4.0（Android 16）系统文件选择器（SAF）APK / OBB 导入读取失败。
+- 修复 Meta 账号 WebView 登录与回调流程。
+- 修复 4XVR 等应用的清单入口解析，直接读取 APK 二进制 AndroidManifest.xml 并支持 Quest CATEGORY_INFO。
+- 简化下载、导入与启动流程：原版 APK 零拷贝硬链接进沙盒、移除无用整包 SHA-256 哈希、支持热启动快路径。

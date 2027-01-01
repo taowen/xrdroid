@@ -10,7 +10,7 @@
 #include <sstream>
 #ifdef _WIN32
 #include <windows.h>
-#else
+#elif !defined(__ANDROID__)
 #include <ranges>
 #include <unistd.h>
 #endif
@@ -53,7 +53,7 @@ bool set(const std::wstring &key, const wchar_t *name, const std::wstring &value
   return RegSetKeyValueW(HKEY_CURRENT_USER, key.c_str(), name, REG_SZ, value.c_str(),
                          DWORD((value.size() + 1) * sizeof(wchar_t))) == ERROR_SUCCESS;
 }
-#else
+#elif !defined(__ANDROID__)
 // The handler's desktop entry, beside the user's other applications.
 constexpr char kEntry[] = "org.venture_emu.Venture.SignIn.desktop";
 constexpr char kScheme[] = "x-scheme-handler/oculus";
@@ -212,11 +212,11 @@ bool take_over(const fs::path &data) {
 }
 
 void restore(const fs::path &data) {
-  std::error_code ec;
 #ifdef __ANDROID__
   (void)data;
   return;  // the manifest's handler stays; take_over() changed nothing
-#endif
+#else
+  std::error_code ec;
 #ifndef _WIN32
   if (environment::getenv("FLATPAK_ID")) return;  // the package's handler stays
 
@@ -236,6 +236,7 @@ void restore(const fs::path &data) {
   else
     xdg_mime({"default", before, kScheme});
 #endif
+#endif
 }
 
 int deliver(const fs::path &data, std::string_view address) {
@@ -243,7 +244,7 @@ int deliver(const fs::path &data, std::string_view address) {
   const auto starts = [&](std::string_view scheme) {
     return std::ranges::equal(address.substr(0, scheme.size()), scheme, {}, lower);
   };
-  if (!data.is_absolute() || !fs::is_directory(data) || address.size() > 16 * 1024 ||
+  if (!data.is_absolute() || !fs::is_directory(data) || address.size() > 256 * 1024 ||
       (!starts("oculus://") && !starts("oculus-client://"))) {
     if (data.is_absolute() && fs::is_directory(data))
       trace(data, "refused " + url_for_log(address.substr(0, 512)) + " (" + std::to_string(address.size()) + " bytes)");
@@ -276,7 +277,7 @@ std::string receive(const fs::path &data) {
     for (std::string line; std::getline(in, line);) log::info("auth", "Browser launch at {}", line);
   }
   if (!fs::exists(inbox(data), ec)) return {};
-  auto address = paths::read(inbox(data), 16 * 1024);
+  auto address = paths::read(inbox(data), 256 * 1024);
   fs::remove(inbox(data), ec);
   return address;
 }

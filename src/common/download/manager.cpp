@@ -8,7 +8,9 @@
 
 #include "common/download/asset_files.h"
 #include "common/download/unity_bundle.h"
+#ifndef __ANDROID__
 #include "common/digest.h"
+#endif
 #include "common/library/library.h"
 #include "common/log.h"
 #include "common/meta/accounts.h"
@@ -986,18 +988,23 @@ void Manager::run(std::stop_token shutdown) {
 }
 namespace {
 // One file from an import source into `part`, continuing a partial copy left
-// by an interrupted import. Returns the copy's SHA-256; with `verify`, it is
-// checked against the source's own hash when the source can compute one (a
-// headset).
+// by an interrupted import. On Android, skips full-file SHA-256 hashing and
+// checks byte size only; on desktop, returns the copy's SHA-256 and with
+// `verify` checks it against the source's own hash when available (ADB).
 std::string copy(const import::Source &source, const import::SourceFile &file,
                  const fs::path &part, std::stop_token stop,
                  const std::function<void(uint64_t)> &report, bool verify) {
+#ifdef __ANDROID__
+  (void)verify;
+#else
   digest::Sha256 sha;
+#endif
   uint64_t done = 0;
   std::error_code ec;
   if (auto have = fs::file_size(part, ec); !ec && have <= file.size) {
     done = have - have % android::adb::kPullBlock;
     fs::resize_file(part, done);
+#ifndef __ANDROID__
     std::ifstream in(part, std::ios::binary);
     std::vector<std::uint8_t> buffer(1 << 20);
     for (uint64_t left = done; left && in;) {
@@ -1008,10 +1015,12 @@ std::string copy(const import::Source &source, const import::SourceFile &file,
       left -= n;
       if (!n) done -= left, left = 0;
     }
+#endif
   }
   if (done)
     log::info("downloads", "Resuming the import of {} at {} MiB.", file.name,
               done >> 20);
+#ifndef __ANDROID__
   // The source hashes its copy while this one transfers.
   std::optional<std::string> remote;
   std::jthread checker([&](std::stop_token own) {
@@ -1023,6 +1032,7 @@ std::string copy(const import::Source &source, const import::SourceFile &file,
     } catch (...) {
     }
   });
+#endif
   {
     std::ofstream out(part, std::ios::binary | (done ? std::ios::app : std::ios::trunc));
     if (!out)
@@ -1038,7 +1048,9 @@ std::string copy(const import::Source &source, const import::SourceFile &file,
             throw std::runtime_error(
                 "Could not write to the games folder. Check free space "
                 "and permissions, then retry.");
+#ifndef __ANDROID__
           sha.update(chunk);
+#endif
           done += chunk.size();
           report(done);
         },
@@ -1050,6 +1062,9 @@ std::string copy(const import::Source &source, const import::SourceFile &file,
   }
   if (done != file.size)
     throw std::runtime_error(file.name + " changed while it was being imported.");
+#ifdef __ANDROID__
+  return {};
+#else
   checker.join();
   const auto hash = sha.finish();
   if (remote && *remote != hash) {
@@ -1059,6 +1074,7 @@ std::string copy(const import::Source &source, const import::SourceFile &file,
                              "headset's). Check the cable and retry.");
   }
   return hash;
+#endif
 }
 } // namespace
 
@@ -1224,10 +1240,12 @@ uint64_t Manager::run_import(Entry &e, meta::Store *store, std::stop_token stop)
             step.file.name, source->describe(), step.from->size, *whole));
       }
       fs::rename(part, target);
-      for (auto &f : plan.files)
-        if (f.name == step.file.name) f.sha256 = hash;
-      // Hashes are published as files land, so a resumed import keeps them.
-      paths::atomic_write(dir / "plan.json", plan.json().dump(2));
+      if (!hash.empty()) {
+        for (auto &f : plan.files)
+          if (f.name == step.file.name) f.sha256 = hash;
+        // Hashes are published as files land, so a resumed import keeps them.
+        paths::atomic_write(dir / "plan.json", plan.json().dump(2));
+      }
     } else {
       auto transfer = services_.transfer ? services_.transfer : http::download;
       transfer(store->download_url(step.file), target, step.file.size, stop,

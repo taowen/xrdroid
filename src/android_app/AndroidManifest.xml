@@ -119,6 +119,7 @@
 
         <activity android:name=".PicoSignInActivity" android:exported="false"
             android:excludeFromRecents="true"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
         <!-- The library and Meta sign-in stay in Venture's default process. -->

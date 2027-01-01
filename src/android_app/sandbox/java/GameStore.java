@@ -10,17 +10,13 @@ import android.os.Process;
 import android.util.Log;
 import com.xrdroid.venture.SandboxSession;
 import java.io.File;
-import java.io.FileInputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.List;
 import java.util.TreeMap;
 import org.json.JSONArray;
@@ -168,7 +164,7 @@ public final class GameStore {
                 BasicFileAttributes before = Files.readAttributes(dest, BasicFileAttributes.class,
                         LinkOption.NOFOLLOW_LINKS);
                 if (before.size() != 0) {
-                    if (before.size() != source.length() || !sha256(source).equals(sha256(dest.toFile())))
+                    if (before.size() != source.length())
                         throw new IOException("Existing OBB differs from the library: " + name);
                     copies.put(dest, before);
                 }
@@ -321,29 +317,12 @@ public final class GameStore {
         } else Files.deleteIfExists(index);
     }
 
-    static String sha256(File file) throws IOException {
-        MessageDigest digest;
-        try {
-            digest = MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException e) {
-            throw new IOException(e);
-        }
-        try (InputStream in = new FileInputStream(file)) {
-            byte[] buffer = new byte[131072];
-            int n;
-            while ((n = in.read(buffer)) != -1) digest.update(buffer, 0, n);
-        }
-        StringBuilder result = new StringBuilder(64);
-        for (byte b : digest.digest())
-            result.append(Character.forDigit((b & 255) >>> 4, 16)).append(Character.forDigit(b & 15, 16));
-        return result.toString();
-    }
-
     public static synchronized String install(Context context, String request) {
         try {
             if (!HOST.equals(context.getPackageName())) throw new IOException("Invalid launcher");
             JSONObject info = new JSONObject(request);
             File source = new File(info.getString("apk"));
+            if (Files.isSymbolicLink(source.toPath())) throw new IOException("Invalid APK source");
             String pkg = info.getString("package");
             PackageInfo archive = context.getPackageManager().getPackageArchiveInfo(source.getPath(), 0);
             if (archive == null || !pkg.matches(PACKAGE) || !pkg.equals(archive.packageName))
@@ -353,32 +332,32 @@ public final class GameStore {
             if ((size > 0 && source.length() != size) || (!version.isEmpty() && !"0".equals(version)
                     && !version.equals(Long.toString(archive.getLongVersionCode()))))
                 throw new IOException("APK 大小或版本与游戏库记录不匹配");
-            // Import checksums identify content, not store ownership. Store
-            // downloads may have no recorded digest, so hash their actual bytes.
-            String digest = info.getString("sha256");
-            if (digest.isEmpty()) digest = sha256(source);
-            if (!digest.matches("[a-f0-9]{64}")) throw new IOException("Invalid APK checksum");
+            // Key sandbox builds by versionCode, size and mtime instead of
+            // hashing multi-gigabyte APKs with SHA-256.
+            String buildId = Long.toHexString(source.length()) + "-" + Long.toHexString(Math.max(0L, source.lastModified()));
             // Install to a new directory before switching builds. Keep the last
             // usable version available if an update fails or is interrupted.
             String key = pkg + "/" + Long.toHexString(archive.getLongVersionCode()) + "-"
-                    + digest;
+                    + buildId;
             Path base = root(context.getFilesDir());
             Files.createDirectories(base.resolve(pkg));
             File guest = base.resolve(key).toFile();
             if (Files.isSymbolicLink(base.resolve(pkg)) || Files.isSymbolicLink(guest.toPath()))
                 throw new IOException("Invalid guest directory");
             if (!guest.isDirectory()) {
-                try (InputStream input = new FileInputStream(source)) {
-                    GuestArchive.importGame(context, input, pkg, guest, digest);
-                }
+                GuestArchive.importGame(context, source, pkg, guest);
+            } else if (GuestArchive.isPrepared(context, guest)) {
+                Log.i("XRdroid", "Sandbox cache ready for " + pkg + " (fast path)");
             } else {
                 File cached = new File(guest, "base.apk");
                 if (!Files.isRegularFile(cached.toPath(), LinkOption.NOFOLLOW_LINKS)
-                        || !digest.equals(sha256(cached)))
+                        || cached.length() != source.length())
                     throw new IOException("沙盒 APK 校验失败，请重新导入游戏");
+                if (cached.canWrite()) cached.setReadOnly();
                 GuestArchive.prepareCode(context, guest, pkg);
+                GuestArchive.enforceLibraryPolicy(guest);
+                GuestArchive.markPrepared(context, guest);
             }
-            GuestArchive.enforceLibraryPolicy(guest);
             GuestArchive.linkAdapters(context, guest);
             expansions(context, guest, pkg, info.getJSONArray("files"));
             boolean launch = info.getBoolean("launch");

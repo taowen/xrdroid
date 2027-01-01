@@ -868,6 +868,19 @@ class ManifestPermissions(unittest.TestCase):
             subprocess.run(['java', '-cp', work, 'com.xrdroid.venture.SignInOriginTest'], check=True)
 
     @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'JDK required')
+    def test_manifest_xml_parser(self):
+        with tempfile.TemporaryDirectory() as work:
+            subprocess.run(['javac', '-d', work,
+                            ROOT / 'src/android_app/sandbox/java/ManifestXml.java',
+                            ROOT / 'tests/android/ManifestXmlTest.java'], check=True)
+            cmd = ['java', '-ea', '-cp', work, 'com.xrdroid.sandbox.ManifestXmlTest']
+            apk_dir = ROOT / 'build/windows-android-arm64/apk'
+            built_apks = sorted(apk_dir.glob('xrdroid-*-android-arm64.apk'), key=lambda p: p.stat().st_mtime, reverse=True)
+            if built_apks:
+                cmd.append(built_apks[0])
+            subprocess.run(cmd, check=True)
+
+    @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'JDK required')
     def test_expansion_space_includes_temporary_copies_and_skips_current_files(self):
         with tempfile.TemporaryDirectory() as work:
             subprocess.run(['javac', '-d', work,

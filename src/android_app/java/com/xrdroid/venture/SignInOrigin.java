@@ -19,7 +19,7 @@ final class SignInOrigin {
             if (!"https".equalsIgnoreCase(uri.getScheme()) || uri.getHost() == null || uri.getUserInfo() != null
                     || (uri.getPort() != -1 && uri.getPort() != 443)) return false;
             String host = uri.getHost().toLowerCase(Locale.ROOT);
-            for (String site : new String[] {"meta.com", "facebook.com", "instagram.com", "oculus.com"})
+            for (String site : new String[] {"meta.com", "facebook.com", "fbsbx.com", "instagram.com", "oculus.com"})
                 if (host.equals(site) || host.endsWith("." + site)) return true;
         } catch (IllegalArgumentException invalid) {
             return false;

@@ -1,10 +1,15 @@
 #include "common/android/archive.h"
+#include "common/fd_io.h"
 
 #include <miniz.h>
 
 #include <algorithm>
 #include <fstream>
 #include <mutex>
+
+#ifndef _WIN32
+#include <unistd.h>
+#endif
 
 namespace venture::android {
 struct Archive::State {
@@ -13,11 +18,17 @@ struct Archive::State {
   using Key = std::pair<std::uint32_t, mz_uint>;
   std::vector<Key> by_name;
   std::ifstream file;
+  int fd = -1;
   std::uint64_t size = 0;
   std::uint64_t next_read = UINT64_MAX;
   mz_zip_archive zip{};
   mutable std::mutex mutex;  // one reader position
-  ~State() { mz_zip_reader_end(&zip); }
+  ~State() {
+    mz_zip_reader_end(&zip);
+#ifndef _WIN32
+    if (fd >= 0) ::close(fd);
+#endif
+  }
 };
 namespace {
 std::uint32_t name_hash(std::string_view name) {
@@ -25,6 +36,7 @@ std::uint32_t name_hash(std::string_view name) {
 }
 size_t read_at(void *opaque, mz_uint64 offset, void *buffer, size_t n) {
   auto &state = *static_cast<Archive::State *>(opaque);
+  if (state.fd >= 0) return fd_io::pread_all(state.fd, offset, buffer, n);
   // After a local header, miniz skips the name and extra fields. A short
   // forward skip can use the stream's buffered bytes without another seek.
   if (state.file.good() && offset >= state.next_read && offset - state.next_read <= 256) {
@@ -39,10 +51,20 @@ size_t read_at(void *opaque, mz_uint64 offset, void *buffer, size_t n) {
 }
 }  // namespace
 Archive::Archive(const fs::path &file) : state_(std::make_unique<State>()) {
-  state_->file.open(file, std::ios::binary);
-  std::error_code ec;
-  state_->size = fs::file_size(file, ec);
-  if (!state_->file || ec) throw std::runtime_error("Could not open " + paths::utf8(file.filename()) + ".");
+  if (const auto raw_fd = fd_io::parse_proc_self_fd(file)) {
+    state_->fd = fd_io::dup_cloexec(*raw_fd);
+    if (state_->fd < 0)
+      throw std::runtime_error("Could not open " + paths::utf8(file.filename()) + ".");
+    const auto sz = fd_io::fd_size(state_->fd);
+    if (!sz)
+      throw std::runtime_error("Could not determine the size of " + paths::utf8(file.filename()) + ".");
+    state_->size = *sz;
+  } else {
+    state_->file.open(file, std::ios::binary);
+    std::error_code ec;
+    state_->size = fs::file_size(file, ec);
+    if (!state_->file || ec) throw std::runtime_error("Could not open " + paths::utf8(file.filename()) + ".");
+  }
   state_->zip.m_pRead = read_at;
   state_->zip.m_pIO_opaque = state_.get();
   // Extraction uses the original ZIP ordinal. Skip miniz's case-insensitive sort.
@@ -105,8 +127,12 @@ void Archive::extract(const Entry &entry, const std::function<void(std::span<con
     throw std::runtime_error(entry.name + " in the archive is damaged.");
 }
 bool is_archive(const fs::path &file) {
-  std::ifstream in(file, std::ios::binary);
   char magic[4]{};
+  if (const auto raw_fd = fd_io::parse_proc_self_fd(file)) {
+    const auto got = fd_io::pread_all(*raw_fd, 0, magic, 4);
+    return got == 4 && magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4;
+  }
+  std::ifstream in(file, std::ios::binary);
   in.read(magic, 4);
   return in.gcount() == 4 && magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4;
 }

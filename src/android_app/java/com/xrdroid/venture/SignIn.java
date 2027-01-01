@@ -3,6 +3,7 @@ package com.xrdroid.venture;
 
 import android.app.Activity;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.util.Log;
@@ -20,9 +21,11 @@ final class SignIn {
         // PICO Browser can consume the Continue navigation without sending
         // either an Auth Tab result or a VIEW intent back to Venture.
         if (SignInOrigin.isPico(Build.MANUFACTURER, Build.BRAND, Build.MODEL)) {
+            Log.i("Venture", "SignIn.open using PicoSignInActivity");
             activity.startActivity(new Intent(activity, PicoSignInActivity.class).setData(view.getData()));
             return true;
         }
+        Log.i("Venture", "SignIn.open using Auth Tab");
         // AndroidX AuthTabIntent's wire contract. Older browsers fall back
         // to a Custom Tab or ordinary VIEW and the manifest's callback.
         Bundle options = new Bundle();
@@ -53,7 +56,17 @@ final class SignIn {
     /** An oculus:// address the browser handed to Venture. */
     static void deliverIntent(Intent intent) {
         if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction()) || intent.getData() == null) return;
-        String url = intent.getDataString();
-        if (url != null && Native.isCallback(url)) Native.signInLink(url);
+        if (Native.appContext == null) {
+            Log.w("Venture", "SignIn.deliverIntent ignored: native runtime not ready");
+            return;
+        }
+        Uri data = intent.getData();
+        String url = PicoSignInActivity.extractCallback(data);
+        if (url != null) {
+            Log.i("Venture", "SignIn.deliverIntent accepted scheme=" + Uri.parse(url).getScheme());
+            Native.signInLink(url);
+        } else {
+            Log.w("Venture", "SignIn.deliverIntent rejected scheme=" + data.getScheme());
+        }
     }
 }

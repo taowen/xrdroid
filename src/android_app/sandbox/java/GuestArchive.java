@@ -13,6 +13,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -83,8 +84,48 @@ final class GuestArchive {
         }
     }
 
-    static void importGame(Context context, InputStream input, String expectedPackage,
-                           File destination, String digest) throws IOException {
+    private static long hostUpdateTime(Context context) {
+        try {
+            PackageInfo self = context.getPackageManager().getPackageInfo(context.getPackageName(), 0);
+            return self == null ? 0L : self.lastUpdateTime;
+        } catch (PackageManager.NameNotFoundException ignored) {
+            return 0L;
+        }
+    }
+
+    private static String expectedStamp(Context context, File apk) {
+        return apk.length() + "\n" + apk.lastModified() + "\n" + hostUpdateTime(context);
+    }
+
+    static boolean isPrepared(Context context, File guest) {
+        Path dir = guest.toPath();
+        Path apkPath = dir.resolve("base.apk");
+        Path readyPath = dir.resolve(".ready");
+        try {
+            if (!Files.isRegularFile(apkPath, LinkOption.NOFOLLOW_LINKS) || apkPath.toFile().canWrite()) return false;
+            if (!Files.isRegularFile(readyPath, LinkOption.NOFOLLOW_LINKS)) return false;
+            String actual = new String(Files.readAllBytes(readyPath), StandardCharsets.UTF_8);
+            return expectedStamp(context, apkPath.toFile()).equals(actual);
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    static void markPrepared(Context context, File guest) throws IOException {
+        Path dir = guest.toPath();
+        Path readyPath = dir.resolve(".ready");
+        String stamp = expectedStamp(context, dir.resolve("base.apk").toFile());
+        Path temp = Files.createTempFile(dir, ".ready-", ".tmp");
+        try {
+            Files.write(temp, stamp.getBytes(StandardCharsets.UTF_8));
+            Files.move(temp, readyPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
+    static void importGame(Context context, File source, String expectedPackage,
+                           File destination) throws IOException {
         File stage = new File(destination.getParentFile(), "importing");
         if (Files.isSymbolicLink(stage.toPath())) throw new IOException("Invalid import directory");
         if (stage.exists()) {
@@ -95,10 +136,27 @@ final class GuestArchive {
             Files.createDirectory(stage.toPath());
         }
         File apk = new File(stage, "base.apk");
-        copy(input, apk);
-        if (!digest.equals(GameStore.sha256(apk)))
-            throw new IOException("导入的 APK 校验失败");
+        boolean linked = false;
+        if (!Files.isSymbolicLink(source.toPath())) {
+            try {
+                // Android 14+ W^X requires DEX/APK files loaded by DexClassLoader to be read-only.
+                source.setReadOnly();
+                if (!source.canWrite()) {
+                    Files.createLink(apk.toPath(), source.toPath());
+                    linked = true;
+                    Log.i("XRdroid", "Linked original APK zero-copy: " + source.getName());
+                }
+            } catch (IOException | SecurityException | UnsupportedOperationException ignored) {
+                Files.deleteIfExists(apk.toPath());
+            }
+        }
+        if (!linked) {
+            copy(source, apk);
+            Log.i("XRdroid", "Copied original APK into sandbox: " + source.getName());
+        }
         prepareCode(context, stage, expectedPackage);
+        enforceLibraryPolicy(stage);
+        markPrepared(context, stage);
         if (destination.exists() || !stage.renameTo(destination)) throw new IOException("Cannot publish guest");
     }
 
@@ -219,13 +277,15 @@ final class GuestArchive {
                 && header[4] == 2 && header[5] == 1 && (header[18] & 255) == 183 && header[19] == 0;
     }
 
-    private static void copy(InputStream in, File file) throws IOException {
+    private static void copy(File source, File file) throws IOException {
         if (!file.createNewFile()) throw new IOException("Duplicate " + file.getName());
-        try (FileOutputStream out = new FileOutputStream(file)) {
+        try (InputStream in = new FileInputStream(source); FileOutputStream out = new FileOutputStream(file)) {
             if (!file.setReadOnly()) throw new IOException("Could not seal " + file.getName());
-            byte[] buffer = new byte[65536];
+            byte[] buffer = new byte[131072];
             int count;
-            while ((count = in.read(buffer)) != -1) out.write(buffer, 0, count);
+            while ((count = in.read(buffer)) != -1) {
+                out.write(buffer, 0, count);
+            }
         }
     }
 

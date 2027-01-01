@@ -3,6 +3,7 @@
 #include "common/android/archive.h"
 #include "common/android/manifest.h"
 #include "common/digest.h"
+#include "common/fd_io.h"
 #include "common/file_ops.h"
 #include "common/log.h"
 #include "common/meta/store.h"
@@ -14,6 +15,21 @@
 
 namespace venture::mods {
 namespace {
+std::uint64_t source_file_size(const fs::path &file) {
+  if (const auto fd = fd_io::parse_proc_self_fd(file)) {
+    const auto sz = fd_io::fd_size(*fd);
+    if (!sz) throw std::runtime_error("Could not determine the size of " + paths::utf8(file.filename()) + ".");
+    return *sz;
+  }
+  return fs::file_size(file);
+}
+void copy_source_file(const fs::path &src, const fs::path &dst) {
+  if (const auto fd = fd_io::parse_proc_self_fd(src)) {
+    fd_io::copy_fd_to_path(*fd, dst);
+    return;
+  }
+  fs::copy_file(src, dst, fs::copy_options::overwrite_existing);
+}
 std::string lower(std::string_view text) {
   std::string out(text);
   std::ranges::transform(out, out.begin(), [](unsigned char c) { return char(std::tolower(c)); });
@@ -717,7 +733,7 @@ Item add_item(const fs::path &mods, const fs::path &file) {
     fs::path file;
     ~Remove() { std::error_code ec; fs::remove(file, ec); }
   } remove_part{part};
-  fs::copy_file(file, part);
+  copy_source_file(file, part);
   paths::replace_file(part, target);
   log::info("mods", "Added {} for the mods that take .{} files", name, ext);
   return {ext, name, target};
@@ -750,9 +766,15 @@ fs::path loader_file(const fs::path &mods) {
 }
 void set_loader_file(const fs::path &mods, const fs::path &file) {
   {
-    std::ifstream in(file, std::ios::binary);
     char magic[4]{};
-    if (!in.read(magic, 4) || std::string_view(magic, 4) != "\177ELF")
+    bool ok = false;
+    if (const auto fd = fd_io::parse_proc_self_fd(file)) {
+      ok = fd_io::pread_all(*fd, 0, magic, 4) == 4;
+    } else {
+      std::ifstream in(file, std::ios::binary);
+      ok = bool(in.read(magic, 4));
+    }
+    if (!ok || std::string_view(magic, 4) != "\177ELF")
       throw std::runtime_error(paths::utf8(file.filename()) + " is not a mod loader library.");
   }
   const auto folder = mods / "loader";
@@ -762,7 +784,7 @@ void set_loader_file(const fs::path &mods, const fs::path &file) {
     fs::path file;
     ~Remove() { std::error_code ec; fs::remove(file, ec); }
   } remove_part{part};
-  fs::copy_file(file, part);
+  copy_source_file(file, part);
   paths::replace_file(part, folder / "libsl2.so");
 }
 
@@ -791,10 +813,10 @@ bool copy_override(const fs::path &directory, const fs::path &folder, const fs::
     throw std::runtime_error("Choose a mod folder separate from the game installation.");
   const auto target = folder / name;
   if (is_link(target)) throw std::runtime_error("The mod file is a link.");
-  if (fs::exists(target) && fs::equivalent(file, target)) return false;
+  if (!fd_io::parse_proc_self_fd(file) && fs::exists(target) && fs::equivalent(file, target)) return false;
   const auto part = folder / (".venture-" + random_account_key() + ".part");
   try {
-    fs::copy_file(file, part);
+    copy_source_file(file, part);
     paths::replace_file(part, target);
   } catch (...) {
     std::error_code ignored;
@@ -804,6 +826,22 @@ bool copy_override(const fs::path &directory, const fs::path &folder, const fs::
   return true;
 }
 std::string file_sha256(const fs::path &file) {
+  if (const auto fd = fd_io::parse_proc_self_fd(file)) {
+    digest::Sha256 hasher;
+    constexpr std::size_t kBlock = 1 << 20;
+    auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(kBlock);
+    std::uint64_t offset = 0;
+    for (;;) {
+      int err = 0;
+      const std::size_t n = fd_io::pread_all(*fd, offset, buffer.get(), kBlock, &err);
+      if (err != 0)
+        throw std::runtime_error("Could not read " + paths::utf8(file.filename()) + " (errno " + std::to_string(err) + ").");
+      if (n == 0) break;
+      hasher.update({buffer.get(), n});
+      offset += n;
+    }
+    return hasher.finish();
+  }
   std::ifstream in(file, std::ios::binary);
   if (!in) throw std::runtime_error("Could not read " + paths::utf8(file.filename()) + ".");
   return digest::sha256(in);
@@ -820,7 +858,7 @@ bool replace_apk(const fs::path &directory, const fs::path &apk, const fs::path 
                              "); the installed game is version " + current.plan.version + " (" +
                              current.plan.version_code + "). Install or import that version first.");
   if (!overrides.empty()) return copy_override(directory, overrides, current.path.filename(), apk);
-  const auto size = fs::file_size(apk);
+  const auto size = source_file_size(apk);
   const auto hash = file_sha256(apk);
   std::error_code ec;
   if (fs::is_regular_file(current.path, ec) && fs::file_size(current.path, ec) == size &&
@@ -829,7 +867,7 @@ bool replace_apk(const fs::path &directory, const fs::path &apk, const fs::path 
   if (fs::space(directory).available < size + (64ull << 20))
     throw std::runtime_error("Not enough free space to replace the APK.");
   const auto part = paths::from_utf8(paths::utf8(current.path) + ".part");
-  fs::copy_file(apk, part, fs::copy_options::overwrite_existing);
+  copy_source_file(apk, part);
   const auto original = paths::from_utf8(paths::utf8(current.path) + ".original");
   if (!fs::exists(original, ec) && fs::is_regular_file(current.path, ec)) fs::rename(current.path, original);
   paths::replace_file(part, current.path);
@@ -889,15 +927,21 @@ void replace_obb(const fs::path &directory, std::string_view name, const fs::pat
   if (std::ranges::find(names, name) == names.end())
     throw std::runtime_error("This game has no expansion file " + std::string(name) + ".");
   std::error_code ec;
-  if (!fs::is_regular_file(file, ec) || fs::file_size(file, ec) == 0)
+  const bool is_fd = fd_io::parse_proc_self_fd(file).has_value();
+  std::uint64_t size = 0;
+  if (is_fd) {
+    size = source_file_size(file);
+  } else if (fs::is_regular_file(file, ec)) {
+    size = fs::file_size(file, ec);
+  }
+  if (size == 0)
     throw std::runtime_error(paths::utf8(file.filename()) + " is not an expansion file.");
   if (!overrides.empty()) {
     copy_override(directory, overrides, paths::from_utf8(name), file);
     return;
   }
   const auto target = directory / paths::from_utf8(name);
-  if (fs::exists(target, ec) && fs::equivalent(file, target, ec)) return;
-  const auto size = fs::file_size(file);
+  if (!is_fd && fs::exists(target, ec) && fs::equivalent(file, target, ec)) return;
   const auto current = fs::is_regular_file(target, ec) ? fs::file_size(target, ec) : 0;
   if (fs::space(directory).available + current < size + (64ull << 20))
     throw std::runtime_error("Not enough free space to replace " + std::string(name) + ".");
@@ -906,7 +950,7 @@ void replace_obb(const fs::path &directory, std::string_view name, const fs::pat
     fs::path file;
     ~Remove() { std::error_code ignored; fs::remove(file, ignored); }
   } remove_part{part};
-  fs::copy_file(file, part, fs::copy_options::overwrite_existing);
+  copy_source_file(file, part);
   paths::replace_file(part, target);
   log::info("mods", "Replaced the expansion file {} with {} ({} bytes)", name, paths::utf8(file.filename()), size);
 }
@@ -992,7 +1036,7 @@ std::string add_folder_mod(const fs::path &dir, const fs::path &file, std::stop_
     if (!paths::safe_name(whole)) throw std::runtime_error("This file name cannot be used.");
     const auto to = dir / file.filename();
     fs::remove_all(to, ec);
-    fs::copy_file(file, to, fs::copy_options::overwrite_existing);
+    copy_source_file(file, to);
     return whole;
   }
   android::Archive archive(file);

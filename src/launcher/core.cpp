@@ -2887,14 +2887,16 @@ void Core::tick() {
         jobs, [](auto &j) { return j.state == download::State::complete; });
 #ifdef __ANDROID__
     bool sandbox_changed = false;
-    for (const auto& job : jobs) {
-      if (job.state != download::State::complete || !job.sku.empty() || !job.asset_id.empty()) continue;
-      const auto id = job.pinned ? meta::version_id(job.app_id, job.binary_id) : job.app_id;
-      const auto key = id + "/" + std::to_string(job.generation);
-      if (sandbox_jobs_.insert(key).second) {
-        sandbox_results_.erase(id);
-        sandbox_pending_[id] = job.account;
-        sandbox_changed = true;
+    if (!options_.interactive()) {
+      for (const auto& job : jobs) {
+        if (job.state != download::State::complete || !job.sku.empty() || !job.asset_id.empty()) continue;
+        const auto id = job.pinned ? meta::version_id(job.app_id, job.binary_id) : job.app_id;
+        const auto key = id + "/" + std::to_string(job.generation);
+        if (sandbox_jobs_.insert(key).second) {
+          sandbox_results_.erase(id);
+          sandbox_pending_[id] = job.account;
+          sandbox_changed = true;
+        }
       }
     }
 #else

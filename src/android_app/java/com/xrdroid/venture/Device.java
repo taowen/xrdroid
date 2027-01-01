@@ -45,8 +45,10 @@ final class Device {
     static boolean openUrl(String url) {
         try {
             Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            if (url.startsWith("https://auth.meta.com/native_sso/confirm?") && context() instanceof VentureActivity)
-                return SignIn.open((VentureActivity) context(), view);
+            Context ctx = context();
+            VentureActivity activity = ctx instanceof VentureActivity ? (VentureActivity) ctx : VentureActivity.instance();
+            if (url.startsWith("https://auth.meta.com/native_sso/confirm?") && activity != null)
+                return SignIn.open(activity, view);
             start(view);
             return true;
         } catch (Exception e) {

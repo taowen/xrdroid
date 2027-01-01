@@ -1,6 +1,7 @@
 #include "common/library/import.h"
 
 #include "common/android/archive.h"
+#include "common/fd_io.h"
 #include "common/game_cache.h"
 #include "common/log.h"
 
@@ -23,12 +24,37 @@ constexpr std::size_t kScanLimit = 20000;  // directory entries looked at per pi
 // Streams `file`, read at `path`, from `offset`.
 void read_file(const fs::path &path, const SourceFile &file, std::uint64_t offset,
                const std::function<void(std::span<const std::uint8_t>)> &sink, std::stop_token stop) {
+  constexpr std::size_t max_block = 1 << 20;
+  if (const auto fd = fd_io::parse_proc_self_fd(path)) {
+    std::uint64_t expected_size = file.size;
+    if (expected_size == 0) {
+      if (const auto sz = fd_io::fd_size(*fd)) expected_size = *sz;
+    }
+    const bool check_size = expected_size > 0;
+    const auto capacity =
+        check_size && expected_size < max_block ? static_cast<std::size_t>(expected_size) + 1 : max_block;
+    auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
+    std::uint64_t total = offset;
+    int err = 0;
+    for (;;) {
+      if (stop.stop_requested()) throw std::runtime_error("Transfer paused.");
+      const std::size_t n = fd_io::pread_all(*fd, total, buffer.get(), capacity, &err);
+      if (err != 0)
+        throw std::runtime_error(file.name + " could not be read while importing (errno " + std::to_string(err) + ").");
+      if (n == 0) break;
+      total += n;
+      if (check_size && total > expected_size) break;
+      sink({buffer.get(), n});
+    }
+    if (check_size && total != expected_size)
+      throw std::runtime_error(file.name + " changed or could not be read while importing.");
+    return;
+  }
   std::ifstream in(path, std::ios::binary);
   if (!in) throw std::runtime_error("Could not read " + file.name + " from the import folder.");
   in.seekg(std::streamoff(offset));
   // Size small reads to the file plus one byte so the final read still
   // sees EOF. Keep the existing 1 MiB chunks for large files.
-  constexpr std::size_t max_block = 1 << 20;
   const auto capacity = file.size < max_block ? static_cast<std::size_t>(file.size) + 1 : max_block;
   // The sink only sees the bytes counted by gcount(), all supplied by read().
   auto buffer = std::make_unique_for_overwrite<std::uint8_t[]>(capacity);
@@ -262,27 +288,39 @@ std::vector<std::unique_ptr<Source>> open_documents(std::shared_ptr<const Docume
     files.emplace_back(f.path, f.size);
     uris.emplace(f.path, f.uri);
   }
+  std::string first_error;
   for (const auto &[relative, size] : files) {
     if (!is_apk(paths::from_utf8(relative)) || std::ranges::count(relative, '/') > 1) continue;
     const auto name = relative.substr(relative.rfind('/') + 1);
     if (split_apk(name)) continue;
     android::Manifest manifest;
+    std::uint64_t apk_size = size;
     try {
       const auto path = documents->open(uris.at(relative));
       if (!path) throw std::runtime_error("it could not be opened");
+      if (apk_size == 0) {
+        if (const auto fd = fd_io::parse_proc_self_fd(*path)) {
+          if (const auto sz = fd_io::fd_size(*fd)) apk_size = *sz;
+        }
+      }
       manifest = android::read_apk(*path);
+      log::info("import", "Opened APK {} ({} bytes)", name, apk_size);
     } catch (const std::exception &error) {
       log::warn("import", "Skipped {}: {}", name, error.what());
+      if (first_error.empty()) first_error = name + ": " + error.what();
       continue;
     }
     auto source = std::make_unique<DocumentSource>(picks, listing.root.empty() ? name : listing.root, documents);
     source->manifest = manifest;
-    source->apk = {name, size, uris.at(relative)};
+    source->apk = {name, apk_size, uris.at(relative)};
     add_data(*source, files, relative, listing.root);
     for (auto &d : source->data) d.location = uris.at(d.location);
     out.push_back(std::move(source));
   }
-  if (out.empty()) throw std::runtime_error("No Android app (APK) was found in what you picked.");
+  if (out.empty()) {
+    if (!first_error.empty()) throw std::runtime_error("Could not read " + first_error);
+    throw std::runtime_error("No Android app (APK) was found in what you picked.");
+  }
   return out;
 }
 }  // namespace

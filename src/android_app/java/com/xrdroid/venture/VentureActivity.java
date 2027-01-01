@@ -34,6 +34,10 @@ public class VentureActivity extends SDLActivity {
     private static volatile boolean sSmokeMode;
     private static volatile boolean sClosingAfterGuestExit;
 
+    static VentureActivity instance() {
+        return sInstance;
+    }
+
     static boolean isVisibleNow() {
         return sVisible;
     }

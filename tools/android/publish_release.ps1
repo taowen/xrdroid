@@ -56,6 +56,12 @@ $finalApk = Join-Path $staging $name
 Move-Item -LiteralPath $signedTemp -Destination $finalApk -Force
 
 $apkUrl = "https://$domain/$publicPath/$name"
+if (!$ReleaseNotes) {
+    $notesFile = Join-Path $repoRoot "scripts\release-notes\xrdroid-$Version.txt"
+    if (Test-Path -LiteralPath $notesFile) {
+        $ReleaseNotes = (Get-Content -Raw -Encoding utf8NoBOM -LiteralPath $notesFile).TrimEnd("`r", "`n")
+    }
+}
 $manifest = [ordered]@{
     versionCode = $versionCode
     versionName = $Version
