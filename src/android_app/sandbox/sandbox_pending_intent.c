@@ -30,9 +30,9 @@ static int pi_is_local_leading_sender(JNIEnv *env, const AParcel *in, int32_t sp
     return local ? 1 : 0;
 }
 
-static int pi_dispatch_sender(JNIEnv *env, jobject target, jobject fill_in,
-                              jobject result_to, jstring result_who, jint req_code,
-                              AParcel *out, const char *where) {
+static int pi_dispatch_sender(JNIEnv *env, jobject target, jint send_code, jobject fill_in,
+                              jobject fin_recv, jobject result_to, jstring result_who,
+                              jint req_code, AParcel *out, const char *where) {
     int handled = 0;
     if (target && g_sb_jni.pending_cls && g_sb_jni.pi_is_local_sender && g_sb_jni.pi_send_sender) {
         jboolean local = (*env)->CallStaticBooleanMethod(
@@ -42,7 +42,7 @@ static int pi_dispatch_sender(JNIEnv *env, jobject target, jobject fill_in,
         } else {
             jint rc = (*env)->CallStaticIntMethod(
                 env, g_sb_jni.pending_cls, g_sb_jni.pi_send_sender,
-                target, fill_in, result_to, result_who, req_code);
+                target, send_code, fill_in, fin_recv, result_to, result_who, req_code);
             if ((*env)->ExceptionCheck(env)) {
                 sb_log_clear_exc(env, where);
             } else if (rc != -999) {
@@ -52,6 +52,7 @@ static int pi_dispatch_sender(JNIEnv *env, jobject target, jobject fill_in,
     }
     if (target) (*env)->DeleteLocalRef(env, target);
     if (fill_in) (*env)->DeleteLocalRef(env, fill_in);
+    if (fin_recv) (*env)->DeleteLocalRef(env, fin_recv);
     if (result_to) (*env)->DeleteLocalRef(env, result_to);
     if (result_who) (*env)->DeleteLocalRef(env, result_who);
     return handled;
@@ -182,12 +183,14 @@ static int am_on_send_intent_sender(JNIEnv *env, SbBinderNode *n, transaction_co
     jobject fill_in = g_sb_jni.intent_creator
         ? (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_typed_object,
                                    g_sb_jni.intent_creator) : NULL;
-    (void)code;
+    jstring resolved_type = (jstring)(*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_string);
+    jobject fin_recv = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_strong_binder);
     (*env)->ExceptionClear(env);
     if (caller) (*env)->DeleteLocalRef(env, caller);
     if (wl) (*env)->DeleteLocalRef(env, wl);
+    if (resolved_type) (*env)->DeleteLocalRef(env, resolved_type);
     sb_unwrap_parcel(env, jin, saved);
-    return pi_dispatch_sender(env, target, fill_in, NULL, NULL, (jint)-1,
+    return pi_dispatch_sender(env, target, code, fill_in, fin_recv, NULL, NULL, (jint)-1,
                               out, "am_on_send_intent_sender");
 }
 
@@ -213,7 +216,7 @@ static int atm_on_start_activity_intent_sender(JNIEnv *env, SbBinderNode *n, tra
     if (wl) (*env)->DeleteLocalRef(env, wl);
     if (resolved_type) (*env)->DeleteLocalRef(env, resolved_type);
     sb_unwrap_parcel(env, jin, saved);
-    return pi_dispatch_sender(env, target, fill_in, result_to, result_who, req_code,
+    return pi_dispatch_sender(env, target, (jint)0, fill_in, NULL, result_to, result_who, req_code,
                               out, "atm_on_start_activity_intent_sender");
 }
 

@@ -21,6 +21,7 @@ final class SandboxPendingIntents {
     private static final int TYPE_BROADCAST = 1;
     private static final int TYPE_ACTIVITY = 2;
     private static final int TYPE_SERVICE = 4;
+    private static final int TYPE_FOREGROUND_SERVICE = 5;
 
     private static final int FLAG_ONE_SHOT = 0x40000000;
     private static final int FLAG_NO_CREATE = 0x20000000;
@@ -91,12 +92,17 @@ final class SandboxPendingIntents {
         if (cn != null) return guestPkg.equals(cn.getPackageName());
         if (guestPkg.equals(intent.getPackage())) return true;
         if (type == TYPE_ACTIVITY) return SandboxPackageStore.resolveIntent(intent) != null;
-        if (type == TYPE_SERVICE) return SandboxPackageStore.resolveService(intent) != null;
+        if (type == TYPE_SERVICE || type == TYPE_FOREGROUND_SERVICE) {
+            return SandboxPackageStore.resolveService(intent) != null;
+        }
         return false;
     }
 
     static boolean shouldIntercept(int type, String pkg, Intent[] intents) {
-        if (type != TYPE_BROADCAST && type != TYPE_ACTIVITY && type != TYPE_SERVICE) return false;
+        if (type != TYPE_BROADCAST && type != TYPE_ACTIVITY
+                && type != TYPE_SERVICE && type != TYPE_FOREGROUND_SERVICE) {
+            return false;
+        }
         String guestPkg = SandboxPackageStore.guestPackage();
         if (guestPkg == null || !guestPkg.equals(pkg) || intents == null || intents.length == 0) {
             return false;
@@ -173,8 +179,9 @@ final class SandboxPendingIntents {
         return -1;
     }
 
-    static int sendIntentSender(IBinder sender, Intent fillIn,
-                                IBinder resultTo, String resultWho, int reqCode) {
+    static int sendIntentSender(IBinder sender, int sendCode, Intent fillIn,
+                                IBinder finishedReceiver, IBinder resultTo,
+                                String resultWho, int reqCode) {
         int type;
         Intent[] intents;
         synchronized (SandboxPendingIntents.class) {
@@ -203,18 +210,28 @@ final class SandboxPendingIntents {
             }
             if (intents[lastIdx] != null) {
                 SandboxLifecycle.launchFromBinder(intents[lastIdx], resultTo, resultWho, reqCode);
+                if (finishedReceiver != null) {
+                    SandboxBroadcasts.deliverIntentReceiver(
+                            finishedReceiver, intents[lastIdx], sendCode, null, null, false);
+                }
             }
             return 0;
         }
         if (type == TYPE_BROADCAST) {
             if (intents[lastIdx] != null) {
-                SandboxPackageStore.dispatchStaticBroadcast(intents[lastIdx]);
+                SandboxBroadcasts.dispatchStaticBroadcast(
+                        intents[lastIdx], finishedReceiver, sendCode, null, null,
+                        finishedReceiver != null);
             }
             return 0;
         }
-        if (type == TYPE_SERVICE) {
+        if (type == TYPE_SERVICE || type == TYPE_FOREGROUND_SERVICE) {
             if (intents[lastIdx] != null) {
                 SandboxServices.startService(intents[lastIdx]);
+                if (finishedReceiver != null) {
+                    SandboxBroadcasts.deliverIntentReceiver(
+                            finishedReceiver, intents[lastIdx], sendCode, null, null, false);
+                }
             }
             return 0;
         }

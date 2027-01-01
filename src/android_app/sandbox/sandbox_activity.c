@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Native AIBinder hooks for IActivityTaskManager, IActivityManager (activity
-// launch, running processes, receivers, broadcasts), and IActivityClientController.
+// launch, running processes), and IActivityClientController.
 // Provider/observer hooks live in sandbox_provider.c; local service hooks live
-// in sandbox_service.c; PendingIntent hooks live in sandbox_pending_intent.c.
+// in sandbox_service.c; PendingIntent hooks live in sandbox_pending_intent.c;
+// broadcast/receiver hooks live in sandbox_broadcast.c.
 
 #include "sandbox_binder_internal.h"
 
-#include <android/api-level.h>
 #include <android/log.h>
 #include <stdio.h>
 #include <string.h>
@@ -18,9 +18,6 @@
 #define ATM_STUB  "android/app/IActivityTaskManager$Stub"
 #define ACC_IFACE "android.app.IActivityClientController"
 #define ACC_STUB  "android/app/IActivityClientController$Stub"
-
-static jint g_tx_broadcast_with_feature = -1;
-static jint g_tx_broadcast_intent = -1;
 
 static jobject read_virtual_token(JNIEnv *env, const AParcel *in, int32_t sp) {
     jobject token = sb_read_leading_binder(env, in, sp);
@@ -405,6 +402,32 @@ static int acc_on_finish_affinity(JNIEnv *env, SbBinderNode *n, transaction_code
     return sb_write_bool_reply(env, out, ok ? 1 : 0) ? 1 : -1;
 }
 
+static int acc_on_finish_sub_activity(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                      const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    if (!g_sb_jni.lc_finish_sub_activity) return 0;
+    jlong saved = 0;
+    jobject jin = sb_wrap_parcel(env, in, &saved);
+    if (!jin) return 0;
+    (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, (jint)sp);
+    jobject token = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_strong_binder);
+    jstring result_who = (jstring)(*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_string);
+    jint req_code = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_read_int);
+    (*env)->ExceptionClear(env);
+    sb_unwrap_parcel(env, jin, saved);
+    if (!token || !sb_is_virtual_token(env, token)) {
+        if (token) (*env)->DeleteLocalRef(env, token);
+        if (result_who) (*env)->DeleteLocalRef(env, result_who);
+        return 0;
+    }
+    (*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls,
+                                    g_sb_jni.lc_finish_sub_activity, token, result_who, req_code);
+    (*env)->DeleteLocalRef(env, token);
+    if (result_who) (*env)->DeleteLocalRef(env, result_who);
+    (*env)->ExceptionClear(env);
+    return sb_write_optional_empty_ok(out);
+}
+
 static int handle_start_activities(JNIEnv *env, SbBinderNode *node, transaction_code_t code,
                                    const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)node; (void)code; (void)fwd;
@@ -462,135 +485,6 @@ static int handle_start_activities(JNIEnv *env, SbBinderNode *node, transaction_
     }
     (*env)->DeleteLocalRef(env, intents);
     return sb_write_int_reply(out, 0) ? 1 : -1;
-}
-
-static int am_on_register_receiver(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
-                                   const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
-    (void)n; (void)c; (void)out;
-    jlong in_saved = 0, fwd_saved = 0;
-    jobject jin = sb_wrap_parcel(env, in, &in_saved);
-    if (!jin) return 0;
-    (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, (jint)sp);
-    jint in_size = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_data_size);
-    jobject caller = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_strong_binder);
-    jstring caller_pkg = (jstring)(*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_string);
-    jint after_pkg = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_data_pos);
-    if ((*env)->ExceptionCheck(env) || !caller_pkg || !sb_jstring_equals(env, caller_pkg, sb_guest_pkg())) {
-        (*env)->ExceptionClear(env);
-        if (caller_pkg) (*env)->DeleteLocalRef(env, caller_pkg);
-        if (caller) (*env)->DeleteLocalRef(env, caller);
-        sb_unwrap_parcel(env, jin, in_saved);
-        return 0;
-    }
-
-    jobject jfwd = sb_wrap_parcel(env, fwd, &fwd_saved);
-    int ok = 0;
-    if (jfwd) {
-        jstring jhost = (*env)->NewStringUTF(env, sb_host_pkg());
-        (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_strong_binder, caller);
-        (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_string, jhost);
-        if (jhost) (*env)->DeleteLocalRef(env, jhost);
-        if (android_get_device_api_level() >= 34 && in_size >= after_pkg + 4) {
-            jint body_len = (jint)(in_size - after_pkg - 4);
-            if (body_len > 0) {
-                (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_append_from,
-                                       jin, after_pkg, body_len);
-            }
-            (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, (jint)(in_size - 4));
-            jint flags = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_read_int);
-            // Android 14-16 requires RECEIVER_EXPORTED (0x2) or RECEIVER_NOT_EXPORTED (0x4).
-            if ((flags & 6) == 0) flags |= 2;
-            (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_int, flags);
-        } else if (in_size > after_pkg) {
-            (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_append_from,
-                                   jin, after_pkg, (jint)(in_size - after_pkg));
-        }
-        ok = !(*env)->ExceptionCheck(env);
-        if (!ok) sb_log_clear_exc(env, "am_on_register_receiver");
-        sb_unwrap_parcel(env, jfwd, fwd_saved);
-    }
-    if (caller_pkg) (*env)->DeleteLocalRef(env, caller_pkg);
-    if (caller) (*env)->DeleteLocalRef(env, caller);
-    sb_unwrap_parcel(env, jin, in_saved);
-    return ok ? 2 : 0;
-}
-
-static int am_on_broadcast_intent(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
-                                  const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
-    (void)n;
-    if (!g_sb_jni.intent_creator || !g_sb_jni.ps_dispatch_static_bc) return 0;
-    jlong in_saved = 0, fwd_saved = 0;
-    jobject jin = sb_wrap_parcel(env, in, &in_saved);
-    if (!jin) return 0;
-    (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, (jint)sp);
-    jint in_size = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_data_size);
-    jobject caller = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_strong_binder);
-    int has_feature = ((jint)c == g_tx_broadcast_with_feature);
-    jstring feature_id = has_feature
-        ? (jstring)(*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_string) : NULL;
-    jobject intent = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_typed_object,
-                                              g_sb_jni.intent_creator);
-    jint after_intent = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_data_pos);
-    if ((*env)->ExceptionCheck(env) || !intent) {
-        (*env)->ExceptionClear(env);
-        if (feature_id) (*env)->DeleteLocalRef(env, feature_id);
-        if (caller) (*env)->DeleteLocalRef(env, caller);
-        if (intent) (*env)->DeleteLocalRef(env, intent);
-        sb_unwrap_parcel(env, jin, in_saved);
-        return 0;
-    }
-
-    jboolean handled = (*env)->CallStaticBooleanMethod(env, g_sb_jni.pkg_store_cls,
-                                                       g_sb_jni.ps_dispatch_static_bc, intent);
-    if ((*env)->ExceptionCheck(env)) {
-        sb_log_clear_exc(env, "am_on_broadcast_intent dispatch");
-        handled = JNI_FALSE;
-    }
-    if (handled) {
-        (*env)->DeleteLocalRef(env, intent);
-        if (feature_id) (*env)->DeleteLocalRef(env, feature_id);
-        if (caller) (*env)->DeleteLocalRef(env, caller);
-        sb_unwrap_parcel(env, jin, in_saved);
-        return sb_write_int_reply(out, 0) ? 1 : -1;
-    }
-
-    int rewritten = 0;
-    if (g_sb_jni.intent_get_pkg && g_sb_jni.intent_set_pkg) {
-        jstring ipkg = (jstring)(*env)->CallObjectMethod(env, intent, g_sb_jni.intent_get_pkg);
-        if (!(*env)->ExceptionCheck(env) && ipkg && sb_jstring_equals(env, ipkg, sb_guest_pkg())) {
-            jstring jhost = (*env)->NewStringUTF(env, sb_host_pkg());
-            if (jhost) {
-                jobject ign = (*env)->CallObjectMethod(env, intent, g_sb_jni.intent_set_pkg, jhost);
-                if (ign) (*env)->DeleteLocalRef(env, ign);
-                (*env)->DeleteLocalRef(env, jhost);
-            }
-            if (!(*env)->ExceptionCheck(env)) {
-                jobject jfwd = sb_wrap_parcel(env, fwd, &fwd_saved);
-                if (jfwd) {
-                    (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_strong_binder, caller);
-                    if (has_feature) {
-                        (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_string, feature_id);
-                    }
-                    (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_typed_object, intent, (jint)0);
-                    if (in_size > after_intent) {
-                        (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_append_from,
-                                               jin, after_intent, (jint)(in_size - after_intent));
-                    }
-                    rewritten = !(*env)->ExceptionCheck(env);
-                    if (!rewritten) sb_log_clear_exc(env, "am_on_broadcast_intent rewrite");
-                    sb_unwrap_parcel(env, jfwd, fwd_saved);
-                }
-            }
-        }
-        if (ipkg) (*env)->DeleteLocalRef(env, ipkg);
-        (*env)->ExceptionClear(env);
-    }
-
-    (*env)->DeleteLocalRef(env, intent);
-    if (feature_id) (*env)->DeleteLocalRef(env, feature_id);
-    if (caller) (*env)->DeleteLocalRef(env, caller);
-    sb_unwrap_parcel(env, jin, in_saved);
-    return rewritten ? 2 : 0;
 }
 
 static int am_post_running_processes(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
@@ -681,15 +575,12 @@ SB_HIDDEN void sb_install_activity_hooks(JNIEnv *env) {
     sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_startActivity"), handle_start_activity);
     sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_startActivityAsUser"), handle_start_activity);
     sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_startActivities"), handle_start_activities);
-    sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_registerReceiver"), am_on_register_receiver);
-    sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_registerReceiverWithFeature"), am_on_register_receiver);
-    g_tx_broadcast_with_feature = sb_resolve_tx(env, AM_STUB, "TRANSACTION_broadcastIntentWithFeature");
-    g_tx_broadcast_intent = sb_resolve_tx(env, AM_STUB, "TRANSACTION_broadcastIntent");
-    sb_register_pre_hook(AM_IFACE, g_tx_broadcast_with_feature, am_on_broadcast_intent);
-    sb_register_pre_hook(AM_IFACE, g_tx_broadcast_intent, am_on_broadcast_intent);
     sb_register_post_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_getRunningAppProcesses"), am_post_running_processes);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_finishActivity"), acc_on_finish_activity);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_finishActivityAffinity"), acc_on_finish_affinity);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_finishSubActivity"), acc_on_finish_sub_activity);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_activityLocalRelaunch"), acc_on_virtual_token_noop);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_activityRelaunched"), acc_on_virtual_token_noop);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_activityDestroyed"), acc_on_activity_destroyed);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_activityStopped"), acc_on_activity_stopped);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_activityPaused"), acc_on_virtual_token_noop);

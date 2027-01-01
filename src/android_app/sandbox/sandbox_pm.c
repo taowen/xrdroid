@@ -455,6 +455,144 @@ static int pm_on_query_intent_rcvs(JNIEnv *env, SbBinderNode *n, transaction_cod
     return pm_on_intent_lookup(env, in, sp, out, g_sb_jni.ps_query_intent_rcvs, "pm_on_query_intent_rcvs");
 }
 
+static int pm_on_query_intent_provs(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                    const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    return pm_on_intent_lookup(env, in, sp, out, g_sb_jni.ps_query_intent_provs, "pm_on_query_intent_provs");
+}
+
+static int is_guest_or_host_pkg(JNIEnv *env, jstring pkg, int *is_guest) {
+    if (is_guest) *is_guest = 0;
+    if (!pkg) return 0;
+    if (sb_jstring_equals(env, pkg, sb_guest_pkg())) {
+        if (is_guest) *is_guest = 1;
+        return 1;
+    }
+    return sb_jstring_equals(env, pkg, sb_host_pkg());
+}
+
+static int pm_write_bool_array_reply(JNIEnv *env, AParcel *out, jsize len) {
+    if (!out || !sb_aparcel_native_ptr(out) || !g_sb_jni.parcel_write_bool_arr) return 0;
+    jbooleanArray arr = (*env)->NewBooleanArray(env, len);
+    if (!arr) { (*env)->ExceptionClear(env); return 0; }
+    if (len > 0) {
+        jboolean tr = JNI_TRUE;
+        for (jsize i = 0; i < len; ++i) {
+            (*env)->SetBooleanArrayRegion(env, arr, i, 1, &tr);
+        }
+    }
+    AParcel_setDataPosition(out, 0);
+    jlong saved = 0;
+    jobject jout = sb_wrap_parcel(env, out, &saved);
+    int ok = 0;
+    if (jout) {
+        (*env)->CallVoidMethod(env, jout, g_sb_jni.parcel_write_no_exception);
+        (*env)->CallVoidMethod(env, jout, g_sb_jni.parcel_write_bool_arr, arr);
+        ok = !(*env)->ExceptionCheck(env);
+        if (!ok) sb_log_clear_exc(env, "pm_write_bool_array_reply");
+        sb_unwrap_parcel(env, jout, saved);
+        AParcel_setDataPosition(out, 0);
+    }
+    (*env)->DeleteLocalRef(env, arr);
+    return ok;
+}
+
+static int pm_on_can_package_query(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                   const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c;
+    if (!g_sb_jni.parcel_create_str_arr || !g_sb_jni.parcel_write_str_arr) return 0;
+    jlong in_saved = 0, fwd_saved = 0;
+    jobject jin = sb_wrap_parcel(env, in, &in_saved);
+    if (!jin) return 0;
+    (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, (jint)sp);
+    jint in_size = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_data_size);
+    jstring src = (jstring)(*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_string);
+    if ((*env)->ExceptionCheck(env) || !src) {
+        (*env)->ExceptionClear(env);
+        if (src) (*env)->DeleteLocalRef(env, src);
+        sb_unwrap_parcel(env, jin, in_saved);
+        return 0;
+    }
+    jint pos_after_src = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_data_pos);
+    int src_is_guest = 0;
+    int src_self = is_guest_or_host_pkg(env, src, &src_is_guest);
+
+    // Android 14-16: canPackageQuery(String src, String[] targets, int userId) -> boolean[].
+    jobjectArray targets = (jobjectArray)(*env)->CallObjectMethod(
+        env, jin, g_sb_jni.parcel_create_str_arr);
+    if (!(*env)->ExceptionCheck(env) && targets) {
+        jint after_targets = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_data_pos);
+        jsize len = (*env)->GetArrayLength(env, targets);
+        int all_self = src_self;
+        int any_guest = src_is_guest;
+        for (jsize i = 0; i < len; ++i) {
+            jstring t = (jstring)(*env)->GetObjectArrayElement(env, targets, i);
+            int t_guest = 0;
+            int t_self = is_guest_or_host_pkg(env, t, &t_guest);
+            if (!t_self) all_self = 0;
+            if (t_guest) any_guest = 1;
+            if (t) (*env)->DeleteLocalRef(env, t);
+        }
+        if (all_self) {
+            (*env)->DeleteLocalRef(env, targets);
+            (*env)->DeleteLocalRef(env, src);
+            sb_unwrap_parcel(env, jin, in_saved);
+            return pm_write_bool_array_reply(env, out, len) ? 1 : -1;
+        }
+        int rewritten = 0;
+        if (any_guest) {
+            jstring jhost = (*env)->NewStringUTF(env, sb_host_pkg());
+            jobject jfwd = jhost ? sb_wrap_parcel(env, fwd, &fwd_saved) : NULL;
+            if (jfwd) {
+                (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_string,
+                                       src_is_guest ? jhost : src);
+                for (jsize i = 0; i < len; ++i) {
+                    jstring t = (jstring)(*env)->GetObjectArrayElement(env, targets, i);
+                    if (t && sb_jstring_equals(env, t, sb_guest_pkg())) {
+                        (*env)->SetObjectArrayElement(env, targets, i, jhost);
+                    }
+                    if (t) (*env)->DeleteLocalRef(env, t);
+                }
+                (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_str_arr, targets);
+                if (in_size > after_targets) {
+                    (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_append_from,
+                                           jin, after_targets, (jint)(in_size - after_targets));
+                }
+                rewritten = !(*env)->ExceptionCheck(env);
+                if (!rewritten) sb_log_clear_exc(env, "pm_on_can_package_query arr");
+                sb_unwrap_parcel(env, jfwd, fwd_saved);
+            }
+            if (jhost) (*env)->DeleteLocalRef(env, jhost);
+        }
+        (*env)->DeleteLocalRef(env, targets);
+        (*env)->DeleteLocalRef(env, src);
+        sb_unwrap_parcel(env, jin, in_saved);
+        return rewritten ? 2 : 0;
+    }
+    (*env)->ExceptionClear(env);
+    if (targets) (*env)->DeleteLocalRef(env, targets);
+
+    // Fallback: canPackageQuery(String src, String target, int userId) -> boolean.
+    (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, pos_after_src);
+    jstring target = (jstring)(*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_string);
+    if (!(*env)->ExceptionCheck(env) && target) {
+        int tgt_is_guest = 0;
+        int tgt_self = is_guest_or_host_pkg(env, target, &tgt_is_guest);
+        (*env)->DeleteLocalRef(env, target);
+        (*env)->DeleteLocalRef(env, src);
+        sb_unwrap_parcel(env, jin, in_saved);
+        if (src_self && tgt_self) {
+            return sb_write_bool_reply(env, out, 1) ? 1 : -1;
+        }
+        return 0;
+    }
+    (*env)->ExceptionClear(env);
+    if (target) (*env)->DeleteLocalRef(env, target);
+    (*env)->DeleteLocalRef(env, src);
+    sb_unwrap_parcel(env, jin, in_saved);
+    return 0;
+}
+
 static int pm_on_set_comp_state(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                                 const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)fwd;
@@ -578,6 +716,10 @@ SB_HIDDEN void sb_install_pm_hooks(JNIEnv *env) {
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_resolveService"), pm_on_resolve_service);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_queryIntentServices"), pm_on_query_intent_svcs);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_queryIntentReceivers"), pm_on_query_intent_rcvs);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_queryIntentContentProviders"), pm_on_query_intent_provs);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_canPackageQuery"), pm_on_can_package_query);
+    jint tx_cpq_arr = sb_resolve_tx(env, PM_STUB, "TRANSACTION_canPackageQueries");
+    if (tx_cpq_arr > 0) sb_register_pre_hook(PM_IFACE, tx_cpq_arr, pm_on_can_package_query);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_setComponentEnabledSetting"), pm_on_set_comp_state);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getComponentEnabledSetting"), pm_on_get_comp_state);
     sb_register_post_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackageInfo"), pm_post_get_pkg_info);

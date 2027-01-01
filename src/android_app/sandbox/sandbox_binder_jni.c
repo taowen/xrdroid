@@ -74,6 +74,7 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
 
     g_sb_jni.parcel_cls = load_global_class(env, "android/os/Parcel");
     g_sb_jni.pkg_store_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxPackageStore");
+    g_sb_jni.broadcasts_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxBroadcasts");
     g_sb_jni.lifecycle_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxLifecycle");
     g_sb_jni.services_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxServices");
     g_sb_jni.pending_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxPendingIntents");
@@ -125,11 +126,14 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.parcel_create_typed_arr = find_method(
         env, p, "createTypedArray", "(Landroid/os/Parcelable$Creator;)[Ljava/lang/Object;");
     g_sb_jni.parcel_create_str_arr = find_method(env, p, "createStringArray", "()[Ljava/lang/String;");
+    g_sb_jni.parcel_write_str_arr = find_method(env, p, "writeStringArray", "([Ljava/lang/String;)V");
+    g_sb_jni.parcel_write_bool_arr = find_method(env, p, "writeBooleanArray", "([Z)V");
     g_sb_jni.parcel_write_no_exception = find_method(env, p, "writeNoException", "()V");
     g_sb_jni.parcel_native_ptr = find_field(env, p, "mNativePtr", "J");
 
     g_sb_jni.intent_creator = load_creator(env, "android/content/Intent");
     g_sb_jni.uri_creator = load_creator(env, "android/net/Uri");
+    g_sb_jni.bundle_creator = load_creator(env, "android/os/Bundle");
     g_sb_jni.lp_creator = load_creator(env, "android/view/WindowManager$LayoutParams");
     g_sb_jni.cn_creator = load_creator(env, "android/content/ComponentName");
     g_sb_jni.vp_creator = load_creator(env, "android/content/pm/VersionedPackage");
@@ -201,8 +205,17 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
                                                        "(Landroid/content/Intent;)Ljava/lang/Object;");
     g_sb_jni.ps_query_intent_rcvs = find_static_method(env, ps, "queryIntentReceivers",
                                                        "(Landroid/content/Intent;)Ljava/lang/Object;");
-    g_sb_jni.ps_dispatch_static_bc = find_static_method(env, ps, "dispatchStaticBroadcast",
-                                                        "(Landroid/content/Intent;)Z");
+    g_sb_jni.ps_query_intent_provs = find_static_method(env, ps, "queryIntentContentProviders",
+                                                        "(Landroid/content/Intent;)Ljava/lang/Object;");
+    if (g_sb_jni.broadcasts_cls) {
+        jclass bc = g_sb_jni.broadcasts_cls;
+        g_sb_jni.bc_dispatch_static = find_static_method(
+            env, bc, "dispatchStaticBroadcast",
+            "(Landroid/content/Intent;Landroid/os/IBinder;ILjava/lang/String;Landroid/os/Bundle;Z)Z");
+        g_sb_jni.bc_finish_receiver = find_static_method(
+            env, bc, "onFinishReceiver",
+            "(Landroid/os/IBinder;ILjava/lang/String;Landroid/os/Bundle;Z)Z");
+    }
     g_sb_jni.ps_set_comp_state = find_static_method(env, ps, "setComponentEnabledSetting",
                                                     "(Ljava/lang/String;I)Z");
     g_sb_jni.ps_get_comp_state = find_static_method(env, ps, "getComponentEnabledSetting",
@@ -215,8 +228,9 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
                                                   "(Landroid/net/Uri;ZLandroid/os/IBinder;)Z");
     g_sb_jni.ps_unreg_observer = find_static_method(env, ps, "unregisterLocalObserver",
                                                     "(Landroid/os/IBinder;)Z");
-    g_sb_jni.ps_notify_observers = find_static_method(env, ps, "notifyLocalObservers",
-                                                      "([Landroid/net/Uri;)Z");
+    g_sb_jni.ps_notify_observers = find_static_method(
+        env, ps, "notifyLocalObservers",
+        "([Landroid/net/Uri;Landroid/os/IBinder;ZII)Z");
     g_sb_jni.ps_make_install_source = find_static_method(env, ps, "makeInstallSourceInfo",
                                                          "()Landroid/os/Parcelable;");
 
@@ -235,6 +249,9 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
                                                     "(Landroid/os/IBinder;)Landroid/content/ComponentName;");
     g_sb_jni.lc_finish_affinity = find_static_method(env, lc, "finishAffinityFromBinder",
                                                      "(Landroid/os/IBinder;)Z");
+    g_sb_jni.lc_finish_sub_activity = find_static_method(
+        env, lc, "finishSubActivityFromBinder",
+        "(Landroid/os/IBinder;Ljava/lang/String;I)Z");
     g_sb_jni.lc_launch_activity = find_static_method(
         env, lc, "launchFromBinder",
         "(Landroid/content/Intent;Landroid/os/IBinder;Ljava/lang/String;I)I");
@@ -279,7 +296,7 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
             env, pi, "getInfoForSender", "(Landroid/os/IBinder;)I");
         g_sb_jni.pi_send_sender = find_static_method(
             env, pi, "sendIntentSender",
-            "(Landroid/os/IBinder;Landroid/content/Intent;Landroid/os/IBinder;Ljava/lang/String;I)I");
+            "(Landroid/os/IBinder;ILandroid/content/Intent;Landroid/os/IBinder;Landroid/os/IBinder;Ljava/lang/String;I)I");
     }
 
     g_sb_jni.bb_wrap_provider = find_static_method(

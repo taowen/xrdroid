@@ -19,6 +19,7 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.WeakHashMap;
 
 /**
  * Virtual Activity stack & ClientTransaction dispatcher ported from sanbuff-cpp
@@ -34,9 +35,9 @@ final class SandboxLifecycle {
         final IBinder token;
         final String className;
         final String taskAffinity;
-        final IBinder callerToken;
-        final String resultWho;
-        final int requestCode;
+        IBinder callerToken;
+        String resultWho;
+        int requestCode;
         boolean paused;
 
         Entry(IBinder token, String className, String taskAffinity,
@@ -51,6 +52,7 @@ final class SandboxLifecycle {
     }
 
     private static final List<Entry> sStack = new ArrayList<>();
+    private static final WeakHashMap<IBinder, Boolean> sKnownTokens = new WeakHashMap<>();
     private static IBinder sHostToken;
     private static StubActivity sHost;
     private static String[] sPendingPerms;
@@ -71,11 +73,7 @@ final class SandboxLifecycle {
     }
 
     static synchronized boolean isVirtualToken(IBinder token) {
-        if (token == null) return false;
-        for (Entry e : sStack) {
-            if (e.token == token) return true;
-        }
-        return false;
+        return token != null && sKnownTokens.containsKey(token);
     }
 
     static synchronized boolean isRootVirtualToken(IBinder token) {
@@ -133,23 +131,31 @@ final class SandboxLifecycle {
                 Log.w(TAG, "finishAffinity destroy failed for " + victim.className + ": " + t.getMessage());
             }
         }
-        Entry nextTop;
         boolean empty;
         synchronized (SandboxLifecycle.class) {
             empty = sStack.isEmpty();
-            nextTop = empty ? null : sStack.get(sStack.size() - 1);
         }
         if (empty) {
             StubActivity.finishHost();
-        } else if (nextTop != null && nextTop.paused) {
-            nextTop.paused = false;
-            try {
-                SandboxTransactions.dispatchResumeTransaction(nextTop.token);
-            } catch (Throwable t) {
-                Log.w(TAG, "finishAffinity resume failed for " + nextTop.className + ": " + t.getMessage());
-            }
+        } else {
+            resumeTopIfPaused();
         }
         return true;
+    }
+
+    private static void resumeTopIfPaused() {
+        Entry nextTop;
+        synchronized (SandboxLifecycle.class) {
+            nextTop = sStack.isEmpty() ? null : sStack.get(sStack.size() - 1);
+            if (nextTop == null || !nextTop.paused) return;
+            nextTop.paused = false;
+        }
+        try {
+            SandboxTransactions.dispatchResumeTransaction(nextTop.token);
+            Log.i(TAG, "Resumed guest Activity: " + nextTop.className);
+        } catch (Throwable t) {
+            Log.w(TAG, "Resume failed for " + nextTop.className + ": " + t.getMessage());
+        }
     }
 
     private static synchronized Entry findEntry(IBinder token) {
@@ -190,11 +196,14 @@ final class SandboxLifecycle {
         boolean singleTop = (mode == ActivityInfo.LAUNCH_SINGLE_TOP)
                 || (flags & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0;
         boolean singleTask = (mode == ActivityInfo.LAUNCH_SINGLE_TASK)
-                || (mode == ActivityInfo.LAUNCH_SINGLE_INSTANCE);
+                || (mode == ActivityInfo.LAUNCH_SINGLE_INSTANCE)
+                || (mode == 4); // ActivityInfo.LAUNCH_SINGLE_INSTANCE_PER_TASK
         boolean clearTop = singleTask || (flags & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0;
+        boolean reorderToFront = !clearTop && (flags & Intent.FLAG_ACTIVITY_REORDER_TO_FRONT) != 0;
 
         List<Entry> toDestroy = new ArrayList<>();
         Entry reuseTarget = null;
+        Entry pauseTop = null;
         synchronized (SandboxLifecycle.class) {
             if (!sStack.isEmpty() && sStack.get(sStack.size() - 1).className.equals(info.name)
                     && (singleTop || singleTask)) {
@@ -217,6 +226,30 @@ final class SandboxLifecycle {
                         toDestroy.add(sStack.remove(hit));
                     }
                 }
+            } else if (reorderToFront) {
+                int hit = -1;
+                for (int i = sStack.size() - 1; i >= 0; --i) {
+                    if (sStack.get(i).className.equals(info.name)) {
+                        hit = i;
+                        break;
+                    }
+                }
+                if (hit >= 0) {
+                    reuseTarget = sStack.get(hit);
+                    if (hit < sStack.size() - 1) {
+                        pauseTop = sStack.get(sStack.size() - 1);
+                        sStack.remove(hit);
+                        sStack.add(reuseTarget);
+                    }
+                }
+            }
+        }
+        if (pauseTop != null && !pauseTop.paused) {
+            pauseTop.paused = true;
+            try {
+                SandboxTransactions.dispatchPauseTransaction(pauseTop.token);
+            } catch (Throwable t) {
+                Log.w(TAG, "Pause top failed during reorderToFront for " + pauseTop.className + ": " + t.getMessage());
             }
         }
         for (Entry victim : toDestroy) {
@@ -240,13 +273,44 @@ final class SandboxLifecycle {
             return 0;
         }
 
-        final IBinder token = new Binder();
+        IBinder vtoken = null;
+        try {
+            vtoken = SandboxBinderBridge.nativeNewVirtualToken();
+        } catch (Throwable ignored) {
+        }
+        final IBinder token = vtoken != null ? vtoken : new Binder();
         String affinity = (info.taskAffinity != null && !info.taskAffinity.isEmpty())
                 ? info.taskAffinity : info.packageName;
+        boolean forwardResult = (flags & Intent.FLAG_ACTIVITY_FORWARD_RESULT) != 0;
         Entry prevTop;
+        IBinder effCaller = resultTo;
+        String effWho = resultWho;
+        int effReq = reqCode;
         synchronized (SandboxLifecycle.class) {
+            sKnownTokens.put(token, Boolean.TRUE);
             prevTop = sStack.isEmpty() ? null : sStack.get(sStack.size() - 1);
-            sStack.add(new Entry(token, info.name, affinity, resultTo, resultWho, reqCode));
+            if (forwardResult) {
+                Entry src = null;
+                if (resultTo != null) {
+                    for (Entry e : sStack) {
+                        if (e.token == resultTo) {
+                            src = e;
+                            break;
+                        }
+                    }
+                } else {
+                    src = prevTop;
+                }
+                if (src != null && src.callerToken != null && src.requestCode >= 0) {
+                    effCaller = src.callerToken;
+                    effWho = src.resultWho;
+                    effReq = src.requestCode;
+                    src.callerToken = null;
+                    src.resultWho = null;
+                    src.requestCode = -1;
+                }
+            }
+            sStack.add(new Entry(token, info.name, affinity, effCaller, effWho, effReq));
         }
         if (prevTop != null && !prevTop.paused) {
             prevTop.paused = true;
@@ -271,6 +335,38 @@ final class SandboxLifecycle {
         }
     }
 
+    static boolean finishSubActivityFromBinder(IBinder callerToken, String resultWho, int reqCode) {
+        List<Entry> victims = new ArrayList<>();
+        synchronized (SandboxLifecycle.class) {
+            boolean callerExists = false;
+            for (Entry e : sStack) {
+                if (e.token == callerToken) {
+                    callerExists = true;
+                    break;
+                }
+            }
+            if (!callerExists) return false;
+            for (int i = sStack.size() - 1; i >= 0; --i) {
+                Entry e = sStack.get(i);
+                boolean whoOk = (resultWho == null) ? (e.resultWho == null) : resultWho.equals(e.resultWho);
+                if (e.callerToken == callerToken && e.requestCode == reqCode && whoOk) {
+                    e.callerToken = null;
+                    e.requestCode = -1;
+                    victims.add(sStack.remove(i));
+                }
+            }
+        }
+        for (Entry victim : victims) {
+            try {
+                SandboxTransactions.dispatchDestroyTransaction(victim.token, true);
+            } catch (Throwable t) {
+                Log.w(TAG, "finishSubActivity destroy failed for " + victim.className + ": " + t.getMessage());
+            }
+        }
+        resumeTopIfPaused();
+        return true;
+    }
+
     static boolean finishFromBinder(IBinder token, int resultCode, Intent data) {
         Entry entry;
         synchronized (SandboxLifecycle.class) {
@@ -290,19 +386,7 @@ final class SandboxLifecycle {
             }
         }
         boolean handled = onDestroyedFromBinder(token);
-        Entry nextTop;
-        synchronized (SandboxLifecycle.class) {
-            nextTop = sStack.isEmpty() ? null : sStack.get(sStack.size() - 1);
-        }
-        if (nextTop != null && nextTop.paused) {
-            nextTop.paused = false;
-            try {
-                SandboxTransactions.dispatchResumeTransaction(nextTop.token);
-                Log.i(TAG, "Resumed caller guest Activity: " + nextTop.className);
-            } catch (Throwable t) {
-                Log.w(TAG, "Resume caller failed for " + nextTop.className + ": " + t.getMessage());
-            }
-        }
+        resumeTopIfPaused();
         return handled;
     }
 

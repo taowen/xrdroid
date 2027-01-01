@@ -182,10 +182,9 @@ static int cs_on_notify_change(JNIEnv *env, SbBinderNode *n, transaction_code_t 
     if (!jin) return 0;
     jobjectArray uris = NULL;
     (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, (jint)sp);
-    jmethodID create_arr = (*env)->GetMethodID(env, g_sb_jni.parcel_cls, "createTypedArray",
-                                               "(Landroid/os/Parcelable$Creator;)[Ljava/lang/Object;");
-    if (create_arr) {
-        uris = (jobjectArray)(*env)->CallObjectMethod(env, jin, create_arr, g_sb_jni.uri_creator);
+    if (g_sb_jni.parcel_create_typed_arr) {
+        uris = (jobjectArray)(*env)->CallObjectMethod(
+            env, jin, g_sb_jni.parcel_create_typed_arr, g_sb_jni.uri_creator);
         if ((*env)->ExceptionCheck(env)) {
             (*env)->ExceptionClear(env);
             uris = NULL;
@@ -200,11 +199,20 @@ static int cs_on_notify_change(JNIEnv *env, SbBinderNode *n, transaction_code_t 
             (*env)->DeleteLocalRef(env, single);
         }
     }
+    jobject src_obs = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_strong_binder);
+    jint sync_self = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_read_int);
+    jint flags = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_read_int);
+    jint user_id = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_read_int);
     (*env)->ExceptionClear(env);
     sb_unwrap_parcel(env, jin, saved);
-    if (!uris) return 0;
-    jboolean handled = (*env)->CallStaticBooleanMethod(env, g_sb_jni.pkg_store_cls,
-                                                       g_sb_jni.ps_notify_observers, uris);
+    if (!uris) {
+        if (src_obs) (*env)->DeleteLocalRef(env, src_obs);
+        return 0;
+    }
+    jboolean handled = (*env)->CallStaticBooleanMethod(
+        env, g_sb_jni.pkg_store_cls, g_sb_jni.ps_notify_observers,
+        uris, src_obs, sync_self != 0 ? JNI_TRUE : JNI_FALSE, flags, user_id);
+    if (src_obs) (*env)->DeleteLocalRef(env, src_obs);
     (*env)->DeleteLocalRef(env, uris);
     if ((*env)->ExceptionCheck(env)) {
         sb_log_clear_exc(env, "cs_on_notify_change");

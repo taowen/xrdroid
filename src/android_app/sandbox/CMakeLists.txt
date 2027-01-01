@@ -9,6 +9,7 @@ add_library(xrdroid_seccomp SHARED
   sandbox_pm.c
   sandbox_window_session.c
   sandbox_activity.c
+  sandbox_broadcast.c
   sandbox_provider.c
   sandbox_service.c
   sandbox_pending_intent.c

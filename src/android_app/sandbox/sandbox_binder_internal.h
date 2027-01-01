@@ -54,6 +54,7 @@ typedef struct {
     int failed;
     jclass parcel_cls;
     jclass pkg_store_cls;
+    jclass broadcasts_cls;
     jclass lifecycle_cls;
     jclass services_cls;
     jclass pending_cls;
@@ -93,11 +94,14 @@ typedef struct {
     jmethodID parcel_write_typed_object;
     jmethodID parcel_create_typed_arr;
     jmethodID parcel_create_str_arr;
+    jmethodID parcel_write_str_arr;
+    jmethodID parcel_write_bool_arr;
     jmethodID parcel_write_no_exception;
     jfieldID parcel_native_ptr;
 
     jobject intent_creator;
     jobject uri_creator;
+    jobject bundle_creator;
     jobject lp_creator;
     jobject cn_creator;
     jobject vp_creator;
@@ -142,7 +146,7 @@ typedef struct {
     jmethodID ps_resolve_service;
     jmethodID ps_query_intent_svcs;
     jmethodID ps_query_intent_rcvs;
-    jmethodID ps_dispatch_static_bc;
+    jmethodID ps_query_intent_provs;
     jmethodID ps_set_comp_state;
     jmethodID ps_get_comp_state;
     jmethodID ps_publish_providers;
@@ -151,6 +155,8 @@ typedef struct {
     jmethodID ps_unreg_observer;
     jmethodID ps_notify_observers;
     jmethodID ps_make_install_source;
+    jmethodID bc_dispatch_static;
+    jmethodID bc_finish_receiver;
 
     jmethodID lc_is_virtual_token;
     jmethodID lc_is_root_token;
@@ -159,6 +165,7 @@ typedef struct {
     jmethodID lc_calling_activity;
     jmethodID lc_activity_class;
     jmethodID lc_finish_affinity;
+    jmethodID lc_finish_sub_activity;
     jmethodID lc_launch_activity;
     jmethodID lc_finish_activity;
     jmethodID lc_activity_destroyed;
@@ -245,6 +252,7 @@ SB_HIDDEN int sb_rewrite_leading_attr_or_pkg(JNIEnv *env, SbBinderNode *node,
 SB_HIDDEN void sb_install_pm_hooks(JNIEnv *env);
 SB_HIDDEN void sb_install_window_session_hooks(JNIEnv *env);
 SB_HIDDEN void sb_install_activity_hooks(JNIEnv *env);
+SB_HIDDEN void sb_install_broadcast_hooks(JNIEnv *env);
 SB_HIDDEN void sb_install_provider_hooks(JNIEnv *env);
 SB_HIDDEN void sb_install_service_hooks(JNIEnv *env);
 SB_HIDDEN void sb_install_pending_intent_hooks(JNIEnv *env);

@@ -2,13 +2,11 @@
 package com.xrdroid.sandbox;
 
 import android.app.Application;
-import android.content.BroadcastReceiver;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
-import android.content.pm.InstallSourceInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ProviderInfo;
@@ -17,9 +15,7 @@ import android.content.pm.ServiceInfo;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Handler;
 import android.os.IBinder;
-import android.os.Looper;
 import android.os.Process;
 import android.util.Log;
 import java.io.File;
@@ -32,6 +28,7 @@ import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Cached guest PackageInfo store queried by sandbox_pm.c over native AIBinder
@@ -197,6 +194,7 @@ final class SandboxPackageStore {
     static String primaryActivity() { return sPrimaryActivity; }
     static boolean isNativeActivity() { return sNativeActivity; }
     static String nativeLibName() { return sNativeLibName; }
+    static ManifestXml.ParsedManifest parsedManifest() { return sParsedManifest; }
 
     // Called from native sandbox_pm.c.
     static PackageInfo getPackageInfo(long flags) {
@@ -296,6 +294,14 @@ final class SandboxPackageStore {
         }
     }
 
+    private static ResolveInfo makeActivityResolveInfo(ActivityInfo ai, String pkg) {
+        ResolveInfo ri = new ResolveInfo();
+        ri.activityInfo = ai;
+        ri.resolvePackageName = pkg;
+        ri.match = 0x100000;
+        return ri;
+    }
+
     private static List<ResolveInfo> matchComponentIntent(Intent intent, boolean isService) {
         PackageInfo pi = sPackageInfo;
         List<ResolveInfo> out = new ArrayList<>();
@@ -303,19 +309,19 @@ final class SandboxPackageStore {
         ComponentName cn = intent.getComponent();
         if (cn != null) {
             if (!pi.packageName.equals(cn.getPackageName())) return out;
-            ResolveInfo ri = new ResolveInfo();
             if (isService) {
                 ServiceInfo si = findServiceInfo(cn.getClassName());
                 if (si == null) return out;
+                ResolveInfo ri = new ResolveInfo();
                 ri.serviceInfo = si;
+                ri.resolvePackageName = pi.packageName;
+                ri.match = 0x100000;
+                out.add(ri);
             } else {
                 ActivityInfo ai = findReceiverInfo(cn.getClassName());
                 if (ai == null) return out;
-                ri.activityInfo = ai;
+                out.add(makeActivityResolveInfo(ai, pi.packageName));
             }
-            ri.resolvePackageName = pi.packageName;
-            ri.match = 0x100000;
-            out.add(ri);
             return out;
         }
         String action = intent.getAction();
@@ -326,19 +332,19 @@ final class SandboxPackageStore {
         List<ManifestXml.ComponentEntry> entries = isService ? parsed.services : parsed.receivers;
         for (ManifestXml.ComponentEntry ce : entries) {
             if (ce == null || ce.name == null || !ce.allActions.contains(action)) continue;
-            ResolveInfo ri = new ResolveInfo();
             if (isService) {
                 ServiceInfo si = findServiceInfo(ce.name);
                 if (si == null) continue;
+                ResolveInfo ri = new ResolveInfo();
                 ri.serviceInfo = si;
+                ri.resolvePackageName = pi.packageName;
+                ri.match = 0x100000;
+                out.add(ri);
             } else {
                 ActivityInfo ai = findReceiverInfo(ce.name);
                 if (ai == null) continue;
-                ri.activityInfo = ai;
+                out.add(makeActivityResolveInfo(ai, pi.packageName));
             }
-            ri.resolvePackageName = pi.packageName;
-            ri.match = 0x100000;
-            out.add(ri);
         }
         return out;
     }
@@ -366,55 +372,6 @@ final class SandboxPackageStore {
         } catch (Throwable t) {
             return null;
         }
-    }
-
-    private static void postReceiverOnMain(final Context app, final String clsName, final Intent copy) {
-        if (getComponentEnabledSetting(clsName) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
-            return;
-        }
-        new Handler(Looper.getMainLooper()).post(new Runnable() {
-            @Override public void run() {
-                try {
-                    ClassLoader cl = app.getClassLoader();
-                    copy.setExtrasClassLoader(cl);
-                    Object obj = cl.loadClass(clsName).getDeclaredConstructor().newInstance();
-                    if (obj instanceof BroadcastReceiver) {
-                        ((BroadcastReceiver) obj).onReceive(app, copy);
-                    }
-                } catch (Throwable t) {
-                    Log.w(TAG, "Static receiver dispatch failed for " + clsName + ": " + t.getMessage());
-                }
-            }
-        });
-    }
-
-    // Returns true when an explicit static guest receiver handled the broadcast
-    // locally (caller should return BROADCAST_SUCCESS without calling AMS).
-    // For implicit broadcasts, dispatches matching static receivers locally and
-    // returns false so AMS still delivers to dynamically registered receivers.
-    static boolean dispatchStaticBroadcast(Intent intent) {
-        PackageInfo pi = sPackageInfo;
-        if (pi == null || intent == null || sGuestPkg == null) return false;
-        Application app = currentGuestApplication();
-        if (app == null) return false;
-        ComponentName cn = intent.getComponent();
-        if (cn != null) {
-            if (!sGuestPkg.equals(cn.getPackageName())) return false;
-            ActivityInfo info = findReceiverInfo(cn.getClassName());
-            if (info == null || info.name == null) return false;
-            postReceiverOnMain(app, info.name, new Intent(intent));
-            return true;
-        }
-        String pkg = intent.getPackage();
-        String action = intent.getAction();
-        if (action == null || (pkg != null && !sGuestPkg.equals(pkg))) return false;
-        ManifestXml.ParsedManifest parsed = sParsedManifest;
-        if (parsed == null) return false;
-        for (ManifestXml.ComponentEntry ce : parsed.receivers) {
-            if (ce == null || ce.name == null || !ce.allActions.contains(action)) continue;
-            postReceiverOnMain(app, ce.name, new Intent(intent));
-        }
-        return false;
     }
 
     static synchronized void publishProviders(List<?> holders) {
@@ -463,7 +420,16 @@ final class SandboxPackageStore {
         return removed;
     }
 
-    static boolean notifyLocalObservers(Uri[] uris) {
+    private static boolean uriMatchesObserver(LocalObserver obs, String us) {
+        String rs = obs.uri.toString();
+        if (us.equals(rs)) return true;
+        if (!obs.descendants || us.length() <= rs.length() || !us.startsWith(rs)) return false;
+        char next = us.charAt(rs.length());
+        return rs.endsWith("/") || next == '/' || next == '?' || next == '#';
+    }
+
+    static boolean notifyLocalObservers(Uri[] uris, IBinder srcObserver,
+                                        boolean observerWantsSelf, int flags, int userId) {
         if (uris == null || uris.length == 0) return false;
         boolean anyGuest = false;
         for (Uri u : uris) {
@@ -476,36 +442,54 @@ final class SandboxPackageStore {
         synchronized (SandboxPackageStore.class) {
             snapshot = new ArrayList<>(sLocalObservers);
         }
-        for (Uri u : uris) {
-            if (u == null) continue;
-            String us = u.toString();
-            for (LocalObserver obs : snapshot) {
-                String rs = obs.uri.toString();
-                if (!us.equals(rs) && !(obs.descendants && us.startsWith(rs))) continue;
-                dispatchObserverChange(obs.binder, u);
+        for (LocalObserver obs : snapshot) {
+            List<Uri> matched = new ArrayList<>();
+            for (Uri u : uris) {
+                if (u != null && uriMatchesObserver(obs, u.toString())) {
+                    matched.add(u);
+                }
             }
+            if (matched.isEmpty()) continue;
+            boolean selfChange = (srcObserver != null && obs.binder == srcObserver);
+            if (selfChange && !observerWantsSelf) continue;
+            dispatchObserverChange(obs.binder, matched.toArray(new Uri[0]), selfChange, flags, userId);
         }
         return true;
     }
 
-    private static void dispatchObserverChange(IBinder binder, Uri uri) {
+    private static void dispatchObserverChange(IBinder binder, Uri[] uris, boolean selfChange,
+                                               int flags, int userId) {
         try {
             Class<?> stub = Class.forName("android.database.IContentObserver$Stub");
             Object obs = stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
             if (obs == null) return;
-            for (Method m : obs.getClass().getMethods()) {
-                if (!"onChange".equals(m.getName())) continue;
+            Method[] methods = obs.getClass().getMethods();
+            for (Method m : methods) {
+                if (!"onChangeEtc".equals(m.getName())) continue;
                 Class<?>[] pt = m.getParameterTypes();
-                if (pt.length == 3 && pt[0] == boolean.class && pt[1] == Uri.class && pt[2] == int.class) {
-                    m.invoke(obs, Boolean.FALSE, uri, Integer.valueOf(0));
+                if (pt.length == 4 && pt[0] == boolean.class && pt[1] == Uri[].class
+                        && pt[2] == int.class && pt[3] == int.class) {
+                    m.invoke(obs, Boolean.valueOf(selfChange), uris,
+                            Integer.valueOf(flags), Integer.valueOf(userId));
                     return;
                 }
             }
-            for (Method m : obs.getClass().getMethods()) {
+            for (Method m : methods) {
                 if (!"onChangeEtc".equals(m.getName())) continue;
                 Class<?>[] pt = m.getParameterTypes();
                 if (pt.length == 5 && pt[0] == boolean.class && pt[1] == Uri[].class) {
-                    m.invoke(obs, Boolean.FALSE, new Uri[]{uri}, Integer.valueOf(0), Integer.valueOf(0), Integer.valueOf(0));
+                    m.invoke(obs, Boolean.valueOf(selfChange), uris,
+                            Integer.valueOf(flags), Integer.valueOf(userId), Integer.valueOf(0));
+                    return;
+                }
+            }
+            for (Method m : methods) {
+                if (!"onChange".equals(m.getName())) continue;
+                Class<?>[] pt = m.getParameterTypes();
+                if (pt.length == 3 && pt[0] == boolean.class && pt[1] == Uri.class && pt[2] == int.class) {
+                    for (Uri u : uris) {
+                        m.invoke(obs, Boolean.valueOf(selfChange), u, Integer.valueOf(userId));
+                    }
                     return;
                 }
             }
@@ -514,33 +498,105 @@ final class SandboxPackageStore {
         }
     }
 
-    static ResolveInfo resolveIntent(Intent intent) {
+    private static List<ResolveInfo> matchActivityIntent(Intent intent) {
         PackageInfo pi = sPackageInfo;
-        if (pi == null || intent == null) return null;
+        List<ResolveInfo> out = new ArrayList<>();
+        if (pi == null || intent == null) return out;
         ComponentName cn = intent.getComponent();
-        ActivityInfo target = null;
         if (cn != null) {
-            if (pi.packageName.equals(cn.getPackageName())) {
-                target = findActivityInfo(cn.getClassName());
+            if (!pi.packageName.equals(cn.getPackageName())) return out;
+            ActivityInfo target = findActivityInfo(cn.getClassName());
+            if (target == null || target.name == null) return out;
+            if (getComponentEnabledSetting(target.name) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                return out;
             }
-        } else if (Intent.ACTION_MAIN.equals(intent.getAction())
-                && (intent.getPackage() == null || pi.packageName.equals(intent.getPackage()))) {
-            target = findActivityInfo(sPrimaryActivity);
+            out.add(makeActivityResolveInfo(target, pi.packageName));
+            return out;
         }
-        if (target == null) return null;
-        ResolveInfo ri = new ResolveInfo();
-        ri.activityInfo = target;
-        ri.resolvePackageName = pi.packageName;
-        ri.match = 0x100000;
-        return ri;
+        String pkg = intent.getPackage();
+        String action = intent.getAction();
+        if (action == null || (pkg != null && !pi.packageName.equals(pkg))) return out;
+        if (Intent.ACTION_MAIN.equals(action)) {
+            ActivityInfo target = findActivityInfo(sPrimaryActivity);
+            if (target != null && target.name != null
+                    && getComponentEnabledSetting(target.name) != PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                out.add(makeActivityResolveInfo(target, pi.packageName));
+            }
+            return out;
+        }
+        ManifestXml.ParsedManifest parsed = sParsedManifest;
+        if (parsed == null) return out;
+        Set<String> reqCats = intent.getCategories();
+        for (ManifestXml.ActivityEntry ae : parsed.activities) {
+            if (ae == null || !ae.enabled || !ae.allActions.contains(action)) continue;
+            if (reqCats != null && !reqCats.isEmpty()) {
+                boolean catMatched = false;
+                for (ManifestXml.IntentFilter f : ae.filters) {
+                    if (!f.actions.contains(action)) continue;
+                    boolean allOk = true;
+                    for (String c : reqCats) {
+                        if (Intent.CATEGORY_DEFAULT.equals(c)) {
+                            if (!f.categories.contains(c) && !ae.allCategories.contains(c)) {
+                                allOk = false;
+                                break;
+                            }
+                        } else if (!f.categories.contains(c)) {
+                            allOk = false;
+                            break;
+                        }
+                    }
+                    if (allOk) {
+                        catMatched = true;
+                        break;
+                    }
+                }
+                if (!catMatched) continue;
+            }
+            String cls = (ae.alias && ae.targetActivity != null) ? ae.targetActivity : ae.name;
+            ActivityInfo target = findActivityInfo(cls);
+            if (target == null || target.name == null) continue;
+            if (getComponentEnabledSetting(target.name) == PackageManager.COMPONENT_ENABLED_STATE_DISABLED) {
+                continue;
+            }
+            out.add(makeActivityResolveInfo(target, pi.packageName));
+        }
+        return out;
+    }
+
+    static ResolveInfo resolveIntent(Intent intent) {
+        List<ResolveInfo> matches = matchActivityIntent(intent);
+        return matches.isEmpty() ? null : matches.get(0);
     }
 
     static Object queryIntentActivities(Intent intent) {
-        ResolveInfo ri = resolveIntent(intent);
-        if (ri == null) return null;
-        List<ResolveInfo> list = new ArrayList<>(1);
-        list.add(ri);
-        return toParceledListSlice(list);
+        List<ResolveInfo> matches = matchActivityIntent(intent);
+        return matches.isEmpty() ? null : toParceledListSlice(matches);
+    }
+
+    static Object queryIntentContentProviders(Intent intent) {
+        PackageInfo pi = sPackageInfo;
+        if (pi == null || intent == null || sGuestPkg == null) return null;
+        ComponentName cn = intent.getComponent();
+        String intentPkg = intent.getPackage();
+        boolean explicitGuest = (cn != null && sGuestPkg.equals(cn.getPackageName()))
+                || (cn == null && sGuestPkg.equals(intentPkg));
+        if (!explicitGuest) return null;
+        if (intentPkg != null && !sGuestPkg.equals(intentPkg)) return null;
+        if (cn != null && !sGuestPkg.equals(cn.getPackageName())) return null;
+        String targetCls = cn != null ? normalizeClassName(cn.getClassName()) : null;
+        List<ResolveInfo> out = new ArrayList<>();
+        if (pi.providers != null) {
+            for (ProviderInfo p : pi.providers) {
+                if (p == null || p.name == null) continue;
+                if (targetCls != null && !targetCls.equals(p.name)) continue;
+                ResolveInfo ri = new ResolveInfo();
+                ri.providerInfo = p;
+                ri.resolvePackageName = sGuestPkg;
+                ri.match = 0x100000;
+                out.add(ri);
+            }
+        }
+        return toParceledListSlice(out);
     }
 
     static android.os.Parcelable makeInstallSourceInfo() {

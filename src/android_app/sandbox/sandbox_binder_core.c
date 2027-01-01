@@ -38,6 +38,7 @@ static int g_bridge_verified;
 static char g_guest_pkg[256];
 static char g_host_pkg[256] = "com.xrdroid.venture";
 static jobject g_host_token;
+static AIBinder_Class *g_vtoken_cls;
 static SbBinderNode g_nodes[SB_MAX_NODES];
 static SbPreHookEntry g_pre_hooks[SB_MAX_HOOKS];
 static size_t g_pre_hook_count;
@@ -535,6 +536,7 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxBinderBridge_nativeInstal
     sb_install_pm_hooks(env);
     sb_install_window_session_hooks(env);
     sb_install_activity_hooks(env);
+    sb_install_broadcast_hooks(env);
     sb_install_provider_hooks(env);
     sb_install_service_hooks(env);
     sb_install_pending_intent_hooks(env);
@@ -556,4 +558,37 @@ JNIEXPORT jobject JNICALL Java_com_xrdroid_sandbox_SandboxBinderBridge_nativeWra
     AIBinder_decStrong(remote);
     if (!node || !node->proxy) return NULL;
     return AIBinder_toJavaBinder(env, node->proxy);
+}
+
+static void *vtoken_on_create(void *args) {
+    return args;
+}
+
+static void vtoken_on_destroy(void *user_data) {
+    (void)user_data;
+}
+
+static binder_status_t vtoken_on_transact(AIBinder *binder, transaction_code_t code,
+                                          const AParcel *in, AParcel *out) {
+    (void)binder; (void)code; (void)in; (void)out;
+    return STATUS_UNKNOWN_TRANSACTION;
+}
+
+JNIEXPORT jobject JNICALL Java_com_xrdroid_sandbox_SandboxBinderBridge_nativeNewVirtualToken(
+        JNIEnv *env, jclass clazz) {
+    (void)clazz;
+    pthread_mutex_lock(&g_sb_lock);
+    if (!g_vtoken_cls) {
+        g_vtoken_cls = AIBinder_Class_define("xrdroid.virtual.ActivityToken",
+                                             vtoken_on_create, vtoken_on_destroy,
+                                             vtoken_on_transact);
+    }
+    AIBinder_Class *cls = g_vtoken_cls;
+    pthread_mutex_unlock(&g_sb_lock);
+    if (!cls) return NULL;
+    AIBinder *b = AIBinder_new(cls, NULL);
+    if (!b) return NULL;
+    jobject jb = AIBinder_toJavaBinder(env, b);
+    AIBinder_decStrong(b);
+    return jb;
 }
