@@ -80,7 +80,7 @@ void NativePlatform::start() {
   if (config.offline) {
     identity_ = {};
     session_ = std::make_unique<Session>(AppIdentity{}, offline_provider(), std::move(memory));
-    register_offline_handlers(*session_);
+    register_offline_handlers(*session_, config.obb_dir.string());
     if (!config.cloud_dir.empty())
       register_cloud_storage_handler(*session_, config.cloud_dir.string(), config.cloud_dir);
     log::info("ovrplatform", "serving pure-offline local import (no Meta broker/network)");

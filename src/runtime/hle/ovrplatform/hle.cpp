@@ -153,7 +153,19 @@ void getter(hle::CallContext& ctx) {
     ctx.return_x(bits);
 }
 void launch_details(hle::CallContext& ctx) { ctx.return_x(session(ctx).launch_details()); }
+// arctrl answers device attestation with a zero request id: no Meta issuer is
+// reachable offline and no title can verify a token anyway. Returning 0 keeps
+// the call from parking a pending request the app would wait on forever.
+bool integrity_request(std::string_view name) {
+  return name == "ovr_DeviceApplicationIntegrity_GetIntegrityToken" ||
+         name == "ovr_DeviceApplicationIntegrity_GetAttestationToken";
+}
 void request(hle::CallContext& ctx) {
+  if (integrity_request(ctx.info().name)) {
+    log::info("ovrplatform", "{} -> 0 (device attestation unavailable)", ctx.info().name);
+    ctx.return_x(0);
+    return;
+  }
   for (const auto& spec : request_specs())
     if (spec.name == ctx.info().name) {
       auto found = std::find_if(request_argument_specs().begin(), request_argument_specs().end(),
@@ -535,21 +547,26 @@ void platform32(hle::CallContext& ctx) {
       log_init_options(d.symbol, pairs, cursor.word(), true);
       value = std::uint64_t(session(ctx).initialize(text(app)));
     } else if (fn == request) {
-      for (const auto& spec : request_specs())
-        if (spec.name == d.symbol) {
-          auto found =
-              std::find_if(request_argument_specs().begin(), request_argument_specs().end(),
-                           [&](const auto& args) { return args.name == d.symbol; });
-          std::vector<std::uint64_t> bits;
-          for (const auto& arg : found->arguments) {
-            if (arg.kind == ArgKind::id || arg.kind == ArgKind::i64)
-              bits.push_back(cursor.pair());
-            else
-              bits.push_back(cursor.word());
+      if (integrity_request(d.symbol)) {
+        log::info("ovrplatform", "{} -> 0 (device attestation unavailable)", d.symbol);
+        value = 0;
+      } else {
+        for (const auto& spec : request_specs())
+          if (spec.name == d.symbol) {
+            auto found =
+                std::find_if(request_argument_specs().begin(), request_argument_specs().end(),
+                             [&](const auto& args) { return args.name == d.symbol; });
+            std::vector<std::uint64_t> bits;
+            for (const auto& arg : found->arguments) {
+              if (arg.kind == ArgKind::id || arg.kind == ArgKind::i64)
+                bits.push_back(cursor.pair());
+              else
+                bits.push_back(cursor.word());
+            }
+            value = session(ctx).request(spec, snapshot_request_args(session(ctx), *found, bits, 4));
+            break;
           }
-          value = session(ctx).request(spec, snapshot_request_args(session(ctx), *found, bits, 4));
-          break;
-        }
+      }
     } else if (fn == user_id)
       value = session(ctx).logged_in_user_id();
     else if (fn == getter) {
