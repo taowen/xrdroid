@@ -19,7 +19,6 @@
 #define SB_TX_INTERFACE 0x5f4e5446u /* '_NTF' / INTERFACE_TRANSACTION */
 #define SB_TX_DUMP      0x5f444d50u /* '_DMP' / DUMP_TRANSACTION */
 #define SB_TX_SHELL_CMD 0x5f434d44u /* '_CMD' / SHELL_COMMAND_TRANSACTION */
-#define SB_PARCEL_TAG_SYST 0x53595354u /* Android 16 'SYST' UTF-8 header */
 
 typedef struct SbBinderNode SbBinderNode;
 
@@ -46,6 +45,7 @@ struct SbBinderNode {
     AIBinder_Class *remote_cls;
     AIBinder_Class *proxy_cls;
     int is_provider;
+    int reserved;
     int in_use;
 };
 
@@ -169,6 +169,7 @@ SB_HIDDEN int sb_copy_reply(JNIEnv *env, const AParcel *remote_reply, AParcel *o
 SB_HIDDEN int sb_copy_tail(JNIEnv *env, const AParcel *in, int32_t from_pos, AParcel *fwd);
 SB_HIDDEN int sb_write_typed_reply(JNIEnv *env, AParcel *out, jobject obj);
 SB_HIDDEN int sb_write_string_reply(JNIEnv *env, AParcel *out, const char *value);
+SB_HIDDEN int sb_write_string_array_reply(JNIEnv *env, AParcel *out, const char *single);
 SB_HIDDEN int sb_write_int_reply(AParcel *out, int32_t value);
 SB_HIDDEN int sb_write_bool_reply(JNIEnv *env, AParcel *out, int value);
 SB_HIDDEN int sb_write_empty_ok_reply(AParcel *out);

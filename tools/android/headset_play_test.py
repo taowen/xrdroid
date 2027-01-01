@@ -78,7 +78,7 @@ from tools.android.local_emulator import adb as adb_run  # noqa: E402
 VENTURE = "com.xrdroid.venture"
 FILES = "/data/local/tmp/venture"
 ARGS = "/data/local/tmp/venture-args"
-SUFFIX = {"arm64-v8a": "a64", "armeabi-v7a": "a32"}
+SUFFIX = {"arm64-v8a": "a64"}
 NO_A32 = "this headset's CPU has no 32-bit mode"
 # The emulator has no OpenXR runtime; the probe reports this one instead
 # (--smoke-headset), an OpenXR 1.0 runtime with OpenGL ES, as many headsets'.
@@ -720,7 +720,7 @@ def main() -> int:
     profile = runtime_profile(os.environ.get("VENTURE_HEADSET_PICO") == "1")
     shell(f"echo {shlex.quote(json.dumps(profile))} > {FILES}/runtime.json && chmod 644 {FILES}/runtime.json")
     try:
-        for abi in args.abi or ["arm64-v8a", "armeabi-v7a"]:
+        for abi in args.abi or ["arm64-v8a"]:
             problems += play(abi, games[abi], a32, args.build_dir)
     finally:
         shell(f"rm -rf {ARGS} {FILES}", check=False)

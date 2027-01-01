@@ -280,7 +280,9 @@ SB_HIDDEN int sb_copy_tail(JNIEnv *env, const AParcel *in, int32_t from_pos, APa
 SB_HIDDEN int sb_copy_reply(JNIEnv *env, const AParcel *remote_reply, AParcel *out) {
     if (!out || !sb_aparcel_native_ptr(out)) return 1;
     AParcel_setDataPosition(out, 0);
-    return sb_copy_tail(env, remote_reply, 0, out);
+    int ok = sb_copy_tail(env, remote_reply, 0, out);
+    if (ok) AParcel_setDataPosition(out, 0);
+    return ok;
 }
 
 SB_HIDDEN int sb_write_typed_reply(JNIEnv *env, AParcel *out, jobject obj) {
@@ -310,6 +312,26 @@ SB_HIDDEN int sb_write_string_reply(JNIEnv *env, AParcel *out, const char *value
     if (js) (*env)->DeleteLocalRef(env, js);
     int ok = !(*env)->ExceptionCheck(env);
     if (!ok) sb_log_clear_exc(env, "sb_write_string_reply");
+    sb_unwrap_parcel(env, jout, saved);
+    AParcel_setDataPosition(out, 0);
+    return ok;
+}
+
+SB_HIDDEN int sb_write_string_array_reply(JNIEnv *env, AParcel *out, const char *single) {
+    if (!out || !sb_aparcel_native_ptr(out)) return 0;
+    AParcel_setDataPosition(out, 0);
+    jlong saved = 0;
+    jobject jout = sb_wrap_parcel(env, out, &saved);
+    if (!jout) return 0;
+    (*env)->CallVoidMethod(env, jout, g_sb_jni.parcel_write_no_exception);
+    (*env)->CallVoidMethod(env, jout, g_sb_jni.parcel_write_int, single ? (jint)1 : (jint)0);
+    if (single) {
+        jstring js = (*env)->NewStringUTF(env, single);
+        (*env)->CallVoidMethod(env, jout, g_sb_jni.parcel_write_string, js);
+        if (js) (*env)->DeleteLocalRef(env, js);
+    }
+    int ok = !(*env)->ExceptionCheck(env);
+    if (!ok) sb_log_clear_exc(env, "sb_write_string_array_reply");
     sb_unwrap_parcel(env, jout, saved);
     AParcel_setDataPosition(out, 0);
     return ok;

@@ -32,6 +32,7 @@ final class SandboxRuntime {
     static native void registerPathPrefix(String from, String to, boolean skipVenture);
     static native void registerExactFile(String from, String to);
     static native void registerExpansion(String marker, String source);
+    static native void registerExpansionFd(String marker, int fd);
     static native void mountVirtualFs();
     static native void reportVirtualFs();
 
@@ -167,6 +168,7 @@ final class SandboxRuntime {
 
             // 6) Dispatch real ActivityThread.handleBindApplication (BIND_APPLICATION).
             SandboxGuestBinder.invokeBindApplication(at, guestInfo, loadedApk, compat, host);
+            SandboxCompat.nativeFinalizeGuestProcess(guestPkg);
         } catch (Throwable t) {
             throw new IllegalStateException("Guest BIND_APPLICATION failed for " + guestPkg, t);
         }
@@ -208,39 +210,46 @@ final class SandboxRuntime {
             registerOptionalPrefix("/sdcard/Android/data/" + guestPkg + "/cache",
                     layout.externalCache, false);
         }
-        File obbDir = new File(buildDir, "obb_view");
-        if (!obbDir.isDirectory()) obbDir = layout.obb;
-        if (obbDir != null) {
-            registerOptionalPrefix("/storage/emulated/0/Android/obb/" + guestPkg, obbDir, false);
-            registerOptionalPrefix("/sdcard/Android/obb/" + guestPkg, obbDir, false);
-        }
-
         // Redirect /proc/self/cmdline and /proc/<pid>/cmdline -> .cmdline.<pid>.
         try {
             File cmdFile = new File(layout.tmpDir, ".cmdline." + Process.myPid());
             byte[] cmdBytes = (guestPkg + "\0").getBytes(StandardCharsets.UTF_8);
             Files.write(cmdFile.toPath(), cmdBytes);
             registerExactFile("/proc/self/cmdline", cmdFile.getPath());
+            registerExactFile("/proc/thread-self/cmdline", cmdFile.getPath());
             registerExactFile("/proc/" + Process.myPid() + "/cmdline", cmdFile.getPath());
         } catch (IOException e) {
             Log.w(TAG, "Cannot prepare virtual cmdline: " + e.getMessage());
         }
 
-        // Register real guest-named OBB markers inside obbDir (or legacy layout.obb).
-        File index = new File(buildDir, "expansions");
-        if (index.isFile() && (obbDir != null || layout.obb != null)) {
-            try {
-                for (String path : Files.readAllLines(index.toPath())) {
-                    File source = new File(path);
-                    if (!source.isAbsolute() || !source.getName().endsWith(".obb")) continue;
-                    File marker = obbDir != null ? new File(obbDir, source.getName()) : null;
-                    if ((marker == null || !marker.isFile()) && layout.obb != null) {
-                        marker = new File(layout.obb, source.getName());
+        File externalObbDir = GameDataDirs.mountForGuest(appCtx, guestPkg);
+        if (externalObbDir != null) {
+            registerOptionalPrefix("/storage/emulated/0/Android/obb/" + guestPkg, externalObbDir, false);
+            registerOptionalPrefix("/sdcard/Android/obb/" + guestPkg, externalObbDir, false);
+        } else {
+            File obbDir = new File(buildDir, "obb_view");
+            if (!obbDir.isDirectory()) obbDir = layout.obb;
+            if (obbDir != null) {
+                registerOptionalPrefix("/storage/emulated/0/Android/obb/" + guestPkg, obbDir, false);
+                registerOptionalPrefix("/sdcard/Android/obb/" + guestPkg, obbDir, false);
+            }
+
+            // Register real guest-named OBB markers inside obbDir (or legacy layout.obb).
+            File index = new File(buildDir, "expansions");
+            if (index.isFile() && (obbDir != null || layout.obb != null)) {
+                try {
+                    for (String path : Files.readAllLines(index.toPath())) {
+                        File source = new File(path);
+                        if (!source.isAbsolute() || !source.getName().endsWith(".obb")) continue;
+                        File marker = obbDir != null ? new File(obbDir, source.getName()) : null;
+                        if ((marker == null || !marker.isFile()) && layout.obb != null) {
+                            marker = new File(layout.obb, source.getName());
+                        }
+                        if (marker != null && marker.isFile()) registerExpansion(marker.getPath(), path);
                     }
-                    if (marker != null && marker.isFile()) registerExpansion(marker.getPath(), path);
+                } catch (IOException e) {
+                    throw new IllegalStateException("Cannot prepare OBB view", e);
                 }
-            } catch (IOException e) {
-                throw new IllegalStateException("Cannot prepare OBB view", e);
             }
         }
 

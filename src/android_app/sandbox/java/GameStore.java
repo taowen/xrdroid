@@ -141,7 +141,7 @@ public final class GameStore {
     }
 
     // Validate the whole plan before converting any previous installation.
-    // The native registration table in seccomp_internal.h has 48 entries.
+    // The native registration table in seccomp_internal.h has 256 entries.
     private static TreeMap<String, String> planExpansions(Path folder, JSONArray files,
             java.util.Map<Path, BasicFileAttributes> copies) throws Exception {
         TreeMap<String, String> archives = new TreeMap<>();
@@ -169,7 +169,7 @@ public final class GameStore {
                 }
             }
             archives.put(name, source.getPath());
-            if (archives.size() > 48) throw new IOException("Too many OBB mappings");
+            if (archives.size() > 256) throw new IOException("Too many OBB mappings");
         }
         return archives;
     }

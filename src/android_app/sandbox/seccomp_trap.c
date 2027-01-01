@@ -29,6 +29,7 @@ __asm__(".text\n"
 
 static unsigned long guest_sigsys_handler;
 static unsigned long guest_sigsys_flags;
+static int guest_sigsys_set;
 
 // ARM64 TBI/Scudo pointer helpers (sanbuff-cpp 0033717c / 00337374).
 static uintptr_t strip_tbi(unsigned long p) {
@@ -64,14 +65,21 @@ static const struct save_map *find_save_map_by_inode(const struct stat *st) {
     return NULL;
 }
 
-static int rewrite_save_path(unsigned long raw_path, char out[PATH_MAX]) {
+static int is_expansion_at(long dirfd, long path) {
+    if (!expansion_count) return 0;
+    struct stat st;
+    return raw_svc(__NR_newfstatat, dirfd, path, (long)&st, AT_SYMLINK_NOFOLLOW, 0, 0) == 0 &&
+           expansion_for(&st) != NULL;
+}
+
+static int rewrite_save_path(unsigned long raw_path, char out[SC_BUF_MAX]) {
     if ((!save_map_count && !exact_map_count) || !valid_user_ptr(raw_path)) return 0;
     const char *path = (const char *)raw_path;
     // Normalize Unity root-relative storage paths (arctrl cd284a8f9).
-    char norm[PATH_MAX];
+    char norm[SC_BUF_MAX];
     if (strncmp(path, "sdcard/", 7) == 0 || strncmp(path, "storage/emulated/0/", 19) == 0) {
         size_t plen = strlen(path);
-        if (plen + 2 <= PATH_MAX) {
+        if (plen + 2 <= SC_BUF_MAX) {
             norm[0] = '/';
             memcpy(norm + 1, path, plen + 1);
             path = norm;
@@ -81,6 +89,7 @@ static int rewrite_save_path(unsigned long raw_path, char out[PATH_MAX]) {
         struct exact_map *em = &exact_maps[i];
         if (!em->enabled) continue;
         if (strcmp(path, em->from) == 0) {
+            if (em->to_len + 1 > SC_BUF_MAX) return 0;
             memcpy(out, em->to, em->to_len + 1);
             __atomic_fetch_add(&em->rewrites, 1, __ATOMIC_RELAXED);
             return 1;
@@ -94,7 +103,7 @@ static int rewrite_save_path(unsigned long raw_path, char out[PATH_MAX]) {
         if (!m->enabled) continue;
         if (strncmp(path, m->from, m->from_len) != 0) continue;
         char next = path[m->from_len];
-        if (m->has_inode ? (next != '/') : (next != '/' && next != '\0')) continue;
+        if (next != '/' && next != '\0') continue;
         const char *suffix = path + m->from_len;
         if (m->skip_venture &&
             (strcmp(suffix, "/virtual") == 0 || strncmp(suffix, "/virtual/", 9) == 0 ||
@@ -102,7 +111,7 @@ static int rewrite_save_path(unsigned long raw_path, char out[PATH_MAX]) {
              strcmp(suffix, "/plan.json") == 0))
             continue;
         size_t suffix_len = strlen(suffix);
-        if (m->to_len + suffix_len >= PATH_MAX) return 0;
+        if (m->to_len + suffix_len >= SC_BUF_MAX) return 0;
         memcpy(out, m->to, m->to_len);
         memcpy(out + m->to_len, suffix, suffix_len + 1);
         __atomic_fetch_add(&m->rewrites, 1, __ATOMIC_RELAXED);
@@ -111,15 +120,15 @@ static int rewrite_save_path(unsigned long raw_path, char out[PATH_MAX]) {
     return 0;
 }
 
-static int reverse_translate_path(const char *host_path, size_t len, char out[PATH_MAX]) {
-    if (!save_map_count || len == 0 || len >= PATH_MAX) return 0;
+static int reverse_translate_path(const char *host_path, size_t len, char out[SC_BUF_MAX]) {
+    if (!save_map_count || len == 0 || len >= SC_BUF_MAX) return 0;
     for (size_t i = 0; i < save_map_count; ++i) {
         const struct save_map *m = &save_maps[i];
         if (!m->enabled || m->to_len == 0 || len < m->to_len) continue;
         if (strncmp(host_path, m->to, m->to_len) != 0) continue;
         if (len > m->to_len && host_path[m->to_len] != '/') continue;
         size_t suffix_len = len - m->to_len;
-        if (m->from_len + suffix_len >= PATH_MAX) continue;
+        if (m->from_len + suffix_len >= SC_BUF_MAX) continue;
         memcpy(out, m->from, m->from_len);
         if (suffix_len > 0) memcpy(out + m->from_len, host_path + m->to_len, suffix_len);
         out[m->from_len + suffix_len] = '\0';
@@ -144,7 +153,7 @@ SC_INTERNAL void scrub_sigsys_handlers(void) {
 }
 
 static __attribute__((noinline)) long handle_newfstatat(const unsigned long *args) {
-    char mapped[PATH_MAX];
+    char mapped[SC_BUF_MAX];
     struct stat *out = (struct stat *)args[2];
     int rw = rewrite_save_path(args[1], mapped);
     long dirfd = rw ? AT_FDCWD : (long)args[0];
@@ -160,6 +169,8 @@ static __attribute__((noinline)) long handle_newfstatat(const unsigned long *arg
     }
     if (obb) {
         __atomic_fetch_add(&expansion_stats, 1, __ATOMIC_RELAXED);
+        if (obb->has_source_fd)
+            return raw_svc(__NR_fstat, obb->source_fd, (long)out, 0, 0, 0, 0);
         return raw_svc(__NR_newfstatat, AT_FDCWD, (long)obb->target, (long)out,
                        AT_SYMLINK_NOFOLLOW, 0, 0);
     }
@@ -170,12 +181,13 @@ static __attribute__((noinline)) long handle_newfstatat(const unsigned long *arg
 
 static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
     int flags = (int)args[2];
-    char mapped[PATH_MAX];
+    char mapped[SC_BUF_MAX];
     int rw = rewrite_save_path(args[1], mapped);
     long dirfd = rw ? AT_FDCWD : (long)args[0];
     long path = rw ? (long)mapped : (long)args[1];
-    long result = raw_svc(__NR_openat, dirfd, path, flags, (long)args[3], 0, 0);
     int read_only = !(flags & (O_ACCMODE | O_CREAT | O_TRUNC));
+    if (!read_only && is_expansion_at(dirfd, path)) return -EACCES;
+    long result = raw_svc(__NR_openat, dirfd, path, flags, (long)args[3], 0, 0);
     struct stat opened;
     int resolved = result >= 0 && raw_svc(__NR_fstat, (int)result, (long)&opened, 0, 0, 0, 0) == 0;
     const struct expansion *obb = (resolved && read_only) ? expansion_for(&opened) : NULL;
@@ -192,8 +204,9 @@ static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
     } else if (resolved && read_only && !(flags & O_PATH) && obb) {
         __atomic_fetch_add(&expansion_reads, 1, __ATOMIC_RELAXED);
         (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
+        long open_flags = obb->has_source_fd ? (flags & ~O_NOFOLLOW) : (flags | O_NOFOLLOW);
         result = raw_svc(__NR_openat, AT_FDCWD, (long)obb->target,
-                         flags | O_NOFOLLOW, 0, 0, 0);
+                         open_flags, 0, 0, 0);
         if (result >= 0 && !matches((int)result, &obb->source)) {
             (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
             result = -ESTALE;
@@ -203,7 +216,7 @@ static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
 }
 
 static __attribute__((noinline)) long handle_statx(const unsigned long *args) {
-    char mapped[PATH_MAX];
+    char mapped[SC_BUF_MAX];
     int rw = rewrite_save_path(args[1], mapped);
     long dirfd = rw ? AT_FDCWD : (long)args[0];
     long path = rw ? (long)mapped : (long)args[1];
@@ -220,6 +233,9 @@ static __attribute__((noinline)) long handle_statx(const unsigned long *args) {
         }
         if (obb) {
             __atomic_fetch_add(&expansion_stats, 1, __ATOMIC_RELAXED);
+            if (obb->has_source_fd)
+                return raw_svc(__NR_statx, obb->source_fd, (long)"", AT_EMPTY_PATH,
+                               (long)args[3], (long)args[4], 0);
             return raw_svc(__NR_statx, AT_FDCWD, (long)obb->target, nofollow_flags,
                            (long)args[3], (long)args[4], 0);
         }
@@ -229,18 +245,19 @@ static __attribute__((noinline)) long handle_statx(const unsigned long *args) {
 }
 
 static __attribute__((noinline)) long handle_path0(int nr, const unsigned long *args) {
-    char mapped[PATH_MAX];
-    if (rewrite_save_path(args[0], mapped))
-        return raw_svc(nr, (long)mapped, (long)args[1], 0, 0, 0, 0);
-    return raw_svc(nr, (long)args[0], (long)args[1], 0, 0, 0, 0);
+    char mapped[SC_BUF_MAX];
+    int rw = rewrite_save_path(args[0], mapped);
+    long path = rw ? (long)mapped : (long)args[0];
+    if (nr == __NR_truncate && is_expansion_at(AT_FDCWD, path)) return -EACCES;
+    return raw_svc(nr, path, (long)args[1], 0, 0, 0, 0);
 }
 
 static __attribute__((noinline)) long handle_getcwd(const unsigned long *args) {
     long rc = raw_svc(__NR_getcwd, (long)args[0], (long)args[1], 0, 0, 0, 0);
     if (rc > 0 && valid_user_ptr(args[0]) && args[1] > 0) {
-        char raw[PATH_MAX];
-        char rev[PATH_MAX];
-        size_t len = strnlen((const char *)args[0], PATH_MAX - 1);
+        char raw[SC_BUF_MAX];
+        char rev[SC_BUF_MAX];
+        size_t len = strnlen((const char *)args[0], SC_BUF_MAX - 1);
         memcpy(raw, (const char *)args[0], len);
         raw[len] = '\0';
         int rev_len = reverse_translate_path(raw, len, rev);
@@ -255,31 +272,36 @@ static __attribute__((noinline)) long handle_getcwd(const unsigned long *args) {
 }
 
 static __attribute__((noinline)) long handle_inotify_watch(const unsigned long *args) {
-    char mapped[PATH_MAX];
+    char mapped[SC_BUF_MAX];
     if (rewrite_save_path(args[1], mapped))
         return raw_svc(__NR_inotify_add_watch, (long)args[0], (long)mapped, (long)args[2], 0, 0, 0);
     return raw_svc(__NR_inotify_add_watch, (long)args[0], (long)args[1], (long)args[2], 0, 0, 0);
 }
 
 static __attribute__((noinline)) long handle_symlinkat(const unsigned long *args) {
-    char mapped[PATH_MAX];
+    char mapped[SC_BUF_MAX];
     if (rewrite_save_path(args[2], mapped))
         return raw_svc(__NR_symlinkat, (long)args[0], AT_FDCWD, (long)mapped, 0, 0, 0);
     return raw_svc(__NR_symlinkat, (long)args[0], (long)args[1], (long)args[2], 0, 0, 0);
 }
 
 static __attribute__((noinline)) long handle_openat2(const unsigned long *args) {
-    char mapped[PATH_MAX];
+    char mapped[SC_BUF_MAX];
     int rw = rewrite_save_path(args[1], mapped);
     long dirfd = rw ? AT_FDCWD : (long)args[0];
     long path = rw ? (long)mapped : (long)args[1];
+    int has_how = valid_user_ptr(args[2]) && args[3] >= 8;
+    int flags = 0;
+    int read_only = 0;
+    if (has_how) {
+        uint64_t flags64 = 0;
+        memcpy(&flags64, (const void *)args[2], sizeof(flags64));
+        flags = (int)flags64;
+        read_only = !(flags & (O_ACCMODE | O_CREAT | O_TRUNC));
+        if (!read_only && is_expansion_at(dirfd, path)) return -EACCES;
+    }
     long result = raw_svc(__NR_openat2, dirfd, path, (long)args[2], (long)args[3], 0, 0);
-    if (result < 0 || !valid_user_ptr(args[2]) || args[3] < 8) return result;
-    uint64_t flags64 = 0;
-    memcpy(&flags64, (const void *)args[2], sizeof(flags64));
-    int flags = (int)flags64;
-    int read_only = !(flags & (O_ACCMODE | O_CREAT | O_TRUNC));
-    if (!read_only) return result;
+    if (result < 0 || !has_how || !read_only) return result;
     struct stat opened;
     if (raw_svc(__NR_fstat, (int)result, (long)&opened, 0, 0, 0, 0) != 0) return result;
     const struct expansion *obb = expansion_for(&opened);
@@ -296,8 +318,9 @@ static __attribute__((noinline)) long handle_openat2(const unsigned long *args) 
     } else if (!(flags & O_PATH) && obb) {
         __atomic_fetch_add(&expansion_reads, 1, __ATOMIC_RELAXED);
         (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
+        long open_flags = obb->has_source_fd ? (flags & ~O_NOFOLLOW) : (flags | O_NOFOLLOW);
         result = raw_svc(__NR_openat, AT_FDCWD, (long)obb->target,
-                         flags | O_NOFOLLOW, 0, 0, 0);
+                         open_flags, 0, 0, 0);
         if (result >= 0 && !matches((int)result, &obb->source)) {
             (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
             result = -ESTALE;
@@ -307,14 +330,14 @@ static __attribute__((noinline)) long handle_openat2(const unsigned long *args) 
 }
 
 static __attribute__((noinline)) long handle_readlinkat(const unsigned long *args) {
-    char mapped[PATH_MAX];
+    char mapped[SC_BUF_MAX];
     int rw = rewrite_save_path(args[1], mapped);
     long dirfd = rw ? AT_FDCWD : (long)args[0];
     long path = rw ? (long)mapped : (long)args[1];
     long rc = raw_svc(__NR_readlinkat, dirfd, path, (long)args[2], (long)args[3], 0, 0);
-    if (rc > 0 && rc < PATH_MAX && valid_user_ptr(args[2]) && (size_t)args[3] > 0) {
-        char tmp[PATH_MAX];
-        char rev[PATH_MAX];
+    if (rc > 0 && rc < SC_BUF_MAX && valid_user_ptr(args[2]) && (size_t)args[3] > 0) {
+        char tmp[SC_BUF_MAX];
+        char rev[SC_BUF_MAX];
         size_t got = (size_t)rc;
         memcpy(tmp, (const void *)args[2], got);
         tmp[got] = '\0';
@@ -329,20 +352,39 @@ static __attribute__((noinline)) long handle_readlinkat(const unsigned long *arg
 }
 
 static __attribute__((noinline)) long handle_path_at(int nr, const unsigned long *args) {
-    char mapped[PATH_MAX];
-    if (rewrite_save_path(args[1], mapped))
-        return raw_svc(nr, AT_FDCWD, (long)mapped, (long)args[2], (long)args[3], 0, 0);
-    return raw_svc(nr, (long)args[0], (long)args[1], (long)args[2], (long)args[3], 0, 0);
+    char mapped[SC_BUF_MAX];
+    int rw = rewrite_save_path(args[1], mapped);
+    long dirfd = rw ? AT_FDCWD : (long)args[0];
+    long path = rw ? (long)mapped : (long)args[1];
+    if (expansion_count) {
+        if ((nr == __NR_faccessat || nr == __NR_faccessat2) &&
+            ((int)args[2] & W_OK) && is_expansion_at(dirfd, path)) {
+            return -EACCES;
+        }
+        if ((nr == __NR_unlinkat || nr == __NR_utimensat) &&
+            is_expansion_at(dirfd, path)) {
+            return -EACCES;
+        }
+        if ((nr == __NR_fchmodat || nr == __NR_fchmodat2 || nr == __NR_fchownat) &&
+            is_expansion_at(dirfd, path)) {
+            return -EPERM;
+        }
+    }
+    return raw_svc(nr, dirfd, path, (long)args[2], (long)args[3], 0, 0);
 }
 
 static __attribute__((noinline)) long handle_dual_path(int nr, const unsigned long *args) {
-    char old_mapped[PATH_MAX], new_mapped[PATH_MAX];
+    char old_mapped[SC_BUF_MAX], new_mapped[SC_BUF_MAX];
     int old_rw = rewrite_save_path(args[1], old_mapped);
     int new_rw = rewrite_save_path(args[3], new_mapped);
     long old_dir = old_rw ? AT_FDCWD : (long)args[0];
     long old_p = old_rw ? (long)old_mapped : (long)args[1];
     long new_dir = new_rw ? AT_FDCWD : (long)args[2];
     long new_p = new_rw ? (long)new_mapped : (long)args[3];
+    if ((nr == __NR_renameat || nr == __NR_renameat2) &&
+        (is_expansion_at(old_dir, old_p) || is_expansion_at(new_dir, new_p))) {
+        return -EACCES;
+    }
     long rflags = (nr == __NR_renameat2 || nr == __NR_linkat) ? (long)args[4] : 0;
     return raw_svc(nr, old_dir, old_p, new_dir, new_p, rflags, 0);
 }
@@ -352,10 +394,9 @@ static void handle_sigaction_trap(unsigned long *args) {
     if (signum == SIGSYS) {
         if (valid_user_ptr(args[1])) {
             const struct k_sigaction *in = (const struct k_sigaction *)args[1];
-            if (in->handler > 1UL) {
-                guest_sigsys_handler = in->handler;
-                guest_sigsys_flags = in->flags;
-            }
+            guest_sigsys_handler = in->handler;
+            guest_sigsys_flags = in->flags;
+            guest_sigsys_set = 1;
         }
         if (valid_user_ptr(args[2])) {
             struct k_sigaction *old = (struct k_sigaction *)args[2];
@@ -407,6 +448,17 @@ static void handle_sigprocmask_trap(unsigned long *args, ucontext_t *frame) {
 
 SC_INTERNAL void archive_dispatch(int sig, siginfo_t *info, void *context) {
     if (info->si_code != SYS_SECCOMP || info->si_errno != APK_TRAP) {
+        if (guest_sigsys_set) {
+            if (guest_sigsys_handler == (unsigned long)SIG_IGN) return;
+            if (guest_sigsys_handler > 1UL) {
+                if (guest_sigsys_flags & SA_SIGINFO) {
+                    ((void (*)(int, siginfo_t *, void *))guest_sigsys_handler)(sig, info, context);
+                } else {
+                    ((void (*)(int))guest_sigsys_handler)(sig);
+                }
+                return;
+            }
+        }
         if (previous_sys.sa_handler == SIG_IGN) return;
         if (previous_sys.sa_handler == SIG_DFL) _exit(128 + sig);
         if (previous_sys.sa_flags & SA_SIGINFO) previous_sys.sa_sigaction(sig, info, context);

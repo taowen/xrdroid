@@ -3,6 +3,7 @@
 #include "launcher/assets/controller_art.h"
 #include "launcher/assets/texture_cache.h"
 #include "launcher/core.h"
+#include "launcher/document_picker.h"
 #include "launcher/drives.h"
 #include "launcher/updater.h"
 #include "launcher/shortcut_update.h"
@@ -18,6 +19,7 @@
 #include "common/library/mods.h"
 #include <map>
 #include <memory>
+#include <set>
 namespace venture::launcher {
 // Controls: which host controller input each Quest input reaches, for one controller
 // (common/controls.h); saved in Settings::controls and Settings::game_controls.
@@ -441,6 +443,16 @@ private:
   void draw_cancel_download();
   void draw_report();
   void draw_remove_account();
+#ifdef __ANDROID__
+  std::vector<GameDataDir> game_data_dirs_;
+  bool game_data_dirs_loaded_ = false;
+  std::optional<GameDataDir> remove_game_data_dir_;
+  std::map<std::string, std::string> game_data_match_;
+  std::set<std::string> game_data_match_pending_;
+  void refresh_game_data_dirs();
+  void pick_game_data_dir();
+  void draw_remove_game_data_dir();
+#endif
   void draw_install_ask();
   void draw_import_ask();
   void request_import(bool device);

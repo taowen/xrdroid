@@ -2,6 +2,7 @@
 // ARM64 Android guest policy installation and JNI registration.
 // Loaded only in the dedicated stub process.
 #include "seccomp_internal.h"
+#include <stdio.h>
 
 SC_INTERNAL struct sigaction previous_sys;
 SC_INTERNAL int mounted;
@@ -188,6 +189,47 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_registerExpansion
         (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"), "Invalid OBB mapping");
         return;
     }
+    entry->has_source_fd = 0;
+    entry->source_fd = -1;
+    ++expansion_count;
+}
+
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_registerExpansionFd(
+        JNIEnv *env, jclass clazz, jstring marker, jint fd) {
+    (void)clazz;
+    if (mounted || expansion_count == MAX_EXPANSIONS || fd < 0) {
+        if (fd >= 0) close((int)fd);
+        (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"), "OBB table unavailable");
+        return;
+    }
+    struct expansion *entry = &expansions[expansion_count];
+    memset(entry, 0, sizeof(*entry));
+    const char *path = (*env)->GetStringUTFChars(env, marker, NULL);
+    if (!path) {
+        close((int)fd);
+        return;
+    }
+    int invalid = strlcpy(entry->path, path, PATH_MAX) >= PATH_MAX;
+    (*env)->ReleaseStringUTFChars(env, marker, path);
+    int n = snprintf(entry->target, PATH_MAX, "/proc/self/fd/%d", (int)fd);
+    invalid |= (n <= 0 || n >= PATH_MAX);
+    if (invalid || lstat(entry->path, &entry->marker) || fstat((int)fd, &entry->source) ||
+        !S_ISREG(entry->marker.st_mode) || !S_ISREG(entry->source.st_mode) ||
+        entry->marker.st_size || !entry->source.st_size || expansion_for(&entry->marker)) {
+        close((int)fd);
+        (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"), "Invalid FD OBB mapping");
+        return;
+    }
+    int probe = open(entry->target, O_RDONLY | O_CLOEXEC);
+    int probe_ok = probe >= 0 && matches(probe, &entry->source);
+    if (probe >= 0) close(probe);
+    if (!probe_ok) {
+        close((int)fd);
+        (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"), "Invalid FD OBB mapping");
+        return;
+    }
+    entry->has_source_fd = 1;
+    entry->source_fd = (int)fd;
     ++expansion_count;
 }
 
@@ -202,6 +244,12 @@ static unsigned int build_archive_rules(struct sock_filter rules[96]) {
                                               offsetof(struct seccomp_data, instruction_pointer));
     rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)svc_pc, 0, 1);
     rules[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+    rules[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
+    // Report mode 0 for prctl(PR_GET_SECCOMP) (sanbuff-cpp vdesk_sc2_bpf.c).
+    rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_prctl, 0, 4);
+    rules[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0]));
+    rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, PR_GET_SECCOMP, 0, 1);
+    rules[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | 0);
     rules[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
     // Always protect SIGSYS from being blocked or replaced by guest code.
     static const unsigned int always_trap_nrs[] = {
@@ -253,6 +301,10 @@ static int verify_archive_mount(void) {
     dummy.sa_handler = SIG_IGN;
     if (sigaction(SIGSYS, &dummy, &check_act) != 0) {
         __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: sigaction(SIGSYS) errno=%d", errno);
+        return EPROTO;
+    }
+    if (prctl(PR_GET_SECCOMP, 0, 0, 0, 0) != 0) {
+        __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "seccomp self-test failed: PR_GET_SECCOMP != 0");
         return EPROTO;
     }
     struct stat other;

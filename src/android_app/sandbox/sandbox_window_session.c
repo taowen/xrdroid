@@ -20,6 +20,57 @@ static int sig_has_seq(const char *sig) {
     return semi && semi[1] == 'I';
 }
 
+static int is_ident_char(unsigned char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '$';
+}
+
+// Port of sanbuff-cpp vdesk_window_session.c FUN_002d18b8: rewrites
+// "<guestPkg>/<activity>" and bounded package tokens in window titles.
+static jstring replace_pkg_in_title(JNIEnv *env, jstring jstr, int *changed) {
+    if (changed) *changed = 0;
+    const char *pkg = sb_guest_pkg();
+    const char *host = sb_host_pkg();
+    if (!jstr || !pkg[0] || !host[0]) return jstr;
+    const char *src = (*env)->GetStringUTFChars(env, jstr, NULL);
+    if (!src) return jstr;
+    if (!strstr(src, pkg)) {
+        (*env)->ReleaseStringUTFChars(env, jstr, src);
+        return jstr;
+    }
+    size_t pkg_len = strlen(pkg);
+    size_t host_len = strlen(host);
+    char out[512];
+    size_t oi = 0;
+    const char *p = src;
+    int updated = 0;
+    while (*p != '\0' && oi + 1 < sizeof(out)) {
+        int match = (strncmp(p, pkg, pkg_len) == 0);
+        if (match && p != src && is_ident_char((unsigned char)p[-1])) match = 0;
+        if (match) {
+            char next = p[pkg_len];
+            if (next != '\0' && next != '/' && next != ':' && next != ' ' && next != '\t') {
+                match = 0;
+            }
+        }
+        if (match) {
+            size_t n = (host_len < sizeof(out) - 1 - oi) ? host_len : (sizeof(out) - 1 - oi);
+            memcpy(out + oi, host, n);
+            oi += n;
+            p += pkg_len;
+            updated = 1;
+        } else {
+            out[oi++] = *p++;
+        }
+    }
+    out[oi] = '\0';
+    (*env)->ReleaseStringUTFChars(env, jstr, src);
+    if (!updated) return jstr;
+    jstring jnew = (*env)->NewStringUTF(env, out);
+    if (jnew && changed) *changed = 1;
+    return jnew ? jnew : jstr;
+}
+
 static int rewrite_title_field(JNIEnv *env, jobject lp, jfieldID fid) {
     if (!fid) return 0;
     jobject cs = (*env)->GetObjectField(env, lp, fid);
@@ -34,7 +85,7 @@ static int rewrite_title_field(JNIEnv *env, jobject lp, jfieldID fid) {
         return 0;
     }
     int changed = 0;
-    jstring replaced = sb_replace_pkg_in_jstring(env, js, &changed);
+    jstring replaced = replace_pkg_in_title(env, js, &changed);
     if (changed && replaced) {
         (*env)->SetObjectField(env, lp, fid, replaced);
         (*env)->ExceptionClear(env);

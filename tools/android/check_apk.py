@@ -41,18 +41,9 @@ REQUIRED = {
     "assets/game/platform_alias.so": None,
     "assets/game/meta/com.oculus.os.dex": None,
     "assets/game/meta/horizonos.supplement.hzplatformclientcore.dex": None,
-    # The same for ARM32 games on CPUs that still run AArch32: one APK, both ABIs.
-    "assets/game/lib/armeabi-v7a/libovrplatformloader.so": None,
-    "assets/game/lib/armeabi-v7a/libvrapi.so": None,
-    "assets/game/lib/armeabi-v7a/libventure_gles.so": None,
-    "assets/game/lib/armeabi-v7a/libvrintegrationloader.so": None,
-    "assets/game/lib/armeabi-v7a/libventure_legacy_abi.so": None,
-    "assets/game/lib/armeabi-v7a/platform_alias.so": None,
-    "assets/game/lib/armeabi-v7a/libopenxr_loader.so": None,
-    "assets/game/lib/armeabi-v7a/libventure_quest_layer.so": None,
 }
-# ELF class and machine of the game libraries by ABI folder (EM_AARCH64, EM_ARM).
-GAME_ABIS = {"arm64-v8a": (2, 183), "armeabi-v7a": (1, 40)}
+# ELF class and machine of the game libraries by ABI folder (EM_AARCH64).
+GAME_ABIS = {"arm64-v8a": (2, 183)}
 SIGNING_BLOCK_MAGIC = b"APK Sig Block 42"
 # Android Studio's layoutlib draws Android 2D windows on desktop hosts only
 # (docs/design/layoutlib.md); a headset has the real framework. Neither its

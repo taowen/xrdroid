@@ -350,7 +350,9 @@ static binder_status_t sb_node_on_transact(AIBinder *binder, transaction_code_t 
                                has_reply ? 0 : FLAG_ONEWAY);
         if (rc == STATUS_OK && has_reply && remote_reply) {
             int handled = post(env, node, code, in, start_pos, remote_reply, out);
-            if (!handled && !sb_copy_reply(env, remote_reply, out)) {
+            if (handled < 0) {
+                rc = STATUS_FAILED_TRANSACTION;
+            } else if (handled == 0 && !sb_copy_reply(env, remote_reply, out)) {
                 rc = STATUS_FAILED_TRANSACTION;
             }
         }
@@ -423,11 +425,18 @@ SB_HIDDEN SbBinderNode *sb_wrap_binder_node(JNIEnv *env, const char *svc_name,
     SbBinderNode *slot = NULL;
     for (size_t i = 0; i < SB_MAX_NODES; ++i) {
         if (g_nodes[i].in_use) {
-            if (!existing_remote_cls && strcmp(g_nodes[i].iface_desc, iface_desc) == 0) {
+            if (g_nodes[i].proxy && g_nodes[i].remote == remote &&
+                strcmp(g_nodes[i].iface_desc, iface_desc) == 0) {
+                SbBinderNode *hit = &g_nodes[i];
+                pthread_mutex_unlock(&g_sb_lock);
+                return hit;
+            }
+            if (!existing_remote_cls && g_nodes[i].remote_cls && g_nodes[i].proxy_cls &&
+                strcmp(g_nodes[i].iface_desc, iface_desc) == 0) {
                 existing_remote_cls = g_nodes[i].remote_cls;
                 existing_proxy_cls = g_nodes[i].proxy_cls;
             }
-        } else if (!slot) {
+        } else if (!g_nodes[i].reserved && !slot) {
             slot = &g_nodes[i];
         }
     }
@@ -437,41 +446,52 @@ SB_HIDDEN SbBinderNode *sb_wrap_binder_node(JNIEnv *env, const char *svc_name,
         return NULL;
     }
     memset(slot, 0, sizeof(*slot));
-    slot->in_use = 1;
+    slot->reserved = 1;
     slot->is_provider = is_provider;
     strncpy(slot->svc_name, svc_name ? svc_name : "", sizeof(slot->svc_name) - 1);
     strncpy(slot->iface_desc, iface_desc, sizeof(slot->iface_desc) - 1);
     pthread_mutex_unlock(&g_sb_lock);
 
-    slot->remote_cls = existing_remote_cls
+    AIBinder_Class *remote_cls = existing_remote_cls
         ? existing_remote_cls
         : AIBinder_Class_define(slot->iface_desc, sb_on_create, sb_on_destroy, sb_remote_on_transact);
-    slot->proxy_cls = existing_proxy_cls
+    AIBinder_Class *proxy_cls = existing_proxy_cls
         ? existing_proxy_cls
         : AIBinder_Class_define(slot->iface_desc, sb_on_create, sb_on_destroy, sb_node_on_transact);
-    if (!slot->remote_cls || !slot->proxy_cls ||
-        !AIBinder_associateClass(remote, slot->remote_cls)) {
+    if (!remote_cls || !proxy_cls || !AIBinder_associateClass(remote, remote_cls)) {
         __android_log_print(ANDROID_LOG_ERROR, SB_TAG,
                             "AIBinder_associateClass failed for %s (svc=%s)",
                             iface_desc, svc_name ? svc_name : "");
-        slot->in_use = 0;
+        pthread_mutex_lock(&g_sb_lock);
+        slot->reserved = 0;
+        pthread_mutex_unlock(&g_sb_lock);
         return NULL;
     }
     if (!verify_aparcel_bridge(env, remote)) {
-        slot->in_use = 0;
+        pthread_mutex_lock(&g_sb_lock);
+        slot->reserved = 0;
+        pthread_mutex_unlock(&g_sb_lock);
         return NULL;
     }
     AIBinder_incStrong(remote);
-    slot->remote = remote;
-    slot->proxy = AIBinder_new(slot->proxy_cls, slot);
-    if (!slot->proxy) {
+    AIBinder *proxy = AIBinder_new(proxy_cls, slot);
+    if (!proxy) {
         __android_log_print(ANDROID_LOG_ERROR, SB_TAG,
                             "AIBinder_new proxy failed for %s", iface_desc);
-        AIBinder_decStrong(slot->remote);
-        slot->remote = NULL;
-        slot->in_use = 0;
+        AIBinder_decStrong(remote);
+        pthread_mutex_lock(&g_sb_lock);
+        slot->reserved = 0;
+        pthread_mutex_unlock(&g_sb_lock);
         return NULL;
     }
+    pthread_mutex_lock(&g_sb_lock);
+    slot->remote_cls = remote_cls;
+    slot->proxy_cls = proxy_cls;
+    slot->remote = remote;
+    slot->proxy = proxy;
+    slot->in_use = 1;
+    slot->reserved = 0;
+    pthread_mutex_unlock(&g_sb_lock);
     return slot;
 }
 

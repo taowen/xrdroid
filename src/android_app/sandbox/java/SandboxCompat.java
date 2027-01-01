@@ -10,6 +10,7 @@ final class SandboxCompat {
     static native void nativeEnableHiddenApiExemptions();
     static native void nativeInheritHostAppInfo(ApplicationInfo hostAppInfo, ApplicationInfo guestAppInfo);
     static native void nativeClearSettingsCaches();
+    static native void nativeFinalizeGuestProcess(String guestPkg);
     static native void nativeNormalizeTargetLibs(String apkPath, String libDir);
     static native void nativeInstallAudioHooks();
 }

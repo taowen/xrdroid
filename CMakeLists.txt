@@ -35,9 +35,6 @@ if(VENTURE_SIGN_IN_DIAG_BUILD)
 endif()
 option(VENTURE_INSTALLED_GAME_TESTS "Register optional tests that scan installed games" OFF)
 option(VENTURE_BUILD_ANGLE_SMOKE "Build the native ANGLE Vulkan callback/render smoke test" OFF)
-# Android only: just the libraries installed games get (src/android_game), for
-# the APK's 32-bit (armeabi-v7a) sub-build.
-option(VENTURE_ANDROID_GAME_LIBRARIES "Build only the Android game libraries" OFF)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -97,7 +94,7 @@ include(cmake/ProbeCache.cmake)
 include(cmake/Dependencies.cmake)
 
 add_subdirectory(src/common)
-if(VENTURE_BUILD_RUNTIME OR VENTURE_BUILD_TESTS OR VENTURE_BUILD_LAUNCHER OR VENTURE_ANDROID_GAME_LIBRARIES)
+if(VENTURE_BUILD_RUNTIME OR VENTURE_BUILD_TESTS OR VENTURE_BUILD_LAUNCHER)
   add_subdirectory(src/runtime/hle/ovrplatform)
 endif()
 if(VENTURE_BUILD_RUNTIME)
@@ -116,10 +113,8 @@ if(ANDROID OR (VENTURE_BUILD_TESTS AND VENTURE_BUILD_RUNTIME))
 endif()
 # The one Venture APK for Android headsets: the launcher plus the pieces
 # installed games get (docs/design/native-headsets.md, section 5).
-if(ANDROID AND (VENTURE_BUILD_LAUNCHER OR VENTURE_ANDROID_GAME_LIBRARIES))
-  add_subdirectory(src/android_game)
-endif()
 if(ANDROID AND VENTURE_BUILD_LAUNCHER)
+  add_subdirectory(src/android_game)
   add_subdirectory(src/android_app)
 endif()
 if(VENTURE_BUILD_TESTS)

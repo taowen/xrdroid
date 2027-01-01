@@ -176,38 +176,48 @@ final class SandboxPackageStore {
         return pi != null ? pi.applicationInfo : null;
     }
 
+    private static String normalizeClassName(String clsName) {
+        if (clsName == null) return null;
+        if (clsName.startsWith(".") && sGuestPkg != null) return sGuestPkg + clsName;
+        return clsName;
+    }
+
     static ActivityInfo findActivityInfo(String clsName) {
         PackageInfo pi = sPackageInfo;
-        if (pi == null || pi.activities == null || clsName == null) return null;
+        String target = normalizeClassName(clsName);
+        if (pi == null || pi.activities == null || target == null) return null;
         for (ActivityInfo info : pi.activities) {
-            if (info != null && clsName.equals(info.name)) return info;
+            if (info != null && target.equals(info.name)) return info;
         }
         return null;
     }
 
     static ProviderInfo findProviderInfo(String clsName) {
         PackageInfo pi = sPackageInfo;
-        if (pi == null || pi.providers == null || clsName == null) return null;
+        String target = normalizeClassName(clsName);
+        if (pi == null || pi.providers == null || target == null) return null;
         for (ProviderInfo info : pi.providers) {
-            if (info != null && clsName.equals(info.name)) return info;
+            if (info != null && target.equals(info.name)) return info;
         }
         return null;
     }
 
     static ServiceInfo findServiceInfo(String clsName) {
         PackageInfo pi = sPackageInfo;
-        if (pi == null || pi.services == null || clsName == null) return null;
+        String target = normalizeClassName(clsName);
+        if (pi == null || pi.services == null || target == null) return null;
         for (ServiceInfo info : pi.services) {
-            if (info != null && clsName.equals(info.name)) return info;
+            if (info != null && target.equals(info.name)) return info;
         }
         return null;
     }
 
     static ActivityInfo findReceiverInfo(String clsName) {
         PackageInfo pi = sPackageInfo;
-        if (pi == null || pi.receivers == null || clsName == null) return null;
+        String target = normalizeClassName(clsName);
+        if (pi == null || pi.receivers == null || target == null) return null;
         for (ActivityInfo info : pi.receivers) {
-            if (info != null && clsName.equals(info.name)) return info;
+            if (info != null && target.equals(info.name)) return info;
         }
         return null;
     }

@@ -37,7 +37,7 @@
 #define SC_INTERNAL __attribute__((visibility("hidden")))
 #endif
 
-enum { MAX_EXPANSIONS = 48, MAX_SAVE_MAPS = 24, MAX_EXACT_MAPS = 8 };
+enum { MAX_EXPANSIONS = 256, MAX_SAVE_MAPS = 24, MAX_EXACT_MAPS = 8, SC_BUF_MAX = 1024 };
 #define APK_TRAP 0x5852
 #define SIGSYS_BIT (1UL << (SIGSYS - 1))
 
@@ -45,6 +45,8 @@ enum { MAX_EXPANSIONS = 48, MAX_SAVE_MAPS = 24, MAX_EXACT_MAPS = 8 };
 struct expansion {
     struct stat marker, source;
     char path[PATH_MAX], target[PATH_MAX];
+    int has_source_fd;
+    int source_fd;
 };
 
 // vdesk_rebind.c builds <virtual root>/<package>/files. Bind Android's

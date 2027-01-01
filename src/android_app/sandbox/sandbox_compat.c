@@ -8,6 +8,7 @@
 
 #include <dirent.h>
 #include <string.h>
+#include <sys/prctl.h>
 #include <sys/stat.h>
 
 static void clear_exc(JNIEnv *env) {
@@ -231,10 +232,6 @@ static void clear_any_map_field(JNIEnv *env, jclass cls, jobject obj, const char
     }
 }
 
-static void clear_map_field(JNIEnv *env, jclass cls, jobject obj, const char *field) {
-    clear_any_map_field(env, cls, obj, field);
-}
-
 static void clear_settings_table(JNIEnv *env, const char *cls_name) {
     jclass tbl = (*env)->FindClass(env, cls_name);
     if (!tbl) { clear_exc(env); return; }
@@ -295,8 +292,78 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxCompat_nativeClearSetting
     jobject at = cur ? (*env)->CallStaticObjectMethod(env, at_cls, cur) : NULL;
     clear_exc(env);
     if (at) {
-        clear_map_field(env, at_cls, at, "mProviderMap");
-        clear_map_field(env, at_cls, at, "mProviderRefCountMap");
+        clear_any_map_field(env, at_cls, at, "mProviderMap");
+        clear_any_map_field(env, at_cls, at, "mProviderRefCountMap");
+        (*env)->DeleteLocalRef(env, at);
+    }
+    (*env)->DeleteLocalRef(env, at_cls);
+}
+
+// Align kernel thread comm and drop host Application from mAllApplications
+// (sanbuff-cpp vdesk_compat_settings.c).
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxCompat_nativeFinalizeGuestProcess(
+        JNIEnv *env, jclass clazz, jstring guest_pkg) {
+    (void)clazz;
+    if (guest_pkg) {
+        const char *utf = (*env)->GetStringUTFChars(env, guest_pkg, NULL);
+        if (utf) {
+            const char *comm = utf;
+            size_t len = strlen(utf);
+            if (len > 15U) comm += (len - 15U);
+            (void)prctl(PR_SET_NAME, comm, 0, 0, 0);
+            (*env)->ReleaseStringUTFChars(env, guest_pkg, utf);
+        }
+    }
+    jclass at_cls = (*env)->FindClass(env, "android/app/ActivityThread");
+    if (!at_cls) { clear_exc(env); return; }
+    jmethodID cur = (*env)->GetStaticMethodID(env, at_cls, "currentActivityThread",
+                                              "()Landroid/app/ActivityThread;");
+    jobject at = cur ? (*env)->CallStaticObjectMethod(env, at_cls, cur) : NULL;
+    clear_exc(env);
+    if (at) {
+        jfieldID all_apps_f = (*env)->GetFieldID(env, at_cls, "mAllApplications",
+                                                 "Ljava/util/ArrayList;");
+        jobject apps = all_apps_f ? (*env)->GetObjectField(env, at, all_apps_f) : NULL;
+        clear_exc(env);
+        if (apps) {
+            jclass lcls = (*env)->GetObjectClass(env, apps);
+            jclass ccls = (*env)->FindClass(env, "android/content/Context");
+            jmethodID sz = lcls ? (*env)->GetMethodID(env, lcls, "size", "()I") : NULL;
+            jmethodID get = lcls ? (*env)->GetMethodID(env, lcls, "get", "(I)Ljava/lang/Object;") : NULL;
+            jmethodID rem = lcls ? (*env)->GetMethodID(env, lcls, "remove", "(I)Ljava/lang/Object;") : NULL;
+            jmethodID gpkg = ccls ? (*env)->GetMethodID(env, ccls, "getPackageName", "()Ljava/lang/String;") : NULL;
+            clear_exc(env);
+            if (sz && get && rem && gpkg) {
+                const char *host = sb_host_pkg();
+                jint n = (*env)->CallIntMethod(env, apps, sz);
+                clear_exc(env);
+                for (jint i = n - 1; i >= 0; --i) {
+                    jobject a = (*env)->CallObjectMethod(env, apps, get, i);
+                    clear_exc(env);
+                    if (!a) continue;
+                    jstring p = (jstring)(*env)->CallObjectMethod(env, a, gpkg);
+                    clear_exc(env);
+                    int is_host = 0;
+                    if (p) {
+                        const char *u = (*env)->GetStringUTFChars(env, p, NULL);
+                        if (u) {
+                            is_host = (strcmp(u, host) == 0);
+                            (*env)->ReleaseStringUTFChars(env, p, u);
+                        }
+                        (*env)->DeleteLocalRef(env, p);
+                    }
+                    if (is_host) {
+                        jobject removed = (*env)->CallObjectMethod(env, apps, rem, i);
+                        clear_exc(env);
+                        if (removed) (*env)->DeleteLocalRef(env, removed);
+                    }
+                    (*env)->DeleteLocalRef(env, a);
+                }
+            }
+            if (ccls) (*env)->DeleteLocalRef(env, ccls);
+            if (lcls) (*env)->DeleteLocalRef(env, lcls);
+            (*env)->DeleteLocalRef(env, apps);
+        }
         (*env)->DeleteLocalRef(env, at);
     }
     (*env)->DeleteLocalRef(env, at_cls);

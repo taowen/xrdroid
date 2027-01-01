@@ -51,74 +51,14 @@ file(GLOB_RECURSE venture_app_res CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/
 set(venture_sdl_java ${SDL3_SOURCE_DIR}/android-project/app/src/main/java)
 file(GLOB_RECURSE venture_sdl_java_files CONFIGURE_DEPENDS ${venture_sdl_java}/*.java)
 
-# The 32-bit game libraries (armeabi-v7a): ARM32-only games run natively on
-# CPUs that still execute AArch32 (docs/design/native-headsets.md, 5.5), with
-# these in place of Meta's 32-bit ones, as on a Quest that ran them. The same
-# sources, built by a sub-build of this tree with the 32-bit NDK toolchain.
-include(ExternalProject)
-set(venture_a32_dir ${CMAKE_BINARY_DIR}/armeabi-v7a)
-set(venture_a32_libraries ovrplatformloader vrapi vrintegrationloader venture_platform_alias openxr_loader venture_quest_layer venture_legacy_abi
-  venture_gles)
+# arm64-v8a only: no 32-bit (armeabi-v7a) sub-build.
 if(VENTURE_TEST_FIXED_POSE)
   set(venture_audit_target venture_xr_audit)
-  list(APPEND venture_a32_libraries venture_xr_audit)
   set(venture_audit_java ${PROJECT_SOURCE_DIR}/tests/android/audit/RuntimeAudit.java)
   set(venture_audit_assets
     --asset game/lib/arm64-v8a/libventure_xr_audit.so=$<TARGET_FILE:venture_xr_audit>
-    --asset game/lib/armeabi-v7a/libventure_xr_audit.so=${venture_a32_dir}/bin/libventure_xr_audit.so
     --asset-dex game/test/audit.dex=${venture_audit_java})
 endif()
-set(venture_legacy_notices ${venture_a32_dir}/src/android_game/legacy-gnu)
-set(venture_a32_outputs ${venture_legacy_notices}/NOTICE ${venture_legacy_notices}/COPYING.RUNTIME
-                        ${venture_legacy_notices}/COPYING3)
-foreach(name ${venture_a32_libraries})
-  list(APPEND venture_a32_outputs ${venture_a32_dir}/bin/lib${name}.so)
-endforeach()
-# The 32-bit test game (tools/android/headset_play_test.py), a few KiB.
-set(venture_a32_test_game)
-foreach(name testgame vrapi ovrplatformloader openxr_loader)
-  list(APPEND venture_a32_test_game ${venture_a32_dir}/test_game/lib/lib${name}.so)
-endforeach()
-set(venture_a32_cache
-  -DCMAKE_TOOLCHAIN_FILE:FILEPATH=${CMAKE_TOOLCHAIN_FILE}
-  -DCMAKE_BUILD_TYPE:STRING=${CMAKE_BUILD_TYPE}
-  -DCMAKE_MAKE_PROGRAM:FILEPATH=${CMAKE_MAKE_PROGRAM}
-  -DVENTURE_ANDROID_ABI:STRING=armeabi-v7a
-  -DVENTURE_ANDROID_API:STRING=${VENTURE_ANDROID_API}
-  -DVENTURE_ANDROID_NDK:PATH=${VENTURE_ANDROID_NDK}
-  -DVENTURE_FETCH_CACHE_DIR:PATH=${VENTURE_FETCH_CACHE_DIR}
-  -DFETCHCONTENT_UPDATES_DISCONNECTED:BOOL=ON
-  -DVENTURE_AGENT_CACHE:BOOL=${VENTURE_AGENT_CACHE}
-  -DVENTURE_ANDROID_GAME_LIBRARIES:BOOL=ON
-  -DVENTURE_TEST_XR_FALLBACKS:BOOL=${VENTURE_TEST_XR_FALLBACKS}
-  -DVENTURE_TEST_FIXED_POSE:BOOL=${VENTURE_TEST_FIXED_POSE}
-  -DVENTURE_BUILD_LAUNCHER:BOOL=OFF
-  -DVENTURE_BUILD_RUNTIME:BOOL=OFF
-  -DVENTURE_BUILD_TESTS:BOOL=OFF)
-if(CMAKE_PROJECT_TOP_LEVEL_INCLUDES)
-  list(APPEND venture_a32_cache -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES:FILEPATH=${CMAKE_PROJECT_TOP_LEVEL_INCLUDES})
-endif()
-ExternalProject_Add(venture_game_libraries_a32
-  SOURCE_DIR ${PROJECT_SOURCE_DIR}
-  BINARY_DIR ${venture_a32_dir}
-  CMAKE_GENERATOR Ninja
-  CMAKE_CACHE_ARGS ${venture_a32_cache}
-  BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target venture_platform_loader venture_vrapi venture_vrintegration
-    venture_platform_alias venture_openxr_loader venture_quest_layer venture_gles ${venture_audit_target}
-    venture_test_game venture_test_game_vrapi venture_test_game_ovrplatformloader venture_test_game_openxr_loader
-  INSTALL_COMMAND ""
-  BUILD_ALWAYS ON
-  BUILD_BYPRODUCTS ${venture_a32_outputs} ${venture_a32_test_game}
-  USES_TERMINAL_BUILD ON)
-set(venture_a32_assets)
-foreach(name ovrplatformloader vrapi vrintegrationloader openxr_loader venture_quest_layer venture_legacy_abi venture_gles)
-  list(APPEND venture_a32_assets --asset game/lib/armeabi-v7a/lib${name}.so=${venture_a32_dir}/bin/lib${name}.so)
-endforeach()
-list(APPEND venture_a32_assets
-  --asset licenses/gnu-runtime/NOTICE=${venture_legacy_notices}/NOTICE
-  --asset licenses/gnu-runtime/COPYING.RUNTIME=${venture_legacy_notices}/COPYING.RUNTIME
-  --asset licenses/gnu-runtime/COPYING3=${venture_legacy_notices}/COPYING3
-  --asset game/lib/armeabi-v7a/platform_alias.so=${venture_a32_dir}/bin/libventure_platform_alias.so)
 
 set(venture_apk ${CMAKE_BINARY_DIR}/apk/xrdroid-${XRDROID_ANDROID_VERSION}-android-arm64.apk)
 add_custom_command(OUTPUT ${venture_apk}
@@ -144,7 +84,6 @@ add_custom_command(OUTPUT ${venture_apk}
     --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_gles>=$<TARGET_FILE:venture_gles>
     --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_horizon_audio>=$<TARGET_FILE:venture_horizon_audio>
     --asset game/platform_alias.so=$<TARGET_FILE:venture_platform_alias>
-    ${venture_a32_assets}
     --strip ${CMAKE_STRIP}
     --lib $<TARGET_FILE:venture>
     --lib $<TARGET_FILE:xrdroid_seccomp>
@@ -164,60 +103,48 @@ add_custom_command(OUTPUT ${venture_apk}
   DEPENDS venture xrdroid_seccomp xrdroid_ignored venture_quest_layer venture_platform_loader venture_vrapi venture_vrintegration venture_openxr_loader
     venture_gles venture_horizon_audio
     ${venture_audit_target} ${venture_audit_java}
-    venture_platform_alias venture_game_libraries_a32 ${venture_a32_outputs} ${CMAKE_CURRENT_SOURCE_DIR}/AndroidManifest.xml
+    venture_platform_alias ${CMAKE_CURRENT_SOURCE_DIR}/AndroidManifest.xml
     ${venture_app_java} ${venture_app_res} ${venture_sdl_java_files} ${venture_game_java} ${venture_game_meta_java}
     ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py ${PROJECT_SOURCE_DIR}/src/launcher/assets/venture.svg
   COMMENT "Packaging the XRdroid APK"
   VERBATIM)
 add_custom_target(venture_apk ALL DEPENDS ${venture_apk})
 
-# The test games of tools/android/headset_play_test.py: a Quest-style
-# NativeActivity for each ABI, which Venture imports, adapts and installs on
+# The test game of tools/android/headset_play_test.py: a Quest-style
+# arm64-v8a NativeActivity which Venture imports, adapts and installs on
 # the emulator. Not part of the default build.
 set(venture_test_game_dir ${CMAKE_BINARY_DIR}/test_game)
 file(MAKE_DIRECTORY ${venture_test_game_dir}/res)
-set(venture_test_game_apks)
-foreach(abi arm64-v8a armeabi-v7a)
-  if(abi STREQUAL "arm64-v8a")
-    set(suffix a64)
-    # Exercise a legacy manifest on the emulator. The adapted game's
-    # signature must verify from its minimum SDK through the current SDK.
-    set(TEST_GAME_MIN_SDK 23)
-    set(libs --lib $<TARGET_FILE:venture_test_game> --lib $<TARGET_FILE:venture_test_game_vrapi>
-      --lib $<TARGET_FILE:venture_test_game_ovrplatformloader> --lib $<TARGET_FILE:venture_test_game_openxr_loader>)
-    set(depends venture_test_game venture_test_game_vrapi venture_test_game_ovrplatformloader venture_test_game_openxr_loader)
-  else()
-    set(suffix a32)
-    set(TEST_GAME_MIN_SDK 29)
-    set(libs)
-    foreach(lib ${venture_a32_test_game})
-      list(APPEND libs --lib ${lib})
-    endforeach()
-    set(depends venture_game_libraries_a32 ${venture_a32_test_game})
-  endif()
-  set(SUFFIX ${suffix})
-  configure_file(${PROJECT_SOURCE_DIR}/tests/android/test_game/AndroidManifest.xml
-    ${venture_test_game_dir}/${abi}/AndroidManifest.xml @ONLY)
-  set(apk ${venture_test_game_dir}/testgame-${abi}.apk)
-  add_custom_command(OUTPUT ${apk}
-    COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
-      --build-tools ${VENTURE_ANDROID_BUILD_TOOLS}
-      --android-jar ${VENTURE_ANDROID_JAR}
-      --java-home ${VENTURE_ANDROID_JAVA_HOME}
-      --manifest ${venture_test_game_dir}/${abi}/AndroidManifest.xml
-      --res ${venture_test_game_dir}/res
-      --abi ${abi} ${libs}
-      --strip ${CMAKE_STRIP}
-      --min-sdk ${TEST_GAME_MIN_SDK} --target-sdk 32 --version 1.0
-      --work ${venture_test_game_dir}/${abi}/work
-      --out ${apk}
-    DEPENDS ${depends} ${PROJECT_SOURCE_DIR}/tests/android/test_game/AndroidManifest.xml
-      ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
-    COMMENT "Packaging the ${abi} test game"
-    VERBATIM)
-  list(APPEND venture_test_game_apks ${apk})
-endforeach()
-add_custom_target(venture_test_game_apks DEPENDS ${venture_test_game_apks})
+set(abi arm64-v8a)
+set(SUFFIX a64)
+# Exercise a legacy manifest on the emulator. The adapted game's
+# signature must verify from its minimum SDK through the current SDK.
+set(TEST_GAME_MIN_SDK 23)
+configure_file(${PROJECT_SOURCE_DIR}/tests/android/test_game/AndroidManifest.xml
+  ${venture_test_game_dir}/${abi}/AndroidManifest.xml @ONLY)
+set(venture_test_game_apk ${venture_test_game_dir}/testgame-${abi}.apk)
+add_custom_command(OUTPUT ${venture_test_game_apk}
+  COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
+    --build-tools ${VENTURE_ANDROID_BUILD_TOOLS}
+    --android-jar ${VENTURE_ANDROID_JAR}
+    --java-home ${VENTURE_ANDROID_JAVA_HOME}
+    --manifest ${venture_test_game_dir}/${abi}/AndroidManifest.xml
+    --res ${venture_test_game_dir}/res
+    --abi ${abi}
+    --lib $<TARGET_FILE:venture_test_game>
+    --lib $<TARGET_FILE:venture_test_game_vrapi>
+    --lib $<TARGET_FILE:venture_test_game_ovrplatformloader>
+    --lib $<TARGET_FILE:venture_test_game_openxr_loader>
+    --strip ${CMAKE_STRIP}
+    --min-sdk ${TEST_GAME_MIN_SDK} --target-sdk 32 --version 1.0
+    --work ${venture_test_game_dir}/${abi}/work
+    --out ${venture_test_game_apk}
+  DEPENDS venture_test_game venture_test_game_vrapi venture_test_game_ovrplatformloader venture_test_game_openxr_loader
+    ${PROJECT_SOURCE_DIR}/tests/android/test_game/AndroidManifest.xml
+    ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
+  COMMENT "Packaging the ${abi} test game"
+  VERBATIM)
+add_custom_target(venture_test_game_apks DEPENDS ${venture_test_game_apk})
 
 # Self-verifying Quest 3 OpenXR probe APK (arm64-v8a) for tools/android/xr_probe_test.py.
 set(venture_xr_probe_dir ${CMAKE_BINARY_DIR}/xr_probe)

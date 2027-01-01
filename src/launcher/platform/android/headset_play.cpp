@@ -393,12 +393,25 @@ struct AssetRoute {
 };
 std::mutex g_routes_mutex;
 std::map<std::string, AssetRoute, std::less<>> g_routes;
-// Unity's OculusLoader checks the manufacturer before initializing OpenXR.
-// Detect libOculusXRPlugin.so directly because OBB-backed builds may place
-// UnitySubsystemsManifest.json outside base.apk.
-bool uses_unity_oculus_plugin(const android::Archive& archive) {
-  return archive.find("lib/arm64-v8a/libOculusXRPlugin.so") ||
-         archive.find("lib/armeabi-v7a/libOculusXRPlugin.so");
+// Unity's OculusXRPlugin, Unreal Engine's Android Vulkan/device-profile checks
+// (IsStandaloneStereoOnlyDevice checks Build.MANUFACTURER == "Oculus"), and
+// Oculus Mobile VrApi/OVRPlugin expect the selected Quest Build identity.
+// Detect the native libraries directly because OBB-backed builds may place
+// engine manifests outside base.apk.
+bool needs_quest_android_build(const android::Archive& archive) {
+  static constexpr const char* kLibs[] = {
+      "libOculusXRPlugin.so",
+      "libUE4.so",
+      "libUnreal.so",
+      "libOVRPlugin.so",
+      "libvrapi.so",
+  };
+  for (const char* lib : kLibs) {
+    if (archive.find(std::string("lib/arm64-v8a/") + lib) ||
+        archive.find(std::string("lib/armeabi-v7a/") + lib))
+      return true;
+  }
+  return false;
 }
 }  // namespace
 
@@ -548,9 +561,9 @@ GameSettings write_game_settings(const library::Install& install, const fs::path
     // launch. A manually selected headset always takes precedence.
     try {
       android::Archive archive(apk);
-      if (identity.empty() && uses_unity_oculus_plugin(archive)) {
+      if (identity.empty() && needs_quest_android_build(archive)) {
         identity = "headset";
-        log::info("headset", "Unity Oculus XR Plugin detected, using the selected headset profile");
+        log::info("headset", "Quest engine/SDK plugin detected, using the selected headset profile");
       }
       if (auto_headset) {
         if (const auto* entry = archive.find("AndroidManifest.xml")) {

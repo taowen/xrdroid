@@ -296,6 +296,31 @@ static int pm_on_get_uid(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
     return matched ? (sb_write_int_reply(out, (int32_t)getuid()) ? 1 : -1) : 0;
 }
 
+static int read_leading_uid(const AParcel *in, int32_t sp, int32_t *out_uid) {
+    AParcel_setDataPosition(in, sp);
+    int32_t uid = -1;
+    int ok = (AParcel_readInt32(in, &uid) == STATUS_OK);
+    AParcel_setDataPosition(in, sp);
+    if (ok && out_uid) *out_uid = uid;
+    return ok;
+}
+
+static int pm_on_get_packages_for_uid(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                      const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    int32_t uid = -1;
+    if (!read_leading_uid(in, sp, &uid) || uid != (int32_t)getuid() || !sb_guest_pkg()[0]) return 0;
+    return sb_write_string_array_reply(env, out, sb_guest_pkg()) ? 1 : -1;
+}
+
+static int pm_on_get_name_for_uid(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                  const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    int32_t uid = -1;
+    if (!read_leading_uid(in, sp, &uid) || uid != (int32_t)getuid() || !sb_guest_pkg()[0]) return 0;
+    return sb_write_string_reply(env, out, sb_guest_pkg()) ? 1 : -1;
+}
+
 static int pm_on_check_perm(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                             const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)out;
@@ -390,6 +415,8 @@ SB_HIDDEN void sb_install_pm_hooks(JNIEnv *env) {
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getInstallerPackageName"), pm_on_get_installer);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getInstallSourceInfo"), pm_on_get_install_source);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackageUid"), pm_on_get_uid);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackagesForUid"), pm_on_get_packages_for_uid);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getNameForUid"), pm_on_get_name_for_uid);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_checkPermission"), pm_on_check_perm);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_resolveIntent"), pm_on_resolve_intent);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_queryIntentActivities"), pm_on_query_intent_acts);

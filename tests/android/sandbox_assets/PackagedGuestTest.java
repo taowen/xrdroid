@@ -456,7 +456,11 @@ public final class PackagedGuestTest {
         guestAct.applicationInfo = guestApp;
         guestAct.metaData = new android.os.Bundle();
         guestAct.metaData.putString("xrdroid.test.act", "guest-act");
-        guestInfo.activities = new ActivityInfo[]{guestAct};
+        ActivityInfo shortAct = new ActivityInfo();
+        shortAct.packageName = pkg;
+        shortAct.name = pkg + ".ShortActivity";
+        shortAct.applicationInfo = guestApp;
+        guestInfo.activities = new ActivityInfo[]{guestAct, shortAct};
 
         ProviderInfo guestProv = new ProviderInfo();
         guestProv.packageName = pkg;
@@ -497,6 +501,10 @@ public final class PackagedGuestTest {
         check(gAct != null && ACTIVITY.equals(gAct.name) && gAct.metaData != null
                 && "guest-act".equals(gAct.metaData.getString("xrdroid.test.act")),
                 "guest getActivityInfo mismatch");
+        ActivityInfo sAct = (ActivityInfo) invokeWithFlags(pmProxy, "getActivityInfo",
+                new ComponentName(pkg, ".ShortActivity"), 0, 0);
+        check(sAct != null && (pkg + ".ShortActivity").equals(sAct.name),
+                "guest shorthand getActivityInfo mismatch");
 
         ProviderInfo gProv = (ProviderInfo) invokeWithFlags(pmProxy, "getProviderInfo",
                 new ComponentName(pkg, "androidx.startup.InitializationProvider"),
@@ -525,6 +533,20 @@ public final class PackagedGuestTest {
 
         int uid = ((Integer) invokeWithFlags(pmProxy, "getPackageUid", pkg, 0, 0)).intValue();
         check(uid == Process.myUid(), "getPackageUid mismatch");
+        String[] uidPkgs = (String[]) findMethod(pmProxy.getClass(), "getPackagesForUid", 1)
+                .invoke(pmProxy, Integer.valueOf(Process.myUid()));
+        check(uidPkgs != null && uidPkgs.length == 1 && pkg.equals(uidPkgs[0]),
+                "getPackagesForUid mismatch");
+        String uidName = (String) findMethod(pmProxy.getClass(), "getNameForUid", 1)
+                .invoke(pmProxy, Integer.valueOf(Process.myUid()));
+        check(pkg.equals(uidName), "getNameForUid mismatch: " + uidName);
+
+        // Verify identical remote binder wrapping is deduplicated without exhausting SB_MAX_NODES (128).
+        for (int i = 0; i < 150; ++i) {
+            IBinder dup = SandboxBinderBridge.nativeWrapService(
+                    "package", "android.content.pm.IPackageManager", pmReal, false);
+            check(dup != null, "binder wrap exhausted node table at i=" + i);
+        }
 
         int granted = ((Integer) findMethod(pmProxy.getClass(), "checkPermission", 3)
                 .invoke(pmProxy, "android.permission.INTERNET", pkg, 0)).intValue();
@@ -648,6 +670,7 @@ public final class PackagedGuestTest {
         File cmdFile = new File(layout.tmpDir, ".cmdline." + Process.myPid());
         Files.write(cmdFile.toPath(), (pkg + "\0").getBytes(StandardCharsets.UTF_8));
         SandboxRuntime.registerExactFile("/proc/self/cmdline", cmdFile.getPath());
+        SandboxRuntime.registerExactFile("/proc/thread-self/cmdline", cmdFile.getPath());
         File obbDir = new File(apk.getParentFile(), "obb_view");
         if (!noObb) {
             Path index = apk.toPath().resolveSibling("expansions");
@@ -658,10 +681,13 @@ public final class PackagedGuestTest {
         }
         SandboxRuntime.mountVirtualFs();
 
-        // Verify /proc/self/cmdline reports the guest package name!
+        // Verify /proc/self/cmdline and /proc/thread-self/cmdline report the guest package name!
         byte[] cmdBytes = Files.readAllBytes(new File("/proc/self/cmdline").toPath());
         String cmdStr = new String(cmdBytes, StandardCharsets.UTF_8).replace("\0", "");
         check(pkg.equals(cmdStr), "virtual /proc/self/cmdline mismatch: " + cmdStr);
+        byte[] threadCmdBytes = Files.readAllBytes(new File("/proc/thread-self/cmdline").toPath());
+        String threadCmdStr = new String(threadCmdBytes, StandardCharsets.UTF_8).replace("\0", "");
+        check(pkg.equals(threadCmdStr), "virtual /proc/thread-self/cmdline mismatch: " + threadCmdStr);
 
         // Verify OBB markers contain the real guest-named file with redirected bytes.
         if (!noObb) {

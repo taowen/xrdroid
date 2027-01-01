@@ -14,5 +14,14 @@ bool pick_documents(bool folder, std::function<void(std::vector<std::string>)> d
                     bool create_controls = false);
 #ifdef __ANDROID__
 bool write_controls_document(const std::string& uri, const std::string& json);
+
+struct GameDataDir {
+  std::string uri, name, location, path;
+  bool accessible = true;
+};
+std::vector<GameDataDir> list_game_data_dirs();
+bool add_game_data_dir(const std::string& uri);
+bool remove_game_data_dir(const std::string& uri);
+std::string find_game_data_dir(std::string_view package);
 #endif
 }  // namespace venture::launcher

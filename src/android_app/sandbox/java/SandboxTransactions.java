@@ -56,10 +56,11 @@ final class SandboxTransactions {
         Object compat = defaultCompatInfo();
         Object ct = makeClientTransaction(appThread, token);
         Object launchItem = makeItem("android.app.servertransaction.LaunchActivityItem",
-                "obtain", token, intent, info, config, compat, true);
+                "obtain", token, intent, info, config, compat,
+                info != null ? info.packageName : null, true, false);
         addTransactionItem(ct, launchItem);
         Object resumeItem = makeItem("android.app.servertransaction.ResumeActivityItem",
-                "obtain", token, null, null, null, compat, true);
+                "obtain", token, null, null, null, compat, null, true, false);
         addLifecycleItem(ct, resumeItem);
         schedule(ct, appThread);
     }
@@ -69,7 +70,7 @@ final class SandboxTransactions {
         Object appThread = at.getClass().getMethod("getApplicationThread").invoke(at);
         Object ct = makeClientTransaction(appThread, token);
         Object item = makeItem("android.app.servertransaction.ResumeActivityItem",
-                "obtain", token, null, null, null, defaultCompatInfo(), true);
+                "obtain", token, null, null, null, defaultCompatInfo(), null, true, false);
         addLifecycleItem(ct, item);
         schedule(ct, appThread);
     }
@@ -79,7 +80,7 @@ final class SandboxTransactions {
         Object appThread = at.getClass().getMethod("getApplicationThread").invoke(at);
         Object ct = makeClientTransaction(appThread, token);
         Object item = makeItem("android.app.servertransaction.PauseActivityItem",
-                "obtain", token, null, null, null, defaultCompatInfo(), false);
+                "obtain", token, null, null, null, defaultCompatInfo(), null, false, true);
         addLifecycleItem(ct, item);
         schedule(ct, appThread);
     }
@@ -90,7 +91,7 @@ final class SandboxTransactions {
         Object appThread = at.getClass().getMethod("getApplicationThread").invoke(at);
         Object ct = makeClientTransaction(appThread, token);
         Object item = makeItem("android.app.servertransaction.DestroyActivityItem",
-                "obtain", token, null, null, null, defaultCompatInfo(), finished);
+                "obtain", token, null, null, null, defaultCompatInfo(), null, finished, false);
         addLifecycleItem(ct, item);
         schedule(ct, appThread);
     }
@@ -203,7 +204,8 @@ final class SandboxTransactions {
 
     private static Object makeItem(String className, String factoryName, IBinder token,
                                    Intent intent, ActivityInfo info, Configuration config,
-                                   Object compatInfo, boolean finished)
+                                   Object compatInfo, String referrer, boolean finished,
+                                   boolean dontReport)
             throws ReflectiveOperationException {
         Class<?> cls = Class.forName(className);
         Object winInfo = null;
@@ -226,7 +228,7 @@ final class SandboxTransactions {
         if (bestMethod != null) {
             bestMethod.setAccessible(true);
             Object[] args = fillArgs(bestMethod.getParameterTypes(), token, intent, info, config,
-                    compatInfo, winInfo, finished);
+                    compatInfo, winInfo, referrer, finished, dontReport);
             return bestMethod.invoke(null, args);
         }
 
@@ -240,7 +242,7 @@ final class SandboxTransactions {
         if (bestCtor != null) {
             bestCtor.setAccessible(true);
             Object[] args = fillArgs(bestCtor.getParameterTypes(), token, intent, info, config,
-                    compatInfo, winInfo, finished);
+                    compatInfo, winInfo, referrer, finished, dontReport);
             return bestCtor.newInstance(args);
         }
         throw new NoSuchMethodException(className + "." + factoryName);
@@ -248,20 +250,27 @@ final class SandboxTransactions {
 
     private static Object[] fillArgs(Class<?>[] types, IBinder token, Intent intent,
                                      ActivityInfo info, Configuration config,
-                                     Object compatInfo, Object winInfo, boolean finished) {
+                                     Object compatInfo, Object winInfo, String referrer,
+                                     boolean finished, boolean dontReport) {
         Object[] args = new Object[types.length];
         int boolIdx = 0;
         boolean tokenUsed = false;
+        boolean strUsed = false;
         for (int i = 0; i < types.length; ++i) {
             Class<?> t = types[i];
             if (t == int.class) {
                 args[i] = Integer.valueOf(0);
             } else if (t == boolean.class) {
-                args[i] = Boolean.valueOf(boolIdx == 0 ? finished : false);
+                if (boolIdx == 0) args[i] = Boolean.valueOf(finished);
+                else if (boolIdx == 2) args[i] = Boolean.valueOf(dontReport);
+                else args[i] = Boolean.FALSE;
                 ++boolIdx;
             } else if (t == IBinder.class) {
                 args[i] = tokenUsed ? null : token;
                 tokenUsed = true;
+            } else if (t == String.class) {
+                args[i] = strUsed ? null : referrer;
+                strUsed = true;
             } else if (t == Intent.class) {
                 args[i] = intent;
             } else if (t == ActivityInfo.class) {

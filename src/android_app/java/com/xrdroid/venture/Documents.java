@@ -46,6 +46,10 @@ final class Documents {
                     .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
         } else if (folder) {
             intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            if ("Pico".equalsIgnoreCase(android.os.Build.MANUFACTURER)) {
+                intent.setPackage("com.android.documentsui");
+                if (intent.resolveActivity(activity.getPackageManager()) == null) intent.setPackage(null);
+            }
         } else {
             // Expansion files have no MIME type of their own: any file, several at once.
             intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
@@ -186,5 +190,21 @@ final class Documents {
         } catch (Exception e) {
             return -1;
         }
+    }
+
+    static String listGameDataDirs() {
+        return com.xrdroid.sandbox.GameDataDirs.listJson(Native.appContext);
+    }
+
+    static boolean addGameDataDir(String uri) {
+        return com.xrdroid.sandbox.GameDataDirs.add(Native.appContext, uri);
+    }
+
+    static boolean removeGameDataDir(String uri) {
+        return com.xrdroid.sandbox.GameDataDirs.remove(Native.appContext, uri);
+    }
+
+    static String findGameDataDir(String packageName) {
+        return com.xrdroid.sandbox.GameDataDirs.findForPackage(Native.appContext, packageName);
     }
 }

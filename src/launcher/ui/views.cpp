@@ -736,9 +736,12 @@ void App::draw() {
 #ifndef __ANDROID__
   // The headset fork is signed separately and cannot install upstream APKs.
   draw_experimental_switch();
-  draw_update();
 #endif
+  draw_update();
   draw_remove_account();
+#ifdef __ANDROID__
+  draw_remove_game_data_dir();
+#endif
   draw_install_ask();
   draw_import_ask();
   ImGui::PopStyleVar();  // Content ItemSpacing
@@ -2875,6 +2878,22 @@ void App::draw_game_details(const meta::Game& g, float width) {
   if (local) {
     rows.emplace_back(tr("Installed version"), local->plan.version.empty() ? std::string(tr("Unknown")) : local->plan.version);
     rows.emplace_back(tr("Size on disk"), bytes(local->bytes));
+#ifdef __ANDROID__
+    if (!local->plan.package.empty()) {
+      const std::string pkg = local->plan.package;
+      if (auto it = game_data_match_.find(pkg); it != game_data_match_.end()) {
+        if (!it->second.empty()) rows.emplace_back(tr("Game data folder"), it->second);
+      } else if (worker_ && game_data_match_pending_.insert(pkg).second) {
+        worker_->submit([this, pkg](std::stop_token) -> Worker::Completion {
+          std::string found = find_game_data_dir(pkg);
+          return [this, pkg, found = std::move(found)] {
+            game_data_match_pending_.erase(pkg);
+            game_data_match_[pkg] = found;
+          };
+        });
+      }
+    }
+#endif
   }
   if (detail != details_.end()) {
     if (!detail->second.version.empty()) rows.emplace_back(tr("Latest version"), detail->second.version);
@@ -3328,6 +3347,54 @@ void App::draw_settings() {
 
   heading(tr("Library"));
   begin_card("library", w, {22, 2});
+#ifdef __ANDROID__
+  if (!game_data_dirs_loaded_) refresh_game_data_dirs();
+  {
+    const float add_w = row_button_w(tr("Add folder"), icons::folder);
+    setting_row(tr("Game data folders"),
+                "Put extracted game data in a subfolder named after each game's package. Higher folders take priority.",
+                add_w, s(38), [&] {
+                  if (button((std::string(tr("Add folder")) + "##gdd-add").c_str(), icons::folder,
+                             Tone::secondary, {add_w, s(38)}))
+                    pick_game_data_dir();
+                });
+    if (game_data_dirs_.empty()) {
+      text(fonts().regular, kSmall, color::text3,
+           tr("No game data folders added. Add a folder on this device or an external USB drive."));
+      gap(10);
+    } else {
+      for (size_t i = 0; i < game_data_dirs_.size(); ++i) {
+        const auto& dir = game_data_dirs_[i];
+        divider();
+        const float rem_w = row_button_w(tr("Remove"), icons::trash);
+        std::string subtitle = dir.path.empty() ? dir.location : (dir.location + " \xC2\xB7 " + dir.path);
+        if (!dir.accessible) subtitle += std::string("  (") + tr("Unavailable") + ")";
+        ImGui::PushID(int(i));
+        const ImVec2 rp = ImGui::GetCursorScreenPos();
+        const float avail = ImGui::GetContentRegionAvail().x;
+        const float row_h = s(54);
+        ImDrawList* rdl = ImGui::GetWindowDrawList();
+        draw_text(rdl, fonts().semibold, kBody, {std::round(rp.x), text_y(fonts().semibold, kBody, rp.y + s(16))},
+                  color::text, dir.name, avail - rem_w - s(16));
+        draw_text(rdl, fonts().regular, kSmall, {std::round(rp.x), text_y(fonts().regular, kSmall, rp.y + s(37))},
+                  dir.accessible ? color::text2 : color::warning, subtitle, avail - rem_w - s(16));
+        ImGui::SetCursorScreenPos({rp.x + avail - rem_w, rp.y + (row_h - s(34)) * 0.5f});
+        if (button((std::string(tr("Remove")) + "##gdd-rem").c_str(), icons::trash, Tone::secondary, {rem_w, s(34)}))
+          remove_game_data_dir_ = dir;
+        ImGui::SetCursorScreenPos({rp.x, rp.y + row_h});
+        ImGui::Dummy({avail, 0});
+        ImGui::PopID();
+      }
+      if (game_data_dirs_.size() > 1) {
+        gap(4);
+        text(fonts().regular, kSmall, color::text3,
+             tr("If more than one folder has data for a game, the first one in the list is used."));
+        gap(8);
+      }
+    }
+    divider();
+  }
+#endif
   // Each row the host supports (host_features.h), with a divider after it.
   if (shows(Feature::games_folder)) {
     setting_row(tr("Games folder"), "New downloads go here. Games already installed stay where they are.", field_w,
@@ -4939,6 +5006,66 @@ void App::draw_remove_account() {
   }
 }
 
+#ifdef __ANDROID__
+void App::refresh_game_data_dirs() {
+  game_data_dirs_loaded_ = true;
+  game_data_dirs_ = list_game_data_dirs();
+}
+
+void App::pick_game_data_dir() {
+  if (!pick_documents(true, [this](std::vector<std::string> uris) {
+        if (uris.empty()) return;
+        const bool ok = add_game_data_dir(uris[0]);
+        if (worker_) {
+          worker_->submit([this, ok](std::stop_token) -> Worker::Completion {
+            return [this, ok] {
+              if (ok) {
+                refresh_game_data_dirs();
+                game_data_match_.clear();
+                game_data_match_pending_.clear();
+                notice_ = tr("Game data folder added.");
+              } else {
+                notice_ = tr("Could not add the selected folder.");
+              }
+            };
+          });
+        }
+      })) {
+    notice_ = tr("Could not open the folder picker on this device.");
+  }
+}
+
+void App::draw_remove_game_data_dir() {
+  if (remove_game_data_dir_ && !ImGui::IsPopupOpen("Remove game data folder?"))
+    ImGui::OpenPopup("Remove game data folder?");
+  if (begin_dialog("Remove game data folder?", 460)) {
+    const std::string name = remove_game_data_dir_ ? remove_game_data_dir_->name : "";
+    dialog_text(trf("Remove \"{0}\"?", name),
+                tr("XRdroid will stop using this folder. Its files on disk stay where they are."),
+                dialog_icon::danger(icons::trash));
+    const int clicked = dialog_footer({{tr("Cancel")}, {tr("Remove"), Tone::danger}});
+    if (clicked == 1 && remove_game_data_dir_) {
+      const std::string uri = remove_game_data_dir_->uri;
+      action([this, uri] {
+        if (remove_game_data_dir(uri)) {
+          refresh_game_data_dirs();
+          game_data_match_.clear();
+          game_data_match_pending_.clear();
+          notice_ = tr("Game data folder removed.");
+        } else {
+          notice_ = tr("Could not remove the folder.");
+        }
+      });
+    }
+    if (clicked >= 0) {
+      remove_game_data_dir_.reset();
+      ImGui::CloseCurrentPopup();
+    }
+    end_dialog();
+  }
+}
+#endif
+
 // ---------------------------------------------------------------------------
 // ---------------------------------------------------------------------------
 // Import: games installed on a headset, or saved on this computer, become
@@ -5173,6 +5300,36 @@ void App::draw_import() {
   }
   end_card();
   gap(20);
+
+#ifdef __ANDROID__
+  if (!game_data_dirs_loaded_) refresh_game_data_dirs();
+  heading(tr("Game data folders"));
+  begin_card("import-game-data-dirs", w, {22, 16});
+  {
+    const float inner = ImGui::GetContentRegionAvail().x;
+    const float add_w = row_button_w(tr("Add folder"), icons::folder);
+    const float manage_w = row_button_w(tr("Manage"), icons::settings);
+    const ImVec2 start = ImGui::GetCursorPos();
+    const ImVec2 at = ImGui::GetCursorScreenPos();
+    const std::string summary = game_data_dirs_.empty()
+                                    ? std::string(tr("No folders added"))
+                                    : trf("{0} folder(s) configured", game_data_dirs_.size());
+    draw_text(ImGui::GetWindowDrawList(), fonts().regular, kBody,
+              {std::round(at.x), text_y(fonts().regular, kBody, at.y, s(kControlH))}, color::text, summary);
+    ImGui::SetCursorPos({start.x + inner - add_w - manage_w - s(10), start.y});
+    if (button((std::string(tr("Add folder")) + "##import-gdd-add").c_str(), icons::folder, Tone::secondary,
+               {add_w, s(kControlH)}))
+      pick_game_data_dir();
+    ImGui::SameLine(0, s(10));
+    if (button((std::string(tr("Manage")) + "##import-gdd-manage").c_str(), icons::settings, Tone::secondary,
+               {manage_w, s(kControlH)}))
+      page_ = 2;
+    ImGui::SetCursorPosY(start.y + s(kControlH));
+    ImGui::Dummy({inner, 0});
+  }
+  end_card();
+  gap(20);
+#endif
 
   // A game the account owns that its library did not list, checked on the
   // game's own store listing. --smoke-view import-link shows it offline.

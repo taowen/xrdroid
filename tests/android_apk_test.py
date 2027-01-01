@@ -596,7 +596,7 @@ def elf(machine):
 
 def complete_entries():
     stored, deflated = zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED
-    a64, a32 = elf(183), elf(40)
+    a64 = elf(183)
     return {
         'AndroidManifest.xml': (b'manifest', deflated),
         'resources.arsc': (b'table', stored),
@@ -616,14 +616,6 @@ def complete_entries():
         'assets/game/platform_alias.so': (a64, deflated),
         'assets/game/meta/com.oculus.os.dex': (b'dex\n035', deflated),
         'assets/game/meta/horizonos.supplement.hzplatformclientcore.dex': (b'dex\n035', deflated),
-        'assets/game/lib/armeabi-v7a/libovrplatformloader.so': (a32, deflated),
-        'assets/game/lib/armeabi-v7a/libvrapi.so': (a32, deflated),
-        'assets/game/lib/armeabi-v7a/libventure_gles.so': (a32, deflated),
-        'assets/game/lib/armeabi-v7a/libvrintegrationloader.so': (a32, deflated),
-        'assets/game/lib/armeabi-v7a/libventure_legacy_abi.so': (a32, deflated),
-        'assets/game/lib/armeabi-v7a/platform_alias.so': (a32, deflated),
-        'assets/game/lib/armeabi-v7a/libopenxr_loader.so': (a32, deflated),
-        'assets/game/lib/armeabi-v7a/libventure_quest_layer.so': (a32, deflated),
     }
 
 
@@ -638,6 +630,15 @@ class BuildApkHelpers(unittest.TestCase):
         strings = ET.parse(ROOT / 'src/android_app/res/values/strings.xml').getroot()
         app_name = next(el.text for el in strings.findall('string') if el.get('name') == 'app_name')
         self.assertEqual(app_name, 'XRdroid')
+
+    def test_multi_game_data_dirs_wired(self):
+        gdd = ROOT / 'src/android_app/sandbox/java/GameDataDirs.java'
+        self.assertTrue(gdd.is_file())
+        seccomp = (ROOT / 'src/android_app/sandbox/seccomp.c').read_text(encoding='utf-8')
+        self.assertIn('Java_com_xrdroid_sandbox_SandboxRuntime_registerExpansionFd', seccomp)
+        runtime = (ROOT / 'src/android_app/sandbox/java/SandboxRuntime.java').read_text(encoding='utf-8')
+        self.assertIn('static native void registerExpansionFd(String marker, int fd);', runtime)
+        self.assertIn('GameDataDirs.mountForGuest(', runtime)
 
     def test_icon_from_logo(self):
         xml = build_apk.vector_drawable(ROOT / 'src/launcher/assets/venture.svg')
@@ -672,13 +673,11 @@ class CheckApk(unittest.TestCase):
         self.assertIn('missing classes.dex', check_apk.check(self.apk))
 
     def test_missing_gles_library(self):
-        for abi in ('arm64-v8a', 'armeabi-v7a'):
-            with self.subTest(abi=abi):
-                entries = complete_entries()
-                name = f'assets/game/lib/{abi}/libventure_gles.so'
-                del entries[name]
-                write_apk(self.apk, entries)
-                self.assertIn(f'missing {name}', check_apk.check(self.apk))
+        entries = complete_entries()
+        name = 'assets/game/lib/arm64-v8a/libventure_gles.so'
+        del entries[name]
+        write_apk(self.apk, entries)
+        self.assertIn(f'missing {name}', check_apk.check(self.apk))
 
     def test_compressed_library(self):
         entries = complete_entries()
@@ -737,11 +736,13 @@ class CheckApk(unittest.TestCase):
 
     def test_game_library_of_the_wrong_abi(self):
         entries = complete_entries()
-        entries['assets/game/lib/armeabi-v7a/libvrapi.so'] = (elf(183), zipfile.ZIP_DEFLATED)
+        entries['assets/game/lib/arm64-v8a/libvrapi.so'] = (elf(40), zipfile.ZIP_DEFLATED)
+        entries['assets/game/lib/armeabi-v7a/libvrapi.so'] = (elf(40), zipfile.ZIP_DEFLATED)
         entries['assets/game/lib/x86/libvrapi.so'] = (elf(3), zipfile.ZIP_DEFLATED)
         write_apk(self.apk, entries)
         problems = check_apk.check(self.apk)
-        self.assertIn('assets/game/lib/armeabi-v7a/libvrapi.so is not an armeabi-v7a library', problems)
+        self.assertIn('assets/game/lib/arm64-v8a/libvrapi.so is not an arm64-v8a library', problems)
+        self.assertIn('assets/game/lib/armeabi-v7a/libvrapi.so: no game libraries for armeabi-v7a', problems)
         self.assertIn('assets/game/lib/x86/libvrapi.so: no game libraries for x86', problems)
 
 

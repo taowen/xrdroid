@@ -114,6 +114,58 @@ bool write_controls_document(const std::string& uri, const std::string& json) {
                                                    jni::java_string(env, json));
   return jni::take_exception(env).empty() && saved;
 }
+
+std::vector<GameDataDir> list_game_data_dirs() {
+  std::vector<GameDataDir> out;
+  JNIEnv* env = jni::env();
+  jni::LocalFrame frame(env);
+  const auto list = method(env, "listGameDataDirs", "()Ljava/lang/String;");
+  if (!list) return out;
+  auto result = static_cast<jstring>(env->CallStaticObjectMethod(jni::classes().documents, list));
+  if (!jni::take_exception(env).empty() || !result) return out;
+  const auto json = parse_json(jni::utf8(env, result));
+  if (!json.is_array()) return out;
+  for (const auto& item : json) {
+    if (!item.is_object()) continue;
+    GameDataDir dir;
+    dir.uri = str(item, "uri");
+    dir.name = str(item, "name");
+    dir.location = str(item, "location");
+    dir.path = str(item, "path");
+    dir.accessible = item.value("accessible", true);
+    if (!dir.uri.empty()) out.push_back(std::move(dir));
+  }
+  return out;
+}
+
+bool add_game_data_dir(const std::string& uri) {
+  JNIEnv* env = jni::env();
+  jni::LocalFrame frame(env);
+  const auto add = method(env, "addGameDataDir", "(Ljava/lang/String;)Z");
+  if (!add) return false;
+  const bool ok = env->CallStaticBooleanMethod(jni::classes().documents, add, jni::java_string(env, uri));
+  return jni::take_exception(env).empty() && ok;
+}
+
+bool remove_game_data_dir(const std::string& uri) {
+  JNIEnv* env = jni::env();
+  jni::LocalFrame frame(env);
+  const auto remove = method(env, "removeGameDataDir", "(Ljava/lang/String;)Z");
+  if (!remove) return false;
+  const bool ok = env->CallStaticBooleanMethod(jni::classes().documents, remove, jni::java_string(env, uri));
+  return jni::take_exception(env).empty() && ok;
+}
+
+std::string find_game_data_dir(std::string_view package) {
+  if (package.empty()) return {};
+  JNIEnv* env = jni::env();
+  jni::LocalFrame frame(env);
+  const auto find = method(env, "findGameDataDir", "(Ljava/lang/String;)Ljava/lang/String;");
+  if (!find) return {};
+  auto result = static_cast<jstring>(env->CallStaticObjectMethod(jni::classes().documents, find, jni::java_string(env, package)));
+  if (!jni::take_exception(env).empty() || !result) return {};
+  return jni::utf8(env, result);
+}
 }  // namespace venture::launcher
 
 // Native.documentsPicked (src/android_app/java/com/xrdroid/venture/Native.java).
