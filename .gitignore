@@ -31,3 +31,4 @@ meta-session.*
 
 # Agent workspace scratch / logs
 /.workbuddy/
+.wrangler/
