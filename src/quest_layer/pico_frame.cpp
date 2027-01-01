@@ -11,6 +11,7 @@
 #include <array>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 #include <memory_resource>
 
 namespace venture::quest_layer {
@@ -343,6 +344,57 @@ XRAPI_ATTR XrResult XRAPI_CALL locate_views(XrSession session, const XrViewLocat
   return result;
 }
 
+// A runtime can refuse LOCAL_FLOOR even though the layer mapped Quest's legacy
+// floor space (XR_OCULUS_common_reference_spaces 1000043001) to it, e.g. when
+// XR_EXT_local_floor is unavailable or the host refuses it. OVRPlugin then
+// keeps a null app space and every xrEndFrame fails validation with
+// "layers[0]->space must not be XR_NULL_HANDLE". Emulate the floor space like
+// the standalone runtime does: LOCAL lowered to the measured STAGE floor
+// height, or STAGE itself when the floor height cannot be measured yet.
+XrReferenceSpaceCreateInfo emulated_floor_space(Instance& instance, XrSession session,
+                                                XrReferenceSpaceCreateInfo native) {
+  using ConvertTimespecFn = XrResult(XRAPI_PTR*)(XrInstance, const struct timespec*, XrTime*);
+  XrTime now = instance.predicted_time.load(std::memory_order_relaxed);
+  if (now <= 0) {
+    PFN_xrVoidFunction convert_fn = nullptr;
+    if (instance.next &&
+        XR_SUCCEEDED(instance.next(instance.handle, "xrConvertTimespecTimeToTimeKHR", &convert_fn)) &&
+        convert_fn) {
+      timespec ts{};
+      if (clock_gettime(CLOCK_MONOTONIC, &ts) == 0) {
+        XrTime converted = 0;
+        if (XR_SUCCEEDED(reinterpret_cast<ConvertTimespecFn>(convert_fn)(instance.handle, &ts, &converted)) &&
+            converted > 0)
+          now = converted;
+      }
+    }
+  }
+  XrSpace local = XR_NULL_HANDLE;
+  XrSpace stage = XR_NULL_HANDLE;
+  const auto probe = [&](XrReferenceSpaceType type, XrSpace& out) {
+    if (!instance.create_reference_space) return false;
+    XrReferenceSpaceCreateInfo identity{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr, type, {{0, 0, 0, 1}, {0, 0, 0}}};
+    return XR_SUCCEEDED(instance.create_reference_space(session, &identity, &out)) && out != XR_NULL_HANDLE;
+  };
+  bool lowered = now > 0 && instance.locate_space && instance.destroy_space;
+  if (lowered) lowered = probe(XR_REFERENCE_SPACE_TYPE_LOCAL, local) && probe(XR_REFERENCE_SPACE_TYPE_STAGE, stage);
+  XrSpaceLocation where{XR_TYPE_SPACE_LOCATION};
+  if (lowered)
+    lowered = XR_SUCCEEDED(instance.locate_space(local, stage, now, &where)) &&
+              (where.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
+  if (local && instance.destroy_space) instance.destroy_space(local);
+  if (stage && instance.destroy_space) instance.destroy_space(stage);
+  if (lowered) {
+    native.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
+    native.poseInReferenceSpace.position.y -= where.pose.position.y;
+    PICO_LOG_ONCE("shim: PICO runtime refused LOCAL_FLOOR; emulated floor from LOCAL at the STAGE floor height");
+  } else {
+    native.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
+    PICO_LOG_ONCE("shim: PICO runtime refused LOCAL_FLOOR; using STAGE as the floor space");
+  }
+  return native;
+}
+
 XRAPI_ATTR XrResult XRAPI_CALL create_reference_space(XrSession session, const XrReferenceSpaceCreateInfo* info,
                                                       XrSpace* space) {
   auto instance = find_session(session);
@@ -356,12 +408,15 @@ XRAPI_ATTR XrResult XRAPI_CALL create_reference_space(XrSession session, const X
     return result;
   };
   if (info && (int(info->referenceSpaceType) == 1000043000 || int(info->referenceSpaceType) == 1000043001)) {
+    const bool floor = int(info->referenceSpaceType) == 1000043001;
     auto host = *info;
-    host.referenceSpaceType = int(info->referenceSpaceType) == 1000043001
-                                  ? XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR
-                                  : XR_REFERENCE_SPACE_TYPE_STAGE;
+    host.referenceSpaceType = floor ? XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR : XR_REFERENCE_SPACE_TYPE_STAGE;
     PICO_LOG_ONCE("shim: mapped legacy raw and floor reference spaces");
-    const auto result = make(&host);
+    auto result = make(&host);
+    if (floor && result == XR_ERROR_REFERENCE_SPACE_UNSUPPORTED && !host.next) {
+      host = emulated_floor_space(*instance, session, host);
+      result = make(&host);
+    }
     if (XR_SUCCEEDED(result)) instance->parallel_views.store(true, std::memory_order_release);
     return result;
   }

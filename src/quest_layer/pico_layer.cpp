@@ -769,6 +769,12 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   };
   state->has_pico_controller = enable_if_present("XR_BD_controller_interaction");
   state->has_palm_pose = enabled("XR_EXT_palm_pose");
+  // Floor spaces and the clock the layer needs to emulate them when the
+  // runtime has no local-floor support. Apps never request these themselves
+  // (Quest's legacy spaces are private Oculus types), so the layer enables
+  // them for the runtime instance when it can.
+  (void)enable_if_present("XR_EXT_local_floor");
+  (void)enable_if_present("XR_KHR_convert_timespec_time");
   const bool use_hand_actions = state->emulates(pico_hands::aim) && enable_if_present("XR_EXT_hand_interaction");
   state->runtime_space_warp = enabled("XR_FB_space_warp");
   state->runtime_foveation = enabled("XR_FB_foveation");
