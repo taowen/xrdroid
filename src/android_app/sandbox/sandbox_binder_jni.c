@@ -75,6 +75,7 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.parcel_cls = load_global_class(env, "android/os/Parcel");
     g_sb_jni.pkg_store_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxPackageStore");
     g_sb_jni.lifecycle_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxLifecycle");
+    g_sb_jni.services_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxServices");
     g_sb_jni.binder_bridge_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxBinderBridge");
     g_sb_jni.intent_cls = load_global_class(env, "android/content/Intent");
     g_sb_jni.uri_cls = load_global_class(env, "android/net/Uri");
@@ -124,6 +125,7 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.parcel_native_ptr = find_field(env, p, "mNativePtr", "J");
 
     g_sb_jni.intent_creator = load_creator(env, "android/content/Intent");
+    g_sb_jni.uri_creator = load_creator(env, "android/net/Uri");
     g_sb_jni.lp_creator = load_creator(env, "android/view/WindowManager$LayoutParams");
     g_sb_jni.cn_creator = load_creator(env, "android/content/ComponentName");
     g_sb_jni.vp_creator = load_creator(env, "android/content/pm/VersionedPackage");
@@ -157,6 +159,9 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.intent_get_action = find_method(env, g_sb_jni.intent_cls, "getAction", "()Ljava/lang/String;");
     g_sb_jni.intent_get_component = find_method(env, g_sb_jni.intent_cls, "getComponent",
                                                 "()Landroid/content/ComponentName;");
+    g_sb_jni.intent_get_pkg = find_method(env, g_sb_jni.intent_cls, "getPackage", "()Ljava/lang/String;");
+    g_sb_jni.intent_set_pkg = find_method(env, g_sb_jni.intent_cls, "setPackage",
+                                          "(Ljava/lang/String;)Landroid/content/Intent;");
     g_sb_jni.intent_get_data_str = find_method(env, g_sb_jni.intent_cls, "getDataString", "()Ljava/lang/String;");
     g_sb_jni.intent_set_data = find_method(env, g_sb_jni.intent_cls, "setData",
                                            "(Landroid/net/Uri;)Landroid/content/Intent;");
@@ -164,6 +169,8 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
                                                       "(Ljava/lang/String;)[Ljava/lang/String;");
     g_sb_jni.uri_parse = find_static_method(env, g_sb_jni.uri_cls, "parse",
                                             "(Ljava/lang/String;)Landroid/net/Uri;");
+    g_sb_jni.uri_get_authority = find_method(env, g_sb_jni.uri_cls, "getAuthority",
+                                             "()Ljava/lang/String;");
 
     jclass ps = g_sb_jni.pkg_store_cls;
     g_sb_jni.ps_get_pkg_info = find_static_method(env, ps, "getPackageInfo",
@@ -174,6 +181,8 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
                                                    "(Ljava/lang/String;)Landroid/content/pm/ActivityInfo;");
     g_sb_jni.ps_find_prov_info = find_static_method(env, ps, "findProviderInfo",
                                                     "(Ljava/lang/String;)Landroid/content/pm/ProviderInfo;");
+    g_sb_jni.ps_find_prov_by_auth = find_static_method(env, ps, "findProviderByAuthority",
+                                                       "(Ljava/lang/String;)Landroid/content/pm/ProviderInfo;");
     g_sb_jni.ps_find_svc_info = find_static_method(env, ps, "findServiceInfo",
                                                    "(Ljava/lang/String;)Landroid/content/pm/ServiceInfo;");
     g_sb_jni.ps_find_rcv_info = find_static_method(env, ps, "findReceiverInfo",
@@ -182,6 +191,28 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
                                                     "(Landroid/content/Intent;)Landroid/content/pm/ResolveInfo;");
     g_sb_jni.ps_query_intent_acts = find_static_method(env, ps, "queryIntentActivities",
                                                        "(Landroid/content/Intent;)Ljava/lang/Object;");
+    g_sb_jni.ps_resolve_service = find_static_method(env, ps, "resolveService",
+                                                     "(Landroid/content/Intent;)Landroid/content/pm/ResolveInfo;");
+    g_sb_jni.ps_query_intent_svcs = find_static_method(env, ps, "queryIntentServices",
+                                                       "(Landroid/content/Intent;)Ljava/lang/Object;");
+    g_sb_jni.ps_query_intent_rcvs = find_static_method(env, ps, "queryIntentReceivers",
+                                                       "(Landroid/content/Intent;)Ljava/lang/Object;");
+    g_sb_jni.ps_dispatch_static_bc = find_static_method(env, ps, "dispatchStaticBroadcast",
+                                                        "(Landroid/content/Intent;)Z");
+    g_sb_jni.ps_set_comp_state = find_static_method(env, ps, "setComponentEnabledSetting",
+                                                    "(Ljava/lang/String;I)Z");
+    g_sb_jni.ps_get_comp_state = find_static_method(env, ps, "getComponentEnabledSetting",
+                                                    "(Ljava/lang/String;)I");
+    g_sb_jni.ps_publish_providers = find_static_method(env, ps, "publishProviders",
+                                                       "(Ljava/util/List;)V");
+    g_sb_jni.ps_get_published_prov = find_static_method(env, ps, "getPublishedProvider",
+                                                        "(Ljava/lang/String;)Ljava/lang/Object;");
+    g_sb_jni.ps_reg_observer = find_static_method(env, ps, "registerLocalObserver",
+                                                  "(Landroid/net/Uri;ZLandroid/os/IBinder;)Z");
+    g_sb_jni.ps_unreg_observer = find_static_method(env, ps, "unregisterLocalObserver",
+                                                    "(Landroid/os/IBinder;)Z");
+    g_sb_jni.ps_notify_observers = find_static_method(env, ps, "notifyLocalObservers",
+                                                      "([Landroid/net/Uri;)Z");
     g_sb_jni.ps_make_install_source = find_static_method(env, ps, "makeInstallSourceInfo",
                                                          "()Landroid/os/Parcelable;");
 
@@ -201,9 +232,28 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
         env, lc, "requestPermissionsFromBinder",
         "([Ljava/lang/String;Landroid/os/IBinder;Ljava/lang/String;I)I");
 
+    if (g_sb_jni.services_cls) {
+        jclass sv = g_sb_jni.services_cls;
+        g_sb_jni.svc_start = find_static_method(
+            env, sv, "startService", "(Landroid/content/Intent;)Landroid/content/ComponentName;");
+        g_sb_jni.svc_stop = find_static_method(
+            env, sv, "stopService", "(Landroid/content/Intent;)I");
+        g_sb_jni.svc_stop_token = find_static_method(
+            env, sv, "stopServiceToken", "(Landroid/os/IBinder;I)I");
+        g_sb_jni.svc_bind = find_static_method(
+            env, sv, "bindService", "(Landroid/content/Intent;Landroid/os/IBinder;)I");
+        g_sb_jni.svc_unbind = find_static_method(
+            env, sv, "unbindService", "(Landroid/os/IBinder;)Z");
+        g_sb_jni.svc_is_local_token = find_static_method(
+            env, sv, "isLocalServiceToken", "(Landroid/os/IBinder;)Z");
+    }
+
     g_sb_jni.bb_wrap_provider = find_static_method(
         env, g_sb_jni.binder_bridge_cls, "wrapProviderBinder",
         "(Landroid/os/IBinder;Ljava/lang/String;)Landroid/os/IBinder;");
+    g_sb_jni.bb_wrap_service = find_static_method(
+        env, g_sb_jni.binder_bridge_cls, "wrapServiceBinder",
+        "(Ljava/lang/String;Ljava/lang/String;Landroid/os/IBinder;)Landroid/os/IBinder;");
 
     if (g_sb_jni.gate_cls) {
         g_sb_jni.gate_pkg_info = find_static_method(
@@ -367,6 +417,25 @@ SB_HIDDEN int sb_write_empty_ok_reply(AParcel *out) {
     int ok = AParcel_writeInt32(out, 0) == STATUS_OK;
     AParcel_setDataPosition(out, 0);
     return ok;
+}
+
+SB_HIDDEN int sb_write_optional_empty_ok(AParcel *out) {
+    if (out && sb_aparcel_native_ptr(out)) {
+        return sb_write_empty_ok_reply(out) ? 1 : -1;
+    }
+    return 1;
+}
+
+SB_HIDDEN jobject sb_read_leading_binder(JNIEnv *env, const AParcel *in, int32_t sp) {
+    jlong saved = 0;
+    jobject jin = sb_wrap_parcel(env, in, &saved);
+    if (!jin) return NULL;
+    (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, (jint)sp);
+    jobject binder = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_strong_binder);
+    (*env)->ExceptionClear(env);
+    sb_unwrap_parcel(env, jin, saved);
+    AParcel_setDataPosition(in, sp);
+    return binder;
 }
 
 SB_HIDDEN jint sb_resolve_tx(JNIEnv *env, const char *stub, const char *field) {

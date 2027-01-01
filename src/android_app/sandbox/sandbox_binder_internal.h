@@ -55,6 +55,7 @@ typedef struct {
     jclass parcel_cls;
     jclass pkg_store_cls;
     jclass lifecycle_cls;
+    jclass services_cls;
     jclass binder_bridge_cls;
     jclass intent_cls;
     jclass uri_cls;
@@ -93,6 +94,7 @@ typedef struct {
     jfieldID parcel_native_ptr;
 
     jobject intent_creator;
+    jobject uri_creator;
     jobject lp_creator;
     jobject cn_creator;
     jobject vp_creator;
@@ -117,19 +119,34 @@ typedef struct {
     jfieldID cp_holder_provider;
     jmethodID intent_get_action;
     jmethodID intent_get_component;
+    jmethodID intent_get_pkg;
+    jmethodID intent_set_pkg;
     jmethodID intent_get_data_str;
     jmethodID intent_set_data;
     jmethodID intent_get_str_array_extra;
     jmethodID uri_parse;
+    jmethodID uri_get_authority;
 
     jmethodID ps_get_pkg_info;
     jmethodID ps_get_app_info;
     jmethodID ps_find_act_info;
     jmethodID ps_find_prov_info;
+    jmethodID ps_find_prov_by_auth;
     jmethodID ps_find_svc_info;
     jmethodID ps_find_rcv_info;
     jmethodID ps_resolve_intent;
     jmethodID ps_query_intent_acts;
+    jmethodID ps_resolve_service;
+    jmethodID ps_query_intent_svcs;
+    jmethodID ps_query_intent_rcvs;
+    jmethodID ps_dispatch_static_bc;
+    jmethodID ps_set_comp_state;
+    jmethodID ps_get_comp_state;
+    jmethodID ps_publish_providers;
+    jmethodID ps_get_published_prov;
+    jmethodID ps_reg_observer;
+    jmethodID ps_unreg_observer;
+    jmethodID ps_notify_observers;
     jmethodID ps_make_install_source;
 
     jmethodID lc_is_virtual_token;
@@ -138,7 +155,14 @@ typedef struct {
     jmethodID lc_activity_destroyed;
     jmethodID lc_activity_stopped;
     jmethodID lc_request_permissions;
+    jmethodID svc_start;
+    jmethodID svc_stop;
+    jmethodID svc_stop_token;
+    jmethodID svc_bind;
+    jmethodID svc_unbind;
+    jmethodID svc_is_local_token;
     jmethodID bb_wrap_provider;
+    jmethodID bb_wrap_service;
 
     // com.xrdroid.sandbox.VrmooGateStub (VR companion-package gate stub).
     jmethodID gate_pkg_info;
@@ -173,6 +197,8 @@ SB_HIDDEN int sb_write_string_array_reply(JNIEnv *env, AParcel *out, const char 
 SB_HIDDEN int sb_write_int_reply(AParcel *out, int32_t value);
 SB_HIDDEN int sb_write_bool_reply(JNIEnv *env, AParcel *out, int value);
 SB_HIDDEN int sb_write_empty_ok_reply(AParcel *out);
+SB_HIDDEN int sb_write_optional_empty_ok(AParcel *out);
+SB_HIDDEN jobject sb_read_leading_binder(JNIEnv *env, const AParcel *in, int32_t sp);
 SB_HIDDEN jint sb_resolve_tx(JNIEnv *env, const char *stub, const char *field);
 SB_HIDDEN int sb_jstring_equals(JNIEnv *env, jstring s, const char *utf8);
 SB_HIDDEN int sb_is_gate_package(const char *name);
@@ -203,3 +229,5 @@ SB_HIDDEN int sb_rewrite_leading_attr_or_pkg(JNIEnv *env, SbBinderNode *node,
 SB_HIDDEN void sb_install_pm_hooks(JNIEnv *env);
 SB_HIDDEN void sb_install_window_session_hooks(JNIEnv *env);
 SB_HIDDEN void sb_install_activity_hooks(JNIEnv *env);
+SB_HIDDEN void sb_install_provider_hooks(JNIEnv *env);
+SB_HIDDEN void sb_install_service_hooks(JNIEnv *env);

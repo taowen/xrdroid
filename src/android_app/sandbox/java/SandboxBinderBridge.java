@@ -21,6 +21,7 @@ final class SandboxBinderBridge {
     private static final String TAG = "XRdroid";
     private static final String[][] SERVICES = {
         {"package", "android.content.pm.IPackageManager"},
+        {"permissionmgr", "android.permission.IPermissionManager"},
         {"activity", "android.app.IActivityManager"},
         {"activity_task", "android.app.IActivityTaskManager"},
         {"activity_client", "android.app.IActivityClientController"},
@@ -77,6 +78,7 @@ final class SandboxBinderBridge {
         for (String[] entry : SERVICES) {
             sigCount += registerInterfaceSignatures(entry[1]);
         }
+        sigCount += registerInterfaceSignatures("android.content.pm.IPackageInstaller");
         Log.i(TAG, "SandboxBinderBridge registered " + sigCount + " rewritable tx signatures");
         nativeInstallHooks();
 
@@ -88,6 +90,7 @@ final class SandboxBinderBridge {
         }
 
         patchPackageManagerSingleton(host);
+        patchPermissionManagerSingleton(host);
         patchSingletonField("android.app.ActivityManager", "IActivityManagerSingleton",
                 "android.app.IActivityManager$Stub", "activity", "android.app.IActivityManager");
         patchSingletonField("android.app.ActivityTaskManager", "IActivityTaskManagerSingleton",
@@ -106,6 +109,18 @@ final class SandboxBinderBridge {
         try {
             IBinder proxy = nativeWrapService(authority != null ? authority : "provider",
                     "android.content.IContentProvider", realBinder, true);
+            return proxy != null ? proxy : realBinder;
+        } catch (Throwable t) {
+            return realBinder;
+        }
+    }
+
+    // Invoked from native hooks (e.g. IPackageManager.getPackageInstaller).
+    static IBinder wrapServiceBinder(String svcName, String ifaceDesc, IBinder realBinder) {
+        if (realBinder == null || ifaceDesc == null) return null;
+        try {
+            IBinder proxy = nativeWrapService(svcName != null ? svcName : ifaceDesc,
+                    ifaceDesc, realBinder, false);
             return proxy != null ? proxy : realBinder;
         } catch (Throwable t) {
             return realBinder;
@@ -244,6 +259,26 @@ final class SandboxBinderBridge {
             Log.i(TAG, "IPackageManager proxy installed: " + stubProxy.getClass().getName());
         } catch (Throwable t) {
             Log.w(TAG, "patchPackageManagerSingleton failed: " + t.getMessage());
+        }
+    }
+
+    private static void patchPermissionManagerSingleton(Context host) {
+        IBinder proxy = sWrapped.get("permissionmgr");
+        if (proxy == null) return;
+        Object stubProxy = asInterface("android.permission.IPermissionManager$Stub", proxy);
+        if (stubProxy == null) return;
+        try {
+            Class<?> atCls = Class.forName("android.app.ActivityThread");
+            Field sPerm = findField(atCls, "sPermissionManager");
+            if (sPerm != null) sPerm.set(null, stubProxy);
+            Object permMgr = host.getSystemService("permission");
+            if (permMgr != null) {
+                Field mPerm = findField(permMgr.getClass(), "mPermissionManager");
+                if (mPerm != null) mPerm.set(permMgr, stubProxy);
+            }
+            Log.i(TAG, "IPermissionManager proxy installed: " + stubProxy.getClass().getName());
+        } catch (Throwable t) {
+            Log.w(TAG, "patchPermissionManagerSingleton failed: " + t.getMessage());
         }
     }
 

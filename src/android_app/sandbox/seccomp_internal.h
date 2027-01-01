@@ -30,6 +30,36 @@
 #ifndef __NR_fchmodat2
 #define __NR_fchmodat2 452
 #endif
+#ifndef __NR_getdents64
+#define __NR_getdents64 61
+#endif
+#ifndef __NR_exit_group
+#define __NR_exit_group 94
+#endif
+#ifndef __NR_uname
+#define __NR_uname 160
+#endif
+#ifndef __NR_getpid
+#define __NR_getpid 172
+#endif
+#ifndef __NR_getuid
+#define __NR_getuid 174
+#endif
+#ifndef __NR_getgid
+#define __NR_getgid 176
+#endif
+#ifndef __NR_munmap
+#define __NR_munmap 215
+#endif
+#ifndef __NR_execve
+#define __NR_execve 221
+#endif
+#ifndef __NR_mmap
+#define __NR_mmap 222
+#endif
+#ifndef __NR_execveat
+#define __NR_execveat 281
+#endif
 
 #ifdef XRDROID_SECCOMP_SINGLE_TU
 #define SC_INTERNAL static
@@ -37,7 +67,7 @@
 #define SC_INTERNAL __attribute__((visibility("hidden")))
 #endif
 
-enum { MAX_EXPANSIONS = 256, MAX_SAVE_MAPS = 24, MAX_EXACT_MAPS = 8, SC_BUF_MAX = 1024 };
+enum { MAX_EXPANSIONS = 256, MAX_SAVE_MAPS = 24, MAX_EXACT_MAPS = 16, MAX_RO_PREFIXES = 8, SC_BUF_MAX = 1024 };
 #define APK_TRAP 0x5852
 #define SIGSYS_BIT (1UL << (SIGSYS - 1))
 
@@ -70,6 +100,12 @@ struct exact_map {
     int enabled;
 };
 
+struct ro_prefix {
+    char path[PATH_MAX];
+    size_t len;
+    int enabled;
+};
+
 // Kernel ABI for ARM64 rt_sigaction (sanbuff-cpp 00333c80 / 00337374).
 struct k_sigaction {
     unsigned long handler;
@@ -94,6 +130,8 @@ SC_DECL(struct save_map save_maps[MAX_SAVE_MAPS]);
 SC_DECL(size_t save_map_count);
 SC_DECL(struct exact_map exact_maps[MAX_EXACT_MAPS]);
 SC_DECL(size_t exact_map_count);
+SC_DECL(struct ro_prefix ro_prefixes[MAX_RO_PREFIXES]);
+SC_DECL(size_t ro_prefix_count);
 // Preserve single-map alias for standalone tests/android/sandbox_assets/save_dir.c.
 #define saves (save_maps[0])
 
@@ -103,5 +141,10 @@ extern __attribute__((visibility("hidden"))) const char raw_svc_resume[];
 SC_INTERNAL int same_file(const struct stat *a, const struct stat *b);
 SC_INTERNAL int matches(int fd, const struct stat *file);
 SC_INTERNAL const struct expansion *expansion_for(const struct stat *st);
+SC_INTERNAL int valid_user_ptr(unsigned long p);
+SC_INTERNAL int rewrite_save_path(unsigned long raw_path, char out[SC_BUF_MAX]);
+SC_INTERNAL int reverse_translate_path(const char *host_path, size_t len, char out[SC_BUF_MAX]);
+SC_INTERNAL long handle_execve_trap(unsigned long raw_path, const char *const *argv,
+                                    const char *const *envp);
 SC_INTERNAL void scrub_sigsys_handlers(void);
 SC_INTERNAL void archive_dispatch(int sig, siginfo_t *info, void *context);

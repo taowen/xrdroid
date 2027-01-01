@@ -187,14 +187,19 @@ static int read_component_arg(JNIEnv *env, const AParcel *in, int32_t start_pos,
 static int pm_get_pkg_info_common(JNIEnv *env, const AParcel *in, int32_t start_pos,
                                   AParcel *out, int versioned) {
     jstring pkg = read_pkg_arg(env, in, start_pos, versioned);
-    if (!pkg || !sb_jstring_equals(env, pkg, sb_guest_pkg())) return 0;
+    if (!pkg) return 0;
+    int is_guest = sb_jstring_equals(env, pkg, sb_guest_pkg());
+    (*env)->DeleteLocalRef(env, pkg);
+    if (!is_guest) return 0;
     jobject pi = (*env)->CallStaticObjectMethod(env, g_sb_jni.pkg_store_cls,
                                                 g_sb_jni.ps_get_pkg_info, (jlong)0);
     if ((*env)->ExceptionCheck(env) || !pi) {
         sb_log_clear_exc(env, "ps_get_pkg_info");
         return 0;
     }
-    return sb_write_typed_reply(env, out, pi) ? 1 : -1;
+    int ok = sb_write_typed_reply(env, out, pi);
+    (*env)->DeleteLocalRef(env, pi);
+    return ok ? 1 : -1;
 }
 
 static int pm_on_get_pkg_info(JNIEnv *env, SbBinderNode *node, transaction_code_t code,
@@ -213,14 +218,19 @@ static int pm_on_get_app_info(JNIEnv *env, SbBinderNode *node, transaction_code_
                               const AParcel *in, int32_t start_pos, AParcel *fwd, AParcel *out) {
     (void)node; (void)code; (void)fwd;
     jstring pkg = read_pkg_arg(env, in, start_pos, 0);
-    if (!pkg || !sb_jstring_equals(env, pkg, sb_guest_pkg())) return 0;
+    if (!pkg) return 0;
+    int is_guest = sb_jstring_equals(env, pkg, sb_guest_pkg());
+    (*env)->DeleteLocalRef(env, pkg);
+    if (!is_guest) return 0;
     jobject ai = (*env)->CallStaticObjectMethod(env, g_sb_jni.pkg_store_cls,
                                                 g_sb_jni.ps_get_app_info, (jlong)0);
     if ((*env)->ExceptionCheck(env) || !ai) {
         sb_log_clear_exc(env, "ps_get_app_info");
         return 0;
     }
-    return sb_write_typed_reply(env, out, ai) ? 1 : -1;
+    int ok = sb_write_typed_reply(env, out, ai);
+    (*env)->DeleteLocalRef(env, ai);
+    return ok ? 1 : -1;
 }
 
 static int pm_on_get_component(JNIEnv *env, const AParcel *in, int32_t start_pos,
@@ -228,14 +238,22 @@ static int pm_on_get_component(JNIEnv *env, const AParcel *in, int32_t start_pos
     if (!lookup_mid) return 0;
     jstring pkg = NULL, cls = NULL;
     if (!read_component_arg(env, in, start_pos, &pkg, &cls)) return 0;
-    if (!sb_jstring_equals(env, pkg, sb_guest_pkg())) return 0;
+    int is_guest = sb_jstring_equals(env, pkg, sb_guest_pkg());
+    (*env)->DeleteLocalRef(env, pkg);
+    if (!is_guest) {
+        (*env)->DeleteLocalRef(env, cls);
+        return 0;
+    }
     jobject info = (*env)->CallStaticObjectMethod(env, g_sb_jni.pkg_store_cls, lookup_mid, cls);
+    (*env)->DeleteLocalRef(env, cls);
     if ((*env)->ExceptionCheck(env)) {
         sb_log_clear_exc(env, "pm component lookup");
         return 0;
     }
     if (!info) return 0;
-    return sb_write_typed_reply(env, out, info) ? 1 : -1;
+    int ok = sb_write_typed_reply(env, out, info);
+    (*env)->DeleteLocalRef(env, info);
+    return ok ? 1 : -1;
 }
 
 static int pm_on_get_act(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
@@ -266,7 +284,10 @@ static int pm_on_get_installer(JNIEnv *env, SbBinderNode *n, transaction_code_t 
                                const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)fwd;
     jstring pkg = read_pkg_arg(env, in, sp, 0);
-    if (!pkg || !sb_jstring_equals(env, pkg, sb_guest_pkg())) return 0;
+    if (!pkg) return 0;
+    int is_guest = sb_jstring_equals(env, pkg, sb_guest_pkg());
+    (*env)->DeleteLocalRef(env, pkg);
+    if (!is_guest) return 0;
     return sb_write_string_reply(env, out, PM_INSTALLER) ? 1 : -1;
 }
 
@@ -275,14 +296,19 @@ static int pm_on_get_install_source(JNIEnv *env, SbBinderNode *n, transaction_co
     (void)n; (void)c; (void)fwd;
     if (!g_sb_jni.ps_make_install_source) return 0;
     jstring pkg = read_pkg_arg(env, in, sp, 0);
-    if (!pkg || !sb_jstring_equals(env, pkg, sb_guest_pkg())) return 0;
+    if (!pkg) return 0;
+    int is_guest = sb_jstring_equals(env, pkg, sb_guest_pkg());
+    (*env)->DeleteLocalRef(env, pkg);
+    if (!is_guest) return 0;
     jobject isi = (*env)->CallStaticObjectMethod(env, g_sb_jni.pkg_store_cls,
                                                  g_sb_jni.ps_make_install_source);
     if ((*env)->ExceptionCheck(env) || !isi) {
         sb_log_clear_exc(env, "makeInstallSourceInfo");
         return 0;
     }
-    return sb_write_typed_reply(env, out, isi) ? 1 : -1;
+    int ok = sb_write_typed_reply(env, out, isi);
+    (*env)->DeleteLocalRef(env, isi);
+    return ok ? 1 : -1;
 }
 
 static int pm_on_get_uid(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
@@ -356,10 +382,9 @@ static int pm_on_check_perm(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
     return ok ? 2 : 0;
 }
 
-static int pm_on_resolve_intent(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
-                                const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
-    (void)n; (void)c; (void)fwd;
-    if (!g_sb_jni.intent_creator || !g_sb_jni.ps_resolve_intent) return 0;
+static int pm_on_intent_lookup(JNIEnv *env, const AParcel *in, int32_t sp, AParcel *out,
+                               jmethodID mid, const char *tag) {
+    if (!g_sb_jni.intent_creator || !mid) return 0;
     jlong saved = 0;
     jobject jin = sb_wrap_parcel(env, in, &saved);
     if (!jin) return 0;
@@ -369,39 +394,168 @@ static int pm_on_resolve_intent(JNIEnv *env, SbBinderNode *n, transaction_code_t
     (*env)->ExceptionClear(env);
     sb_unwrap_parcel(env, jin, saved);
     if (!intent) return 0;
-    jobject ri = (*env)->CallStaticObjectMethod(env, g_sb_jni.pkg_store_cls,
-                                                g_sb_jni.ps_resolve_intent, intent);
+    jobject result = (*env)->CallStaticObjectMethod(env, g_sb_jni.pkg_store_cls, mid, intent);
     (*env)->DeleteLocalRef(env, intent);
     if ((*env)->ExceptionCheck(env)) {
-        sb_log_clear_exc(env, "pm_on_resolve_intent");
+        sb_log_clear_exc(env, tag);
         return 0;
     }
-    if (!ri) return 0;
-    return sb_write_typed_reply(env, out, ri) ? 1 : -1;
+    if (!result) return 0;
+    int ok = sb_write_typed_reply(env, out, result);
+    (*env)->DeleteLocalRef(env, result);
+    return ok ? 1 : -1;
+}
+
+static int pm_on_resolve_intent(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    return pm_on_intent_lookup(env, in, sp, out, g_sb_jni.ps_resolve_intent, "pm_on_resolve_intent");
 }
 
 static int pm_on_query_intent_acts(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                                    const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)fwd;
-    if (!g_sb_jni.intent_creator || !g_sb_jni.ps_query_intent_acts) return 0;
+    return pm_on_intent_lookup(env, in, sp, out, g_sb_jni.ps_query_intent_acts, "pm_on_query_intent_acts");
+}
+
+static int pm_on_resolve_provider(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                  const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    if (!g_sb_jni.ps_find_prov_by_auth) return 0;
+    jstring authority = read_pkg_arg(env, in, sp, 0);
+    if (!authority) return 0;
+    jobject info = (*env)->CallStaticObjectMethod(env, g_sb_jni.pkg_store_cls,
+                                                  g_sb_jni.ps_find_prov_by_auth, authority);
+    (*env)->DeleteLocalRef(env, authority);
+    if ((*env)->ExceptionCheck(env)) {
+        sb_log_clear_exc(env, "pm_on_resolve_provider");
+        return 0;
+    }
+    if (!info) return 0;
+    int ok = sb_write_typed_reply(env, out, info);
+    (*env)->DeleteLocalRef(env, info);
+    return ok ? 1 : -1;
+}
+
+static int pm_on_resolve_service(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                 const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    return pm_on_intent_lookup(env, in, sp, out, g_sb_jni.ps_resolve_service, "pm_on_resolve_service");
+}
+
+static int pm_on_query_intent_svcs(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                   const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    return pm_on_intent_lookup(env, in, sp, out, g_sb_jni.ps_query_intent_svcs, "pm_on_query_intent_svcs");
+}
+
+static int pm_on_query_intent_rcvs(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                   const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    return pm_on_intent_lookup(env, in, sp, out, g_sb_jni.ps_query_intent_rcvs, "pm_on_query_intent_rcvs");
+}
+
+static int pm_on_set_comp_state(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    if (!g_sb_jni.cn_creator || !g_sb_jni.ps_set_comp_state) return 0;
     jlong saved = 0;
     jobject jin = sb_wrap_parcel(env, in, &saved);
     if (!jin) return 0;
     (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, (jint)sp);
-    jobject intent = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_typed_object,
-                                              g_sb_jni.intent_creator);
+    jobject cn = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_typed_object,
+                                          g_sb_jni.cn_creator);
+    jint new_state = 0;
+    jstring pkg = NULL, cls = NULL;
+    int valid = 0;
+    if (!(*env)->ExceptionCheck(env) && cn) {
+        pkg = (jstring)(*env)->CallObjectMethod(env, cn, g_sb_jni.cn_get_pkg);
+        cls = (jstring)(*env)->CallObjectMethod(env, cn, g_sb_jni.cn_get_cls);
+        new_state = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_read_int);
+        valid = !(*env)->ExceptionCheck(env) && pkg && cls;
+        (*env)->DeleteLocalRef(env, cn);
+    }
     (*env)->ExceptionClear(env);
     sb_unwrap_parcel(env, jin, saved);
-    if (!intent) return 0;
-    jobject slice = (*env)->CallStaticObjectMethod(env, g_sb_jni.pkg_store_cls,
-                                                   g_sb_jni.ps_query_intent_acts, intent);
-    (*env)->DeleteLocalRef(env, intent);
-    if ((*env)->ExceptionCheck(env)) {
-        sb_log_clear_exc(env, "pm_on_query_intent_acts");
+    if (!valid || !sb_jstring_equals(env, pkg, sb_guest_pkg())) {
+        if (pkg) (*env)->DeleteLocalRef(env, pkg);
+        if (cls) (*env)->DeleteLocalRef(env, cls);
         return 0;
     }
-    if (!slice) return 0;
-    return sb_write_typed_reply(env, out, slice) ? 1 : -1;
+    jboolean ok = (*env)->CallStaticBooleanMethod(env, g_sb_jni.pkg_store_cls,
+                                                  g_sb_jni.ps_set_comp_state, cls, new_state);
+    (*env)->DeleteLocalRef(env, pkg);
+    (*env)->DeleteLocalRef(env, cls);
+    if ((*env)->ExceptionCheck(env)) {
+        sb_log_clear_exc(env, "pm_on_set_comp_state");
+        return 0;
+    }
+    return ok ? (sb_write_empty_ok_reply(out) ? 1 : -1) : 0;
+}
+
+static int pm_on_get_comp_state(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    if (!g_sb_jni.ps_get_comp_state) return 0;
+    jstring pkg = NULL, cls = NULL;
+    if (!read_component_arg(env, in, sp, &pkg, &cls)) return 0;
+    if (!sb_jstring_equals(env, pkg, sb_guest_pkg())) {
+        if (pkg) (*env)->DeleteLocalRef(env, pkg);
+        if (cls) (*env)->DeleteLocalRef(env, cls);
+        return 0;
+    }
+    jint state = (*env)->CallStaticIntMethod(env, g_sb_jni.pkg_store_cls,
+                                             g_sb_jni.ps_get_comp_state, cls);
+    (*env)->DeleteLocalRef(env, pkg);
+    (*env)->DeleteLocalRef(env, cls);
+    if ((*env)->ExceptionCheck(env)) {
+        sb_log_clear_exc(env, "pm_on_get_comp_state");
+        return 0;
+    }
+    if (state < 0) return 0;
+    return sb_write_int_reply(out, (int32_t)state) ? 1 : -1;
+}
+
+static int pm_post_get_pkg_installer(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                     const AParcel *in, int32_t sp,
+                                     const AParcel *remote_reply, AParcel *out) {
+    (void)n; (void)c; (void)in; (void)sp;
+    if (!g_sb_jni.bb_wrap_service) return 0;
+    jlong saved = 0;
+    jobject jrep = sb_wrap_parcel(env, remote_reply, &saved);
+    if (!jrep) return 0;
+    (*env)->CallVoidMethod(env, jrep, g_sb_jni.parcel_set_data_pos, (jint)0);
+    jint ex = (*env)->CallIntMethod(env, jrep, g_sb_jni.parcel_read_int);
+    jobject real_b = (!(*env)->ExceptionCheck(env) && ex == 0)
+        ? (*env)->CallObjectMethod(env, jrep, g_sb_jni.parcel_read_strong_binder)
+        : NULL;
+    (*env)->ExceptionClear(env);
+    sb_unwrap_parcel(env, jrep, saved);
+    if (!real_b) return 0;
+
+    int handled = 0;
+    jstring jsvc = (*env)->NewStringUTF(env, "package_installer");
+    jstring jiface = (*env)->NewStringUTF(env, "android.content.pm.IPackageInstaller");
+    jobject wrapped = (*env)->CallStaticObjectMethod(
+        env, g_sb_jni.binder_bridge_cls, g_sb_jni.bb_wrap_service, jsvc, jiface, real_b);
+    if (jsvc) (*env)->DeleteLocalRef(env, jsvc);
+    if (jiface) (*env)->DeleteLocalRef(env, jiface);
+    if (!(*env)->ExceptionCheck(env) && wrapped) {
+        jlong out_saved = 0;
+        AParcel_setDataPosition(out, 0);
+        jobject jout = sb_wrap_parcel(env, out, &out_saved);
+        if (jout) {
+            (*env)->CallVoidMethod(env, jout, g_sb_jni.parcel_write_no_exception);
+            (*env)->CallVoidMethod(env, jout, g_sb_jni.parcel_write_strong_binder, wrapped);
+            handled = !(*env)->ExceptionCheck(env);
+            sb_unwrap_parcel(env, jout, out_saved);
+            AParcel_setDataPosition(out, 0);
+        }
+        (*env)->DeleteLocalRef(env, wrapped);
+    }
+    (*env)->ExceptionClear(env);
+    (*env)->DeleteLocalRef(env, real_b);
+    return handled;
 }
 
 SB_HIDDEN void sb_install_pm_hooks(JNIEnv *env) {
@@ -412,6 +566,7 @@ SB_HIDDEN void sb_install_pm_hooks(JNIEnv *env) {
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getProviderInfo"), pm_on_get_prov);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getServiceInfo"), pm_on_get_svc);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getReceiverInfo"), pm_on_get_rcv);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_resolveContentProvider"), pm_on_resolve_provider);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getInstallerPackageName"), pm_on_get_installer);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getInstallSourceInfo"), pm_on_get_install_source);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackageUid"), pm_on_get_uid);
@@ -420,9 +575,15 @@ SB_HIDDEN void sb_install_pm_hooks(JNIEnv *env) {
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_checkPermission"), pm_on_check_perm);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_resolveIntent"), pm_on_resolve_intent);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_queryIntentActivities"), pm_on_query_intent_acts);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_resolveService"), pm_on_resolve_service);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_queryIntentServices"), pm_on_query_intent_svcs);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_queryIntentReceivers"), pm_on_query_intent_rcvs);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_setComponentEnabledSetting"), pm_on_set_comp_state);
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getComponentEnabledSetting"), pm_on_get_comp_state);
     sb_register_post_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackageInfo"), pm_post_get_pkg_info);
     sb_register_post_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackageInfoVersioned"), pm_post_get_pkg_info_ver);
     sb_register_post_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getApplicationInfo"), pm_post_get_app_info);
     sb_register_post_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_resolveContentProvider"), pm_post_resolve_provider);
+    sb_register_post_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackageInstaller"), pm_post_get_pkg_installer);
     __android_log_print(ANDROID_LOG_INFO, SB_TAG, "Installed native AIBinder IPackageManager hooks");
 }

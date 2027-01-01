@@ -108,6 +108,61 @@ final class SandboxLifecycle {
             Log.w(TAG, "SandboxLifecycle cannot resolve activity for " + intent);
             return -1;
         }
+        int flags = intent.getFlags();
+        int mode = info.launchMode;
+        boolean singleTop = (mode == ActivityInfo.LAUNCH_SINGLE_TOP)
+                || (flags & Intent.FLAG_ACTIVITY_SINGLE_TOP) != 0;
+        boolean singleTask = (mode == ActivityInfo.LAUNCH_SINGLE_TASK)
+                || (mode == ActivityInfo.LAUNCH_SINGLE_INSTANCE);
+        boolean clearTop = singleTask || (flags & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0;
+
+        List<Entry> toDestroy = new ArrayList<>();
+        Entry reuseTarget = null;
+        synchronized (SandboxLifecycle.class) {
+            if (!sStack.isEmpty() && sStack.get(sStack.size() - 1).className.equals(info.name)
+                    && (singleTop || singleTask)) {
+                reuseTarget = sStack.get(sStack.size() - 1);
+            } else if (clearTop) {
+                int hit = -1;
+                for (int i = sStack.size() - 1; i >= 0; --i) {
+                    if (sStack.get(i).className.equals(info.name)) {
+                        hit = i;
+                        break;
+                    }
+                }
+                if (hit >= 0) {
+                    for (int i = sStack.size() - 1; i > hit; --i) {
+                        toDestroy.add(sStack.remove(i));
+                    }
+                    if (singleTask || singleTop) {
+                        reuseTarget = sStack.get(hit);
+                    } else {
+                        toDestroy.add(sStack.remove(hit));
+                    }
+                }
+            }
+        }
+        for (Entry victim : toDestroy) {
+            try {
+                SandboxTransactions.dispatchDestroyTransaction(victim.token, true);
+            } catch (Throwable t) {
+                Log.w(TAG, "ClearTop destroy failed for " + victim.className + ": " + t.getMessage());
+            }
+        }
+        if (reuseTarget != null) {
+            if (reuseTarget.paused) {
+                reuseTarget.paused = false;
+                try {
+                    SandboxTransactions.dispatchResumeTransaction(reuseTarget.token);
+                } catch (Throwable t) {
+                    Log.w(TAG, "Resume reused failed for " + reuseTarget.className + ": " + t.getMessage());
+                }
+            }
+            SandboxTransactions.dispatchNewIntent(reuseTarget.token, new Intent(intent));
+            Log.i(TAG, "Reused guest Activity instance: " + reuseTarget.className);
+            return 0;
+        }
+
         final IBinder token = new Binder();
         Entry prevTop;
         synchronized (SandboxLifecycle.class) {

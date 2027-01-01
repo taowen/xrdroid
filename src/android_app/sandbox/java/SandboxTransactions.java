@@ -100,6 +100,7 @@ final class SandboxTransactions {
                                        int resCode, Intent data) {
         Activity act = findActivityByToken(token);
         if (act == null) return;
+        if (data != null) data.setExtrasClassLoader(act.getClassLoader());
         try {
             Method m = Activity.class.getDeclaredMethod("dispatchActivityResult",
                     String.class, int.class, int.class, Intent.class);
@@ -148,6 +149,24 @@ final class SandboxTransactions {
         } catch (Throwable t) {
             Log.w(TAG, "onActivityResult fallback failed: " + t.getMessage());
         }
+    }
+
+    static void dispatchNewIntent(final IBinder token, final Intent intent) {
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(new Runnable() {
+            @Override public void run() {
+                Activity act = findActivityByToken(token);
+                if (act == null) return;
+                if (intent != null) intent.setExtrasClassLoader(act.getClassLoader());
+                try {
+                    Method m = Activity.class.getDeclaredMethod("onNewIntent", Intent.class);
+                    m.setAccessible(true);
+                    m.invoke(act, intent);
+                    Log.i(TAG, "Delivered onNewIntent to " + act.getClass().getName());
+                } catch (Throwable t) {
+                    Log.w(TAG, "dispatchNewIntent failed: " + t.getMessage());
+                }
+            }
+        });
     }
 
     private static Object currentActivityThread() throws ReflectiveOperationException {

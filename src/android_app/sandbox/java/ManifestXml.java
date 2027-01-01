@@ -63,9 +63,18 @@ final class ManifestXml {
         final Set<String> allCategories = new LinkedHashSet<>();
     }
 
+    static final class ComponentEntry {
+        String name;
+        final List<IntentFilter> filters = new ArrayList<>();
+        final Set<String> allActions = new LinkedHashSet<>();
+        final Set<String> allCategories = new LinkedHashSet<>();
+    }
+
     static final class ParsedManifest {
         String packageName;
         final List<ActivityEntry> activities = new ArrayList<>();
+        final List<ComponentEntry> services = new ArrayList<>();
+        final List<ComponentEntry> receivers = new ArrayList<>();
     }
 
     static final class Selection {
@@ -220,6 +229,8 @@ final class ManifestXml {
         ParsedManifest parsed = new ParsedManifest();
         List<String> tags = new ArrayList<>();
         ActivityEntry currentActivity = null;
+        ComponentEntry currentComponent = null;
+        String currentComponentTag = null;
         IntentFilter currentFilter = null;
 
         for (int at = 8; at < end; ) {
@@ -261,9 +272,11 @@ final class ManifestXml {
                 boolean isManifest = depth == 1 && "manifest".equals(tag);
                 boolean isActivity = depth == 3 && "application".equals(parent)
                         && ("activity".equals(tag) || "activity-alias".equals(tag));
+                boolean isComponent = depth == 3 && "application".equals(parent)
+                        && ("service".equals(tag) || "receiver".equals(tag));
                 boolean isIntentFilter = depth == 4 && "intent-filter".equals(tag)
-                        && currentActivity != null
-                        && ("activity".equals(parent) || "activity-alias".equals(parent));
+                        && ((currentActivity != null && ("activity".equals(parent) || "activity-alias".equals(parent)))
+                            || (currentComponent != null && currentComponentTag != null && currentComponentTag.equals(parent)));
                 boolean isFilterEntry = depth == 5 && currentFilter != null
                         && ("action".equals(tag) || "category".equals(tag));
                 boolean isActivityMeta = depth == 4 && "meta-data".equals(tag)
@@ -273,6 +286,9 @@ final class ManifestXml {
                 if (isActivity) {
                     currentActivity = new ActivityEntry();
                     currentActivity.alias = "activity-alias".equals(tag);
+                } else if (isComponent) {
+                    currentComponent = new ComponentEntry();
+                    currentComponentTag = tag;
                 } else if (isIntentFilter) {
                     currentFilter = new IntentFilter();
                 }
@@ -302,6 +318,10 @@ final class ManifestXml {
                         } else if (resId == ATTR_EXPORTED || (resId == 0 && "exported".equals(attrName))) {
                             currentActivity.exported = parseBool(dataType, data, textVal, false);
                         }
+                    } else if (isComponent) {
+                        if (resId == ATTR_NAME || (resId == 0 && "name".equals(attrName))) {
+                            currentComponent.name = resolveClassName(parsed.packageName, textVal);
+                        }
                     } else if (isFilterEntry || isActivityMeta) {
                         if (resId == ATTR_NAME || (resId == 0 && "name".equals(attrName))) {
                             entryName = textVal;
@@ -312,10 +332,12 @@ final class ManifestXml {
                 if (isFilterEntry && entryName != null && !entryName.isEmpty()) {
                     if ("action".equals(tag)) {
                         currentFilter.actions.add(entryName);
-                        currentActivity.allActions.add(entryName);
+                        if (currentActivity != null) currentActivity.allActions.add(entryName);
+                        if (currentComponent != null) currentComponent.allActions.add(entryName);
                     } else {
                         currentFilter.categories.add(entryName);
-                        currentActivity.allCategories.add(entryName);
+                        if (currentActivity != null) currentActivity.allCategories.add(entryName);
+                        if (currentComponent != null) currentComponent.allCategories.add(entryName);
                     }
                 } else if (isActivityMeta && "android.app.lib_name".equals(entryName)) {
                     currentActivity.hasNativeLibMeta = true;
@@ -326,12 +348,21 @@ final class ManifestXml {
                     if (tags.size() == 3 && "intent-filter".equals(popped) && currentFilter != null) {
                         if (currentActivity != null) {
                             currentActivity.filters.add(currentFilter);
+                        } else if (currentComponent != null) {
+                            currentComponent.filters.add(currentFilter);
                         }
                         currentFilter = null;
                     } else if (tags.size() == 2 && ("activity".equals(popped) || "activity-alias".equals(popped))
                             && currentActivity != null) {
                         parsed.activities.add(currentActivity);
                         currentActivity = null;
+                        currentFilter = null;
+                    } else if (tags.size() == 2 && currentComponent != null && currentComponentTag != null
+                            && currentComponentTag.equals(popped)) {
+                        if ("service".equals(popped)) parsed.services.add(currentComponent);
+                        else parsed.receivers.add(currentComponent);
+                        currentComponent = null;
+                        currentComponentTag = null;
                         currentFilter = null;
                     }
                 }

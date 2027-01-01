@@ -14,6 +14,8 @@ SC_INTERNAL struct save_map save_maps[MAX_SAVE_MAPS];
 SC_INTERNAL size_t save_map_count;
 SC_INTERNAL struct exact_map exact_maps[MAX_EXACT_MAPS];
 SC_INTERNAL size_t exact_map_count;
+SC_INTERNAL struct ro_prefix ro_prefixes[MAX_RO_PREFIXES];
+SC_INTERNAL size_t ro_prefix_count;
 
 // Port of sanbuff-cpp native/restored/libnative/src/0033502c_FUN_0033502c.c.
 // TSYNC returns the offending TID on partial failure. A thread-only fallback
@@ -37,8 +39,6 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_installGuestFilte
         BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 1, 0),
         BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_KILL_PROCESS),
         BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
-        DENY_CALL(__NR_execve),
-        DENY_CALL(__NR_execveat),
         DENY_CALL(__NR_ptrace),
         DENY_CALL(__NR_process_vm_readv),
         DENY_CALL(__NR_process_vm_writev),
@@ -49,9 +49,8 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_installGuestFilte
         .filter = rules,
     };
     int error = install_filter(&program);
-    // An empty pathname can never execute. With the filter it must fail
-    // before path lookup, even on devices already using Android seccomp.
-    if (!error && (syscall(__NR_execve, "", NULL, NULL) != -1 || errno != EACCES))
+    // Verify the filter is enforced before returning.
+    if (!error && (syscall(__NR_process_vm_readv, -1, NULL, 0, NULL, 0, 0) != -1 || errno != EACCES))
         error = EPROTO;
     if (error) {
         __android_log_print(ANDROID_LOG_ERROR, "XRdroid", "Guest seccomp failed: %d", error);
@@ -59,7 +58,7 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_installGuestFilte
                          "Cannot enforce the guest seccomp policy");
         return;
     }
-    __android_log_print(ANDROID_LOG_INFO, "XRdroid", "Guest seccomp TSYNC active, execve denied");
+    __android_log_print(ANDROID_LOG_INFO, "XRdroid", "Guest seccomp TSYNC active");
 }
 
 static void strip_trailing_slashes(char *path, size_t *len) {
@@ -119,6 +118,36 @@ static int add_exact_map(const char *from, const char *to) {
     m->to_len = to_len;
     m->enabled = 1;
     return 0;
+}
+
+static int add_ro_prefix(const char *path) {
+    if (mounted) return EBUSY;
+    if (ro_prefix_count == MAX_RO_PREFIXES) return ENOSPC;
+    if (!path || path[0] != '/') return EINVAL;
+    char norm[PATH_MAX];
+    size_t len = 0;
+    if (strlcpy(norm, path, PATH_MAX) >= PATH_MAX) return ENAMETOOLONG;
+    strip_trailing_slashes(norm, &len);
+    for (size_t i = 0; i < ro_prefix_count; ++i) {
+        if (strcmp(ro_prefixes[i].path, norm) == 0) return 0;
+    }
+    struct ro_prefix *r = &ro_prefixes[ro_prefix_count++];
+    memset(r, 0, sizeof(*r));
+    memcpy(r->path, norm, len + 1);
+    r->len = len;
+    r->enabled = 1;
+    return 0;
+}
+
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_registerReadOnlyPrefix(
+        JNIEnv *env, jclass clazz, jstring path) {
+    (void)clazz;
+    const char *src = (*env)->GetStringUTFChars(env, path, NULL);
+    if (!src) return;
+    int error = add_ro_prefix(src);
+    (*env)->ReleaseStringUTFChars(env, path, src);
+    if (error) (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"),
+                               "Invalid read-only path prefix");
 }
 
 static int prepare_saves(const char *host, const char *guest) {
@@ -233,7 +262,7 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_registerExpansion
     ++expansion_count;
 }
 
-static unsigned int build_archive_rules(struct sock_filter rules[96]) {
+static unsigned int build_archive_rules(struct sock_filter rules[128]) {
     uintptr_t svc_pc = (uintptr_t)raw_svc_resume;
     unsigned int n = 0;
     // Allow internal syscalls issued from raw_svc without re-trapping.
@@ -253,7 +282,8 @@ static unsigned int build_archive_rules(struct sock_filter rules[96]) {
     rules[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
     // Always protect SIGSYS from being blocked or replaced by guest code.
     static const unsigned int always_trap_nrs[] = {
-        __NR_rt_sigaction, __NR_rt_sigprocmask, __NR_rt_sigsuspend, __NR_newfstatat, __NR_statx
+        __NR_rt_sigaction, __NR_rt_sigprocmask, __NR_rt_sigsuspend,
+        __NR_newfstatat, __NR_statx, __NR_execve, __NR_execveat
     };
     for (size_t i = 0; i < sizeof(always_trap_nrs) / sizeof(always_trap_nrs[0]); ++i) {
         rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, always_trap_nrs[i], 0, 1);
@@ -403,7 +433,7 @@ static int verify_archive_mount(void) {
 // Port of FUN_00335138 with SIGSYS mask protection and unified raw_svc_resume allow check.
 static int mount_virtual_fs(void) {
     if (mounted) return 0;
-    struct sock_filter rules[96];
+    struct sock_filter rules[128];
     struct sock_fprog program = {(unsigned short)build_archive_rules(rules), rules};
     struct sigaction action = {.sa_sigaction = archive_dispatch, .sa_flags = SA_SIGINFO | SA_NODEFER};
     sigemptyset(&action.sa_mask);

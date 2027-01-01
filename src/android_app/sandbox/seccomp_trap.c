@@ -36,9 +36,30 @@ static uintptr_t strip_tbi(unsigned long p) {
     return (uintptr_t)(p & 0x00ffffffffffffffULL);
 }
 
-static int valid_user_ptr(unsigned long p) {
+SC_INTERNAL int valid_user_ptr(unsigned long p) {
     uintptr_t addr = strip_tbi(p);
     return addr > 0x1000UL && addr < 0x0001000000000000ULL;
+}
+
+struct sc_open_how {
+    uint64_t flags;
+    uint64_t mode;
+    uint64_t resolve;
+};
+
+static int is_readonly_apk_path(unsigned long raw_path) {
+    if (!valid_user_ptr(raw_path)) return 0;
+    const char *p = (const char *)raw_path;
+    if (strncmp(p, "/data/app/", 10) == 0) return 1;
+    for (size_t i = 0; i < ro_prefix_count; ++i) {
+        const struct ro_prefix *r = &ro_prefixes[i];
+        if (!r->enabled || r->len == 0) continue;
+        if (strncmp(p, r->path, r->len) == 0 &&
+            (p[r->len] == '\0' || p[r->len] == '/')) {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 SC_INTERNAL int same_file(const struct stat *a, const struct stat *b) {
@@ -72,7 +93,7 @@ static int is_expansion_at(long dirfd, long path) {
            expansion_for(&st) != NULL;
 }
 
-static int rewrite_save_path(unsigned long raw_path, char out[SC_BUF_MAX]) {
+SC_INTERNAL int rewrite_save_path(unsigned long raw_path, char out[SC_BUF_MAX]) {
     if ((!save_map_count && !exact_map_count) || !valid_user_ptr(raw_path)) return 0;
     const char *path = (const char *)raw_path;
     // Normalize Unity root-relative storage paths (arctrl cd284a8f9).
@@ -120,19 +141,26 @@ static int rewrite_save_path(unsigned long raw_path, char out[SC_BUF_MAX]) {
     return 0;
 }
 
-static int reverse_translate_path(const char *host_path, size_t len, char out[SC_BUF_MAX]) {
+SC_INTERNAL int reverse_translate_path(const char *host_path, size_t len, char out[SC_BUF_MAX]) {
     if (!save_map_count || len == 0 || len >= SC_BUF_MAX) return 0;
-    for (size_t i = 0; i < save_map_count; ++i) {
-        const struct save_map *m = &save_maps[i];
-        if (!m->enabled || m->to_len == 0 || len < m->to_len) continue;
-        if (strncmp(host_path, m->to, m->to_len) != 0) continue;
-        if (len > m->to_len && host_path[m->to_len] != '/') continue;
-        size_t suffix_len = len - m->to_len;
-        if (m->from_len + suffix_len >= SC_BUF_MAX) continue;
-        memcpy(out, m->from, m->from_len);
-        if (suffix_len > 0) memcpy(out + m->from_len, host_path + m->to_len, suffix_len);
-        out[m->from_len + suffix_len] = '\0';
-        return (int)(m->from_len + suffix_len);
+    // Pass 1: prefer guest-canonical mappings (!skip_venture) so paths never
+    // reverse-translate back to the host package directory.
+    // Pass 2: fall back to host alias mappings (skip_venture) only if no guest match.
+    for (int pass = 0; pass < 2; ++pass) {
+        int want_skip = (pass == 1);
+        for (size_t i = 0; i < save_map_count; ++i) {
+            const struct save_map *m = &save_maps[i];
+            if (!m->enabled || m->to_len == 0 || len < m->to_len) continue;
+            if ((m->skip_venture != 0) != want_skip) continue;
+            if (strncmp(host_path, m->to, m->to_len) != 0) continue;
+            if (len > m->to_len && host_path[m->to_len] != '/') continue;
+            size_t suffix_len = len - m->to_len;
+            if (m->from_len + suffix_len >= SC_BUF_MAX) continue;
+            memcpy(out, m->from, m->from_len);
+            if (suffix_len > 0) memcpy(out + m->from_len, host_path + m->to_len, suffix_len);
+            out[m->from_len + suffix_len] = '\0';
+            return (int)(m->from_len + suffix_len);
+        }
     }
     return 0;
 }
@@ -156,7 +184,7 @@ static __attribute__((noinline)) long handle_newfstatat(const unsigned long *arg
     char mapped[SC_BUF_MAX];
     struct stat *out = (struct stat *)args[2];
     int rw = rewrite_save_path(args[1], mapped);
-    long dirfd = rw ? AT_FDCWD : (long)args[0];
+    long dirfd = rw ? AT_FDCWD : (long)(int)args[0];
     long path = rw ? (long)mapped : (long)args[1];
     struct stat resolved;
     long rc = raw_svc(__NR_newfstatat, dirfd, path, (long)&resolved, (long)args[3], 0, 0);
@@ -179,19 +207,10 @@ static __attribute__((noinline)) long handle_newfstatat(const unsigned long *arg
     return 0;
 }
 
-static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
-    int flags = (int)args[2];
-    char mapped[SC_BUF_MAX];
-    int rw = rewrite_save_path(args[1], mapped);
-    long dirfd = rw ? AT_FDCWD : (long)args[0];
-    long path = rw ? (long)mapped : (long)args[1];
-    int read_only = !(flags & (O_ACCMODE | O_CREAT | O_TRUNC));
-    if (!read_only && is_expansion_at(dirfd, path)) return -EACCES;
-    long result = raw_svc(__NR_openat, dirfd, path, flags, (long)args[3], 0, 0);
+static __attribute__((noinline)) long redirect_opened_fd(long result, int flags) {
     struct stat opened;
-    int resolved = result >= 0 && raw_svc(__NR_fstat, (int)result, (long)&opened, 0, 0, 0, 0) == 0;
-    const struct expansion *obb = (resolved && read_only) ? expansion_for(&opened) : NULL;
-    const struct save_map *sm = (resolved && read_only) ? find_save_map_by_inode(&opened) : NULL;
+    if (raw_svc(__NR_fstat, (int)result, (long)&opened, 0, 0, 0, 0) != 0) return result;
+    const struct save_map *sm = find_save_map_by_inode(&opened);
     if (sm) {
         (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
         result = raw_svc(__NR_openat, AT_FDCWD, (long)sm->to,
@@ -201,7 +220,10 @@ static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
             result = -ESTALE;
         }
         if (result >= 0) __atomic_fetch_add((unsigned int *)&sm->opens, 1, __ATOMIC_RELAXED);
-    } else if (resolved && read_only && !(flags & O_PATH) && obb) {
+        return result;
+    }
+    const struct expansion *obb = !(flags & O_PATH) ? expansion_for(&opened) : NULL;
+    if (obb) {
         __atomic_fetch_add(&expansion_reads, 1, __ATOMIC_RELAXED);
         (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
         long open_flags = obb->has_source_fd ? (flags & ~O_NOFOLLOW) : (flags | O_NOFOLLOW);
@@ -215,10 +237,26 @@ static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
     return result;
 }
 
+static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
+    int flags = (int)args[2];
+    char mapped[SC_BUF_MAX];
+    int rw = rewrite_save_path(args[1], mapped);
+    long dirfd = rw ? AT_FDCWD : (long)(int)args[0];
+    long path = rw ? (long)mapped : (long)args[1];
+    int read_only = !(flags & (O_ACCMODE | O_CREAT | O_TRUNC));
+    if (!read_only && (is_readonly_apk_path(args[1]) || is_readonly_apk_path((unsigned long)path) ||
+                       is_expansion_at(dirfd, path))) {
+        return -EACCES;
+    }
+    long result = raw_svc(__NR_openat, dirfd, path, flags, (long)args[3], 0, 0);
+    if (result < 0 || !read_only) return result;
+    return redirect_opened_fd(result, flags);
+}
+
 static __attribute__((noinline)) long handle_statx(const unsigned long *args) {
     char mapped[SC_BUF_MAX];
     int rw = rewrite_save_path(args[1], mapped);
-    long dirfd = rw ? AT_FDCWD : (long)args[0];
+    long dirfd = rw ? AT_FDCWD : (long)(int)args[0];
     long path = rw ? (long)mapped : (long)args[1];
     long probe_flags = (long)(args[2] & (AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH));
     struct stat resolved;
@@ -248,7 +286,11 @@ static __attribute__((noinline)) long handle_path0(int nr, const unsigned long *
     char mapped[SC_BUF_MAX];
     int rw = rewrite_save_path(args[0], mapped);
     long path = rw ? (long)mapped : (long)args[0];
-    if (nr == __NR_truncate && is_expansion_at(AT_FDCWD, path)) return -EACCES;
+    if (nr == __NR_truncate &&
+        (is_readonly_apk_path(args[0]) || is_readonly_apk_path((unsigned long)path) ||
+         is_expansion_at(AT_FDCWD, path))) {
+        return -EACCES;
+    }
     return raw_svc(nr, path, (long)args[1], 0, 0, 0, 0);
 }
 
@@ -279,60 +321,47 @@ static __attribute__((noinline)) long handle_inotify_watch(const unsigned long *
 }
 
 static __attribute__((noinline)) long handle_symlinkat(const unsigned long *args) {
-    char mapped[SC_BUF_MAX];
-    if (rewrite_save_path(args[2], mapped))
-        return raw_svc(__NR_symlinkat, (long)args[0], AT_FDCWD, (long)mapped, 0, 0, 0);
-    return raw_svc(__NR_symlinkat, (long)args[0], (long)args[1], (long)args[2], 0, 0, 0);
+    char target_mapped[SC_BUF_MAX];
+    char link_mapped[SC_BUF_MAX];
+    int target_rw = rewrite_save_path(args[0], target_mapped);
+    int link_rw = rewrite_save_path(args[2], link_mapped);
+    long target = target_rw ? (long)target_mapped : (long)args[0];
+    long newdirfd = link_rw ? AT_FDCWD : (long)(int)args[1];
+    long linkpath = link_rw ? (long)link_mapped : (long)args[2];
+    if (is_readonly_apk_path(args[2]) || is_readonly_apk_path((unsigned long)linkpath)) {
+        return -EACCES;
+    }
+    return raw_svc(__NR_symlinkat, target, newdirfd, linkpath, 0, 0, 0);
 }
 
 static __attribute__((noinline)) long handle_openat2(const unsigned long *args) {
+    if (!valid_user_ptr(args[2])) return -EFAULT;
+    if (args[3] < sizeof(struct sc_open_how)) return -EINVAL;
+    struct sc_open_how how;
+    memcpy(&how, (const void *)args[2], sizeof(how));
     char mapped[SC_BUF_MAX];
     int rw = rewrite_save_path(args[1], mapped);
-    long dirfd = rw ? AT_FDCWD : (long)args[0];
+    long dirfd = rw ? AT_FDCWD : (long)(int)args[0];
     long path = rw ? (long)mapped : (long)args[1];
-    int has_how = valid_user_ptr(args[2]) && args[3] >= 8;
-    int flags = 0;
-    int read_only = 0;
-    if (has_how) {
-        uint64_t flags64 = 0;
-        memcpy(&flags64, (const void *)args[2], sizeof(flags64));
-        flags = (int)flags64;
-        read_only = !(flags & (O_ACCMODE | O_CREAT | O_TRUNC));
-        if (!read_only && is_expansion_at(dirfd, path)) return -EACCES;
+    int flags = (int)how.flags;
+    int read_only = !(flags & (O_ACCMODE | O_CREAT | O_TRUNC));
+    if (!read_only && (is_readonly_apk_path(args[1]) || is_readonly_apk_path((unsigned long)path) ||
+                       is_expansion_at(dirfd, path))) {
+        return -EACCES;
     }
-    long result = raw_svc(__NR_openat2, dirfd, path, (long)args[2], (long)args[3], 0, 0);
-    if (result < 0 || !has_how || !read_only) return result;
-    struct stat opened;
-    if (raw_svc(__NR_fstat, (int)result, (long)&opened, 0, 0, 0, 0) != 0) return result;
-    const struct expansion *obb = expansion_for(&opened);
-    const struct save_map *sm = find_save_map_by_inode(&opened);
-    if (sm) {
-        (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
-        result = raw_svc(__NR_openat, AT_FDCWD, (long)sm->to,
-                         flags | O_DIRECTORY | O_NOFOLLOW, 0, 0, 0);
-        if (result >= 0 && !matches((int)result, &sm->guest)) {
-            (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
-            result = -ESTALE;
-        }
-        if (result >= 0) __atomic_fetch_add((unsigned int *)&sm->opens, 1, __ATOMIC_RELAXED);
-    } else if (!(flags & O_PATH) && obb) {
-        __atomic_fetch_add(&expansion_reads, 1, __ATOMIC_RELAXED);
-        (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
-        long open_flags = obb->has_source_fd ? (flags & ~O_NOFOLLOW) : (flags | O_NOFOLLOW);
-        result = raw_svc(__NR_openat, AT_FDCWD, (long)obb->target,
-                         open_flags, 0, 0, 0);
-        if (result >= 0 && !matches((int)result, &obb->source)) {
-            (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
-            result = -ESTALE;
-        }
-    }
-    return result;
+    // Zygote's seccomp filter on Android 16 may block openat2; when resolve == 0,
+    // dispatch directly through the allowed openat syscall.
+    long result = (how.resolve == 0)
+        ? raw_svc(__NR_openat, dirfd, path, flags, (long)how.mode, 0, 0)
+        : raw_svc(__NR_openat2, dirfd, path, (long)args[2], (long)args[3], 0, 0);
+    if (result < 0 || !read_only) return result;
+    return redirect_opened_fd(result, flags);
 }
 
 static __attribute__((noinline)) long handle_readlinkat(const unsigned long *args) {
     char mapped[SC_BUF_MAX];
     int rw = rewrite_save_path(args[1], mapped);
-    long dirfd = rw ? AT_FDCWD : (long)args[0];
+    long dirfd = rw ? AT_FDCWD : (long)(int)args[0];
     long path = rw ? (long)mapped : (long)args[1];
     long rc = raw_svc(__NR_readlinkat, dirfd, path, (long)args[2], (long)args[3], 0, 0);
     if (rc > 0 && rc < SC_BUF_MAX && valid_user_ptr(args[2]) && (size_t)args[3] > 0) {
@@ -354,21 +383,26 @@ static __attribute__((noinline)) long handle_readlinkat(const unsigned long *arg
 static __attribute__((noinline)) long handle_path_at(int nr, const unsigned long *args) {
     char mapped[SC_BUF_MAX];
     int rw = rewrite_save_path(args[1], mapped);
-    long dirfd = rw ? AT_FDCWD : (long)args[0];
+    long dirfd = rw ? AT_FDCWD : (long)(int)args[0];
     long path = rw ? (long)mapped : (long)args[1];
-    if (expansion_count) {
-        if ((nr == __NR_faccessat || nr == __NR_faccessat2) &&
-            ((int)args[2] & W_OK) && is_expansion_at(dirfd, path)) {
-            return -EACCES;
-        }
-        if ((nr == __NR_unlinkat || nr == __NR_utimensat) &&
-            is_expansion_at(dirfd, path)) {
-            return -EACCES;
-        }
-        if ((nr == __NR_fchmodat || nr == __NR_fchmodat2 || nr == __NR_fchownat) &&
-            is_expansion_at(dirfd, path)) {
-            return -EPERM;
-        }
+    int ro_apk = is_readonly_apk_path(args[1]) || is_readonly_apk_path((unsigned long)path);
+    if ((nr == __NR_faccessat || nr == __NR_faccessat2) &&
+        ((int)args[2] & W_OK) && (ro_apk || is_expansion_at(dirfd, path))) {
+        return -EACCES;
+    }
+    if ((nr == __NR_unlinkat || nr == __NR_utimensat || nr == __NR_mkdirat) &&
+        (ro_apk || (nr != __NR_mkdirat && is_expansion_at(dirfd, path)))) {
+        return -EACCES;
+    }
+    if ((nr == __NR_fchmodat || nr == __NR_fchmodat2 || nr == __NR_fchownat) &&
+        (ro_apk || is_expansion_at(dirfd, path))) {
+        return -EPERM;
+    }
+    if (nr == __NR_faccessat2 && (long)args[3] == 0) {
+        return raw_svc(__NR_faccessat, dirfd, path, (long)args[2], 0, 0, 0);
+    }
+    if (nr == __NR_fchmodat2 && (long)args[3] == 0) {
+        return raw_svc(__NR_fchmodat, dirfd, path, (long)args[2], 0, 0, 0);
     }
     return raw_svc(nr, dirfd, path, (long)args[2], (long)args[3], 0, 0);
 }
@@ -377,10 +411,14 @@ static __attribute__((noinline)) long handle_dual_path(int nr, const unsigned lo
     char old_mapped[SC_BUF_MAX], new_mapped[SC_BUF_MAX];
     int old_rw = rewrite_save_path(args[1], old_mapped);
     int new_rw = rewrite_save_path(args[3], new_mapped);
-    long old_dir = old_rw ? AT_FDCWD : (long)args[0];
+    long old_dir = old_rw ? AT_FDCWD : (long)(int)args[0];
     long old_p = old_rw ? (long)old_mapped : (long)args[1];
-    long new_dir = new_rw ? AT_FDCWD : (long)args[2];
+    long new_dir = new_rw ? AT_FDCWD : (long)(int)args[2];
     long new_p = new_rw ? (long)new_mapped : (long)args[3];
+    if (is_readonly_apk_path(args[1]) || is_readonly_apk_path((unsigned long)old_p) ||
+        is_readonly_apk_path(args[3]) || is_readonly_apk_path((unsigned long)new_p)) {
+        return -EACCES;
+    }
     if ((nr == __NR_renameat || nr == __NR_renameat2) &&
         (is_expansion_at(old_dir, old_p) || is_expansion_at(new_dir, new_p))) {
         return -EACCES;
@@ -448,6 +486,13 @@ static void handle_sigprocmask_trap(unsigned long *args, ucontext_t *frame) {
 
 SC_INTERNAL void archive_dispatch(int sig, siginfo_t *info, void *context) {
     if (info->si_code != SYS_SECCOMP || info->si_errno != APK_TRAP) {
+        if (info->si_code == SYS_SECCOMP && context != NULL) {
+            ucontext_t *f = (ucontext_t *)context;
+            if ((uintptr_t)f->uc_mcontext.pc == (uintptr_t)raw_svc_resume) {
+                f->uc_mcontext.regs[0] = (unsigned long)(-ENOSYS);
+                return;
+            }
+        }
         if (guest_sigsys_set) {
             if (guest_sigsys_handler == (unsigned long)SIG_IGN) return;
             if (guest_sigsys_handler > 1UL) {
@@ -507,9 +552,21 @@ SC_INTERNAL void archive_dispatch(int sig, siginfo_t *info, void *context) {
         args[0] = (unsigned long)handle_symlinkat(args);
     } else if (nr == __NR_renameat || nr == __NR_renameat2 || nr == __NR_linkat) {
         args[0] = (unsigned long)handle_dual_path(nr, args);
+    } else if (nr == __NR_execve) {
+        args[0] = (unsigned long)handle_execve_trap(args[0],
+                                                    (const char *const *)args[1],
+                                                    (const char *const *)args[2]);
+    } else if (nr == __NR_execveat) {
+        args[0] = (unsigned long)handle_execve_trap(args[1],
+                                                    (const char *const *)args[2],
+                                                    (const char *const *)args[3]);
     } else {
         args[0] = (unsigned long)raw_svc(nr, (long)args[0], (long)args[1], (long)args[2],
                                           (long)args[3], (long)args[4], (long)args[5]);
     }
     errno = saved;
 }
+
+#ifdef XRDROID_SECCOMP_SINGLE_TU
+#include "seccomp_exec.c"
+#endif

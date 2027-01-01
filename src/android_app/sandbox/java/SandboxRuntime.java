@@ -8,11 +8,13 @@ import android.os.IBinder;
 import android.os.Process;
 import android.util.Log;
 import dalvik.system.PathClassLoader;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Map;
 
 /**
  * Sanbuff-faithful guest bootstrap (vdesk_bootstrap.c + vdesk_app_bind.c +
@@ -31,6 +33,7 @@ final class SandboxRuntime {
     static native void registerSaveDirectory(String host, String guest);
     static native void registerPathPrefix(String from, String to, boolean skipVenture);
     static native void registerExactFile(String from, String to);
+    static native void registerReadOnlyPrefix(String path);
     static native void registerExpansion(String marker, String source);
     static native void registerExpansionFd(String marker, int fd);
     static native void mountVirtualFs();
@@ -194,8 +197,8 @@ final class SandboxRuntime {
         registerOptionalDir(hostExtFiles, layout.externalFiles);
         registerOptionalDir(hostExtCache, layout.externalCache);
 
-        registerOptionalPrefix("/data/data/" + guestPkg, layout.root, false);
         registerOptionalPrefix("/data/user/0/" + guestPkg, layout.root, false);
+        registerOptionalPrefix("/data/data/" + guestPkg, layout.root, false);
         registerOptionalPrefix("/data/user_de/0/" + guestPkg, layout.root, false);
         registerOptionalPrefix("/data/app/" + guestPkg, buildDir, false);
         if (layout.externalFiles != null) {
@@ -220,6 +223,32 @@ final class SandboxRuntime {
             registerExactFile("/proc/" + Process.myPid() + "/cmdline", cmdFile.getPath());
         } catch (IOException e) {
             Log.w(TAG, "Cannot prepare virtual cmdline: " + e.getMessage());
+        }
+
+        // Redirect /proc/self/environ and /proc/<pid>/environ -> sanitized .environ.<pid>.
+        try {
+            String hostPkg = appCtx.getPackageName();
+            ByteArrayOutputStream envOut = new ByteArrayOutputStream();
+            for (Map.Entry<String, String> entry : System.getenv().entrySet()) {
+                String k = entry.getKey();
+                String v = entry.getValue();
+                if (k == null || v == null) continue;
+                if (containsHostArtifact(k) || containsHostArtifact(v)) continue;
+                String cleanVal = (hostPkg != null && !hostPkg.isEmpty())
+                        ? v.replace(hostPkg, guestPkg) : v;
+                envOut.write((k + "=" + cleanVal).getBytes(StandardCharsets.UTF_8));
+                envOut.write(0);
+            }
+            if (envOut.size() == 0) {
+                envOut.write("ANDROID_DATA=/data\0".getBytes(StandardCharsets.UTF_8));
+            }
+            File envFile = new File(layout.tmpDir, ".environ." + Process.myPid());
+            Files.write(envFile.toPath(), envOut.toByteArray());
+            registerExactFile("/proc/self/environ", envFile.getPath());
+            registerExactFile("/proc/thread-self/environ", envFile.getPath());
+            registerExactFile("/proc/" + Process.myPid() + "/environ", envFile.getPath());
+        } catch (IOException e) {
+            Log.w(TAG, "Cannot prepare virtual environ: " + e.getMessage());
         }
 
         File externalObbDir = GameDataDirs.mountForGuest(appCtx, guestPkg);
@@ -253,8 +282,19 @@ final class SandboxRuntime {
             }
         }
 
+        // Protect the guest APK file as read-only (while leaving sibling oat/ writable).
+        try {
+            registerReadOnlyPrefix(guestApk.getPath());
+        } catch (IllegalStateException e) {
+            Log.w(TAG, "Read-only APK prefix skipped: " + e.getMessage());
+        }
+
         // Mount seccomp-bpf filter (guest already reads its own guestApk).
         mountVirtualFs();
+    }
+
+    private static boolean containsHostArtifact(String s) {
+        return s.contains("libnative.so") || s.contains("libvhost.so") || s.contains("sanbuff");
     }
 
     private static void registerOptionalDir(File hostDir, File guestDir) {
