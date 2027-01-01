@@ -4,12 +4,24 @@
 #include "quest_layer/pico_layer.h"
 
 #include <array>
+#include <cstring>
+#include <mutex>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace venture::quest_layer {
 namespace {
+
+struct ControllerSpace {
+  XrSession session;
+  XrPath user;
+};
+
+std::mutex controller_mutex;
+std::unordered_map<XrAction, XrActionSet> controller_actions;
+std::unordered_map<XrSpace, ControllerSpace> controller_spaces;
 
 constexpr std::string_view kTouch = "/interaction_profiles/oculus/touch_controller";
 constexpr std::string_view kTouchPlus = "/interaction_profiles/meta/touch_controller_plus";
@@ -114,6 +126,109 @@ XrResult translate_bindings(Instance& instance, XrInstance handle,
 }
 
 }  // namespace
+
+void input_forget_session(XrSession session) {
+  std::lock_guard lock(controller_mutex);
+  std::erase_if(controller_spaces, [&](const auto& entry) { return entry.second.session == session; });
+}
+
+void input_forget_instance() {
+  std::lock_guard lock(controller_mutex);
+  controller_actions.clear();
+  controller_spaces.clear();
+}
+
+void input_forget_space(XrSpace space) {
+  std::lock_guard lock(controller_mutex);
+  controller_spaces.erase(space);
+}
+
+XRAPI_ATTR XrResult XRAPI_CALL create_action(XrActionSet set, const XrActionCreateInfo* info, XrAction* action) {
+  const auto instance = current_instance();
+  if (!instance || !instance->create_action) return XR_ERROR_HANDLE_INVALID;
+  const auto res = instance->create_action(set, info, action);
+  if (XR_SUCCEEDED(res) && info && action &&
+      info->actionType == XR_ACTION_TYPE_POSE_INPUT &&
+      std::strcmp(info->actionName, "get_hand_pose") == 0) {
+    std::lock_guard lock(controller_mutex);
+    controller_actions[*action] = set;
+  }
+  return res;
+}
+
+XRAPI_ATTR XrResult XRAPI_CALL destroy_action(XrAction action) {
+  const auto instance = current_instance();
+  if (!instance || !instance->destroy_action) return XR_ERROR_HANDLE_INVALID;
+  const auto res = instance->destroy_action(action);
+  if (XR_SUCCEEDED(res)) {
+    std::lock_guard lock(controller_mutex);
+    controller_actions.erase(action);
+  }
+  return res;
+}
+
+XRAPI_ATTR XrResult XRAPI_CALL destroy_action_set(XrActionSet set) {
+  const auto instance = current_instance();
+  if (!instance || !instance->destroy_action_set) return XR_ERROR_HANDLE_INVALID;
+  const auto res = instance->destroy_action_set(set);
+  if (XR_SUCCEEDED(res)) {
+    std::lock_guard lock(controller_mutex);
+    std::erase_if(controller_actions, [&](const auto& entry) { return entry.second == set; });
+  }
+  return res;
+}
+
+XRAPI_ATTR XrResult XRAPI_CALL create_action_space(XrSession session, const XrActionSpaceCreateInfo* info,
+                                                   XrSpace* space) {
+  auto instance = find_session(session);
+  if (!instance || !instance->create_action_space) return XR_ERROR_HANDLE_INVALID;
+  const auto res = instance->create_action_space(session, info, space);
+  if (XR_SUCCEEDED(res) && info && space && info->subactionPath != XR_NULL_PATH) {
+    std::lock_guard lock(controller_mutex);
+    if (controller_actions.contains(info->action))
+      controller_spaces[*space] = {session, info->subactionPath};
+  }
+  return res;
+}
+
+XRAPI_ATTR XrResult XRAPI_CALL locate_space(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation* location) {
+  ControllerSpace grip{};
+  bool is_controller_grip = false;
+  {
+    std::lock_guard lock(controller_mutex);
+    if (const auto it = controller_spaces.find(space); it != controller_spaces.end()) {
+      grip = it->second;
+      is_controller_grip = true;
+    }
+  }
+  const auto instance = is_controller_grip ? find_session(grip.session) : current_instance();
+  if (!instance || !instance->locate_space) return XR_ERROR_HANDLE_INVALID;
+  auto res = instance->locate_space(space, base, time, location);
+  if (res == XR_ERROR_VALIDATION_FAILURE && location && location->type == XR_TYPE_SPACE_LOCATION) {
+    auto* velocity = static_cast<XrSpaceVelocity*>(location->next);
+    if (velocity && velocity->type == XR_TYPE_SPACE_VELOCITY && !velocity->next) {
+      XrSpaceLocation pose{XR_TYPE_SPACE_LOCATION};
+      const auto retry = instance->locate_space(space, base, time, &pose);
+      if (XR_SUCCEEDED(retry)) {
+        location->locationFlags = pose.locationFlags;
+        location->pose = pose.pose;
+        velocity->velocityFlags = 0;
+        res = retry;
+        PICO_LOG_ONCE("shim: located space without velocity after validation failure");
+      }
+    }
+  }
+  if (XR_FAILED(res) || !location || !location->locationFlags || !is_controller_grip) return res;
+  if (instance->hand_tracking.actions && instance->hand_tracking.actions->uses_hands(grip.session, grip.user)) {
+    location->locationFlags = 0;
+    for (auto* next = static_cast<XrBaseOutStructure*>(location->next); next; next = next->next) {
+      if (next->type == XR_TYPE_SPACE_VELOCITY)
+        reinterpret_cast<XrSpaceVelocity*>(next)->velocityFlags = 0;
+    }
+    PICO_LOG_ONCE("shim: masked Meta controller grip in PICO hand profile");
+  }
+  return res;
+}
 
 XRAPI_ATTR XrResult XRAPI_CALL suggest_bindings(XrInstance handle,
                                                 const XrInteractionProfileSuggestedBinding* info) {

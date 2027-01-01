@@ -31,6 +31,11 @@ public final class GameStore {
     private GameStore() {}
     private static final String HOST = "com.xrdroid.venture";
     private static final String PACKAGE = "[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+";
+    private static volatile boolean sLaunching;
+
+    public static boolean isLaunching() {
+        return sLaunching;
+    }
 
     private static Path root(File files) {
         return files.toPath().resolve("virtual");
@@ -380,20 +385,26 @@ public final class GameStore {
             Log.i("XRdroid", "Venture game ready " + pkg + " launch=" + launch);
             if (launch) {
                 String scope = info.getString("ownerScope");
-                if (!isActiveBuild(context.getFilesDir(), key) || !SandboxSession.canReuse(key, scope)) {
-                    stopRunningGuest(context, pkg);
-                }
-                SandboxSession session = scope.isEmpty()
-                        ? SandboxSession.beginLocal(key, info, archive.getLongVersionCode())
-                        : SandboxSession.beginStore(key, scope, info, archive.getLongVersionCode());
+                sLaunching = true;
                 try {
-                    select(context, key);
-                    context.startActivity(new Intent(context, StubActivity.class).setAction(Intent.ACTION_MAIN)
-                            .addCategory("org.khronos.openxr.intent.category.IMMERSIVE_HMD")
-                            .addCategory("com.picovr.intent.category.VR").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-                } catch (Exception failure) {
-                    SandboxSession.cancel(session);
-                    throw failure;
+                    if (!isActiveBuild(context.getFilesDir(), key) || !SandboxSession.canReuse(key, scope)) {
+                        stopRunningGuest(context, pkg);
+                    }
+                    SandboxSession session = scope.isEmpty()
+                            ? SandboxSession.beginLocal(key, info, archive.getLongVersionCode())
+                            : SandboxSession.beginStore(key, scope, info, archive.getLongVersionCode());
+                    try {
+                        select(context, key);
+                        context.startActivity(new Intent(context, StubActivity.class).setAction(Intent.ACTION_MAIN)
+                                .addCategory("org.khronos.openxr.intent.category.IMMERSIVE_HMD")
+                                .addCategory("com.picovr.intent.category.VR").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                        com.xrdroid.venture.VentureActivity.hideForGuestLaunch();
+                    } catch (Exception failure) {
+                        SandboxSession.cancel(session);
+                        throw failure;
+                    }
+                } finally {
+                    sLaunching = false;
                 }
             }
             return null;

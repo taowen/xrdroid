@@ -87,6 +87,13 @@ public final class GuestPlatformInit extends PlatformInit.WithOpenXr {
         if (attached) return;
         activeBuildKey = buildKey;
         boolean offline = false;
+        try {
+            File noBackup = hostContext.getNoBackupFilesDir();
+            if (noBackup != null) {
+                Os.setenv("VENTURE_HAND_PROFILE_DIR", noBackup.getAbsolutePath(), true);
+            }
+        } catch (ErrnoException | RuntimeException ignored) {
+        }
         if (obbDir != null) {
             try {
                 Os.setenv("VENTURE_GAME_OBB_DIR", obbDir, true);

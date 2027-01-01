@@ -43,6 +43,10 @@ public final class DownloadService extends Service {
         if (workers > 0 && !requested) start();
     }
 
+    static boolean isActive() {
+        return workers > 0 || requested;
+    }
+
     private static void start() {
         Context app = Native.appContext;
         try {

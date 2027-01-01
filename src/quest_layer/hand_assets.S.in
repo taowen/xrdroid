@@ -1,0 +1,12 @@
+.section .rodata.xrdroid_hand_templates,"a",%progbits
+.balign 4
+.global xrDroidHandTemplateLeft
+.hidden xrDroidHandTemplateLeft
+xrDroidHandTemplateLeft:
+.incbin "@CMAKE_CURRENT_SOURCE_DIR@/hand_assets/left.bin"
+
+.balign 4
+.global xrDroidHandTemplateRight
+.hidden xrDroidHandTemplateRight
+xrDroidHandTemplateRight:
+.incbin "@CMAKE_CURRENT_SOURCE_DIR@/hand_assets/right.bin"

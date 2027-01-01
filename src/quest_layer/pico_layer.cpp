@@ -10,6 +10,10 @@
 #include "common/json.h"
 #include "common/paths.h"
 #include "quest_layer/unity_pause_bridge.h"
+#ifdef __ANDROID__
+#include "quest_layer/hand_mesh_profile.h"
+#include "quest_layer/ovr_hand_bridge.h"
+#endif
 #ifdef VENTURE_DEBUG_INPUT
 #include "quest_layer/pico_debug_hooks.h"
 #endif
@@ -130,6 +134,7 @@ xr::LayerBudget query_layer_budget(const Instance& instance, XrSystemId system) 
 void forget_session_state(XrSession session, const Instance& instance) {
   hands::forget(session);
   if (instance.hand_tracking.actions) instance.hand_tracking.actions->forget(session);
+  input_forget_session(session);
   frame_forget_session(session);
 }
 
@@ -200,6 +205,11 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_instance(XrInstance handle) {
     last = instances.empty();
   }
   for (const auto& s : doomed) s->stats.finish(s->id);
+#ifdef __ANDROID__
+  if (owned->hand_tracking.mesh_profile)
+    xrdroid::ovr::forget(owned->hand_tracking.mesh_profile.get());
+#endif
+  if (last) input_forget_instance();
   const auto result = owned->destroy_instance(handle);
 #ifdef VENTURE_DEBUG_INPUT
   if (last) debug_input::reset();
@@ -258,6 +268,11 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
     if (instance.hand_tracking.actions) {
       if (name == "xrAttachSessionActionSets") return fn(&attach_action_sets);
       if (name == "xrSyncActions") return fn(&sync_actions);
+      if (instance.create_action && name == "xrCreateAction") return fn(&create_action);
+      if (instance.destroy_action && name == "xrDestroyAction") return fn(&destroy_action);
+      if (instance.destroy_action_set && name == "xrDestroyActionSet") return fn(&destroy_action_set);
+      if (instance.create_action_space && name == "xrCreateActionSpace") return fn(&create_action_space);
+      if (instance.locate_space && name == "xrLocateSpace") return fn(&locate_space);
     }
     if (name == "xrCreateHandTrackerEXT") return fn(&create_hand_tracker);
     if (name == "xrDestroyHandTrackerEXT") return fn(&hands::destroy);
@@ -528,7 +543,25 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
     resolve(next, *handle, "xrDestroyHandTrackerEXT", hand.destroy);
     resolve(next, *handle, "xrLocateHandJointsEXT", hand.locate);
   }
-  if (use_hand_actions) hand.actions = hands::Actions::prepare(*handle, next);
+  if (use_hand_actions) {
+    hand.actions = hands::Actions::prepare(*handle, next);
+    resolve(next, *handle, "xrCreateAction", state->create_action);
+    resolve(next, *handle, "xrDestroyAction", state->destroy_action);
+    resolve(next, *handle, "xrDestroyActionSet", state->destroy_action_set);
+    resolve(next, *handle, "xrCreateActionSpace", state->create_action_space);
+  }
+#ifdef __ANDROID__
+  if (hand.mesh) {
+    std::string profile_dir;
+    if (const char* dir = std::getenv("VENTURE_HAND_PROFILE_DIR"); dir && *dir) {
+      profile_dir = dir;
+    } else if (const char* obb = std::getenv("VENTURE_GAME_OBB_DIR"); obb && *obb) {
+      profile_dir = (std::filesystem::path(obb) / "venture").string();
+    }
+    hand.mesh_profile = std::make_shared<xrdroid::HandMeshProfile>(std::move(profile_dir));
+    xrdroid::ovr::install();
+  }
+#endif
   state->haptics.pcm = state->emulates("XR_FB_haptic_pcm");
   state->haptics.envelope = state->emulates("XR_FB_haptic_amplitude_envelope");
   if (state->haptics.pcm || state->haptics.envelope) {
@@ -551,6 +584,11 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
 }
 
 }  // namespace
+
+std::shared_ptr<Instance> current_instance() {
+  std::shared_lock lock(registry_mutex);
+  return newest;
+}
 
 std::shared_ptr<Instance> find_instance(XrInstance handle) {
   std::shared_lock lock(registry_mutex);

@@ -4,6 +4,10 @@
 #include "quest_layer/hand_actions.h"
 #include "quest_layer/pico_log.h"
 #include "runtime/xr/hands.h"
+#ifdef __ANDROID__
+#include "quest_layer/hand_mesh_profile.h"
+#include "quest_layer/ovr_hand_bridge.h"
+#endif
 
 #include <array>
 #include <cmath>
@@ -119,6 +123,15 @@ XRAPI_ATTR XrResult XRAPI_CALL mesh(XrHandTrackerEXT tracker, XrHandTrackingMesh
   const auto hand = find(tracker);
   if (!hand) return XR_ERROR_HANDLE_INVALID;
   if (!hand->runtime.mesh || !hand->default_joints) return XR_ERROR_FUNCTION_UNSUPPORTED;
+#ifdef __ANDROID__
+  if (hand->runtime.mesh_profile) {
+    xrdroid::ovr::install();
+    const XrHandEXT xr_hand = hand->left ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
+    const auto bound = hand->runtime.mesh_profile->bind(xr_hand);
+    xrdroid::ovr::setBindSource(xr_hand, hand->runtime.mesh_profile.get(), bound->joints);
+    return bound->read(*out);
+  }
+#endif
   return xr::copy_hand_mesh(xr::hand_model(hand->left), out);
 }
 
@@ -140,34 +153,73 @@ XRAPI_ATTR XrResult XRAPI_CALL locate(XrHandTrackerEXT tracker, const XrHandJoin
     hand->native_pinched = false;
   }
   if (XR_FAILED(result)) return result;
+#ifdef __ANDROID__
+  const XrHandEXT xr_hand = hand->left ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
+  if (hand->runtime.mesh_profile) {
+    hand->runtime.mesh_profile->observe(xr_hand, *joints);
+    xrdroid::ovr::observe(xr_hand, hand->runtime.mesh_profile.get(), *joints);
+  }
+#endif
   if (outputs.scale) {
+#ifdef __ANDROID__
+    const auto scaled = hand->runtime.mesh_profile
+                            ? hand->runtime.mesh_profile->applyScale(xr_hand, *joints, outputs.velocities, *outputs.scale)
+                            : xr::hand_scale(hand->left, *joints, outputs.velocities, *outputs.scale);
+#else
     const auto scaled = xr::hand_scale(hand->left, *joints, outputs.velocities, *outputs.scale);
+#endif
     if (XR_FAILED(scaled)) return scaled;
   }
   if (outputs.aim) {
-    Actions::Sample native;
-    if (joints->isActive && hand->runtime.actions)
-      native = hand->runtime.actions->sample(hand->session, hand->left, *info);
-    std::lock_guard lock(mutex);
-    auto& aim = *outputs.aim;
-    xr::hand_aim(*joints, hand->pinching, aim);
-    if (aim.status & XR_HAND_TRACKING_AIM_VALID_BIT_FB) {
-      if (native.ray) aim.aimPose = *native.ray;
-      if (native.pinch) aim.pinchStrengthIndex = *native.pinch;
-      if (native.pinching) {
-        hand->native_pinched = *native.pinching;
-      } else if (native.pinch) {
-        // A relaxed hand can still report a partial pinch. Leave a
-        // dead band between pressing and releasing the index finger.
-        hand->native_pinched = *native.pinch >= (hand->native_pinched ? 0.65f : 0.85f);
-      }
-      if (native.pinching || native.pinch) {
+    const bool actions_attached = hand->runtime.actions && hand->runtime.actions->attached(hand->session);
+    if (actions_attached) {
+      Actions::Sample native;
+      if (joints->isActive)
+        native = hand->runtime.actions->sample(hand->session, hand->left, *info);
+#ifdef __ANDROID__
+      xrdroid::ovr::observeBareHand(xr_hand, joints->isActive && native.pinch.has_value() && native.ray.has_value());
+#endif
+      std::lock_guard lock(mutex);
+      auto& aim = *outputs.aim;
+      auto* next = aim.next;
+      aim = {XR_TYPE_HAND_TRACKING_AIM_STATE_FB};
+      aim.next = next;
+      aim.aimPose.orientation.w = 1;
+      if (joints->isActive && native.pinch.has_value()) {
+        XrHandTrackingAimStateFB derived{XR_TYPE_HAND_TRACKING_AIM_STATE_FB};
+        xr::hand_aim(*joints, hand->pinching, derived);
+        aim.status = XR_HAND_TRACKING_AIM_COMPUTED_BIT_FB;
+        constexpr XrHandTrackingAimFlagsFB kOtherPinches =
+            XR_HAND_TRACKING_AIM_MIDDLE_PINCHING_BIT_FB |
+            XR_HAND_TRACKING_AIM_RING_PINCHING_BIT_FB |
+            XR_HAND_TRACKING_AIM_LITTLE_PINCHING_BIT_FB;
+        aim.status |= derived.status & kOtherPinches;
+        aim.pinchStrengthMiddle = derived.pinchStrengthMiddle;
+        aim.pinchStrengthRing = derived.pinchStrengthRing;
+        aim.pinchStrengthLittle = derived.pinchStrengthLittle;
+        aim.pinchStrengthIndex = *native.pinch;
+        if (native.pinching) {
+          hand->native_pinched = *native.pinching;
+        } else {
+          // A relaxed hand can still report a partial pinch. Leave a
+          // dead band between pressing and releasing the index finger.
+          hand->native_pinched = *native.pinch >= (hand->native_pinched ? 0.65f : 0.85f);
+        }
         if (hand->native_pinched) aim.status |= XR_HAND_TRACKING_AIM_INDEX_PINCHING_BIT_FB;
-        else aim.status &= ~XR_HAND_TRACKING_AIM_INDEX_PINCHING_BIT_FB;
+        if (native.ray) {
+          aim.aimPose = *native.ray;
+          aim.status |= XR_HAND_TRACKING_AIM_VALID_BIT_FB;
+        }
       } else {
+        hand->pinching.fill(false);
         hand->native_pinched = false;
       }
     } else {
+#ifdef __ANDROID__
+      xrdroid::ovr::observeBareHand(xr_hand, false);
+#endif
+      std::lock_guard lock(mutex);
+      xr::hand_aim(*joints, hand->pinching, *outputs.aim);
       hand->native_pinched = false;
     }
   }

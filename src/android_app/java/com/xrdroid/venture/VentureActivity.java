@@ -1,9 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.xrdroid.venture;
 
+import android.app.ActivityManager;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
+import android.content.Context;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.Process;
+import android.util.Log;
 import android.view.Choreographer;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -22,6 +29,63 @@ import org.libsdl.app.SDLActivity;
  * window is the shared C++ launcher in libventure.so.
  */
 public class VentureActivity extends SDLActivity {
+    private static volatile VentureActivity sInstance;
+    private static volatile boolean sVisible;
+    private static volatile boolean sSmokeMode;
+    private static volatile boolean sClosingAfterGuestExit;
+
+    static boolean isVisibleNow() {
+        return sVisible;
+    }
+
+    static boolean isSmokeMode() {
+        return sSmokeMode;
+    }
+
+    public static void hideForGuestLaunch() {
+        if (sSmokeMode) return;
+        final VentureActivity inst = sInstance;
+        if (inst == null || inst.isFinishing()) return;
+        inst.runOnUiThread(new Runnable() {
+            @Override public void run() {
+                if (!inst.isFinishing()) {
+                    Log.i("XRdroid", "Hiding 2D launcher window for VR game launch");
+                    inst.moveTaskToBack(true);
+                }
+            }
+        });
+    }
+
+    private static boolean isGuestComponent(ComponentName cn) {
+        return cn != null && cn.getClassName().startsWith("com.xrdroid.sandbox.");
+    }
+
+    static void finishAfterGuestExit(Context context) {
+        ActivityManager am = context.getSystemService(ActivityManager.class);
+        if (am != null) {
+            List<ActivityManager.AppTask> tasks = am.getAppTasks();
+            if (tasks != null) {
+                for (ActivityManager.AppTask task : tasks) {
+                    try {
+                        ActivityManager.RecentTaskInfo ti = task.getTaskInfo();
+                        if (ti == null) continue;
+                        boolean guestTask = isGuestComponent(ti.baseActivity)
+                                || isGuestComponent(ti.topActivity)
+                                || (ti.baseIntent != null && isGuestComponent(ti.baseIntent.getComponent()));
+                        if (guestTask) task.finishAndRemoveTask();
+                    } catch (RuntimeException ignored) {
+                    }
+                }
+            }
+        }
+        VentureActivity inst = sInstance;
+        if (inst != null && !inst.isFinishing() && !sVisible) {
+            sClosingAfterGuestExit = true;
+            Log.i("XRdroid", "Guest exited; closing hidden launcher task");
+            inst.finishAndRemoveTask();
+        }
+    }
+
     // Headset shells can deliver either raw sticks or pointer scroll events
     // with a non-mouse tool type. Route both through the launcher's SDL wheel.
     private float scrollRate;
@@ -53,6 +117,7 @@ public class VentureActivity extends SDLActivity {
 
     @Override public void onResume() {
         super.onResume();
+        sVisible = true;
         if (pausedClipboard != null) {
             ClipboardManager manager = getSystemService(ClipboardManager.class);
             if (manager != null && pausedClipboard == (Object) mClipboardHandler)
@@ -69,6 +134,7 @@ public class VentureActivity extends SDLActivity {
     }
 
     @Override public void onPause() {
+        sVisible = false;
         setScrollRate(0);
         Object handler = mClipboardHandler;
         if (handler instanceof ClipboardManager.OnPrimaryClipChangedListener) {
@@ -152,8 +218,10 @@ public class VentureActivity extends SDLActivity {
             List<String> out = new ArrayList<>();
             for (String line : Files.readAllLines(file.toPath(), StandardCharsets.UTF_8))
                 if (!line.isEmpty()) out.add(line);
+            sSmokeMode = !out.isEmpty();
             return out.toArray(new String[0]);
         } catch (Exception e) {
+            sSmokeMode = false;
             return new String[0];
         }
     }
@@ -166,8 +234,27 @@ public class VentureActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        sInstance = this;
+        sClosingAfterGuestExit = false;
         super.onCreate(savedInstanceState);
         SignIn.deliverIntent(getIntent());
+    }
+
+    @Override
+    protected void onDestroy() {
+        super.onDestroy();
+        if (sInstance == this) {
+            sInstance = null;
+            sVisible = false;
+        }
+        if (sClosingAfterGuestExit && !DownloadService.isActive()) {
+            sClosingAfterGuestExit = false;
+            new Handler(Looper.getMainLooper()).post(new Runnable() {
+                @Override public void run() {
+                    Process.killProcess(Process.myPid());
+                }
+            });
+        }
     }
 
     @Override

@@ -40,6 +40,7 @@ bool Actions::ensure_created() {
         !get("xrCreateActionSpace", space_) || !get("xrLocateSpace", locate_) ||
         !get("xrGetActionStatePose", pose_) || !get("xrGetActionStateFloat", strength_) ||
         !get("xrGetActionStateBoolean", pressed_fn_)) return;
+    get("xrGetCurrentInteractionProfile", get_profile_);
 
     if (XR_FAILED(path(instance_, "/interaction_profiles/ext/hand_interaction_ext", &profile_))) return;
     std::array<XrPath, 2> aim_paths{}, pinch_paths{};
@@ -173,9 +174,35 @@ XrResult Actions::sync(XrSession session, const XrActionsSyncInfo* info) {
   } else {
     result = sync_(session, info);
   }
+  std::array<XrPath, 2> profiles{};
+  if (ready && get_profile_) {
+    for (unsigned side = 0; side < users_.size(); ++side) {
+      XrInteractionProfileState state{XR_TYPE_INTERACTION_PROFILE_STATE, nullptr, XR_NULL_PATH};
+      if (XR_SUCCEEDED(get_profile_(session, users_[side], &state)))
+        profiles[side] = state.interactionProfile;
+    }
+  }
   std::lock_guard lock(mutex_);
-  if (auto it = sessions_.find(session); it != sessions_.end()) it->second.synced = ready;
+  if (auto it = sessions_.find(session); it != sessions_.end()) {
+    it->second.synced = ready;
+    it->second.profiles = profiles;
+  }
   return result;
+}
+
+bool Actions::attached(XrSession session) {
+  std::lock_guard lock(mutex_);
+  return sessions_.contains(session);
+}
+
+bool Actions::uses_hands(XrSession session, XrPath user) {
+  std::lock_guard lock(mutex_);
+  const auto it = sessions_.find(session);
+  if (it == sessions_.end() || !it->second.synced) return false;
+  for (unsigned side = 0; side < users_.size(); ++side) {
+    if (user == users_[side]) return it->second.profiles[side] == profile_;
+  }
+  return false;
 }
 
 Actions::Sample Actions::sample(XrSession session, bool left, const XrHandJointsLocateInfoEXT& info) {
@@ -184,7 +211,7 @@ Actions::Sample Actions::sample(XrSession session, bool left, const XrHandJoints
   {
     std::lock_guard lock(mutex_);
     auto it = sessions_.find(session);
-    if (it == sessions_.end() || !it->second.synced) return {};
+    if (it == sessions_.end() || !it->second.synced || it->second.profiles[index] != profile_) return {};
     ray = it->second.rays[index];
   }
   Sample sample;

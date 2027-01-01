@@ -4,6 +4,12 @@
 #include <openxr/openxr.h>
 #include <memory>
 
+#ifdef __ANDROID__
+namespace xrdroid {
+class HandMeshProfile;
+}
+#endif
+
 namespace venture::quest_layer::hands {
 // Keep the runtime's real trackers. The only derived outputs are the
 // geometry and gestures the client explicitly enabled and the host lacks.
@@ -13,6 +19,9 @@ struct Runtime {
   PFN_xrDestroyHandTrackerEXT destroy = nullptr;
   PFN_xrLocateHandJointsEXT locate = nullptr;
   std::shared_ptr<class Actions> actions;
+#ifdef __ANDROID__
+  std::shared_ptr<xrdroid::HandMeshProfile> mesh_profile;
+#endif
   bool active() const { return aim || mesh || capsules; }
 };
 

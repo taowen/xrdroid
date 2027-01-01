@@ -1,12 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.xrdroid.venture;
 
+import android.app.ActivityManager;
 import android.app.Service;
 import android.content.Intent;
 import android.os.Binder;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.Parcel;
+import android.os.Process;
 import android.os.RemoteException;
+import com.xrdroid.sandbox.GameStore;
+import java.util.List;
 
 /**
  * The Meta Platform broker for games running in Venture's in-app sandbox
@@ -79,6 +85,31 @@ public final class PlatformService extends Service {
     @Override
     public IBinder onBind(Intent intent) {
         return binder;
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        new Handler(Looper.getMainLooper()).postDelayed(new Runnable() {
+            @Override public void run() {
+                if (GameStore.isLaunching() || DownloadService.isActive()
+                        || VentureActivity.isVisibleNow() || VentureActivity.isSmokeMode()) {
+                    return;
+                }
+                ActivityManager am = getSystemService(ActivityManager.class);
+                if (am != null) {
+                    List<ActivityManager.RunningAppProcessInfo> running = am.getRunningAppProcesses();
+                    if (running != null) {
+                        String stubName = getPackageName() + ":stub1";
+                        int uid = Process.myUid();
+                        for (ActivityManager.RunningAppProcessInfo p : running) {
+                            if (stubName.equals(p.processName) && p.uid == uid) return;
+                        }
+                    }
+                }
+                VentureActivity.finishAfterGuestExit(getApplicationContext());
+            }
+        }, 250);
+        return super.onUnbind(intent);
     }
 
     private boolean attachSandbox(int pid, String build, IBinder lifetime) {

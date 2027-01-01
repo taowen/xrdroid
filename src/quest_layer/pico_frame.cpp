@@ -422,6 +422,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_reference_space(XrSession session, const X
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL destroy_space(XrSpace space) {
+  input_forget_space(space);
   std::unique_lock lock(space_mutex);
   if (auto found = references.find(space); found != references.end()) {
     auto& ref = found->second;

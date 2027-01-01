@@ -70,6 +70,10 @@ struct Instance {
   PFN_xrLocateSpace locate_space = nullptr;
   PFN_xrCreateReferenceSpace create_reference_space = nullptr;
   PFN_xrDestroySpace destroy_space = nullptr;
+  PFN_xrCreateAction create_action = nullptr;
+  PFN_xrDestroyAction destroy_action = nullptr;
+  PFN_xrDestroyActionSet destroy_action_set = nullptr;
+  PFN_xrCreateActionSpace create_action_space = nullptr;
   PFN_xrDestroySwapchain destroy_swapchain = nullptr;
   PFN_xrCreateSwapchainAndroidSurfaceKHR create_surface = nullptr;
   PFN_xrUpdateSwapchainFB update_chain = nullptr;
@@ -130,6 +134,7 @@ inline XrResult enumerate(std::uint32_t capacity, std::uint32_t* count, T* out, 
 }
 
 // Registry accessors (pico_layer.cpp).
+std::shared_ptr<Instance> current_instance();
 std::shared_ptr<Instance> find_instance(XrInstance handle);
 std::shared_ptr<Session> find_session_state(XrSession handle);
 std::shared_ptr<Instance> find_session(XrSession handle);
@@ -185,6 +190,15 @@ XRAPI_ATTR XrResult XRAPI_CALL recommended_resolution(XrSession session,
                                                       XrRecommendedLayerResolutionMETA* out);
 
 // PICO 4 controller translation, hand tracking & haptics (pico_input.cpp).
+void input_forget_session(XrSession session);
+void input_forget_instance();
+void input_forget_space(XrSpace space);
+XRAPI_ATTR XrResult XRAPI_CALL create_action(XrActionSet set, const XrActionCreateInfo* info, XrAction* action);
+XRAPI_ATTR XrResult XRAPI_CALL destroy_action(XrAction action);
+XRAPI_ATTR XrResult XRAPI_CALL destroy_action_set(XrActionSet set);
+XRAPI_ATTR XrResult XRAPI_CALL create_action_space(XrSession session, const XrActionSpaceCreateInfo* info,
+                                                   XrSpace* space);
+XRAPI_ATTR XrResult XRAPI_CALL locate_space(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation* location);
 XRAPI_ATTR XrResult XRAPI_CALL suggest_bindings(XrInstance handle,
                                                 const XrInteractionProfileSuggestedBinding* info);
 XRAPI_ATTR XrResult XRAPI_CALL current_profile(XrSession session, XrPath user, XrInteractionProfileState* out);

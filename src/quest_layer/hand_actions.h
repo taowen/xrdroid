@@ -25,6 +25,8 @@ public:
     std::optional<bool> pinching;
   };
   Sample sample(XrSession session, bool left, const XrHandJointsLocateInfoEXT& info);
+  bool attached(XrSession session);
+  bool uses_hands(XrSession session, XrPath user);
   void forget(XrSession session);
 
 private:
@@ -43,6 +45,7 @@ private:
   PFN_xrGetActionStateFloat strength_{};
   PFN_xrGetActionStateBoolean pressed_fn_{};
   PFN_xrGetActionStatePose pose_{};
+  PFN_xrGetCurrentInteractionProfile get_profile_{};
   XrPath profile_{};
   XrActionSet set_{};
   XrAction aim_{}, pinch_{}, pinch_pressed_{};
@@ -50,6 +53,7 @@ private:
   std::array<XrActionSuggestedBinding, 6> bindings_{};
   struct Session {
     std::array<XrSpace, 2> rays{};
+    std::array<XrPath, 2> profiles{};
     bool synced = false;
   };
   std::mutex mutex_;

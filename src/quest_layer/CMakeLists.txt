@@ -29,8 +29,19 @@ if(TARGET Vulkan::Headers)
 endif()
 set_target_properties(venture_quest_layer PROPERTIES PREFIX "lib" CXX_VISIBILITY_PRESET hidden)
 if(ANDROID)
+  enable_language(ASM)
+  configure_file(hand_assets.S.in hand_assets.S @ONLY)
+  set_property(SOURCE "${CMAKE_CURRENT_BINARY_DIR}/hand_assets.S" PROPERTY OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/hand_assets/left.bin;${CMAKE_CURRENT_SOURCE_DIR}/hand_assets/right.bin")
+  target_sources(venture_quest_layer PRIVATE
+    hand_mesh_profile.cpp
+    ovr_hand_bridge.cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/hand_assets.S")
+  target_include_directories(venture_quest_layer PRIVATE "${PROJECT_SOURCE_DIR}/third_party/dobby")
   target_link_options(venture_quest_layer PRIVATE -Wl,--no-undefined)
-  target_link_libraries(venture_quest_layer PRIVATE android log)
+  target_link_libraries(venture_quest_layer PRIVATE
+    "${PROJECT_SOURCE_DIR}/third_party/dobby/${ANDROID_ABI}/libdobby.a"
+    android log)
   if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     target_compile_definitions(venture_quest_layer PRIVATE VENTURE_DEBUG_INPUT)
   endif()
