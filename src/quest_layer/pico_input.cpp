@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstring>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -19,9 +20,25 @@ struct ControllerSpace {
   XrPath user;
 };
 
+struct CachedProfile {
+  std::uint64_t generation = 0;
+  bool uses_hands = false;
+};
+struct SessionUserKey {
+  XrSession session;
+  XrPath user;
+  bool operator==(const SessionUserKey&) const = default;
+};
+struct SessionUserHash {
+  std::size_t operator()(const SessionUserKey& k) const noexcept {
+    return std::hash<XrSession>{}(k.session) ^ (std::hash<XrPath>{}(k.user) * 0x9e3779b97f4a7c15ULL);
+  }
+};
+
 std::mutex controller_mutex;
 std::unordered_map<XrAction, XrActionSet> controller_actions;
 std::unordered_map<XrSpace, ControllerSpace> controller_spaces;
+std::unordered_map<SessionUserKey, CachedProfile, SessionUserHash> profile_cache;
 
 constexpr std::string_view kTouch = "/interaction_profiles/oculus/touch_controller";
 constexpr std::string_view kTouchPlus = "/interaction_profiles/meta/touch_controller_plus";
@@ -56,6 +73,24 @@ constexpr std::array<std::string_view, 4> kRightOnlyComponents{{
     "/input/b/click",
     "/input/b/touch",
 }};
+
+bool pico_uses_hands(const Instance& instance, XrSession session, XrPath user) {
+  if (!instance.get_current_profile || instance.hand_interaction_profile == XR_NULL_PATH) return false;
+  const auto gen = instance.profile_generation.load(std::memory_order_acquire);
+  const SessionUserKey key{session, user};
+  {
+    std::lock_guard lock(controller_mutex);
+    if (const auto it = profile_cache.find(key); it != profile_cache.end() && it->second.generation == gen)
+      return it->second.uses_hands;
+  }
+  XrInteractionProfileState state{XR_TYPE_INTERACTION_PROFILE_STATE, nullptr, XR_NULL_PATH};
+  if (XR_FAILED(instance.get_current_profile(session, user, &state)) || state.interactionProfile == XR_NULL_PATH)
+    return false;
+  const bool hands = state.interactionProfile == instance.hand_interaction_profile;
+  std::lock_guard lock(controller_mutex);
+  profile_cache[key] = {gen, hands};
+  return hands;
+}
 
 bool is_touch_profile(std::string_view path) {
   return path == kTouch || path == kTouchPlus || path == kTouchPro;
@@ -130,12 +165,14 @@ XrResult translate_bindings(Instance& instance, XrInstance handle,
 void input_forget_session(XrSession session) {
   std::lock_guard lock(controller_mutex);
   std::erase_if(controller_spaces, [&](const auto& entry) { return entry.second.session == session; });
+  std::erase_if(profile_cache, [&](const auto& entry) { return entry.first.session == session; });
 }
 
 void input_forget_instance() {
   std::lock_guard lock(controller_mutex);
   controller_actions.clear();
   controller_spaces.clear();
+  profile_cache.clear();
 }
 
 void input_forget_space(XrSpace space) {
@@ -149,7 +186,8 @@ XRAPI_ATTR XrResult XRAPI_CALL create_action(XrActionSet set, const XrActionCrea
   const auto res = instance->create_action(set, info, action);
   if (XR_SUCCEEDED(res) && info && action &&
       info->actionType == XR_ACTION_TYPE_POSE_INPUT &&
-      std::strcmp(info->actionName, "get_hand_pose") == 0) {
+      (std::strcmp(info->actionName, "get_hand_pose") == 0 ||
+       std::strcmp(info->actionName, "get_hand_pose_detached") == 0)) {
     std::lock_guard lock(controller_mutex);
     controller_actions[*action] = set;
   }
@@ -191,6 +229,25 @@ XRAPI_ATTR XrResult XRAPI_CALL create_action_space(XrSession session, const XrAc
   return res;
 }
 
+XRAPI_ATTR XrResult XRAPI_CALL get_action_state_pose(XrSession session, const XrActionStateGetInfo* info,
+                                                     XrActionStatePose* state) {
+  auto instance = find_session(session);
+  if (!instance || !instance->get_action_state_pose) return XR_ERROR_HANDLE_INVALID;
+  const auto res = instance->get_action_state_pose(session, info, state);
+  if (XR_SUCCEEDED(res) && state && state->isActive && info && info->subactionPath != XR_NULL_PATH) {
+    bool is_controller_pose = false;
+    {
+      std::lock_guard lock(controller_mutex);
+      is_controller_pose = controller_actions.contains(info->action);
+    }
+    if (is_controller_pose && pico_uses_hands(*instance, session, info->subactionPath)) {
+      state->isActive = XR_FALSE;
+      PICO_LOG_ONCE("shim: masked Meta controller pose action in PICO hand profile");
+    }
+  }
+  return res;
+}
+
 XRAPI_ATTR XrResult XRAPI_CALL locate_space(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation* location) {
   ControllerSpace grip{};
   bool is_controller_grip = false;
@@ -219,7 +276,7 @@ XRAPI_ATTR XrResult XRAPI_CALL locate_space(XrSpace space, XrSpace base, XrTime 
     }
   }
   if (XR_FAILED(res) || !location || !location->locationFlags || !is_controller_grip) return res;
-  if (instance->hand_tracking.actions && instance->hand_tracking.actions->uses_hands(grip.session, grip.user)) {
+  if (pico_uses_hands(*instance, grip.session, grip.user)) {
     location->locationFlags = 0;
     for (auto* next = static_cast<XrBaseOutStructure*>(location->next); next; next = next->next) {
       if (next->type == XR_TYPE_SPACE_VELOCITY)
@@ -242,17 +299,6 @@ XRAPI_ATTR XrResult XRAPI_CALL suggest_bindings(XrInstance handle,
       !resolve(instance->next, handle, "xrPathToString", to_text) ||
       !resolve(instance->next, handle, "xrSuggestInteractionProfileBindings", suggest))
     return XR_ERROR_FUNCTION_UNSUPPORTED;
-
-  if (instance->hand_tracking.actions) {
-    XrResult hand_res = XR_SUCCESS;
-    if (instance->hand_tracking.actions->suggest(info, suggest, hand_res)) {
-      if (XR_SUCCEEDED(hand_res)) {
-        std::lock_guard lock(instance->profile_mutex);
-        instance->native_profiles.insert(info->interactionProfile);
-      }
-      return hand_res;
-    }
-  }
 
   const auto source = path_to_string(to_text, handle, info->interactionProfile);
   if (source == "/interaction_profiles/ext/eye_gaze_interaction" &&
@@ -305,18 +351,6 @@ XRAPI_ATTR XrResult XRAPI_CALL create_hand_tracker(XrSession session, const XrHa
   auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   return hands::create(instance->hand_tracking, session, info, tracker);
-}
-
-XRAPI_ATTR XrResult XRAPI_CALL attach_action_sets(XrSession session, const XrSessionActionSetsAttachInfo* info) {
-  auto instance = find_session(session);
-  if (!instance || !instance->hand_tracking.actions) return XR_ERROR_HANDLE_INVALID;
-  return instance->hand_tracking.actions->attach(session, info);
-}
-
-XRAPI_ATTR XrResult XRAPI_CALL sync_actions(XrSession session, const XrActionsSyncInfo* info) {
-  auto instance = find_session(session);
-  if (!instance || !instance->hand_tracking.actions) return XR_ERROR_HANDLE_INVALID;
-  return instance->hand_tracking.actions->sync(session, info);
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL sample_rate(XrSession session, const XrHapticActionInfo* info,

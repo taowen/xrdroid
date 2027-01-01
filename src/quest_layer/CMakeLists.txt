@@ -8,7 +8,6 @@ add_library(venture_quest_layer SHARED
   pico_frame.cpp
   pico_input.cpp
   hands.cpp
-  hand_actions.cpp
   unity_pause_bridge.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/xr/hands.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/core/device_identity.cpp)
@@ -35,12 +34,9 @@ if(ANDROID)
     "${CMAKE_CURRENT_SOURCE_DIR}/hand_assets/left.bin;${CMAKE_CURRENT_SOURCE_DIR}/hand_assets/right.bin")
   target_sources(venture_quest_layer PRIVATE
     hand_mesh_profile.cpp
-    ovr_hand_bridge.cpp
     "${CMAKE_CURRENT_BINARY_DIR}/hand_assets.S")
-  target_include_directories(venture_quest_layer PRIVATE "${PROJECT_SOURCE_DIR}/third_party/dobby")
   target_link_options(venture_quest_layer PRIVATE -Wl,--no-undefined)
   target_link_libraries(venture_quest_layer PRIVATE
-    "${PROJECT_SOURCE_DIR}/third_party/dobby/${ANDROID_ABI}/libdobby.a"
     android log)
   if(CMAKE_SIZEOF_VOID_P EQUAL 8)
     target_compile_definitions(venture_quest_layer PRIVATE VENTURE_DEBUG_INPUT)

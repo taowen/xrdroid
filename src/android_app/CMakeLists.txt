@@ -173,6 +173,33 @@ add_custom_command(OUTPUT ${venture_xr_probe_apk}
   VERBATIM)
 add_custom_target(venture_xr_probe_apk DEPENDS ${venture_xr_probe_apk})
 
+# Standalone PICO Space Pro OpenXR hand-tracking diagnostic APK (arm64-v8a).
+set(venture_hand_diag_dir ${CMAKE_BINARY_DIR}/hand_diag)
+file(MAKE_DIRECTORY ${venture_hand_diag_dir}/res)
+set(venture_hand_diag_apk ${venture_hand_diag_dir}/handdiag-arm64-v8a.apk)
+add_custom_command(OUTPUT ${venture_hand_diag_apk}
+  COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
+    --build-tools ${VENTURE_ANDROID_BUILD_TOOLS}
+    --android-jar ${VENTURE_ANDROID_JAR}
+    --java-home ${VENTURE_ANDROID_JAVA_HOME}
+    --manifest ${PROJECT_SOURCE_DIR}/tests/android/hand_diag/AndroidManifest.xml
+    --res ${venture_hand_diag_dir}/res
+    --java ${PROJECT_SOURCE_DIR}/tests/android/hand_diag/DiagActivity.java
+    --abi arm64-v8a
+    --lib $<TARGET_FILE:venture_hand_diag>
+    --lib $<TARGET_FILE:venture_openxr_loader>
+    --strip ${CMAKE_STRIP}
+    --min-sdk 29 --target-sdk 32 --version 1.0
+    --work ${venture_hand_diag_dir}/work
+    --out ${venture_hand_diag_apk}
+  DEPENDS venture_hand_diag venture_openxr_loader
+    ${PROJECT_SOURCE_DIR}/tests/android/hand_diag/AndroidManifest.xml
+    ${PROJECT_SOURCE_DIR}/tests/android/hand_diag/DiagActivity.java
+    ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
+  COMMENT "Packaging the XRdroid hand diagnostic APK"
+  VERBATIM)
+add_custom_target(venture_hand_diag_apk DEPENDS ${venture_hand_diag_apk})
+
 add_subdirectory(sandbox)
 # The tools that sign them, for headset_play_test.py --direct, which signs a
 # game adapted on the PC.

@@ -112,7 +112,7 @@ inline std::string result_name(XrResult r) {
 
 }  // namespace pico_log
 
-// Keep alias compatible with reused hands.cpp / hand_actions.cpp helpers.
+// Keep alias compatible with reused hands.cpp helpers.
 #define PICO_LOG_ONCE(text)                                           \
   do {                                                                \
     static std::atomic_flag pico_logged_;                             \

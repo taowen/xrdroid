@@ -16,7 +16,6 @@
 #include <openxr/openxr_platform.h>
 
 #include "quest_layer/android_activity.h"
-#include "quest_layer/hand_actions.h"
 #include "quest_layer/hands.h"
 #include "quest_layer/haptics.h"
 #include "quest_layer/pico_log.h"
@@ -74,6 +73,7 @@ struct Instance {
   PFN_xrDestroyAction destroy_action = nullptr;
   PFN_xrDestroyActionSet destroy_action_set = nullptr;
   PFN_xrCreateActionSpace create_action_space = nullptr;
+  PFN_xrGetActionStatePose get_action_state_pose = nullptr;
   PFN_xrDestroySwapchain destroy_swapchain = nullptr;
   PFN_xrCreateSwapchainAndroidSurfaceKHR create_surface = nullptr;
   PFN_xrUpdateSwapchainFB update_chain = nullptr;
@@ -86,6 +86,10 @@ struct Instance {
   PFN_xrRequestDisplayRefreshRateFB request_refresh_rate = nullptr;
   PFN_xrPerfSettingsSetPerformanceLevelEXT set_perf_level = nullptr;
   PFN_xrPollEvent poll = nullptr;
+
+  PFN_xrGetCurrentInteractionProfile get_current_profile = nullptr;
+  XrPath hand_interaction_profile = XR_NULL_PATH;
+  std::atomic<std::uint64_t> profile_generation{1};
 
   hands::Runtime hand_tracking{};
   Haptics haptics;
@@ -198,14 +202,14 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_action(XrAction action);
 XRAPI_ATTR XrResult XRAPI_CALL destroy_action_set(XrActionSet set);
 XRAPI_ATTR XrResult XRAPI_CALL create_action_space(XrSession session, const XrActionSpaceCreateInfo* info,
                                                    XrSpace* space);
+XRAPI_ATTR XrResult XRAPI_CALL get_action_state_pose(XrSession session, const XrActionStateGetInfo* info,
+                                                     XrActionStatePose* state);
 XRAPI_ATTR XrResult XRAPI_CALL locate_space(XrSpace space, XrSpace base, XrTime time, XrSpaceLocation* location);
 XRAPI_ATTR XrResult XRAPI_CALL suggest_bindings(XrInstance handle,
                                                 const XrInteractionProfileSuggestedBinding* info);
 XRAPI_ATTR XrResult XRAPI_CALL current_profile(XrSession session, XrPath user, XrInteractionProfileState* out);
 XRAPI_ATTR XrResult XRAPI_CALL create_hand_tracker(XrSession session, const XrHandTrackerCreateInfoEXT* info,
                                                    XrHandTrackerEXT* tracker);
-XRAPI_ATTR XrResult XRAPI_CALL attach_action_sets(XrSession session, const XrSessionActionSetsAttachInfo* info);
-XRAPI_ATTR XrResult XRAPI_CALL sync_actions(XrSession session, const XrActionsSyncInfo* info);
 XRAPI_ATTR XrResult XRAPI_CALL sample_rate(XrSession session, const XrHapticActionInfo* info,
                                            XrDevicePcmSampleRateStateFB* rate);
 XRAPI_ATTR XrResult XRAPI_CALL apply_haptics(XrSession session, const XrHapticActionInfo* action,

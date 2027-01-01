@@ -47,6 +47,7 @@ struct HandMesh {
         } else {
             bindReferenceSurface();
         }
+        alignThumbToMetaTrapezium();
         buildSurface();
     }
 
@@ -113,6 +114,25 @@ private:
 
     const unsigned char* templateData() const {
         return left_ ? xrDroidHandTemplateLeft : xrDroidHandTemplateRight;
+    }
+
+    void alignThumbToMetaTrapezium() {
+        // Meta's OVRPlugin hardcodes legacy Hand_Thumb0 (trapezium) in wrist space
+        // and rotates it at runtime assuming XR_HAND_JOINT_THUMB_METACARPAL_EXT lies
+        // strictly along Hand_Thumb0's X-axis. Projecting the bind thumb chain onto
+        // that ray (preserving ThumbMeta->Prox->Dist->Tip bone vectors and skinning)
+        // eliminates the ~1.1 cm backward thumb shift during live tracking.
+        const float sign = left_ ? 1.0f : -1.0f;
+        const XrVector3f origin{sign * 0.01050f, -0.01155f, -0.02007f};
+        const XrVector3f rayDir{sign * 0.705436f, -0.305949f, -0.639340f};
+        const auto& metaPos = joints[XR_HAND_JOINT_THUMB_METACARPAL_EXT].position;
+        const float dist = length(sub(metaPos, origin));
+        if (!(dist > 0.002f && dist < 0.08f)) return;
+        const XrVector3f target = add(origin, mul(rayDir, dist));
+        const XrVector3f delta = sub(target, metaPos);
+        for (int j = XR_HAND_JOINT_THUMB_METACARPAL_EXT; j <= XR_HAND_JOINT_THUMB_TIP_EXT; ++j) {
+            joints[j].position = add(joints[j].position, delta);
+        }
     }
 
     void bindReferenceSurface() {

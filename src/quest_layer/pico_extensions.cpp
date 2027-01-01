@@ -179,6 +179,8 @@ XRAPI_ATTR XrResult XRAPI_CALL poll_event(XrInstance handle, XrEventDataBuffer* 
     const float next_rate =
         reinterpret_cast<const XrEventDataDisplayRefreshRateChangedFB*>(out)->toDisplayRefreshRate;
     invalidate_refresh_rate(instance.get(), next_rate);
+  } else if (result == XR_SUCCESS && out->type == XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED) {
+    instance->profile_generation.fetch_add(1, std::memory_order_release);
   }
   return result;
 }

@@ -189,3 +189,9 @@ add_library(venture_xr_probe SHARED EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/tests
 target_link_libraries(venture_xr_probe PRIVATE android log EGL GLESv3 OpenXR::headers)
 set_target_properties(venture_xr_probe PROPERTIES OUTPUT_NAME xrprobe
   LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/xr_probe/lib)
+
+# Standalone PICO Space Pro OpenXR hand-tracking diagnostic APK (tests/android/hand_diag).
+add_library(venture_hand_diag SHARED EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/tests/android/hand_diag/hand_diag.cpp)
+target_link_libraries(venture_hand_diag PRIVATE android log EGL GLESv3 OpenXR::headers ${CMAKE_DL_LIBS})
+set_target_properties(venture_hand_diag PROPERTIES OUTPUT_NAME handdiag
+  LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/hand_diag/lib)
