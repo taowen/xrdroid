@@ -140,6 +140,9 @@ XRAPI_ATTR XrResult XRAPI_CALL suggest_bindings(XrInstance handle,
   }
 
   const auto source = path_to_string(to_text, handle, info->interactionProfile);
+  if (source == "/interaction_profiles/ext/eye_gaze_interaction" &&
+      instance->emulates("XR_EXT_eye_gaze_interaction"))
+    return XR_SUCCESS;
   const bool emulated_variant =
       (source == kTouchPlus && instance->emulates("XR_META_touch_controller_plus")) ||
       (source == kTouchPro && instance->emulates("XR_FB_touch_controller_pro"));

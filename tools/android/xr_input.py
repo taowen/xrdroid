@@ -43,21 +43,31 @@ def main():
     if not matches:
         parser.error("No matching Venture OpenXR session")
     session = matches[-1]
-    if args.operation == "on":
-        shell("setprop", PROP, session)
-        time.sleep(.4)
-    if shell("getprop", PROP) != session:
-        parser.error("Run on for the current game first")
     def read_events():
         return shell(f"grep -E 'DEBUG (input|pose)' {log} || true").splitlines()
+
+    def parse_actions(event_lines):
+        found = {}
+        for line in event_lines:
+            if "DEBUG input disabled" in line or "DEBUG input enabled" in line:
+                found.clear()
+            action = re.search(r"DEBUG input action ([a-z0-9_.-]+) type=(\d+)", line)
+            if action:
+                found[action[1]] = int(action[2])
+        return found
+
+    if args.operation == "on":
+        shell("setprop", PROP, session)
+    if shell("getprop", PROP) != session:
+        parser.error("Run on for the current game first")
     lines = read_events()
-    actions = {}
-    for line in lines:
-        if "DEBUG input disabled" in line or "DEBUG input enabled" in line:
-            actions.clear()
-        action = re.search(r"DEBUG input action ([a-z0-9_.-]+) type=(\d+)", line)
-        if action:
-            actions[action[1]] = int(action[2])
+    actions = parse_actions(lines)
+    if args.operation == "on" and not actions:
+        deadline = time.monotonic() + 3.0
+        while not actions and time.monotonic() < deadline:
+            time.sleep(.2)
+            lines = read_events()
+            actions = parse_actions(lines)
     if not actions:
         parser.error("No actions observed. Focus the game and retry list after xrSyncActions.")
     if args.operation != "send":

@@ -320,6 +320,12 @@ XRAPI_ATTR XrResult XRAPI_CALL system_properties(XrInstance handle, XrSystemId s
       } else if (item->type == XR_TYPE_SYSTEM_FOVEATION_EYE_TRACKED_PROPERTIES_META &&
                  instance->emulates("XR_META_foveation_eye_tracked")) {
         reinterpret_cast<XrSystemFoveationEyeTrackedPropertiesMETA*>(item)->supportsFoveationEyeTracked = XR_FALSE;
+      } else if (item->type == XR_TYPE_SYSTEM_EYE_TRACKING_PROPERTIES_FB &&
+                 instance->emulates("XR_FB_eye_tracking_social")) {
+        reinterpret_cast<XrSystemEyeTrackingPropertiesFB*>(item)->supportsEyeTracking = XR_FALSE;
+      } else if (item->type == XR_TYPE_SYSTEM_EYE_GAZE_INTERACTION_PROPERTIES_EXT &&
+                 instance->emulates("XR_EXT_eye_gaze_interaction")) {
+        reinterpret_cast<XrSystemEyeGazeInteractionPropertiesEXT*>(item)->supportsEyeGazeInteraction = XR_FALSE;
       }
     }
   }
@@ -413,6 +419,22 @@ XRAPI_ATTR XrResult XRAPI_CALL get_foveation_eye_tracked_state(XrSession session
   state->flags = 0;
   PICO_LOG_ONCE("shim: eye-tracked foveation unavailable without EYE_TRACKING permission");
   return XR_SUCCESS;
+}
+
+XRAPI_ATTR XrResult XRAPI_CALL create_eye_tracker(XrSession session, const XrEyeTrackerCreateInfoFB* info,
+                                                  XrEyeTrackerFB* tracker) {
+  auto instance = find_session(session);
+  if (!instance) return XR_ERROR_HANDLE_INVALID;
+  if (!instance->emulates("XR_FB_eye_tracking_social")) return XR_ERROR_FUNCTION_UNSUPPORTED;
+  if (!info || info->type != XR_TYPE_EYE_TRACKER_CREATE_INFO_FB || !tracker) return XR_ERROR_VALIDATION_FAILURE;
+  PICO_LOG_ONCE("shim: social eye tracking unavailable without EYE_TRACKING permission");
+  return XR_ERROR_FEATURE_UNSUPPORTED;
+}
+
+XRAPI_ATTR XrResult XRAPI_CALL destroy_eye_tracker(XrEyeTrackerFB) { return XR_ERROR_HANDLE_INVALID; }
+
+XRAPI_ATTR XrResult XRAPI_CALL get_eye_gazes(XrEyeTrackerFB, const XrEyeGazesInfoFB*, XrEyeGazesFB*) {
+  return XR_ERROR_HANDLE_INVALID;
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL list_metric_paths(XrInstance handle, std::uint32_t capacity,
@@ -600,6 +622,11 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
     return fn(&recommended_resolution);
   if (instance.emulates("XR_META_foveation_eye_tracked") && name == "xrGetFoveationEyeTrackedStateMETA")
     return fn(&get_foveation_eye_tracked_state);
+  if (instance.emulates("XR_FB_eye_tracking_social")) {
+    if (name == "xrCreateEyeTrackerFB") return fn(&create_eye_tracker);
+    if (name == "xrDestroyEyeTrackerFB") return fn(&destroy_eye_tracker);
+    if (name == "xrGetEyeGazesFB") return fn(&get_eye_gazes);
+  }
   if (instance.emulates("XR_META_boundary_visibility") && name == "xrRequestBoundaryVisibilityMETA")
     return fn(&request_boundary_visibility);
   if (instance.emulates("XR_META_performance_metrics")) {
@@ -737,13 +764,15 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   const auto available = runtime_extensions(state->next);
   const auto has = [&](const char* ext) { return available.contains(ext); };
   const char* eye_env = std::getenv("VENTURE_PICO_EYE_TRACKING");
-  const bool block_eye_foveation = eye_env && std::string_view(eye_env) == "0";
+  const bool block_eye_tracking = eye_env && std::string_view(eye_env) == "0";
   const bool hand_joints = has_ext(*info, pico_hands::provider) && pico_hands::supported(has);
 
   std::vector<const char*> names;
   for (std::uint32_t i = 0; i < info->enabledExtensionCount; ++i) {
     const std::string_view name = info->enabledExtensionNames[i];
-    if (block_eye_foveation && name == "XR_META_foveation_eye_tracked") {
+    if (block_eye_tracking &&
+        (name == "XR_META_foveation_eye_tracked" || name == "XR_FB_eye_tracking_social" ||
+         name == "XR_EXT_eye_gaze_interaction")) {
       state->emulated.emplace(name);
       continue;
     }
