@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="storage_reason">XRdroid 会将游戏的扩展文件放入 Android/obb 供游戏读取。在此 Android 版本上，这需要存储访问权限。</string>
+    <string name="download_active">XRdroid 正在下载游戏</string>
+    <string name="open_browser">在浏览器中打开</string>
+</resources>

@@ -649,9 +649,9 @@ class BuildApkHelpers(unittest.TestCase):
         self.assertEqual(group.get(ANDROID + 'translateX'), '-28')
         self.assertEqual(group.get(ANDROID + 'translateY'), '-29')
         paths = group.findall('path')
-        self.assertEqual(len(paths), 4)
-        self.assertEqual(paths[0].get(ANDROID + 'fillColor'), '#0A4FA3')
-        self.assertTrue(paths[0].get(ANDROID + 'pathData').startswith('M40 103'))
+        self.assertEqual(len(paths), 5)
+        self.assertEqual(paths[0].get(ANDROID + 'fillColor'), '#0D3331')
+        self.assertTrue(paths[0].get(ANDROID + 'pathData').startswith('M40 109'))
 
 
 class CheckApk(unittest.TestCase):
