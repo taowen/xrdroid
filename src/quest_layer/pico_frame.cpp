@@ -331,8 +331,10 @@ XRAPI_ATTR XrResult XRAPI_CALL locate_views(XrSession session, const XrViewLocat
   auto instance = find_session(session);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
   const auto result = instance->locate_views(session, info, state, capacity, count, views);
-  if (!XR_SUCCEEDED(result) || !instance->parallel_views.load(std::memory_order_acquire) || !info ||
-      info->viewConfigurationType != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO || capacity < 2 || !count)
+  if (!XR_SUCCEEDED(result) || !info ||
+      info->viewConfigurationType != XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO || capacity < 2 || !count || !views)
+    return result;
+  if (state && !(state->viewStateFlags & XR_VIEW_STATE_ORIENTATION_VALID_BIT))
     return result;
   float cant_deg = 0.0f;
   if (align_parallel_stereo_views(views, *count, cant_deg) && cant_deg > 0.05f) {
@@ -414,7 +416,6 @@ XRAPI_ATTR XrResult XRAPI_CALL create_reference_space(XrSession session, const X
       host = emulated_floor_space(*instance, session, host);
       result = make(&host);
     }
-    if (XR_SUCCEEDED(result)) instance->parallel_views.store(true, std::memory_order_release);
     return result;
   }
   return make(info);

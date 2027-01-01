@@ -49,7 +49,6 @@ struct Instance {
   xr::LayerBudget budget{};
   std::atomic<XrTime> predicted_time{0};
   std::atomic<bool> stereo_target_created{false};
-  std::atomic<bool> parallel_views{false};
   std::atomic<unsigned> retired_spaces{0};
   std::atomic<std::uint32_t> refresh_fallbacks{0};
   bool runtime_foveation = false;

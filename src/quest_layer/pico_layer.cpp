@@ -130,7 +130,6 @@ XRAPI_ATTR XrResult XRAPI_CALL create_session(XrInstance handle, const XrSession
     static std::atomic<std::uint32_t> next_id{0};
     pico_log::write("session created");
     const auto views = info ? query_pico_views(instance->next, handle, *info) : PicoViews{};
-    instance->parallel_views.store(views.gles, std::memory_order_release);
     instance->stereo_target_created.store(false, std::memory_order_relaxed);
     if (info && instance->emulates("XR_META_recommended_layer_resolution")) {
       instance->budget = query_layer_budget(*instance, info->systemId);

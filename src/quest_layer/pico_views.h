@@ -19,18 +19,18 @@ namespace venture::quest_layer {
 // for another session with a different API and image origin.
 struct PicoViews {
   bool vulkan = false;
-  bool gles = false;
   bool mutable_stereo_fov = false;
 };
 
 inline PicoViews query_pico_views(PFN_xrGetInstanceProcAddr next, XrInstance handle,
                                   const XrSessionCreateInfo& info) {
   PicoViews views;
+  bool gles = false;
   for (auto* item = static_cast<const XrBaseInStructure*>(info.next); item; item = item->next) {
     if (item->type == XR_TYPE_GRAPHICS_BINDING_VULKAN_KHR) views.vulkan = true;
-    if (item->type == XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR) views.gles = true;
+    if (item->type == XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR) gles = true;
   }
-  if (!views.vulkan && !views.gles) return {};
+  if (!views.vulkan && !gles) return {};
   PFN_xrVoidFunction fn = nullptr;
   const auto get = XR_SUCCEEDED(next(handle, "xrGetViewConfigurationProperties", &fn))
                        ? reinterpret_cast<PFN_xrGetViewConfigurationProperties>(fn)
