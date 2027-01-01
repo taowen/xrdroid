@@ -35,6 +35,7 @@ typedef int (*SbPreHookFn)(JNIEnv *env, SbBinderNode *node, transaction_code_t c
 //   1 = reply rewritten into out
 //   0 = copy remote_reply into out unchanged
 typedef int (*SbPostHookFn)(JNIEnv *env, SbBinderNode *node, transaction_code_t code,
+                            const AParcel *in, int32_t start_pos,
                             const AParcel *remote_reply, AParcel *out);
 
 struct SbBinderNode {
@@ -62,6 +63,7 @@ typedef struct {
     jclass attr_state_cls;
     jclass comp_name_cls;
     jclass ver_pkg_cls;
+    jclass gate_cls;
 
     jmethodID parcel_obtain;
     jmethodID parcel_recycle;
@@ -97,6 +99,7 @@ typedef struct {
     jobject attr_src_creator;
     jobject attr_state_creator;
     jobject cp_holder_creator;
+    jobject prov_info_creator;
 
     jmethodID cn_get_pkg;
     jmethodID cn_get_cls;
@@ -136,6 +139,12 @@ typedef struct {
     jmethodID lc_activity_stopped;
     jmethodID lc_request_permissions;
     jmethodID bb_wrap_provider;
+
+    // com.xrdroid.sandbox.VrmooGateStub (VR companion-package gate stub).
+    jmethodID gate_pkg_info;
+    jmethodID gate_app_info;
+    jmethodID gate_prov_info;
+    jmethodID gate_provider_binder;
 } SbJniCache;
 
 extern SB_HIDDEN pthread_mutex_t g_sb_lock;
@@ -161,9 +170,13 @@ SB_HIDDEN int sb_copy_tail(JNIEnv *env, const AParcel *in, int32_t from_pos, APa
 SB_HIDDEN int sb_write_typed_reply(JNIEnv *env, AParcel *out, jobject obj);
 SB_HIDDEN int sb_write_string_reply(JNIEnv *env, AParcel *out, const char *value);
 SB_HIDDEN int sb_write_int_reply(AParcel *out, int32_t value);
+SB_HIDDEN int sb_write_bool_reply(JNIEnv *env, AParcel *out, int value);
 SB_HIDDEN int sb_write_empty_ok_reply(AParcel *out);
 SB_HIDDEN jint sb_resolve_tx(JNIEnv *env, const char *stub, const char *field);
 SB_HIDDEN int sb_jstring_equals(JNIEnv *env, jstring s, const char *utf8);
+SB_HIDDEN int sb_is_gate_package(const char *name);
+SB_HIDDEN int sb_is_gate_authority(const char *name);
+SB_HIDDEN jobject sb_gate_provider_holder(JNIEnv *env, const char *authority);
 SB_HIDDEN jstring sb_replace_pkg_in_jstring(JNIEnv *env, jstring s, int *changed);
 SB_HIDDEN int sb_rewrite_attr_source_obj(JNIEnv *env, jobject attr_or_state, int is_state);
 SB_HIDDEN binder_status_t sb_transact_and_copy(JNIEnv *env, const char *iface, AIBinder *remote,

@@ -37,6 +37,129 @@ static jstring read_pkg_arg(JNIEnv *env, const AParcel *in, int32_t start_pos, i
     return pkg;
 }
 
+static int jstring_matches(JNIEnv *env, jstring s, int (*predicate)(const char *)) {
+    if (!s) return 0;
+    const char *u = (*env)->GetStringUTFChars(env, s, NULL);
+    if (!u) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return 0;
+    }
+    int matched = predicate(u);
+    (*env)->ReleaseStringUTFChars(env, s, u);
+    return matched;
+}
+
+static int jstring_is_gate_package(JNIEnv *env, jstring s) {
+    return jstring_matches(env, s, sb_is_gate_package);
+}
+
+static int jstring_is_gate_authority(JNIEnv *env, jstring s) {
+    return jstring_matches(env, s, sb_is_gate_authority);
+}
+
+// Inspects a PM reply carrying an exception code followed by one optional
+// Parcelable: returns 1 when the call threw or yielded no object. creator is
+// the Parcelable.Creator used to read the object, or NULL to only check the
+// parcelable presence flag.
+static int reply_missing_parcelable(JNIEnv *env, const AParcel *reply, jobject creator) {
+    jlong saved = 0;
+    jobject jrep = sb_wrap_parcel(env, reply, &saved);
+    if (!jrep) return 1;
+    (*env)->CallVoidMethod(env, jrep, g_sb_jni.parcel_set_data_pos, (jint)0);
+    jint ex = (*env)->CallIntMethod(env, jrep, g_sb_jni.parcel_read_int);
+    int missing = 1;
+    if (!(*env)->ExceptionCheck(env) && ex == 0) {
+        if (creator) {
+            jobject obj = (*env)->CallObjectMethod(env, jrep, g_sb_jni.parcel_read_typed_object,
+                                                   creator);
+            if (!(*env)->ExceptionCheck(env) && obj) {
+                missing = 0;
+                (*env)->DeleteLocalRef(env, obj);
+            }
+        } else {
+            jint present = (*env)->CallIntMethod(env, jrep, g_sb_jni.parcel_read_int);
+            if (!(*env)->ExceptionCheck(env) && present != 0) missing = 0;
+        }
+    }
+    (*env)->ExceptionClear(env);
+    sb_unwrap_parcel(env, jrep, saved);
+    return missing;
+}
+
+static int pm_post_gate_package(JNIEnv *env, const AParcel *in, int32_t start_pos,
+                                const AParcel *remote_reply, AParcel *out, int versioned, int app) {
+    jstring pkg = read_pkg_arg(env, in, start_pos, versioned);
+    if (!jstring_is_gate_package(env, pkg)) {
+        if (pkg) (*env)->DeleteLocalRef(env, pkg);
+        return 0;
+    }
+    // A real companion app installed on the device answers first and keeps its
+    // own data; the gate stub only fills in when the lookup failed.
+    if (!reply_missing_parcelable(env, remote_reply, NULL)) {
+        (*env)->DeleteLocalRef(env, pkg);
+        return 0;
+    }
+    jmethodID mid = app ? g_sb_jni.gate_app_info : g_sb_jni.gate_pkg_info;
+    jobject obj = (mid && g_sb_jni.gate_cls)
+        ? (*env)->CallStaticObjectMethod(env, g_sb_jni.gate_cls, mid, pkg) : NULL;
+    int handled = 0;
+    if ((*env)->ExceptionCheck(env)) {
+        sb_log_clear_exc(env, app ? "gate applicationInfo" : "gate packageInfo");
+    } else if (obj) {
+        handled = sb_write_typed_reply(env, out, obj) ? 1 : -1;
+        (*env)->DeleteLocalRef(env, obj);
+    }
+    (*env)->DeleteLocalRef(env, pkg);
+    return handled;
+}
+
+static int pm_post_get_pkg_info(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                const AParcel *in, int32_t sp,
+                                const AParcel *remote_reply, AParcel *out) {
+    (void)n; (void)c;
+    return pm_post_gate_package(env, in, sp, remote_reply, out, 0, 0);
+}
+
+static int pm_post_get_pkg_info_ver(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                    const AParcel *in, int32_t sp,
+                                    const AParcel *remote_reply, AParcel *out) {
+    (void)n; (void)c;
+    return pm_post_gate_package(env, in, sp, remote_reply, out, 1, 0);
+}
+
+static int pm_post_get_app_info(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                const AParcel *in, int32_t sp,
+                                const AParcel *remote_reply, AParcel *out) {
+    (void)n; (void)c;
+    return pm_post_gate_package(env, in, sp, remote_reply, out, 0, 1);
+}
+
+static int pm_post_resolve_provider(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                    const AParcel *in, int32_t sp,
+                                    const AParcel *remote_reply, AParcel *out) {
+    (void)n; (void)c;
+    jstring authority = read_pkg_arg(env, in, sp, 0);
+    if (!jstring_is_gate_authority(env, authority)) {
+        if (authority) (*env)->DeleteLocalRef(env, authority);
+        return 0;
+    }
+    int need_gate = !g_sb_jni.prov_info_creator ||
+                    reply_missing_parcelable(env, remote_reply, g_sb_jni.prov_info_creator);
+    int handled = 0;
+    if (need_gate && g_sb_jni.gate_cls && g_sb_jni.gate_prov_info) {
+        jobject info = (*env)->CallStaticObjectMethod(env, g_sb_jni.gate_cls,
+                                                      g_sb_jni.gate_prov_info, authority);
+        if ((*env)->ExceptionCheck(env)) {
+            sb_log_clear_exc(env, "gate resolveContentProvider");
+        } else if (info) {
+            handled = sb_write_typed_reply(env, out, info) ? 1 : -1;
+            (*env)->DeleteLocalRef(env, info);
+        }
+    }
+    (*env)->DeleteLocalRef(env, authority);
+    return handled;
+}
+
 static int read_component_arg(JNIEnv *env, const AParcel *in, int32_t start_pos,
                               jstring *out_pkg, jstring *out_cls) {
     *out_pkg = NULL;
@@ -166,8 +289,11 @@ static int pm_on_get_uid(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                          const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)fwd;
     jstring pkg = read_pkg_arg(env, in, sp, 0);
-    if (!pkg || !sb_jstring_equals(env, pkg, sb_guest_pkg())) return 0;
-    return sb_write_int_reply(out, (int32_t)getuid()) ? 1 : -1;
+    if (!pkg) return 0;
+    int matched = sb_jstring_equals(env, pkg, sb_guest_pkg()) ||
+                  jstring_is_gate_package(env, pkg);
+    (*env)->DeleteLocalRef(env, pkg);
+    return matched ? (sb_write_int_reply(out, (int32_t)getuid()) ? 1 : -1) : 0;
 }
 
 static int pm_on_check_perm(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
@@ -267,5 +393,9 @@ SB_HIDDEN void sb_install_pm_hooks(JNIEnv *env) {
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_checkPermission"), pm_on_check_perm);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_resolveIntent"), pm_on_resolve_intent);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_queryIntentActivities"), pm_on_query_intent_acts);
+    sb_register_post_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackageInfo"), pm_post_get_pkg_info);
+    sb_register_post_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackageInfoVersioned"), pm_post_get_pkg_info_ver);
+    sb_register_post_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getApplicationInfo"), pm_post_get_app_info);
+    sb_register_post_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_resolveContentProvider"), pm_post_resolve_provider);
     __android_log_print(ANDROID_LOG_INFO, SB_TAG, "Installed native AIBinder IPackageManager hooks");
 }

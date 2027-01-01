@@ -66,6 +66,7 @@ final class SandboxBinderBridge {
                                             IBinder realBinder, boolean isProvider);
 
     static synchronized void install(Context host, String guestPkg, String hostPkg, IBinder hostToken) {
+        VrmooGateStub.installHost(host);
         if (sInstalled) {
             if (hostToken != null) nativeSetHostToken(hostToken);
             return;

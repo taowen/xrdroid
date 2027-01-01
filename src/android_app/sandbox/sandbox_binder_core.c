@@ -349,7 +349,7 @@ static binder_status_t sb_node_on_transact(AIBinder *binder, transaction_code_t 
         rc = AIBinder_transact(node->remote, code, &fwd, &remote_reply,
                                has_reply ? 0 : FLAG_ONEWAY);
         if (rc == STATUS_OK && has_reply && remote_reply) {
-            int handled = post(env, node, code, remote_reply, out);
+            int handled = post(env, node, code, in, start_pos, remote_reply, out);
             if (!handled && !sb_copy_reply(env, remote_reply, out)) {
                 rc = STATUS_FAILED_TRANSACTION;
             }

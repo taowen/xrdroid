@@ -83,6 +83,7 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.attr_state_cls = load_global_class(env, "android/content/AttributionSourceState");
     g_sb_jni.comp_name_cls = load_global_class(env, "android/content/ComponentName");
     g_sb_jni.ver_pkg_cls = load_global_class(env, "android/content/pm/VersionedPackage");
+    g_sb_jni.gate_cls = load_global_class(env, "com/xrdroid/sandbox/VrmooGateStub");
 
     if (!g_sb_jni.parcel_cls || !g_sb_jni.pkg_store_cls || !g_sb_jni.lifecycle_cls ||
         !g_sb_jni.binder_bridge_cls) {
@@ -129,6 +130,7 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.attr_src_creator = load_creator(env, "android/content/AttributionSource");
     g_sb_jni.attr_state_creator = load_creator(env, "android/content/AttributionSourceState");
     g_sb_jni.cp_holder_creator = load_creator(env, "android/app/ContentProviderHolder");
+    g_sb_jni.prov_info_creator = load_creator(env, "android/content/pm/ProviderInfo");
 
     g_sb_jni.cn_get_pkg = find_method(env, g_sb_jni.comp_name_cls, "getPackageName", "()Ljava/lang/String;");
     g_sb_jni.cn_get_cls = find_method(env, g_sb_jni.comp_name_cls, "getClassName", "()Ljava/lang/String;");
@@ -202,6 +204,21 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.bb_wrap_provider = find_static_method(
         env, g_sb_jni.binder_bridge_cls, "wrapProviderBinder",
         "(Landroid/os/IBinder;Ljava/lang/String;)Landroid/os/IBinder;");
+
+    if (g_sb_jni.gate_cls) {
+        g_sb_jni.gate_pkg_info = find_static_method(
+            env, g_sb_jni.gate_cls, "packageInfoForNative",
+            "(Ljava/lang/String;)Landroid/content/pm/PackageInfo;");
+        g_sb_jni.gate_app_info = find_static_method(
+            env, g_sb_jni.gate_cls, "applicationInfoForNative",
+            "(Ljava/lang/String;)Landroid/content/pm/ApplicationInfo;");
+        g_sb_jni.gate_prov_info = find_static_method(
+            env, g_sb_jni.gate_cls, "providerInfoForNative",
+            "(Ljava/lang/String;)Landroid/content/pm/ProviderInfo;");
+        g_sb_jni.gate_provider_binder = find_static_method(
+            env, g_sb_jni.gate_cls, "providerBinderForNative",
+            "(Ljava/lang/String;)Landroid/os/IBinder;");
+    }
 
     if (!g_sb_jni.parcel_obtain || !g_sb_jni.parcel_native_ptr || !g_sb_jni.parcel_append_from) {
         g_sb_jni.failed = 1;
@@ -303,6 +320,21 @@ SB_HIDDEN int sb_write_int_reply(AParcel *out, int32_t value) {
     AParcel_setDataPosition(out, 0);
     int ok = AParcel_writeInt32(out, 0) == STATUS_OK &&
              AParcel_writeInt32(out, value) == STATUS_OK;
+    AParcel_setDataPosition(out, 0);
+    return ok;
+}
+
+SB_HIDDEN int sb_write_bool_reply(JNIEnv *env, AParcel *out, int value) {
+    if (!out || !sb_aparcel_native_ptr(out)) return 0;
+    AParcel_setDataPosition(out, 0);
+    jlong saved = 0;
+    jobject jout = sb_wrap_parcel(env, out, &saved);
+    if (!jout) return 0;
+    (*env)->CallVoidMethod(env, jout, g_sb_jni.parcel_write_no_exception);
+    (*env)->CallVoidMethod(env, jout, g_sb_jni.parcel_write_bool, value ? JNI_TRUE : JNI_FALSE);
+    int ok = !(*env)->ExceptionCheck(env);
+    if (!ok) sb_log_clear_exc(env, "sb_write_bool_reply");
+    sb_unwrap_parcel(env, jout, saved);
     AParcel_setDataPosition(out, 0);
     return ok;
 }
@@ -427,4 +459,135 @@ SB_HIDDEN int sb_rewrite_attr_source_obj(JNIEnv *env, jobject obj, int is_state)
     if (!is_state) (*env)->DeleteLocalRef(env, state);
     if ((*env)->ExceptionCheck(env)) sb_log_clear_exc(env, "sb_rewrite_attr_source_obj");
     return modified;
+}
+
+SB_HIDDEN int sb_is_gate_package(const char *name) {
+    return name && (strcmp(name, "com.pipi.pico520") == 0 ||
+                    strcmp(name, "com.pipi.pipi520x") == 0);
+}
+
+SB_HIDDEN int sb_is_gate_authority(const char *name) {
+    return name && (strcmp(name, "com.pipi.pico520.provider") == 0 ||
+                    strcmp(name, "com.pipi.pipi520x.provider") == 0);
+}
+
+static jobject gate_call(JNIEnv *env, jmethodID method, jstring argument) {
+    if (!g_sb_jni.gate_cls || !method) return NULL;
+    jobject result = (*env)->CallStaticObjectMethod(env, g_sb_jni.gate_cls, method, argument);
+    if ((*env)->ExceptionCheck(env)) {
+        sb_log_clear_exc(env, "VrmooGateStub");
+        return NULL;
+    }
+    return result;
+}
+
+static jobject content_provider_proxy(JNIEnv *env, jobject binder) {
+    jclass native_cls = (*env)->FindClass(env, "android/content/ContentProviderNative");
+    if (!native_cls) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return NULL;
+    }
+    jmethodID as_iface = (*env)->GetStaticMethodID(
+        env, native_cls, "asInterface", "(Landroid/os/IBinder;)Landroid/content/IContentProvider;");
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        as_iface = NULL;
+    }
+    jobject provider = NULL;
+    if (as_iface) {
+        provider = (*env)->CallStaticObjectMethod(env, native_cls, as_iface, binder);
+        if ((*env)->ExceptionCheck(env)) {
+            sb_log_clear_exc(env, "gate asInterface");
+            provider = NULL;
+        }
+    }
+    (*env)->DeleteLocalRef(env, native_cls);
+    return provider;
+}
+
+static jobject new_gate_holder(JNIEnv *env, jobject info, jobject provider) {
+    jclass holder_cls = (*env)->FindClass(env, "android/app/ContentProviderHolder");
+    if (!holder_cls) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return NULL;
+    }
+    jobject holder = NULL;
+    jmethodID ctor = (*env)->GetMethodID(env, holder_cls, "<init>",
+                                         "(Landroid/content/pm/ProviderInfo;)V");
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        ctor = NULL;
+    }
+    if (ctor) {
+        holder = (*env)->NewObject(env, holder_cls, ctor, info);
+        if ((*env)->ExceptionCheck(env)) {
+            sb_log_clear_exc(env, "gate holder ctor");
+            holder = NULL;
+        }
+    }
+    if (!holder) {
+        // Some ROMs hide the constructor; allocate and fill the fields.
+        holder = (*env)->AllocObject(env, holder_cls);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            holder = NULL;
+        }
+        if (holder) {
+            jfieldID info_fid = (*env)->GetFieldID(env, holder_cls, "info",
+                                                   "Landroid/content/pm/ProviderInfo;");
+            if ((*env)->ExceptionCheck(env)) {
+                (*env)->ExceptionClear(env);
+                info_fid = NULL;
+            }
+            if (info_fid) (*env)->SetObjectField(env, holder, info_fid, info);
+        }
+    }
+    if (holder) {
+        (*env)->SetObjectField(env, holder, g_sb_jni.cp_holder_provider, provider);
+        // The system server has no provider record for this synthetic holder,
+        // so its `connection` is null. Mark it as not needing release, otherwise
+        // ActivityThread calls IActivityManager.refContentProvider(null, ...)
+        // and the NPE thrown back into the guest rejects the lookup.
+        jfieldID no_release = (*env)->GetFieldID(env, holder_cls, "noReleaseNeeded", "Z");
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            no_release = NULL;
+        }
+        if (no_release) (*env)->SetBooleanField(env, holder, no_release, JNI_TRUE);
+        if ((*env)->ExceptionCheck(env)) {
+            sb_log_clear_exc(env, "gate holder fields");
+            (*env)->DeleteLocalRef(env, holder);
+            holder = NULL;
+        }
+    }
+    (*env)->DeleteLocalRef(env, holder_cls);
+    return holder;
+}
+
+// Builds an android.app.ContentProviderHolder for the virtual vip_status
+// provider of a Pipi companion authority, wired to a real local
+// IContentProvider binder created by VrmooGateStub.
+SB_HIDDEN jobject sb_gate_provider_holder(JNIEnv *env, const char *authority) {
+    if (!env || !sb_is_gate_authority(authority) || !g_sb_jni.gate_prov_info ||
+        !g_sb_jni.gate_provider_binder || !g_sb_jni.cp_holder_provider)
+        return NULL;
+    jstring ja = (*env)->NewStringUTF(env, authority);
+    if (!ja) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return NULL;
+    }
+    jobject info = gate_call(env, g_sb_jni.gate_prov_info, ja);
+    jobject binder = gate_call(env, g_sb_jni.gate_provider_binder, ja);
+    (*env)->DeleteLocalRef(env, ja);
+    jobject holder = NULL;
+    if (info && binder) {
+        jobject provider = content_provider_proxy(env, binder);
+        if (provider) {
+            holder = new_gate_holder(env, info, provider);
+            (*env)->DeleteLocalRef(env, provider);
+        }
+    }
+    if (info) (*env)->DeleteLocalRef(env, info);
+    if (binder) (*env)->DeleteLocalRef(env, binder);
+    return holder;
 }

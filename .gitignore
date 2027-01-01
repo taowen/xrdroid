@@ -28,3 +28,6 @@ Desktop.ini
 meta-session.*
 
 /dist/
+
+# Agent workspace scratch / logs
+/.workbuddy/
