@@ -76,7 +76,7 @@ std::string joined(const auto& names) {
   return out.empty() ? "none" : out;
 }
 
-void load_headset_identity(Instance& state) {
+void load_game_settings(Instance& state, const XrInstanceCreateInfo& info) {
   const char* obb = std::getenv("VENTURE_GAME_OBB_DIR");
   if (!obb || !*obb) return;
   const auto file = std::filesystem::path(obb) / "venture-settings.json";
@@ -87,6 +87,15 @@ void load_headset_identity(Instance& state) {
     if (const auto* selected = named_device_identity(str(settings, "headset")))
       state.device = selected;
     pico_log::write("Game settings loaded for " + std::string(state.device->manifest_name));
+    // Venture VrApi already applies xr::apply_display_override() on the views
+    // returned by xrEnumerateViewConfigurationViews; skip here to avoid double-scaling.
+    const bool vrapi_host = std::string_view(info.applicationInfo.engineName) == "Venture VrApi";
+    if (!vrapi_host) {
+      const auto resolution = str(settings, "resolution");
+      state.display = xr::parse_display_override(resolution, str(settings, "rate"));
+      if (state.display.resizes())
+        pico_log::write("Display resolution override: " + resolution);
+    }
   } catch (...) {
     pico_log::write("Could not read venture-settings.json, using default Quest identity");
   }
@@ -106,8 +115,12 @@ xr::LayerBudget query_layer_budget(const Instance& instance, XrSystemId system) 
     return {};
   xr::LayerBudget budget{};
   for (const auto& v : stereo) {
-    budget.width = std::max(budget.width, v.recommendedImageRectWidth);
-    budget.height = std::max(budget.height, v.recommendedImageRectHeight);
+    const auto size = instance.display.resizes()
+                          ? xr::override_view_size(instance.display, v)
+                          : XrExtent2Di{int(v.recommendedImageRectWidth), int(v.recommendedImageRectHeight)};
+    if (size.width <= 0 || size.height <= 0) return {};
+    budget.width = std::max(budget.width, std::uint32_t(size.width));
+    budget.height = std::max(budget.height, std::uint32_t(size.height));
   }
   budget.max_width = props.graphicsProperties.maxSwapchainImageWidth;
   budget.max_height = props.graphicsProperties.maxSwapchainImageHeight;
@@ -221,6 +234,8 @@ PFN_xrVoidFunction intercept(const Instance& instance, std::string_view name) {
   for (const auto& e : kCore)
     if (e.name == name) return e.fn;
 
+  if (instance.display.resizes() && name == "xrEnumerateViewConfigurationViews")
+    return fn(&enumerate_views);
   if (instance.locate_views && name == "xrLocateViews") return fn(&locate_views);
   if (instance.destroy_space && name == "xrDestroySpace") return fn(&destroy_space);
   if (instance.destroy_swapchain && name == "xrDestroySwapchain") return fn(&destroy_swapchain);
@@ -392,7 +407,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
 #endif
   const auto* link = layer_info->nextInfo;
   auto state = std::make_shared<Instance>();
-  load_headset_identity(*state);
+  load_game_settings(*state, *info);
   state->next = link->nextGetInstanceProcAddr;
   global_next.store(state->next, std::memory_order_release);
   const auto available = runtime_extensions(state->next);

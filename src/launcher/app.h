@@ -1,6 +1,5 @@
 #pragma once
 // The launcher window: an ImGui view over launcher::Core (launcher/core.h).
-#include "launcher/assets/controller_art.h"
 #include "launcher/assets/texture_cache.h"
 #include "launcher/core.h"
 #include "launcher/document_picker.h"
@@ -21,26 +20,6 @@
 #include <memory>
 #include <set>
 namespace venture::launcher {
-// Controls: which host controller input each Quest input reaches, for one controller
-// (common/controls.h); saved in Settings::controls and Settings::game_controls.
-struct ControlsEdit {
-  int profile = 0;     // controls::kProfiles index
-  int menu_mode = 0;   // controls::MenuMode
-  int menu_input = 0;                 // one button / hold: hand-prefixed input (1..2n, left first)
-  int menu_first = 0, menu_second = 0;  // two buttons: hand-prefixed inputs
-  int menu_hold_ms = controls::kHoldMs;         // hold: how long
-  int menu_chord_ms = controls::kChordHoldMs;   // two buttons: how long both are held (0: at once)
-  // Per Quest input and hand: the host inputs (index + 1) in the player's order; empty: not assigned.
-  std::array<std::array<std::vector<int>, controls::kQuestCount>, 2> host{};
-  bool grip_toggle = false;  // each grip press flips the game's grip held / released
-  std::array<controls::Offset, 2> offsets{};  // where the game sees each controller in the hand
-  bool mirror = true;  // the right offset follows the left, mirrored
-  std::array<controls::Tuning, 2> tuning{};  // sticks, press points and vibration per hand
-  bool tuning_mirror = true;  // the right hand's tuning follows the left
-  std::array<bool, controls::kQuestCount> toggles{};  // per Quest row (not the grip): presses latch
-  bool custom = false;  // per game: overrides the defaults
-  bool initialized = false;
-};
 class App : public Core {
 public:
   explicit App(Options options);
@@ -90,7 +69,7 @@ private:
   std::string toast_;         // notice_ as currently shown
   double toast_since_ = 0;    // ImGui time it appeared
   std::set<std::string> log_open_; // games whose runtime log is expanded
-  enum class GameTab { about, changelog, addons, mods, controls, settings };
+  enum class GameTab { about, changelog, addons, mods, settings };
   enum class ViewTransition { none, page, forward, back };
   int page_ = 0, sort_ = 1;
   bool updates_only_ = false;
@@ -151,29 +130,6 @@ private:
   SDL_Texture *logo(int pixels);
   std::map<int, SDL_Texture *> steam_logos_;
   SDL_Texture *steam_logo(int pixels);
-  std::map<int, SDL_Texture *> discord_logos_;
-  SDL_Texture *discord_logo(int pixels);
-  std::map<int, SDL_Texture *> hearts_; // by pixel size; negative: the outlined heart
-  SDL_Texture *heart(int pixels, bool outline = false);
-  // Each controller picture at the size it is shown, scaled with an area filter
-  // (the GPU's linear filter skips pixels past 2:1 and leaves jagged edges).
-  struct ControllerTexture {
-    SDL_Texture *texture = nullptr;
-    int width = 0, height = 0;
-  };
-  std::map<const art::Image *, ControllerTexture> controller_textures_;
-  SDL_Texture *controller_texture(const art::Image *image, int width, int height);
-  // Turned controllers: each picture's turn while the page stays open on one
-  // controller, its newest drawing and texture.
-  std::map<const art::Image *, art::Turn> controller_turns_;
-  int controller_turns_frame_ = -1;  // the frame an editor last showed them
-  int controller_turns_profile_ = -1;
-  struct TurnedTexture {
-    std::shared_ptr<const art::Shot> shot;
-    SDL_Texture *texture = nullptr;
-  };
-  std::map<const art::Image *, TurnedTexture> turned_textures_;
-  SDL_Texture *turned_texture(const art::Image *image, const std::shared_ptr<const art::Shot> &shot);
   bool quit_ = false;
   ImVec2 card_menu_at_{};  // where a library card's menu opens
   std::string smoke_hovered_;  // --smoke-view library-hover: the card drawn hovered
@@ -236,7 +192,7 @@ private:
   void draw_game_settings(const meta::Game& g, float width);
   void draw_game_changelog(const meta::Game& g, float width);
   struct {
-    bool title = false, settings = false, controls = false, mods = false, game_controls = false, game_settings = false;
+    bool title = false, settings = false, mods = false, game_settings = false;
   } smoke_pages_;
   bool smoke_played_ = false, smoke_auth_opened_ = false, smoke_reported_ = false;
   bool smoke_detail_started_ = false;
@@ -361,20 +317,6 @@ private:
   };
   ModsView mods_view_;
   std::string override_game_, override_path_;
-  // Controls files: a dialog to read one into, or save the shown controller's
-  // controls from, the Controls page or a game's Controls tab (`game`: "" for the page).
-  void choose_controls_file(bool save, const std::string &game);
-  void take_controls_files();
-  void import_controls(const fs::path &file, const std::string &game);
-  void export_controls(const fs::path &file, const std::string &game);
-  struct ControlsFilePick {
-    bool save = false;
-    std::string game;
-    fs::path file;
-  };
-  std::vector<ControlsFilePick> controls_file_picks_;  // under import_mutex_
-  int controls_drawn_frame_ = -10;  // the last frame a Controls editor showed (drops import there)
-  std::string controls_drawn_game_;
   void draw_save_import();
   std::string save_backup_target_, backup_owner_;
   std::vector<saves::Backup> backup_history_;
@@ -397,45 +339,10 @@ private:
   void download_progress(const download::Job& job, float width);
   void draw_downloads(const std::vector<download::Job> &jobs);
   void draw_settings();
-  ControlsEdit controls_, game_controls_;
-  int controls_hover_ = -1;  // hand * kQuestCount + Quest input under the pointer
-  // The extra rows (stick, button and trigger touches, stick directions) added with "Add input" while
-  // unassigned, per hand; an assigned one always shows.
-  std::array<std::array<bool, controls::kQuestCount>, 2> controls_extra_added_{};
-  int controls_active_ = -1;  // the row being changed (its list open or focused), last frame
-  // A row line whose list opens next frame (an input just added): hand, Quest input, line.
-  std::optional<std::array<int, 3>> controls_open_line_;
-  void draw_controls();
-  void draw_controls_editor(ControlsEdit& edit, const ControlsEdit* base, float width, const meta::Game* game);
-  void draw_controller_picker(ControlsEdit& edit, float width, const controls::Config& config);
-  float controls_file_buttons_width() const;
-  void draw_controls_file_buttons(const std::string& game);
-  void draw_game_controls(const meta::Game& game, float width);
-  void read_controller_report();
-  const art::Image* controller_image(const controls::Profile& profile, int hand);
-  std::string controls_search_;
-  int controls_connected_ = -1, controls_last_used_ = -1;  // kProfiles index the runtime reports now / reported last
-  int controls_reported_ = -1;
-  std::int64_t controls_reported_at_ = 0;  // unix seconds of that report
-  double controls_report_check_ = 0;
-  fs::file_time_type controls_report_stamp_{};
-  std::string controls_game_;  // the game game_controls_ edits
-  // The game's Controls tab shows the Gear VR controller (gear_vr_game): its rows
-  // and labels, and the player's controls as that controller (gear_view_).
-  bool controls_gear_ = false;
-  // The Controls page shows the Gear VR games' controls (gear_edit_) over the Quest ones.
-  bool controls_gear_tab_ = false;
-  ControlsEdit gear_edit_;
-  // A game's tab without its own controls edits a copy of the player's; a change
-  // there gives the game its own. controls_game_gear_: the tab shows Gear VR controls.
-  ControlsEdit player_view_;
-  bool controls_game_gear_ = false;
   // A Gear VR era game: what the runtime saw when it last ran, else the store's
   // Gear VR and Go platform. By game: the answer and when to read it again.
   bool gear_vr_game(const meta::Game& game);
   std::map<std::string, std::pair<double, bool>, std::less<>> gear_vr_games_;
-  int controls_menu_detail_ = 0, controls_menu_kind_ = 0;
-  bool controls_menu_panel_ = false;  // the menu's hold / two-button popover is open
   void draw_language_row();
   void draw_account();
   void manual_sign_in();  // the account page's "Sign in manually" section

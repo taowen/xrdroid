@@ -777,8 +777,8 @@ void capture_section(std::string &out, const fs::path &logs, const std::string &
   if (found.empty()) return;
   std::ranges::sort(found);
   out += "\n=== Session capture ===\n";
-  out += "Please send the newest file below together with this report (attach it to your GitHub issue or Discord "
-         "message). It records where the game's time went, in detail, and holds no personal data.\n";
+  out += "Please send the newest file below together with this report (attach it to your GitHub issue). "
+         "It records where the game's time went, in detail, and holds no personal data.\n";
   for (auto it = found.rbegin(); it != found.rend(); ++it)
     out += std::format("{} ({:.1f} MB, written {})\n", paths::utf8(*it), double(fs::file_size(*it, ec)) / 1048576.0,
                        local_time(fs::last_write_time(*it, ec)));

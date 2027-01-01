@@ -10,11 +10,8 @@
 
 namespace venture::launcher {
 // `done` runs on another thread, with nothing when the user cancelled.
-bool pick_documents(bool folder, std::function<void(std::vector<std::string>)> done,
-                    bool create_controls = false);
+bool pick_documents(bool folder, std::function<void(std::vector<std::string>)> done);
 #ifdef __ANDROID__
-bool write_controls_document(const std::string& uri, const std::string& json);
-
 struct GameDataDir {
   std::string uri, name, location, path;
   bool accessible = true;

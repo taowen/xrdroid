@@ -1,0 +1,3588 @@
+# Simplified Chinese translation of XRdroid's interface.
+msgid ""
+msgstr ""
+"Project-Id-Version: Venture\n"
+"Report-Msgid-Bugs-To: https://github.com/Villagers654/Venture/issues\n"
+"Language: zh_Hans\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+
+#: src/launcher/app.cpp:291
+#: src/launcher/core.cpp:1349
+msgid "Meta's sign-in opened in your browser. Sign in there; the steps are below."
+msgstr "已在浏览器中打开 Meta 登录页面，请在浏览器中登录；后续步骤如下。"
+
+#. File type filter in the system's file picker for Import (.apk and .zip files).
+#: src/launcher/app.cpp:603
+msgid "Android apps and archives"
+msgstr "Android 应用与压缩包"
+
+#: src/launcher/app.cpp:617
+#: src/launcher/mods.cpp:252
+#: src/launcher/mods.cpp:259
+#: src/launcher/mods.cpp:266
+#: src/launcher/mods.cpp:273
+#: src/launcher/mods.cpp:281
+#: src/launcher/mods.cpp:317
+#: src/launcher/mods.cpp:323
+#: src/launcher/mods.cpp:325
+#: src/launcher/mods.cpp:339
+msgid "Install this game first."
+msgstr "请先安装此游戏。"
+
+#: src/launcher/app.cpp:619
+msgid "Close the game and finish installing mods before changing the mod folder."
+msgstr "更改 Mod 目录前，请先关闭游戏并完成 Mod 安装。"
+
+#: src/launcher/app.cpp:622
+msgid "Choose a folder separate from the game installation."
+msgstr "请选择与游戏安装目录不同的文件夹。"
+
+#: src/launcher/app.cpp:683
+msgid "Choose a folder inside the drive."
+msgstr "请选择该驱动器内的文件夹。"
+
+#: src/launcher/app.cpp:687
+msgid "The folder will appear as removable storage on the next launch."
+msgstr "下次启动时，此文件夹将作为可移动存储显示。"
+
+#: src/launcher/app.cpp:698
+#, python-brace-format
+msgid "No mod of this game takes {0}."
+msgstr "此游戏没有适用于 {0} 的 Mod。"
+
+#. File type filters in the system's file picker for a game's mods (.qmod, .apk, .zip, .dll, .so) and expansion files (.obb).
+#. Label and value in the game info card when modded/replaced files are present.
+#: src/launcher/app.cpp:744
+#: src/launcher/ui/views.cpp:2034
+#: src/launcher/ui/views.cpp:2251
+#: src/launcher/ui/views.cpp:2659
+msgid "Mods"
+msgstr "Mod"
+
+#: src/launcher/app.cpp:745
+msgid "Expansion files"
+msgstr "扩展文件"
+
+#: src/launcher/app.cpp:746
+msgid "All files"
+msgstr "所有文件"
+
+#: src/launcher/app.cpp:1064
+msgid "The requested package is not installed."
+msgstr "请求的应用包尚未安装。"
+
+#. {0} is the download's size in megabytes.
+#: src/launcher/app.cpp:1071
+#, python-brace-format
+msgid "This game needs Venture's Android 2D support, a one-time {0} MB download. Play it once from Venture to download it."
+msgstr "此游戏需要 Venture 的 Android 2D 支持组件（一次性下载 {0} MB）。请先从 Venture 启动一次该游戏以下载。"
+
+#: src/launcher/app.cpp:1152
+#: src/launcher/core.cpp:1717
+#, python-brace-format
+msgid "Backed up {0} save file."
+msgid_plural "Backed up {0} save files."
+msgstr[0] "已备份 {0} 个存档文件。"
+
+#. Notice after a game's saves were imported; the sentences below may follow it.
+#: src/launcher/app.cpp:1154
+#: src/launcher/core.cpp:1838
+#, python-brace-format
+msgid "Imported {0} save file."
+msgid_plural "Imported {0} save files."
+msgstr[0] "已导入 {0} 个存档文件。"
+
+#: src/launcher/app.cpp:1155
+#: src/launcher/core.cpp:1843
+msgid "The save data it replaced is kept in a backup."
+msgstr "被替换的存档数据已保存至备份。"
+
+#: src/launcher/app.cpp:1326
+msgid "XRdroid could not start. Check graphics drivers and access to the application data folder."
+msgstr "XRdroid 无法启动。请检查显卡驱动以及对应用数据目录的访问权限。"
+
+#: src/launcher/app.cpp:1332
+msgid "Venture could not start. Check graphics drivers and access to the application data folder."
+msgstr "Venture 无法启动。请检查显卡驱动以及对应用数据目录的访问权限。"
+
+#. The whole --help text. Keep commands, options and the words in capitals (GAME, ACCOUNT, FOLDER...) in English and keep the descriptions in one column; lines are best under 80 characters.
+#: src/launcher/cli.cpp:43
+msgid ""
+"Venture command line\n"
+"\n"
+"Usage: venture-cli [--json] [--offline] <command> [arguments]\n"
+"\n"
+"Library\n"
+"  status                         Accounts, games folder, installs and downloads\n"
+"  library [--installed] [--search TEXT]\n"
+"                                 Games your accounts own and games installed here\n"
+"  info GAME                      Store details, installation and add-ons\n"
+"  install GAME [--as ACCOUNT] [--to FOLDER] [--build VERSION|all]\n"
+"                                 Download and install (or update) a game; a new\n"
+"                                 one goes to FOLDER instead of the games folder.\n"
+"                                 --build installs that version (or every one)\n"
+"                                 beside the others, each its own library entry\n"
+"                                 with its own saves, never updated\n"
+"  builds GAME [--as ACCOUNT]     Every version you can install, with its version\n"
+"                                 code, binary id and release channels\n"
+"  uninstall GAME [--yes]         Remove a game's files; saves are kept\n"
+"  play GAME [--as ACCOUNT|local] Launch a game and wait for it to exit\n"
+"  logs GAME [--lines N]          The end of a game's last runtime log\n"
+"  report [GAME] [--upload]       Write a debug report about a game's last run\n"
+"                                 (the most recent one by default): what happened,\n"
+"                                 its likely cause, the system setup and the logs,\n"
+"                                 with personal details removed; --upload also\n"
+"                                 shares it as a link (dpaste.com, 90 days)\n"
+"\n"
+"Add-ons\n"
+"  addons GAME [--as ACCOUNT]     List a game's add-ons (as the owning account)\n"
+"  addons install GAME SKU|--all  Install owned add-ons\n"
+"  addons remove GAME SKU         Remove an installed add-on\n"
+"\n"
+"Downloads\n"
+"  downloads                      The download and import queue\n"
+"  downloads cancel GAME          Cancel a game's download\n"
+"  downloads resume GAME          Resume a paused or failed download\n"
+"\n"
+"Import\n"
+"  import PATH [--to FOLDER] [--yes]\n"
+"                                 Import an APK, a folder or an archive\n"
+"  import --headset [--serial SERIAL] [--only PKG,...] [--to FOLDER] [--yes]\n"
+"                                 Import games from a Quest connected over adb\n"
+"  import-saves GAME --from FOLDER | --headset [--serial SERIAL]\n"
+"                                 Import an installed game's save data (the save\n"
+"                                 data it replaces is kept in a backup)\n"
+"  export-saves GAME [--serial SERIAL]\n"
+"                                 Send an installed game's save data to a Quest\n"
+"                                 over adb (the headset's saves are backed up first)\n"
+"\n"
+"Accounts\n"
+"  accounts                       Signed-in Meta accounts\n"
+"  accounts sign-in               Add an account: prints Meta's link for any\n"
+"                                 browser and reads back the oculus:// address\n"
+"                                 it ends on\n"
+"  accounts use ACCOUNT           Make an account active\n"
+"  accounts primary ACCOUNT       Mark the primary account\n"
+"  accounts sign-out ACCOUNT      Sign out; its games and saves stay\n"
+"  accounts remove ACCOUNT [--delete-saves] [--yes]\n"
+"\n"
+"Settings\n"
+"  settings                       Show settings\n"
+"  settings set KEY VALUE         games-folder PATH | runtime PATH|default |\n"
+"                                 cache-folder PATH|default |\n"
+"                                 adb PATH|auto | log-level trace|debug|info|warn|error |\n"
+"                                 console on|off | add-to-steam on|off |\n"
+"                                 add-new-to-steam on|off | passthrough on|off |\n"
+"                                 lookup-imports-online on|off |\n"
+"                                 language auto|en|CODE |\n"
+"                                 color-key off|RRGGBB |\n"
+"                                 mirror cropped|full|off | mirror-eye left|right |\n"
+"                                 pc-audio on|off | microphone default|headset|<name> |\n"
+"                                 match-resolution auto|off |\n"
+"                                 anisotropy off|2|4|8|16 | foveation dynamic|fixed|off\n"
+"                                 overlay on|off\n"
+"\n"
+"GAME is a name (or a unique part of it), an app id or a package name.\n"
+"ACCOUNT is a name, alias, account key or the number `accounts` shows.\n"
+"Exit codes: 0 success, 1 failure, 2 usage, 130 interrupted; play returns the\n"
+"game's own exit code.\n"
+msgstr ""
+"Venture 命令行工具\n"
+"\n"
+"用法: venture-cli [--json] [--offline] <command> [arguments]\n"
+"\n"
+"游戏库\n"
+"  status                         显示账号、游戏目录、已安装游戏与下载状态\n"
+"  library [--installed] [--search TEXT]\n"
+"                                 列出账号拥有的游戏和本地已安装游戏\n"
+"  info GAME                      查看商店详情、安装状态与附加内容\n"
+"  install GAME [--as ACCOUNT] [--to FOLDER] [--build VERSION|all]\n"
+"                                 下载并安装（或更新）游戏；新游戏安装到\n"
+"                                 FOLDER 而非默认游戏目录。--build 可并存安装\n"
+"                                 指定版本（或全部版本），各自独立保存存档且\n"
+"                                 不会自动更新\n"
+"  builds GAME [--as ACCOUNT]     列出可安装的所有版本及其版本号、binary id\n"
+"                                 和发布通道\n"
+"  uninstall GAME [--yes]         删除游戏文件；保留存档\n"
+"  play GAME [--as ACCOUNT|local] 启动游戏并等待其退出\n"
+"  logs GAME [--lines N]          显示游戏上次运行日志的末尾内容\n"
+"  report [GAME] [--upload]       生成游戏上次运行（默认最近一次）的调试报告：\n"
+"                                 运行情况、可能原因、系统环境与日志（已脱敏）；\n"
+"                                 --upload 还会将其上传并生成分享链接（dpaste.com，90 天）\n"
+"\n"
+"附加内容\n"
+"  addons GAME [--as ACCOUNT]     列出游戏附加内容（按拥有者账号查询）\n"
+"  addons install GAME SKU|--all  安装已拥有的附加内容\n"
+"  addons remove GAME SKU         移除已安装的附加内容\n"
+"\n"
+"下载\n"
+"  downloads                      查看下载和导入队列\n"
+"  downloads cancel GAME          取消指定游戏的下载\n"
+"  downloads resume GAME          恢复已暂停或失败的下载\n"
+"\n"
+"导入\n"
+"  import PATH [--to FOLDER] [--yes]\n"
+"                                 导入 APK、文件夹或压缩包\n"
+"  import --headset [--serial SERIAL] [--only PKG,...] [--to FOLDER] [--yes]\n"
+"                                 通过 adb 从已连接的 Quest 头显导入游戏\n"
+"  import-saves GAME --from FOLDER | --headset [--serial SERIAL]\n"
+"                                 导入已安装游戏的存档（被替换的存档会先备份）\n"
+"  export-saves GAME [--serial SERIAL]\n"
+"                                 通过 adb 将已安装游戏的存档发送到 Quest 头显\n"
+"                                 （会先备份头显上的原有存档）\n"
+"\n"
+"账号\n"
+"  accounts                       列出已登录的 Meta 账号\n"
+"  accounts sign-in               添加账号：输出适用于任意浏览器的 Meta 登录链接，\n"
+"                                 并读取最终跳转的 oculus:// 地址\n"
+"  accounts use ACCOUNT           切换当前活动账号\n"
+"  accounts primary ACCOUNT       设为主账号\n"
+"  accounts sign-out ACCOUNT      退出登录；保留其游戏和存档\n"
+"  accounts remove ACCOUNT [--delete-saves] [--yes]\n"
+"\n"
+"设置\n"
+"  settings                       显示当前设置\n"
+"  settings set KEY VALUE         games-folder PATH | runtime PATH|default |\n"
+"                                 cache-folder PATH|default |\n"
+"                                 adb PATH|auto | log-level trace|debug|info|warn|error |\n"
+"                                 console on|off | add-to-steam on|off |\n"
+"                                 add-new-to-steam on|off | passthrough on|off |\n"
+"                                 lookup-imports-online on|off |\n"
+"                                 language auto|en|CODE |\n"
+"                                 color-key off|RRGGBB |\n"
+"                                 mirror cropped|full|off | mirror-eye left|right |\n"
+"                                 pc-audio on|off | microphone default|headset|<name> |\n"
+"                                 match-resolution auto|off |\n"
+"                                 anisotropy off|2|4|8|16 | foveation dynamic|fixed|off |\n"
+"                                 overlay on|off\n"
+"\n"
+"GAME 可为游戏名称（或其唯一片段）、应用 ID 或包名。\n"
+"ACCOUNT 可为名称、别名、账号键或 `accounts` 显示的编号。\n"
+"退出码：0 成功，1 失败，2 用法错误，130 中断；play 返回游戏自身的退出码。\n"
+
+#: src/launcher/cli.cpp:157
+#, python-brace-format
+msgid "{0} needs a value."
+msgstr "{0} 需要指定一个值。"
+
+#: src/launcher/cli.cpp:162
+#, python-brace-format
+msgid "Unknown option {0}."
+msgstr "未知选项 {0}。"
+
+#: src/launcher/cli.cpp:1268
+#: src/launcher/core.cpp:2719
+msgid "Sign-in cancelled."
+msgstr "已取消登录。"
+
+#: src/launcher/cli.cpp:1432
+#, python-brace-format
+msgid "Unknown command \"{0}\"."
+msgstr "未知命令“{0}”。"
+
+#: src/launcher/cli.cpp:1462
+#: src/launcher/cli.cpp:1495
+msgid "error: "
+msgstr "错误："
+
+#: src/launcher/cli.cpp:1495
+msgid "See: venture-cli --help"
+msgstr "请查看：venture-cli --help"
+
+#: src/launcher/core.cpp:54
+msgid "Unexpected response data. Refresh and try again."
+msgstr "响应数据异常，请刷新后重试。"
+
+#: src/launcher/core.cpp:56
+msgid "Could not access local files. Check the selected folder and permissions."
+msgstr "无法访问本地文件，请检查所选文件夹及权限。"
+
+#: src/launcher/core.cpp:61
+msgid "An unexpected operation failed. Try again."
+msgstr "操作意外失败，请重试。"
+
+#: src/launcher/core.cpp:133
+msgid "Legacy account mode: connect to Meta to finish account migration. Your original credentials are retained."
+msgstr "旧版账号模式：请连接到 Meta 以完成账号迁移。原有凭据已保留。"
+
+#: src/launcher/core.cpp:139
+msgid "Save migration found conflicts; both copies were retained. Review the account migration status."
+msgstr "存档迁移发现冲突；两份副本均已保留。请查看账号迁移状态。"
+
+#: src/launcher/core.cpp:143
+msgid "Some saves are busy; migration will retry on the next start."
+msgstr "部分存档正在被占用；将在下次启动时重试迁移。"
+
+#: src/launcher/core.cpp:145
+msgid "Account and saves migrated. Older Venture builds will show signed out."
+msgstr "账号与存档已完成迁移。旧版 Venture 将显示为未登录状态。"
+
+#: src/launcher/core.cpp:267
+msgid "Close this game before uninstalling it."
+msgstr "卸载前请先关闭此游戏。"
+
+#: src/launcher/core.cpp:339
+msgid "Choose a writable folder for the game cache."
+msgstr "请为游戏缓存选择一个可写文件夹。"
+
+#: src/launcher/core.cpp:360
+msgid "Settings saved."
+msgstr "设置已保存。"
+
+#: src/launcher/core.cpp:751
+msgid "Invalid store link."
+msgstr "商店链接无效。"
+
+#: src/launcher/core.cpp:758
+msgid "Wait for this game's download to finish."
+msgstr "请等待此游戏的下载完成。"
+
+#: src/launcher/core.cpp:788
+msgid "Only imported games can be linked to a store page."
+msgstr "仅导入的游戏可关联到商店页面。"
+
+#: src/launcher/core.cpp:793
+msgid "Paste the game's Meta store link, like meta.com/experiences/1234567890123456, or its ID."
+msgstr "请粘贴游戏的 Meta 商店链接（如 meta.com/experiences/1234567890123456）或其 ID。"
+
+#: src/launcher/core.cpp:797
+msgid "Store pages can't be checked in offline mode."
+msgstr "离线模式下无法查询商店页面。"
+
+#: src/launcher/core.cpp:899
+msgid "Sign out an account before adding another (maximum four)."
+msgstr "最多可登录四个账号，请先退出一个账号再添加。"
+
+#: src/launcher/core.cpp:905
+msgid "Reconnect this account before switching."
+msgstr "切换前请先重新连接此账号。"
+
+#: src/launcher/core.cpp:926
+#: src/launcher/core.cpp:959
+msgid "Invalid account key."
+msgstr "账号键无效。"
+
+#: src/launcher/core.cpp:954
+msgid "Account signed out. Its installed games and saves remain on this device."
+msgstr "账号已退出登录。其已安装的游戏和存档仍保留在此设备上。"
+
+#: src/launcher/core.cpp:963
+msgid "Close running games before removing an account."
+msgstr "移除账号前请先关闭正在运行的游戏。"
+
+#: src/launcher/core.cpp:1146
+msgid "Paste the game's Meta store link, like meta.com/experiences/1234567890123456."
+msgstr "请粘贴游戏的 Meta 商店链接，例如 meta.com/experiences/1234567890123456。"
+
+#: src/launcher/core.cpp:1161
+msgid "Meta says this account does not own that game."
+msgstr "Meta 返回此账号未拥有该游戏。"
+
+#: src/launcher/core.cpp:1163
+#: src/launcher/core.cpp:1211
+msgid "Meta returned a different account. Sign out and reconnect."
+msgstr "Meta 返回了不同的账号，请退出后重新连接。"
+
+#. {0} is the game's name, just added to the library from its store link.
+#: src/launcher/core.cpp:1169
+#, python-brace-format
+msgid "{0} is in your library."
+msgstr "{0} 已在游戏库中。"
+
+#: src/launcher/core.cpp:1186
+msgid "Offline mode. Restart without --offline to connect to Meta."
+msgstr "当前为离线模式。请去掉 --offline 参数重启以连接 Meta。"
+
+#: src/launcher/core.cpp:1307
+msgid "Sign-in needs a connection. Restart without --offline."
+msgstr "登录需要网络连接。请去掉 --offline 参数重启。"
+
+#: src/launcher/core.cpp:1314
+msgid "Opening secure Meta sign-in..."
+msgstr "正在打开安全的 Meta 登录…"
+
+#: src/launcher/core.cpp:1343
+msgid "Waiting for the sign-in address."
+msgstr "正在等待登录回调地址。"
+
+#: src/launcher/core.cpp:1352
+msgid "Open the sign-in link below in a browser."
+msgstr "请在浏览器中打开下方的登录链接。"
+
+#: src/launcher/core.cpp:1391
+msgid "Signed out. Installed games remain on this device."
+msgstr "已退出登录。已安装的游戏仍保留在此设备上。"
+
+#: src/launcher/core.cpp:1395
+#: src/launcher/core.cpp:1455
+msgid "Downloads are unavailable in offline mode."
+msgstr "离线模式下无法下载。"
+
+#: src/launcher/core.cpp:1397
+msgid "Sign in to install or update this game."
+msgstr "请登录以安装或更新此游戏。"
+
+#: src/launcher/core.cpp:1401
+#: src/launcher/core.cpp:1470
+msgid "Choose an absolute folder to install to."
+msgstr "请选择绝对路径作为安装目录。"
+
+#: src/launcher/core.cpp:1457
+msgid "Only games from the Meta store have other versions."
+msgstr "仅来自 Meta 商店的游戏才有其他版本。"
+
+#: src/launcher/core.cpp:1463
+#: src/launcher/core.cpp:1572
+msgid "Reconnect the owning account before installing."
+msgstr "安装前请先重新连接拥有此游戏的账号。"
+
+#: src/launcher/core.cpp:1467
+msgid "Sign in to install this game."
+msgstr "请登录以安装此游戏。"
+
+#: src/launcher/core.cpp:1595
+msgid "Could not verify installed add-on files. Rescan to retry."
+msgstr "无法校验已安装的附加内容文件，请重新扫描后重试。"
+
+#: src/launcher/core.cpp:1672
+msgid "Sign in to install add-ons."
+msgstr "请登录以安装附加内容。"
+
+#: src/launcher/core.cpp:1675
+msgid "Install the base game before its add-ons."
+msgstr "请先安装游戏本体，再安装附加内容。"
+
+#: src/launcher/core.cpp:1680
+#: src/launcher/core.cpp:1859
+msgid "Refresh add-ons to confirm ownership before installing."
+msgstr "安装前请刷新附加内容以确认拥有权。"
+
+#: src/launcher/core.cpp:1688
+msgid "Installed game was not found."
+msgstr "未找到已安装的游戏。"
+
+#: src/launcher/core.cpp:1691
+msgid "Close this game before removing an add-on."
+msgstr "移除附加内容前请先关闭此游戏。"
+
+#: src/launcher/core.cpp:1703
+msgid "This game's saves are in use: a save transfer or backup is still running, or the game is open in another Venture window."
+msgstr "此游戏的存档正在被使用：存档传输或备份仍在运行，或游戏已在另一个 Venture 窗口中打开。"
+
+#: src/launcher/core.cpp:1711
+msgid "Backing up saves..."
+msgstr "正在备份存档…"
+
+#: src/launcher/core.cpp:1718
+msgid "No save files found to back up."
+msgstr "未找到可备份的存档文件。"
+
+#: src/launcher/core.cpp:1721
+#, python-brace-format
+msgid "Save backup failed: {0}"
+msgstr "存档备份失败：{0}"
+
+#: src/launcher/core.cpp:1729
+msgid "Restoring saves..."
+msgstr "正在恢复存档…"
+
+#: src/launcher/core.cpp:1733
+msgid "Saves restored."
+msgstr "存档已恢复。"
+
+#: src/launcher/core.cpp:1735
+#, python-brace-format
+msgid "Restore failed: {0}"
+msgstr "恢复失败：{0}"
+
+#: src/launcher/core.cpp:1742
+msgid "Install this game before importing its save data."
+msgstr "导入存档前请先安装此游戏。"
+
+#: src/launcher/core.cpp:1743
+msgid "Save data imports go to the game's own install."
+msgstr "存档只能导入到游戏本体安装中。"
+
+#: src/launcher/core.cpp:1747
+msgid "Close this game before importing its save data."
+msgstr "导入存档前请先关闭此游戏。"
+
+#. {0} is the game's Android package name (com.studio.game); Android/data/{0} is a folder on the headset.
+#: src/launcher/core.cpp:1757
+#, python-brace-format
+msgid "No save data for {0} was found there. Pick a copy of the game's Android/data/{0} folder, or of its files folder."
+msgstr "该位置未找到 {0} 的存档数据。请选择游戏的 Android/data/{0} 目录或其 files 目录的副本。"
+
+#: src/launcher/core.cpp:1762
+#: src/launcher/core.cpp:1792
+msgid "adb was not found. Install Android platform-tools, or set adb's location in Settings."
+msgstr "未找到 adb。请安装 Android platform-tools，或在设置中指定 adb 路径。"
+
+#: src/launcher/core.cpp:1772
+#: src/launcher/import.cpp:59
+msgid "No headset found. Connect it with a USB cable (or turn on Wi-Fi debugging) and enable developer mode in the Meta Horizon app."
+msgstr "未检测到头显。请使用 USB 连接（或开启 Wi-Fi 调试）并在 Meta Horizon 应用中启用开发者模式。"
+
+#: src/launcher/core.cpp:1781
+msgid "Install this game before sending its save data."
+msgstr "发送存档前请先安装此游戏。"
+
+#: src/launcher/core.cpp:1782
+msgid "Save data exports come from the game's own install."
+msgstr "存档只能从游戏本体安装中导出。"
+
+#: src/launcher/core.cpp:1786
+msgid "Close this game before sending its save data."
+msgstr "发送存档前请先关闭此游戏。"
+
+#: src/launcher/core.cpp:1799
+msgid "Sending save data to the headset..."
+msgstr "正在向头显发送存档数据…"
+
+#. Notice after a game's saves were sent to the headset; the sentences below may follow it.
+#: src/launcher/core.cpp:1806
+#, python-brace-format
+msgid "Sent {0} save file to the headset."
+msgid_plural "Sent {0} save files to the headset."
+msgstr[0] "已向头显发送 {0} 个存档文件。"
+
+#: src/launcher/core.cpp:1808
+#, python-brace-format
+msgid "{0} file the headset would not back up was left unchanged (see the log)."
+msgid_plural "{0} files the headset would not back up were left unchanged (see the log)."
+msgstr[0] "头显拒绝备份的 {0} 个文件保持不变（详见日志）。"
+
+#: src/launcher/core.cpp:1812
+#, python-brace-format
+msgid "Removed {0} file from the headset that Venture's copy doesn't have."
+msgid_plural "Removed {0} files from the headset that Venture's copy doesn't have."
+msgstr[0] "已从头显移除 {0} 个本地副本中不存在的文件。"
+
+#: src/launcher/core.cpp:1815
+msgid "The headset's previous saves are kept in a backup."
+msgstr "头显上原有的存档已保存至备份。"
+
+#: src/launcher/core.cpp:1817
+msgid "Settings and saves the game keeps in private storage stay as they are on the headset."
+msgstr "游戏保存在头显私有存储中的设置和存档保持不变。"
+
+#: src/launcher/core.cpp:1831
+msgid "Importing save data..."
+msgstr "正在导入存档数据…"
+
+#: src/launcher/core.cpp:1840
+#, python-brace-format
+msgid "{0} file the headset would not send was skipped (see the log)."
+msgid_plural "{0} files the headset would not send were skipped (see the log)."
+msgstr[0] "已跳过 {0} 个头显拒绝发送的文件（详见日志）。"
+
+#: src/launcher/core.cpp:1872
+msgid "Missing Meta account or app information. Refresh your library."
+msgstr "缺少 Meta 账号或应用信息，请刷新游戏库。"
+
+#: src/launcher/core.cpp:1883
+msgid "Meta sign-in has expired. Sign in again before launching."
+msgstr "Meta 登录已失效，请重新登录后再启动。"
+
+#: src/launcher/core.cpp:1885
+msgid "Meta did not confirm that the selected account owns this game. Check the chosen account."
+msgstr "Meta 未确认所选账号拥有这款游戏，请检查所选账号。"
+
+#: src/launcher/core.cpp:1887
+msgid "Meta account, package name, or platform does not match. Refresh your library."
+msgstr "Meta 账号、应用包名或平台不匹配，请刷新游戏库。"
+
+#: src/launcher/core.cpp:1889
+msgid "Could not reach Meta right now. Check your network and try again."
+msgstr "暂时无法访问 Meta，请检查网络后重试。"
+
+#: src/launcher/core.cpp:1891
+msgid "Meta returned incomplete entitlement data. Could not verify game ownership."
+msgstr "Meta 返回的权益信息不完整，暂时无法确认游戏授权。"
+
+#: src/launcher/core.cpp:1897
+msgid "This game is still being installed in the sandbox."
+msgstr "此游戏仍在沙盒中安装。"
+
+#: src/launcher/core.cpp:1902
+msgid "Sign in with the Meta account that owns this game."
+msgstr "请使用拥有此游戏的 Meta 账号登录。"
+
+#: src/launcher/core.cpp:1904
+msgid "Time-limited trials are not supported in the sandbox."
+msgstr "沙盒暂不支持限时试玩版。"
+
+#: src/launcher/core.cpp:1925
+msgid "Checking game entitlement with Meta…"
+msgstr "正在向 Meta 核实游戏权益…"
+
+#: src/launcher/core.cpp:1926
+msgid "Installing in sandbox…"
+msgstr "正在安装到沙盒…"
+
+#: src/launcher/core.cpp:1947
+msgid "Installed in sandbox"
+msgstr "已安装到沙盒"
+
+#: src/launcher/core.cpp:2053
+msgid "Reconnect that account before playing, or choose another."
+msgstr "游玩前请重新连接该账号，或选择其他账号。"
+
+#. {0} is an expansion (OBB) file name, {1} the game's Android package name.
+#: src/launcher/core.cpp:2061
+#: src/launcher/core.cpp:2831
+#, python-brace-format
+msgid "Its install lacks the expansion file {0}. Import the game again together with that file (it is in Android/obb/{1} on the headset)."
+msgstr "缺少扩展文件 {0}。请连同该文件重新导入游戏（位于头显的 Android/obb/{1}）。"
+
+#. {0} is an expansion (OBB) file name.
+#: src/launcher/core.cpp:2066
+#, python-brace-format
+msgid "This game is not completely installed: its expansion file {0} is missing. Resume its download first."
+msgstr "此游戏尚未完整安装：缺少扩展文件 {0}。请先恢复下载。"
+
+#: src/launcher/core.cpp:2071
+msgid "This game is not completely installed. Resume its download first."
+msgstr "此游戏尚未完整安装，请先恢复下载。"
+
+#: src/launcher/core.cpp:2082
+msgid "The free trial of this game has ended. Buy it on the Meta Horizon Store to keep playing; your progress is kept."
+msgstr "此游戏的免费试用已结束。请在 Meta Horizon 商店购买以继续游玩；进度已保留。"
+
+#: src/launcher/core.cpp:2113
+msgid "This game is already running or starting."
+msgstr "此游戏已在运行或正在启动。"
+
+#: src/launcher/core.cpp:2117
+msgid "Another version of this game is starting."
+msgstr "此游戏的另一个版本正在启动。"
+
+#: src/launcher/core.cpp:2120
+msgid "Another version of this game is running. Quit it first."
+msgstr "此游戏的另一个版本正在运行，请先退出。"
+
+#: src/launcher/core.cpp:2128
+msgid "This game is already running in another Venture launcher."
+msgstr "此游戏已在另一个 Venture 启动器中运行。"
+
+#: src/launcher/core.cpp:2140
+msgid "Preparing application credentials..."
+msgstr "正在准备应用凭据…"
+
+#: src/launcher/core.cpp:2141
+msgid "Updating the installation manifest from Meta..."
+msgstr "正在从 Meta 更新安装清单…"
+
+#: src/launcher/core.cpp:2193
+msgid "Game launch cancelled."
+msgstr "已取消启动游戏。"
+
+#: src/launcher/core.cpp:2206
+msgid "Account changed while the game was starting. Try again."
+msgstr "游戏启动期间账号已变更，请重试。"
+
+#: src/launcher/core.cpp:2212
+msgid "The library folders changed while the game was starting. Try again."
+msgstr "游戏启动期间游戏库目录已变更，请重试。"
+
+#: src/launcher/core.cpp:2216
+msgid "Wait for this game's downloads to finish, then play again."
+msgstr "请等待此游戏的下载完成后再启动。"
+
+#: src/launcher/core.cpp:2621
+msgid "Steam started Venture and would close it before the games were added. Quit Steam (or switch to Desktop Mode), then start Venture from the desktop."
+msgstr "由于 Steam 启动了 Venture，添加游戏前 Steam 可能会将其关闭。请先退出 Steam（或切换到桌面模式），再从桌面启动 Venture。"
+
+#: src/launcher/core.cpp:2640
+msgid "Verifying your Quest account..."
+msgstr "正在验证你的 Quest 账号…"
+
+#: src/launcher/core.cpp:2668
+msgid "Meta did not return a numeric account identity. Sign-in was not saved."
+msgstr "Meta 未返回数字账号 ID，未保存登录状态。"
+
+#: src/launcher/core.cpp:2681
+msgid "Existing local saves were attached to your first account."
+msgstr "现有本地存档已关联到你的首个账号。"
+
+#: src/launcher/core.cpp:2728
+msgid "That has no oculus:// address. Copy the whole console message or the address itself."
+msgstr "未检测到 oculus:// 地址。请复制完整的控制台消息或该地址本身。"
+
+#: src/launcher/core.cpp:2731
+msgid "That address is from an earlier sign-in. Copy the one Meta gave for this sign-in."
+msgstr "该地址来自之前的登录。请复制 Meta 在本次登录中提供的地址。"
+
+#. Why a game closed, on its card in the library.
+#: src/launcher/core.cpp:2826
+msgid "It needs Android 2D support. Start it again."
+msgstr "此游戏需要 Android 2D 支持，请重新启动。"
+
+#. A game closed on its own; {0} is its name, {1} why (a sentence such as "It needs a Meta account...").
+#: src/launcher/core.cpp:2835
+#: src/launcher/core.cpp:2841
+#: src/launcher/core.cpp:2847
+#: src/launcher/core.cpp:2853
+#: src/launcher/core.cpp:2858
+#: src/launcher/core.cpp:2877
+#, python-brace-format
+msgid "{0} closed: {1}"
+msgstr "{0} 已关闭：{1}"
+
+#. Why a game closed, on its card in the library. "Sign in" is the sidebar's button.
+#: src/launcher/core.cpp:2839
+msgid "It needs a Meta account. Use Sign in at the bottom left with the account that owns it, then start it again."
+msgstr "此游戏需要 Meta 账号。请在左下角登录拥有该游戏的账号，然后重新启动。"
+
+#. Why a game closed, on its card in the library.
+#: src/launcher/core.cpp:2845
+msgid "Meta says the signed-in account does not own it, and the game closed. Sign in with the account that bought it, then start it again."
+msgstr "Meta 返回当前登录账号未拥有此游戏，游戏已退出。请登录购买该游戏的账号后再启动。"
+
+#. Why a game closed, on its card in the library.
+#: src/launcher/core.cpp:2851
+msgid "It requires Meta device attestation, which only a real Quest headset can provide, so it cannot run in Venture."
+msgstr "此游戏需要 Meta 设备证明（仅真实 Quest 头显可提供），无法在 Venture 中运行。"
+
+#. Why a game closed, on its card in the library; {0} is the game's own message, as it wrote it.
+#: src/launcher/core.cpp:2857
+#, python-brace-format
+msgid "It showed the message \"{0}\" and then quit."
+msgstr "游戏显示“{0}”后退出。"
+
+#. Why a game closed, on its card in the library. {0} is an OpenXR layer's name (such as XR_APILAYER_FREDEMMOTT_d3d11_metrics), {1} the folder of its files, which names the program.
+#: src/launcher/core.cpp:2874
+#, python-brace-format
+msgid "It crashed inside the OpenXR layer {0}, installed by another program (files in {1}). Update or uninstall that program, then try again."
+msgstr "游戏在第三方 OpenXR 层 {0} 内崩溃（文件位于 {1}）。请更新或卸载该程序后重试。"
+
+#. {0} is the game's name. "Import save data" is the item in the game's menu.
+#: src/launcher/core.cpp:2912
+#, python-brace-format
+msgid "{0} is installed with the saves already on this PC. To use the headset's saves instead, choose Import save data in its menu."
+msgstr "{0} 已使用此电脑上已有的存档安装。如需改用头显上的存档，请在其菜单中选择“导入存档数据”。"
+
+#. Install location whose drive is unknown.
+#: src/launcher/drives.cpp:47
+msgid "Local drive"
+msgstr "本地驱动器"
+
+#: src/launcher/drives.cpp:83
+msgid "Removable Disk"
+msgstr "可移动磁盘"
+
+#: src/launcher/drives.cpp:83
+msgid "Local Disk"
+msgstr "本地磁盘"
+
+#. Name of the drive that holds the home folder (Linux), in the install location list.
+#: src/launcher/drives.cpp:121
+msgctxt "drive"
+msgid "Home"
+msgstr "主目录"
+
+#: src/launcher/import.cpp:51
+#: src/launcher/import.cpp:102
+msgid "Android platform-tools (adb) were not found. Install them, or set adb's location in Settings."
+msgstr "未找到 Android platform-tools (adb)。请安装该工具，或在设置中指定 adb 路径。"
+
+#: src/launcher/import.cpp:52
+msgid "adb was not found at the location set in Settings."
+msgstr "在设置中指定的路径未找到 adb。"
+
+#: src/launcher/import.cpp:67
+msgid "No games are installed on this headset."
+msgstr "此头显上未安装任何游戏。"
+
+#. Status badge of an app in the Import list: this version is already installed.
+#: src/launcher/import.cpp:168
+#: src/launcher/ui/views.cpp:116
+#: src/launcher/ui/views.cpp:1883
+#: src/launcher/ui/views.cpp:3076
+#: src/launcher/ui/views.cpp:3076
+#: src/launcher/ui/views.cpp:3096
+#: src/launcher/ui/views.cpp:3098
+msgid "Installed"
+msgstr "已安装"
+
+#: src/launcher/import.cpp:172
+msgid "A newer version is installed"
+msgstr "已安装更新版本"
+
+#: src/launcher/import.cpp:175
+msgid "Updates the installed version"
+msgstr "将更新已安装版本"
+
+#: src/launcher/import.cpp:175
+msgid "Completes the installation"
+msgstr "将补全安装"
+
+#: src/launcher/import.cpp:177
+msgid "Ready to import"
+msgstr "可导入"
+
+#: src/launcher/import.cpp:219
+msgid "Choose an absolute folder to import to."
+msgstr "请选择绝对路径作为导入目录。"
+
+#: src/launcher/import.cpp:236
+msgid "Select a game to import."
+msgstr "请选择要导入的游戏。"
+
+#: src/launcher/import.cpp:242
+#, python-brace-format
+msgid "Importing {0} game."
+msgid_plural "Importing {0} games."
+msgstr[0] "正在导入 {0} 款游戏。"
+
+#: src/launcher/mods.cpp:34
+msgid "Its mod loader (Scotland2) is not here yet: go online once, or drop libsl2.so on its page."
+msgstr "尚未获取 Mod 加载器（Scotland2）：请联网一次，或将 libsl2.so 拖放到该游戏页面。"
+
+#: src/launcher/mods.cpp:46
+msgid "Its mod loader (Scotland2) could not be downloaded: drop libsl2.so on its page."
+msgstr "无法下载 Mod 加载器（Scotland2）：请将 libsl2.so 拖放到该游戏页面。"
+
+#: src/launcher/mods.cpp:52
+msgid "This installation has no APK."
+msgstr "此安装不含 APK。"
+
+#: src/launcher/mods.cpp:103
+msgid "Open the game's page, then add this mod there."
+msgstr "请打开该游戏页面后再添加此 Mod。"
+
+#: src/launcher/mods.cpp:104
+#, python-brace-format
+msgid "{0} is a mod for {1}, which is not installed."
+msgstr "{0} 是 {1} 的 Mod，但该游戏尚未安装。"
+
+#: src/launcher/mods.cpp:111
+#, python-brace-format
+msgid "Installing {0}…"
+msgstr "正在安装 {0}…"
+
+#: src/launcher/mods.cpp:121
+#, python-brace-format
+msgid "Installed {1} {2} with {0} mod it needs."
+msgid_plural "Installed {1} {2} with {0} mods it needs."
+msgstr[0] "已安装 {1} {2} 及其所需的 {0} 个 Mod。"
+
+#: src/launcher/mods.cpp:123
+#, python-brace-format
+msgid "Installed {0} {1}."
+msgstr "已安装 {0} {1}。"
+
+#: src/launcher/mods.cpp:127
+#, python-brace-format
+msgid "{0} also needs {1}: add their .qmod files."
+msgstr "{0} 还需要 {1}：请添加对应的 .qmod 文件。"
+
+#: src/launcher/mods.cpp:152
+#: src/launcher/mods.cpp:283
+#: src/launcher/mods.cpp:341
+msgid "Close the game before replacing its APK."
+msgstr "替换 APK 前请先关闭游戏。"
+
+#: src/launcher/mods.cpp:161
+#: src/launcher/mods.cpp:290
+msgid "Replacing the game's APK…"
+msgstr "正在替换游戏 APK…"
+
+#: src/launcher/mods.cpp:167
+#: src/launcher/mods.cpp:307
+msgid "This APK is already installed."
+msgstr "此 APK 已经安装。"
+
+#: src/launcher/mods.cpp:175
+#, python-brace-format
+msgid "Installed the patched APK ({0} mod loader). Saves and settings stay."
+msgstr "已安装修补后的 APK（{0} Mod 加载器）。存档和设置已保留。"
+
+#: src/launcher/mods.cpp:176
+msgid "Installed the APK. Saves and settings stay."
+msgstr "已安装 APK。存档和设置已保留。"
+
+#: src/launcher/mods.cpp:177
+msgid "Saved the APK in the mod folder."
+msgstr "已将 APK 保存到 Mod 目录。"
+
+#: src/launcher/mods.cpp:200
+msgid "This game has no expansion file (OBB) to replace."
+msgstr "此游戏没有可替换的扩展文件（OBB）。"
+
+#: src/launcher/mods.cpp:201
+msgid "Choose which expansion file to replace on the game's Mods tab."
+msgstr "请在游戏的 Mod 标签页中选择要替换的扩展文件。"
+
+#: src/launcher/mods.cpp:216
+#, python-brace-format
+msgid "Added {0}."
+msgstr "已添加 {0}。"
+
+#: src/launcher/mods.cpp:233
+msgid "Added the Scotland2 mod loader."
+msgstr "已添加 Scotland2 Mod 加载器。"
+
+#: src/launcher/mods.cpp:236
+#, python-brace-format
+msgid "Added {0} for its mods."
+msgstr "已为该游戏的 Mod 添加 {0}。"
+
+#: src/launcher/mods.cpp:284
+#: src/launcher/mods.cpp:320
+msgid "Close the game before replacing its expansion file."
+msgstr "替换扩展文件前请先关闭游戏。"
+
+#: src/launcher/mods.cpp:290
+#, python-brace-format
+msgid "Replacing {0}…"
+msgstr "正在替换 {0}…"
+
+#: src/launcher/mods.cpp:296
+msgid "Could not open the selected file."
+msgstr "无法打开所选文件。"
+
+#: src/launcher/mods.cpp:308
+msgid "APK replaced. Press Play to install the updated game."
+msgstr "APK 已替换。点击“开始游戏”以安装更新后的游戏。"
+
+#: src/launcher/mods.cpp:309
+#, python-brace-format
+msgid "Saved {0} in the mod folder."
+msgstr "已将 {0} 保存到 Mod 目录。"
+
+#: src/launcher/mods.cpp:310
+#, python-brace-format
+msgid "Replaced {0}. Restore downloads the store's file again."
+msgstr "已替换 {0}。点击“还原”可重新下载商店原文件。"
+
+#: src/launcher/mods.cpp:318
+msgid "This game was imported: import its expansion file again."
+msgstr "此游戏为本地导入：请重新导入其扩展文件。"
+
+#: src/launcher/mods.cpp:321
+msgid "Sign in and go online to download the store's file."
+msgstr "请登录并联网以下载商店原文件。"
+
+#: src/launcher/mods.cpp:346
+msgid "The original APK is back. Saves and settings stay."
+msgstr "已恢复原始 APK。存档和设置已保留。"
+
+#: src/launcher/ui/style.cpp:1128
+#: src/launcher/ui/views.cpp:6568
+#: src/launcher/ui/views.cpp:6622
+msgid "Copied"
+msgstr "已复制"
+
+#: src/launcher/ui/style.cpp:1142
+#: src/launcher/ui/style.cpp:1183
+msgid "Copy path"
+msgstr "复制路径"
+
+#. File sizes; {0} is the number.
+#: src/launcher/ui/views.cpp:51
+#, python-brace-format
+msgid "{0:.1f} GB"
+msgstr "{0:.1f} GB"
+
+#: src/launcher/ui/views.cpp:52
+#, python-brace-format
+msgid "{0:.0f} MB"
+msgstr "{0:.0f} MB"
+
+#: src/launcher/ui/views.cpp:53
+#, python-brace-format
+msgid "{0} KB"
+msgstr "{0} KB"
+
+#. Library status of a game the account holds only a free trial of, once its play time is used up.
+#: src/launcher/ui/views.cpp:59
+msgid "Free trial ended"
+msgstr "免费试用已结束"
+
+#. Library status of a game the account holds only a free trial of; {0} is the minutes of play left.
+#: src/launcher/ui/views.cpp:61
+#, python-brace-format
+msgid "Free trial · {0} min left"
+msgstr "免费试用 · 剩余 {0} 分钟"
+
+#. Time left of a download.
+#: src/launcher/ui/views.cpp:67
+msgid "Less than a minute left"
+msgstr "剩余不足 1 分钟"
+
+#. Time left of a download; {0} is minutes.
+#: src/launcher/ui/views.cpp:70
+#, python-brace-format
+msgid "{0} min left"
+msgstr "剩余 {0} 分钟"
+
+#. Time left of a download; {0} is hours, {1} minutes.
+#: src/launcher/ui/views.cpp:72
+#, python-brace-format
+msgid "{0} hr {1} min left"
+msgstr "剩余 {0} 小时 {1} 分钟"
+
+#. Time left of a download; {0} is hours.
+#: src/launcher/ui/views.cpp:74
+#, python-brace-format
+msgid "{0} hr left"
+msgstr "剩余 {0} 小时"
+
+#: src/launcher/ui/views.cpp:97
+#: src/launcher/ui/views.cpp:99
+msgid "Today"
+msgstr "今天"
+
+#: src/launcher/ui/views.cpp:100
+msgid "Yesterday"
+msgstr "昨天"
+
+#. Relative last-played time on a game card; {0} is how many days ago.
+#: src/launcher/ui/views.cpp:103
+#, python-brace-format
+msgid "{0} days ago"
+msgstr "{0} 天前"
+
+#. An add-on's download progress: {0} done of {1} in all.
+#: src/launcher/ui/views.cpp:110
+#: src/launcher/ui/views.cpp:3074
+msgid "Queued"
+msgstr "排队中"
+
+#. Download state while Venture checks the account owns the game and picks its build.
+#: src/launcher/ui/views.cpp:112
+msgid "Checking ownership and build"
+msgstr "正在核实拥有权与版本"
+
+#: src/launcher/ui/views.cpp:113
+#: src/launcher/ui/views.cpp:1885
+msgid "Downloading"
+msgstr "下载中"
+
+#: src/launcher/ui/views.cpp:114
+#: src/launcher/ui/views.cpp:1678
+#: src/launcher/ui/views.cpp:1889
+msgid "Paused"
+msgstr "已暂停"
+
+#: src/launcher/ui/views.cpp:115
+#: src/launcher/ui/views.cpp:1680
+#: src/launcher/ui/views.cpp:1765
+#: src/launcher/ui/views.cpp:1887
+msgid "Needs attention"
+msgstr "需要处理"
+
+#. Name shown for a Meta account that has no name or alias.
+#: src/launcher/ui/views.cpp:130
+#: src/launcher/ui/views.cpp:144
+#: src/launcher/ui/views.cpp:1125
+msgid "Meta account"
+msgstr "Meta 账号"
+
+#. Banner shown while Steam is running and Venture has shortcuts waiting to sync; {0} is how many games.
+#: src/launcher/ui/views.cpp:660
+#, python-brace-format
+msgid "{0} game will appear in Steam after it restarts."
+msgid_plural "{0} games will appear in Steam after it restarts."
+msgstr[0] "{0} 款游戏将在 Steam 重启后显示。"
+
+#. Banner shown while Steam is running and removed shortcuts are waiting to clear.
+#: src/launcher/ui/views.cpp:663
+msgid "Steam shortcuts will update after Steam restarts."
+msgstr "Steam 快捷方式将在 Steam 重启后更新。"
+
+#: src/launcher/ui/views.cpp:664
+#: src/launcher/ui/views.cpp:3453
+#: src/launcher/ui/views.cpp:3461
+msgid "Waiting for Steam to close"
+msgstr "正在等待 Steam 关闭"
+
+#: src/launcher/ui/views.cpp:664
+#: src/launcher/ui/views.cpp:3453
+#: src/launcher/ui/views.cpp:3461
+msgid "Restart Steam"
+msgstr "重启 Steam"
+
+#. Tooltip on the close button that hides the Steam restart banner for this session.
+#: src/launcher/ui/views.cpp:677
+msgid "Dismiss"
+msgstr "忽略"
+
+#. Tooltip of the titlebar button that expands or collapses the left sidebar.
+#: src/launcher/ui/views.cpp:777
+#: src/launcher/ui/views.cpp:987
+msgid "Expand sidebar"
+msgstr "展开侧边栏"
+
+#. Tooltip of the titlebar button that expands or collapses the left sidebar.
+#: src/launcher/ui/views.cpp:777
+#: src/launcher/ui/views.cpp:987
+msgid "Collapse sidebar"
+msgstr "收起侧边栏"
+
+#. Tag beside the Venture name in the titlebar on a pre-release (experimental) build. Short, in capitals.
+#: src/launcher/ui/views.cpp:810
+msgid "EXPERIMENTAL"
+msgstr "实验性"
+
+#. Tooltip on the titlebar's EXPERIMENTAL tag. {0} is the version, such as 0.3.0-alpha.2.
+#: src/launcher/ui/views.cpp:825
+#, python-brace-format
+msgid "Experimental build {0}. Pre-releases bring new features first and may have bugs. Settings > Updates chooses which releases Venture offers."
+msgstr "实验性版本 {0}。预发布版本可抢先体验新功能，但可能存在缺陷。可在“设置 > 更新”中选择接收的版本通道。"
+
+#. Sidebar pages.
+#: src/launcher/ui/views.cpp:1006
+#: src/launcher/ui/views.cpp:1230
+#: src/launcher/ui/views.cpp:1252
+#: src/launcher/ui/views.cpp:1836
+#: src/launcher/ui/views.cpp:1837
+#: src/launcher/ui/views.cpp:3307
+msgid "Library"
+msgstr "游戏库"
+
+#: src/launcher/ui/views.cpp:1007
+#: src/launcher/ui/views.cpp:3152
+msgid "Downloads"
+msgstr "下载"
+
+#: src/launcher/ui/views.cpp:1008
+#: src/launcher/ui/views.cpp:5095
+#: src/launcher/ui/views.cpp:5111
+#: src/launcher/ui/views.cpp:5457
+msgid "Import"
+msgstr "导入"
+
+#: src/launcher/ui/views.cpp:1009
+#: src/launcher/ui/views.cpp:2255
+#: src/launcher/ui/views.cpp:3266
+msgid "Settings"
+msgstr "设置"
+
+#. Actions at the bottom of the sidebar.
+#: src/launcher/ui/views.cpp:1092
+#: src/launcher/ui/views.cpp:1611
+#: src/launcher/ui/views.cpp:1894
+msgid "Update available"
+msgstr "有可用更新"
+
+#: src/launcher/ui/views.cpp:1120
+#: src/launcher/ui/views.cpp:4830
+msgid "Sign in"
+msgstr "登录"
+
+#. Under the account name at the bottom of the sidebar.
+#: src/launcher/ui/views.cpp:1122
+#: src/launcher/ui/views.cpp:4787
+msgid "Connect your Meta account"
+msgstr "连接你的 Meta 账号"
+
+#: src/launcher/ui/views.cpp:1123
+msgid "Offline"
+msgstr "离线"
+
+#: src/launcher/ui/views.cpp:1124
+#, python-brace-format
+msgid "{0} account"
+msgid_plural "{0} accounts"
+msgstr[0] "{0} 个账号"
+
+#. Tooltip of the warning icon beside the Library title; the reason follows.
+#: src/launcher/ui/views.cpp:1239
+msgid "Meta didn't confirm your full library, so games confirmed earlier are kept. "
+msgstr "Meta 未能确认完整游戏库，已保留此前确认的游戏。"
+
+#. Library sort orders, after "Sort by: ".
+#: src/launcher/ui/views.cpp:1249
+msgid "Name"
+msgstr "名称"
+
+#. Library sort orders, after "Sort by: ".
+#: src/launcher/ui/views.cpp:1249
+msgid "Recently played"
+msgstr "最近游玩"
+
+#. Label in front of the library's sort order ("Sort by: Name").
+#: src/launcher/ui/views.cpp:1250
+#: src/launcher/ui/views.cpp:1270
+msgid "Sort by: "
+msgstr "排序方式："
+
+#: src/launcher/ui/views.cpp:1267
+msgid "Search"
+msgstr "搜索"
+
+#. Library filter chips; {0} is how many games each shows.
+#: src/launcher/ui/views.cpp:1300
+#, python-brace-format
+msgid "All  {0}"
+msgstr "全部  {0}"
+
+#: src/launcher/ui/views.cpp:1301
+#, python-brace-format
+msgid "Installed  {0}"
+msgstr "已安装  {0}"
+
+#. Library filter chip showing installed games that have an update available; {0} is how many.
+#: src/launcher/ui/views.cpp:1315
+#, python-brace-format
+msgid "Updates  {0}"
+msgstr "可更新  {0}"
+
+#. Library filter chip that lists the games the player hid; {0} is how many.
+#: src/launcher/ui/views.cpp:1321
+#, python-brace-format
+msgid "Show hidden  {0}"
+msgstr "显示隐藏项  {0}"
+
+#: src/launcher/ui/views.cpp:1398
+msgid "Finding your games…"
+msgstr "正在查找你的游戏…"
+
+#: src/launcher/ui/views.cpp:1400
+msgid "No results"
+msgstr "无匹配结果"
+
+#: src/launcher/ui/views.cpp:1402
+msgid "Nothing installed yet"
+msgstr "尚未安装任何游戏"
+
+#. Library empty state when the player hid every game; "Show hidden" is the filter chip.
+#: src/launcher/ui/views.cpp:1405
+msgid "All your games are hidden"
+msgstr "所有游戏都已隐藏"
+
+#. Library empty state when the player hid every game; "Show hidden" is the filter chip.
+#: src/launcher/ui/views.cpp:1405
+msgid "Select Show hidden to see them."
+msgstr "勾选“显示隐藏项”即可查看。"
+
+#: src/launcher/ui/views.cpp:1407
+#: src/launcher/ui/views.cpp:1409
+msgid "No games yet"
+msgstr "暂无游戏"
+
+#: src/launcher/ui/views.cpp:1407
+msgid "Sign in, or import a game."
+msgstr "请登录账号或导入游戏。"
+
+#: src/launcher/ui/views.cpp:1414
+#: src/launcher/ui/views.cpp:4818
+msgid "Refresh library"
+msgstr "刷新游戏库"
+
+#: src/launcher/ui/views.cpp:1420
+#: src/launcher/ui/views.cpp:4789
+msgid "Sign in with Meta"
+msgstr "使用 Meta 登录"
+
+#: src/launcher/ui/views.cpp:1566
+#: src/launcher/ui/views.cpp:1714
+#: src/launcher/ui/views.cpp:2140
+msgid "Unhide"
+msgstr "取消隐藏"
+
+#: src/launcher/ui/views.cpp:1566
+#: src/launcher/ui/views.cpp:1714
+#: src/launcher/ui/views.cpp:2140
+msgid "Hide from library"
+msgstr "从游戏库隐藏"
+
+#: src/launcher/ui/views.cpp:1586
+#: src/launcher/ui/views.cpp:1709
+#: src/launcher/ui/views.cpp:1964
+msgid "Update"
+msgstr "更新"
+
+#: src/launcher/ui/views.cpp:1609
+#: src/launcher/ui/views.cpp:6462
+msgid "Update now"
+msgstr "立即更新"
+
+#: src/launcher/ui/views.cpp:1625
+msgid "Updates pinned (newer version available)"
+msgstr "已固定版本（有新版本可用）"
+
+#: src/launcher/ui/views.cpp:1625
+msgid "Updates pinned"
+msgstr "已固定版本"
+
+#: src/launcher/ui/views.cpp:1666
+#: src/launcher/ui/views.cpp:1881
+msgid "Playing now"
+msgstr "正在游玩"
+
+#. Status under a library entry; {0} is the percentage done.
+#: src/launcher/ui/views.cpp:1673
+#, python-brace-format
+msgid "Downloading  {0:.0f}%"
+msgstr "下载中  {0:.0f}%"
+
+#: src/launcher/ui/views.cpp:1682
+msgid "Partly downloaded"
+msgstr "部分已下载"
+
+#: src/launcher/ui/views.cpp:1682
+#: src/launcher/ui/views.cpp:1891
+msgid "Not installed"
+msgstr "未安装"
+
+#. Status under a library entry the player hid, while hidden entries are shown.
+#: src/launcher/ui/views.cpp:1690
+#: src/launcher/ui/views.cpp:1909
+msgid "Hidden"
+msgstr "已隐藏"
+
+#: src/launcher/ui/views.cpp:1712
+#: src/launcher/ui/views.cpp:2088
+msgid "Unpin updates"
+msgstr "取消固定版本"
+
+#: src/launcher/ui/views.cpp:1712
+#: src/launcher/ui/views.cpp:2088
+msgid "Pin current version"
+msgstr "固定当前版本"
+
+#: src/launcher/ui/views.cpp:1756
+#: src/launcher/ui/views.cpp:3200
+msgid "Importing"
+msgstr "导入中"
+
+#. Download progress: {0} done of {1} in all, both sizes such as 1.2 GB.
+#: src/launcher/ui/views.cpp:1786
+#: src/launcher/ui/views.cpp:3202
+#: src/launcher/ui/views.cpp:5745
+#: src/launcher/ui/views.cpp:6405
+#, python-brace-format
+msgid "{0} of {1}"
+msgstr "{0} / {1}"
+
+#. Badge on a game whose current build is pinned against automatic update prompts.
+#: src/launcher/ui/views.cpp:1898
+msgid "Pinned"
+msgstr "已固定"
+
+#: src/launcher/ui/views.cpp:1915
+msgid "Meta's asset catalog was unavailable when this was installed; some downloadable content may be missing."
+msgstr "安装时无法获取 Meta 资源目录；部分可下载内容可能缺失。"
+
+#. Tooltip on the overflow menu button beside Play on a game's page.
+#: src/launcher/ui/views.cpp:1941
+msgid "More options"
+msgstr "更多选项"
+
+#: src/launcher/ui/views.cpp:1950
+#: src/launcher/ui/views.cpp:2960
+msgid "Reconnect to play"
+msgstr "重新连接以游玩"
+
+#: src/launcher/ui/views.cpp:1955
+msgid "Quitting..."
+msgstr "正在退出…"
+
+#: src/launcher/ui/views.cpp:1955
+msgid "Quit game"
+msgstr "退出游戏"
+
+#: src/launcher/ui/views.cpp:1958
+msgid "Play"
+msgstr "开始游戏"
+
+#. Update button on a game's page when the new version name is known; {0} is the version.
+#: src/launcher/ui/views.cpp:1967
+#, python-brace-format
+msgid "Update to {0}"
+msgstr "更新至 {0}"
+
+#: src/launcher/ui/views.cpp:1978
+msgid "Pause download"
+msgstr "暂停下载"
+
+#: src/launcher/ui/views.cpp:2003
+msgid "Resume download"
+msgstr "继续下载"
+
+#: src/launcher/ui/views.cpp:2003
+#: src/launcher/ui/views.cpp:3104
+#: src/launcher/ui/views.cpp:3107
+#: src/launcher/ui/views.cpp:5627
+msgid "Install"
+msgstr "安装"
+
+#: src/launcher/ui/views.cpp:2010
+msgid "Sign in to Meta to install this game."
+msgstr "请登录 Meta 以安装此游戏。"
+
+#. Label and value in the game info card when updates are pinned and a newer build is available.
+#. Settings section: checking for new Venture versions and which kind it offers.
+#: src/launcher/ui/views.cpp:2024
+#: src/launcher/ui/views.cpp:3738
+msgid "Updates"
+msgstr "更新"
+
+#. Label and value in the game info card when updates are pinned and a newer build is available.
+#: src/launcher/ui/views.cpp:2024
+msgid "Update held"
+msgstr "暂不更新"
+
+#. Label in the game info card for when the game was last played.
+#: src/launcher/ui/views.cpp:2027
+#: src/launcher/ui/views.cpp:2037
+msgid "Last played"
+msgstr "上次游玩"
+
+#. Label and status values in the game info card for Steam shortcut status.
+#: src/launcher/ui/views.cpp:2030
+msgid "In Steam"
+msgstr "已在 Steam 中"
+
+#. Label and status values in the game info card for Steam shortcut status.
+#: src/launcher/ui/views.cpp:2030
+msgid "Not in Steam"
+msgstr "未添加到 Steam"
+
+#. Label and value in the game info card when modded/replaced files are present.
+#: src/launcher/ui/views.cpp:2034
+#, python-brace-format
+msgid "{0} modified file"
+msgid_plural "{0} modified files"
+msgstr[0] "{0} 个已修改文件"
+
+#: src/launcher/ui/views.cpp:2068
+msgid "Open folder"
+msgstr "打开文件夹"
+
+#. Settings row: Venture looks for a newer version when it starts.
+#: src/launcher/ui/views.cpp:2082
+#: src/launcher/ui/views.cpp:3741
+msgid "Check for updates"
+msgstr "检查更新"
+
+#: src/launcher/ui/views.cpp:2090
+msgid "Install another version…"
+msgstr "安装其他版本…"
+
+#: src/launcher/ui/views.cpp:2090
+msgid "Install a version…"
+msgstr "安装指定版本…"
+
+#: src/launcher/ui/views.cpp:2095
+msgid "Remove from Steam"
+msgstr "从 Steam 移除"
+
+#: src/launcher/ui/views.cpp:2095
+#: src/launcher/ui/views.cpp:5444
+#: src/launcher/ui/views.cpp:5622
+msgid "Add to Steam"
+msgstr "添加到 Steam"
+
+#: src/launcher/ui/views.cpp:2114
+msgid "Show save data"
+msgstr "显示存档数据"
+
+#: src/launcher/ui/views.cpp:2115
+msgid "Show game data"
+msgstr "显示游戏数据"
+
+#: src/launcher/ui/views.cpp:2117
+msgid "Share PC folder…"
+msgstr "共享电脑文件夹…"
+
+#: src/launcher/ui/views.cpp:2120
+msgid "Save backups"
+msgstr "存档备份"
+
+#: src/launcher/ui/views.cpp:2124
+msgid "Import save data"
+msgstr "导入存档数据"
+
+#: src/launcher/ui/views.cpp:2130
+msgid "Link to store page…"
+msgstr "关联到商店页面…"
+
+#: src/launcher/ui/views.cpp:2135
+msgid "Remove store link"
+msgstr "移除商店关联"
+
+#: src/launcher/ui/views.cpp:2142
+#: src/launcher/ui/views.cpp:5690
+msgid "Uninstall"
+msgstr "卸载"
+
+#. Heading of the card shown after a game stopped; {0} is the game's name.
+#: src/launcher/ui/views.cpp:2173
+#, python-brace-format
+msgid "{0} stopped unexpectedly"
+msgstr "{0} 意外停止"
+
+#. Heading of the card shown after a game stopped; {0} is the game's name.
+#: src/launcher/ui/views.cpp:2173
+#, python-brace-format
+msgid "{0} closed"
+msgstr "{0} 已关闭"
+
+#. {0} is the game process's exit code.
+#: src/launcher/ui/views.cpp:2177
+#, python-brace-format
+msgid "Exit code {0}"
+msgstr "退出码 {0}"
+
+#: src/launcher/ui/views.cpp:2184
+#: src/launcher/ui/views.cpp:2199
+msgid "Report issue"
+msgstr "报告问题"
+
+#: src/launcher/ui/views.cpp:2184
+#: src/launcher/ui/views.cpp:2196
+msgid "Copy log"
+msgstr "复制日志"
+
+#: src/launcher/ui/views.cpp:2184
+#: src/launcher/ui/views.cpp:2187
+msgid "Hide log"
+msgstr "隐藏日志"
+
+#: src/launcher/ui/views.cpp:2187
+msgid "Show log"
+msgstr "显示日志"
+
+#. Game page tab; {0} is how many add-ons the game has.
+#: src/launcher/ui/views.cpp:2230
+msgid "Add-ons"
+msgstr "附加内容"
+
+#. Game page tab; {0} is how many add-ons the game has.
+#: src/launcher/ui/views.cpp:2230
+#: src/launcher/ui/views.cpp:2999
+#, python-brace-format
+msgid "Add-ons  {0}"
+msgstr "附加内容  {0}"
+
+#. Game page tabs.
+#: src/launcher/ui/views.cpp:2238
+#: src/launcher/ui/views.cpp:2295
+#: src/launcher/ui/views.cpp:3832
+msgid "About"
+msgstr "简介"
+
+#. Game page tab showing Meta Store developer posts and patch notes.
+#: src/launcher/ui/views.cpp:2242
+msgid "Changelog"
+msgstr "更新日志"
+
+#. Summary line on a game's Changelog tab while fetching Meta Store developer posts.
+#: src/launcher/ui/views.cpp:2400
+msgid "Loading developer posts…"
+msgstr "正在加载开发者公告…"
+
+#. Summary line on a game's Changelog tab; {0} is how many developer posts were found.
+#: src/launcher/ui/views.cpp:2403
+#, python-brace-format
+msgid "{0} developer post"
+msgid_plural "{0} developer posts"
+msgstr[0] "{0} 篇开发者公告"
+
+#. Summary line on a game's Changelog tab in offline mode.
+#: src/launcher/ui/views.cpp:2406
+msgid "Unavailable in offline mode"
+msgstr "离线模式下不可用"
+
+#. Summary line on a game's Changelog tab when no posts were published.
+#: src/launcher/ui/views.cpp:2409
+msgid "No developer posts on Meta Store"
+msgstr "Meta 商店暂无开发者公告"
+
+#: src/launcher/ui/views.cpp:2423
+msgid "Refresh"
+msgstr "刷新"
+
+#. Button on a game's Changelog tab that opens the game's Meta Store page in a browser.
+#: src/launcher/ui/views.cpp:2426
+#: src/launcher/ui/views.cpp:2427
+msgid "Meta Store"
+msgstr "Meta 商店"
+
+#: src/launcher/ui/views.cpp:2439
+#: src/launcher/ui/views.cpp:2898
+#: src/launcher/ui/views.cpp:5763
+#: src/launcher/ui/views.cpp:6657
+msgid "Try again"
+msgstr "重试"
+
+#: src/launcher/ui/views.cpp:2450
+msgid "Connect to the internet to load developer posts and patch notes from Meta Store."
+msgstr "联网后即可从 Meta 商店加载开发者公告和更新说明。"
+
+#: src/launcher/ui/views.cpp:2451
+msgid "The developer has not published any update posts on the Meta Store for this title yet."
+msgstr "开发者尚未在 Meta 商店为此游戏发布任何更新公告。"
+
+#. Button on a changelog post card that opens the developer post on meta.com.
+#: src/launcher/ui/views.cpp:2462
+#: src/launcher/ui/views.cpp:2473
+msgid "Open post"
+msgstr "打开公告"
+
+#. Link collapsing a long developer post on the Changelog tab.
+#: src/launcher/ui/views.cpp:2488
+msgid "Show less"
+msgstr "收起"
+
+#. Link expanding a long developer post on the Changelog tab.
+#: src/launcher/ui/views.cpp:2498
+msgid "Read full post"
+msgstr "阅读全文"
+
+#: src/launcher/ui/views.cpp:2635
+msgid "Replace APK"
+msgstr "替换 APK"
+
+#: src/launcher/ui/views.cpp:2636
+#: src/launcher/ui/views.cpp:2656
+msgid "Restore original APK"
+msgstr "恢复原始 APK"
+
+#: src/launcher/ui/views.cpp:2637
+msgid "Game APK"
+msgstr "游戏 APK"
+
+#: src/launcher/ui/views.cpp:2646
+#: src/launcher/ui/views.cpp:2686
+msgid "Original APK"
+msgstr "原始 APK"
+
+#: src/launcher/ui/views.cpp:2655
+msgid "Add mods"
+msgstr "添加 Mod"
+
+#: src/launcher/ui/views.cpp:2670
+msgid "Mod folder"
+msgstr "Mod 文件夹"
+
+#: src/launcher/ui/views.cpp:2674
+msgid "Full folder path"
+msgstr "完整文件夹路径"
+
+#: src/launcher/ui/views.cpp:2686
+msgid "Mod loader"
+msgstr "Mod 加载器"
+
+#. Buttons on a game's Mods tab opening its Android/data folder and its shared storage (/sdcard).
+#: src/launcher/ui/views.cpp:2696
+msgid "Game data"
+msgstr "游戏数据"
+
+#. Buttons on a game's Mods tab opening its Android/data folder and its shared storage (/sdcard).
+#: src/launcher/ui/views.cpp:2696
+msgid "Storage"
+msgstr "存储"
+
+#. Row on a game's Mods tab with buttons opening the game's folders.
+#: src/launcher/ui/views.cpp:2699
+msgid "Folders"
+msgstr "文件夹"
+
+#: src/launcher/ui/views.cpp:2716
+msgid "Installed mods"
+msgstr "已安装的 Mod"
+
+#: src/launcher/ui/views.cpp:2726
+#, python-brace-format
+msgid "Needs {0}"
+msgstr "需要 {0}"
+
+#: src/launcher/ui/views.cpp:2729
+#, python-brace-format
+msgid "Made for game version {0}"
+msgstr "适用于游戏版本 {0}"
+
+#: src/launcher/ui/views.cpp:2745
+msgid "Files for mods"
+msgstr "Mod 文件"
+
+#. Heading of the list of mods in the Mods folder a game made (Blade & Sorcery Nomad, BONELAB, MelonLoader).
+#: src/launcher/ui/views.cpp:2759
+msgid "Mods folder"
+msgstr "Mod 文件夹"
+
+#: src/launcher/ui/views.cpp:2775
+msgid "Replace…"
+msgstr "替换…"
+
+#: src/launcher/ui/views.cpp:2775
+#: src/launcher/ui/views.cpp:5914
+#: src/launcher/ui/views.cpp:5970
+#: src/launcher/ui/views.cpp:5979
+msgid "Restore"
+msgstr "还原"
+
+#: src/launcher/ui/views.cpp:2777
+msgid "Expansion files (OBB)"
+msgstr "扩展文件（OBB）"
+
+#: src/launcher/ui/views.cpp:2783
+msgid "Replaced with your file"
+msgstr "已替换为自定义文件"
+
+#: src/launcher/ui/views.cpp:2810
+msgid "A Quest game from your Meta library."
+msgstr "来自你的 Meta 游戏库的 Quest 游戏。"
+
+#. Heading of the store details beside a game's description.
+#: src/launcher/ui/views.cpp:2833
+msgid "Additional details"
+msgstr "更多信息"
+
+#: src/launcher/ui/views.cpp:2836
+msgid "Publisher"
+msgstr "发行商"
+
+#: src/launcher/ui/views.cpp:2838
+msgid "Installed version"
+msgstr "已安装版本"
+
+#: src/launcher/ui/views.cpp:2838
+msgid "Unknown"
+msgstr "未知"
+
+#: src/launcher/ui/views.cpp:2839
+msgid "Size on disk"
+msgstr "占用空间"
+
+#: src/launcher/ui/views.cpp:2844
+msgid "Game data folder"
+msgstr "游戏数据目录"
+
+#: src/launcher/ui/views.cpp:2858
+msgid "Latest version"
+msgstr "最新版本"
+
+#: src/launcher/ui/views.cpp:2859
+msgid "Download size"
+msgstr "下载大小"
+
+#. Row label before the account a game plays as, installs with or is owned by.
+#: src/launcher/ui/views.cpp:2866
+#: src/launcher/ui/views.cpp:2911
+msgid "Owned by"
+msgstr "拥有者"
+
+#: src/launcher/ui/views.cpp:2866
+msgid "Owner"
+msgstr "拥有者"
+
+#: src/launcher/ui/views.cpp:2868
+msgid "Platform"
+msgstr "平台"
+
+#: src/launcher/ui/views.cpp:2890
+msgid "Checking the latest release…"
+msgstr "正在检查最新版本…"
+
+#. Row label before the account a game plays as, installs with or is owned by.
+#: src/launcher/ui/views.cpp:2911
+msgid "Playing as"
+msgstr "当前游玩账号"
+
+#. Row label before the account a game plays as, installs with or is owned by.
+#: src/launcher/ui/views.cpp:2911
+msgid "Installing with"
+msgstr "安装账号"
+
+#: src/launcher/ui/views.cpp:2960
+msgid "Active account"
+msgstr "活动账号"
+
+#: src/launcher/ui/views.cpp:2960
+#: src/launcher/ui/views.cpp:4856
+msgid "Signed in"
+msgstr "已登录"
+
+#: src/launcher/ui/views.cpp:2998
+msgid "Checking what's available…"
+msgstr "正在检查可用内容…"
+
+#. Add-ons summary: {0} add-ons the account owns, {1} add-ons the game has.
+#: src/launcher/ui/views.cpp:3001
+#, python-brace-format
+msgid "{0} owned  ·  {1} available"
+msgstr "已拥有 {0} 个  ·  可用 {1} 个"
+
+#. Add-ons summary; {0} is how many add-ons the game has.
+#: src/launcher/ui/views.cpp:3003
+#, python-brace-format
+msgid "{0} available  ·  none owned by this account"
+msgstr "可用 {0} 个  ·  当前账号未拥有"
+
+#. Button installing every add-on the account owns; {0} is how many.
+#: src/launcher/ui/views.cpp:3025
+#, python-brace-format
+msgid "Install all owned ({0})"
+msgstr "安装全部已拥有项（{0}）"
+
+#: src/launcher/ui/views.cpp:3037
+msgid "Add-ons are checked against the account that owns this game."
+msgstr "附加内容按拥有此游戏的账号进行核验。"
+
+#. Button switching to another account; {0} is its name.
+#: src/launcher/ui/views.cpp:3041
+#, python-brace-format
+msgid "Switch to {0}"
+msgstr "切换到 {0}"
+
+#. An add-on's download progress: {0} done of {1} in all.
+#: src/launcher/ui/views.cpp:3074
+#, python-brace-format
+msgid "Downloading  ·  {0} of {1}"
+msgstr "下载中  ·  {0} / {1}"
+
+#: src/launcher/ui/views.cpp:3078
+msgid "Ownership unknown"
+msgstr "拥有状态未知"
+
+#. An add-on the account owns but has not installed.
+#: src/launcher/ui/views.cpp:3081
+#: src/launcher/ui/views.cpp:3081
+msgid "Owned"
+msgstr "已拥有"
+
+#. An add-on the account does not own; "Meta store" follows its price.
+#: src/launcher/ui/views.cpp:3084
+msgid "Available in the Meta store"
+msgstr "可在 Meta 商店获取"
+
+#. An add-on the account does not own; "Meta store" follows its price.
+#: src/launcher/ui/views.cpp:3084
+msgid "Meta store"
+msgstr "Meta 商店"
+
+#: src/launcher/ui/views.cpp:3093
+msgid "Close the game to remove add-ons"
+msgstr "请关闭游戏后移除附加内容"
+
+#: src/launcher/ui/views.cpp:3109
+msgid "Install the game first"
+msgstr "请先安装游戏"
+
+#: src/launcher/ui/views.cpp:3111
+#: src/launcher/ui/views.cpp:3113
+msgid "Not owned"
+msgstr "未拥有"
+
+#: src/launcher/ui/views.cpp:3138
+msgid "Show fewer"
+msgstr "收起"
+
+#. Expands the list of add-ons the account does not own; {0} is how many.
+#: src/launcher/ui/views.cpp:3140
+#, python-brace-format
+msgid "Show {0} more add-on you don't own"
+msgid_plural "Show {0} more add-ons you don't own"
+msgstr[0] "显示另外 {0} 个未拥有的附加内容"
+
+#: src/launcher/ui/views.cpp:3161
+msgid "No downloads"
+msgstr "暂无下载任务"
+
+#: src/launcher/ui/views.cpp:3163
+#: src/launcher/ui/views.cpp:3165
+msgid "Go to library"
+msgstr "前往游戏库"
+
+#: src/launcher/ui/views.cpp:3283
+msgid "Appearance"
+msgstr "外观"
+
+#: src/launcher/ui/views.cpp:3291
+msgid "Interface size"
+msgstr "界面缩放"
+
+#: src/launcher/ui/views.cpp:3312
+#: src/launcher/ui/views.cpp:3316
+#: src/launcher/ui/views.cpp:5246
+#: src/launcher/ui/views.cpp:5256
+msgid "Add folder"
+msgstr "添加目录"
+
+#: src/launcher/ui/views.cpp:3313
+#: src/launcher/ui/views.cpp:5242
+msgid "Game data folders"
+msgstr "游戏数据目录"
+
+#: src/launcher/ui/views.cpp:3322
+msgid "No game data folders added. Add a folder on this device or an external USB drive."
+msgstr "尚未添加游戏数据目录。可添加本机目录或外置 USB 存储中的目录。"
+
+#: src/launcher/ui/views.cpp:3328
+#: src/launcher/ui/views.cpp:3341
+#: src/launcher/ui/views.cpp:4934
+#: src/launcher/ui/views.cpp:4982
+msgid "Remove"
+msgstr "移除"
+
+#: src/launcher/ui/views.cpp:3330
+msgid "Unavailable"
+msgstr "不可用"
+
+#: src/launcher/ui/views.cpp:3350
+msgid "If more than one folder has data for a game, the first one in the list is used."
+msgstr "若多个目录包含同一游戏的数据，将优先使用列表中靠前的目录。"
+
+#: src/launcher/ui/views.cpp:3359
+msgid "Games folder"
+msgstr "游戏目录"
+
+#: src/launcher/ui/views.cpp:3364
+msgid "Game cache folder"
+msgstr "游戏缓存目录"
+
+#: src/launcher/ui/views.cpp:3366
+msgid "With each game"
+msgstr "随各游戏保存"
+
+#: src/launcher/ui/views.cpp:3370
+msgid "Store caches with each game"
+msgstr "将缓存与各游戏放在一起"
+
+#: src/launcher/ui/views.cpp:3384
+msgid "Leave empty to store caches with each game, or choose one folder for all games. Changing this setting leaves previous caches in place."
+msgstr "留空可将缓存与各游戏放在一起，或指定一个统一目录。更改后现有缓存会保留在原位置。"
+
+#: src/launcher/ui/views.cpp:3390
+msgid "Android platform-tools (adb)"
+msgstr "Android platform-tools (adb)"
+
+#: src/launcher/ui/views.cpp:3392
+msgid "Found automatically"
+msgstr "自动查找"
+
+#: src/launcher/ui/views.cpp:3396
+msgid "Add games to Steam"
+msgstr "将游戏添加到 Steam"
+
+#: src/launcher/ui/views.cpp:3401
+msgid "Add new games to Steam"
+msgstr "自动将新游戏添加到 Steam"
+
+#. Choices for "Downloads at once".
+#: src/launcher/ui/views.cpp:3410
+msgid "One at a time"
+msgstr "一次一个"
+
+#: src/launcher/ui/views.cpp:3413
+msgid "Downloads at once"
+msgstr "同时下载数"
+
+#: src/launcher/ui/views.cpp:3426
+msgid "Ask when installing"
+msgstr "安装时询问"
+
+#: src/launcher/ui/views.cpp:3433
+msgid "Look up imported games online"
+msgstr "在线查找导入的游戏"
+
+#: src/launcher/ui/views.cpp:3448
+msgid "Finds an imported game's store page on OculusDB. Only its package name is sent."
+msgstr "在 OculusDB 上查找导入游戏的商店页面，仅发送包名。"
+
+#. Settings row; {0} is how many games are waiting to sync to Steam.
+#: src/launcher/ui/views.cpp:3457
+#, python-brace-format
+msgid "{0} game is waiting for Steam"
+msgid_plural "{0} games are waiting for Steam"
+msgstr[0] "{0} 款游戏等待同步到 Steam"
+
+#. Settings row when removed shortcuts are waiting for Steam to restart.
+#: src/launcher/ui/views.cpp:3459
+msgid "Steam shortcuts are waiting for Steam"
+msgstr "Steam 快捷方式等待同步"
+
+#. Settings card heading: the headset and controllers games are told they run on, and the headset the Meta store is told.
+#: src/launcher/ui/views.cpp:3478
+#: src/launcher/ui/views.cpp:4521
+msgid "Emulated headset"
+msgstr "模拟头显"
+
+#: src/launcher/ui/views.cpp:3493
+msgid "OpenXR layers from installed apps"
+msgstr "来自已安装应用的 OpenXR 层"
+
+#: src/launcher/ui/views.cpp:3496
+msgid "Only enable apps you trust. Their code runs inside compatible games. Changes apply the next time you play through Venture. Enable an app again after it updates."
+msgstr "仅启用你信任的应用，其代码将在兼容游戏内运行。更改在下次通过 Venture 启动游戏时生效。应用更新后需重新启用。"
+
+#: src/launcher/ui/views.cpp:3520
+#: src/launcher/ui/views.cpp:4514
+msgid "Runtime"
+msgstr "运行时"
+
+#. Settings > VR runtime, the default choice: the system's active OpenXR runtime, its name after.
+#: src/launcher/ui/views.cpp:3540
+msgid "Default"
+msgstr "默认"
+
+#. Settings > VR runtime: a chosen runtime that is no longer installed.
+#: src/launcher/ui/views.cpp:3556
+msgid "not found"
+msgstr "未找到"
+
+#. Settings row: which installed OpenXR runtime games run on.
+#: src/launcher/ui/views.cpp:3565
+msgid "VR runtime"
+msgstr "VR 运行时"
+
+#. Settings > VR runtime, under the row's name.
+#: src/launcher/ui/views.cpp:3567
+msgid "The OpenXR runtime games run on. Pick your headset's runtime when another is active, such as SteamVR for a Steam Frame while Virtual Desktop is active."
+msgstr "游戏使用的 OpenXR 运行时。若当前活动的是其他运行时（如 Virtual Desktop），可手动选择你的头显运行时。"
+
+#. Choices for "Passthrough (mixed reality)": Color key shows a chosen color as see-through.
+#. Choices for "Compress textures".
+#. Choices for "Match game resolution".
+#. Settings, "Emulated headset" card: the headset or controllers a Quest 3 would report.
+#. Settings, "Emulated headset" card, "Device name" row: the headset's name where it helps (Android XR, phones), the device's own on a Pico or Pimax.
+#: src/launcher/ui/views.cpp:3589
+#: src/launcher/ui/views.cpp:3681
+#: src/launcher/ui/views.cpp:3857
+#: src/launcher/ui/views.cpp:4135
+#: src/launcher/ui/views.cpp:4161
+#: src/launcher/ui/views.cpp:4323
+#: src/launcher/ui/views.cpp:4669
+#: src/launcher/ui/views.cpp:5964
+#: src/launcher/ui/views.cpp:6739
+#: src/launcher/ui/views.cpp:6761
+msgid "Automatic"
+msgstr "自动"
+
+#. Choices for "Passthrough (mixed reality)": Color key shows a chosen color as see-through.
+#: src/launcher/ui/views.cpp:3589
+msgid "Color key"
+msgstr "色键"
+
+#. Choices for "Passthrough (mixed reality)": Color key shows a chosen color as see-through.
+#. Choices for "Compress textures".
+#. Choices for "Match game resolution".
+#. Choice for "Anisotropic filtering": the game's own filtering.
+#. Choices for "Foveated rendering".
+#. Choices for "Desktop mirror": the eye's picture cropped to the window, or the whole eye.
+#. Choices for "Audio on PC too".
+#. Choices for "Performance overlay".
+#. Choices of a troubleshooting setting, after its default.
+#: src/launcher/ui/views.cpp:3589
+#: src/launcher/ui/views.cpp:3681
+#: src/launcher/ui/views.cpp:4135
+#: src/launcher/ui/views.cpp:4161
+#: src/launcher/ui/views.cpp:4222
+#: src/launcher/ui/views.cpp:4245
+#: src/launcher/ui/views.cpp:4316
+#: src/launcher/ui/views.cpp:4392
+#: src/launcher/ui/views.cpp:4460
+#: src/launcher/ui/views.cpp:4630
+#: src/launcher/ui/views.cpp:4669
+#: src/launcher/ui/views.cpp:5927
+msgid "Off"
+msgstr "关闭"
+
+#: src/launcher/ui/views.cpp:3592
+msgid "Passthrough (mixed reality)"
+msgstr "透视（混合现实）"
+
+#: src/launcher/ui/views.cpp:3600
+msgid "Mixed reality setups (opens the Venture wiki)"
+msgstr "混合现实配置说明（打开 Venture Wiki）"
+
+#. Key colors for passthrough by color key.
+#: src/launcher/ui/views.cpp:3606
+msgid "Magenta"
+msgstr "品红"
+
+#. Key colors for passthrough by color key.
+#: src/launcher/ui/views.cpp:3606
+msgid "Green"
+msgstr "绿色"
+
+#. Key colors for passthrough by color key.
+#: src/launcher/ui/views.cpp:3606
+msgid "Blue"
+msgstr "蓝色"
+
+#. Key colors for passthrough by color key.
+#: src/launcher/ui/views.cpp:3606
+msgid "Black"
+msgstr "黑色"
+
+#. Key colors for passthrough by color key.
+#: src/launcher/ui/views.cpp:3606
+#: src/launcher/ui/views.cpp:3906
+#: src/launcher/ui/views.cpp:4161
+msgid "Custom"
+msgstr "自定义"
+
+#: src/launcher/ui/views.cpp:3619
+msgid "Key color"
+msgstr "色键颜色"
+
+#: src/launcher/ui/views.cpp:3650
+msgid "Show runtime console"
+msgstr "显示运行时控制台"
+
+#. Choices for "Game language": the language games see.
+#: src/launcher/ui/views.cpp:3658
+msgid "System language"
+msgstr "系统语言"
+
+#. Choices for "Game language": the language games see.
+#: src/launcher/ui/views.cpp:3658
+msgid "English (US)"
+msgstr "英语（美国）"
+
+#. Choices for "Game language": the language games see.
+#: src/launcher/ui/views.cpp:3658
+msgid "English (UK)"
+msgstr "英语（英国）"
+
+#. Choices for "Game language": the language games see.
+#: src/launcher/ui/views.cpp:3658
+msgid "German"
+msgstr "德语"
+
+#. Choices for "Game language": the language games see.
+#: src/launcher/ui/views.cpp:3658
+msgid "French"
+msgstr "法语"
+
+#: src/launcher/ui/views.cpp:3659
+msgid "Spanish"
+msgstr "西班牙语"
+
+#: src/launcher/ui/views.cpp:3659
+msgid "Italian"
+msgstr "意大利语"
+
+#: src/launcher/ui/views.cpp:3659
+msgid "Portuguese (Brazil)"
+msgstr "葡萄牙语（巴西）"
+
+#: src/launcher/ui/views.cpp:3659
+msgid "Dutch"
+msgstr "荷兰语"
+
+#: src/launcher/ui/views.cpp:3659
+msgid "Polish"
+msgstr "波兰语"
+
+#: src/launcher/ui/views.cpp:3659
+msgid "Russian"
+msgstr "俄语"
+
+#: src/launcher/ui/views.cpp:3660
+msgid "Swedish"
+msgstr "瑞典语"
+
+#: src/launcher/ui/views.cpp:3660
+msgid "Turkish"
+msgstr "土耳其语"
+
+#: src/launcher/ui/views.cpp:3660
+msgid "Japanese"
+msgstr "日语"
+
+#: src/launcher/ui/views.cpp:3660
+msgid "Korean"
+msgstr "韩语"
+
+#: src/launcher/ui/views.cpp:3660
+msgid "Chinese (Simplified)"
+msgstr "简体中文"
+
+#: src/launcher/ui/views.cpp:3661
+msgid "Chinese (Traditional)"
+msgstr "繁体中文"
+
+#: src/launcher/ui/views.cpp:3668
+msgid "Game language"
+msgstr "游戏语言"
+
+#. Choices for "Compress textures".
+#: src/launcher/ui/views.cpp:3681
+#: src/launcher/ui/views.cpp:4669
+msgid "Always"
+msgstr "始终"
+
+#. Settings row: store game textures compressed, in less GPU memory.
+#: src/launcher/ui/views.cpp:3684
+#: src/launcher/ui/views.cpp:4679
+msgid "Compress textures"
+msgstr "纹理压缩"
+
+#. Settings row: GPU memory in use before new textures are compressed.
+#: src/launcher/ui/views.cpp:3709
+#: src/launcher/ui/views.cpp:4688
+msgid "Compression threshold"
+msgstr "压缩阈值"
+
+#: src/launcher/ui/views.cpp:3721
+msgid "Keep translated code"
+msgstr "保留翻译后的代码"
+
+#: src/launcher/ui/views.cpp:3746
+msgid "Show Venture updates when launching from shortcuts"
+msgstr "从快捷方式启动时检查 Venture 更新"
+
+#. Update channels (Settings > Updates > Update channel): Stable offers full releases only, Experimental pre-releases too.
+#: src/launcher/ui/views.cpp:3753
+msgid "Stable"
+msgstr "稳定版"
+
+#. Update channels (Settings > Updates > Update channel): Stable offers full releases only, Experimental pre-releases too.
+#: src/launcher/ui/views.cpp:3753
+msgid "Experimental"
+msgstr "实验版"
+
+#. Settings row: which kind of release Venture offers as an update.
+#: src/launcher/ui/views.cpp:3757
+msgid "Update channel"
+msgstr "更新通道"
+
+#. Faint link under a game's settings that opens its troubleshooting switches.
+#: src/launcher/ui/views.cpp:3770
+#: src/launcher/ui/views.cpp:4554
+msgid "Troubleshooting"
+msgstr "故障排查"
+
+#. Choices for "Log detail", from the most detail to the least.
+#: src/launcher/ui/views.cpp:3774
+msgid "Trace"
+msgstr "追踪"
+
+#. Choices for "Log detail", from the most detail to the least.
+#: src/launcher/ui/views.cpp:3774
+msgid "Debug"
+msgstr "调试"
+
+#. Choices for "Log detail", from the most detail to the least.
+#: src/launcher/ui/views.cpp:3774
+msgid "Info"
+msgstr "信息"
+
+#. Choices for "Log detail", from the most detail to the least.
+#: src/launcher/ui/views.cpp:3774
+msgid "Warnings"
+msgstr "警告"
+
+#. Choices for "Log detail", from the most detail to the least.
+#: src/launcher/ui/views.cpp:3774
+msgid "Errors"
+msgstr "错误"
+
+#: src/launcher/ui/views.cpp:3776
+msgid "Log detail"
+msgstr "日志级别"
+
+#: src/launcher/ui/views.cpp:3782
+#: src/launcher/ui/views.cpp:3784
+msgid "Open logs"
+msgstr "打开日志"
+
+#: src/launcher/ui/views.cpp:3783
+msgid "Logs"
+msgstr "日志"
+
+#: src/launcher/ui/views.cpp:3790
+#: src/launcher/ui/views.cpp:3795
+msgid "Upload debug report"
+msgstr "上传调试报告"
+
+#: src/launcher/ui/views.cpp:3791
+msgid "Debug report"
+msgstr "调试报告"
+
+#: src/launcher/ui/views.cpp:3801
+#: src/launcher/ui/views.cpp:3805
+msgid "Check this headset"
+msgstr "检测此头显"
+
+#: src/launcher/ui/views.cpp:3802
+#: src/launcher/ui/views.cpp:6552
+msgid "Headset check"
+msgstr "头显检测"
+
+#: src/launcher/ui/views.cpp:3813
+msgid "Checking..."
+msgstr "正在检测…"
+
+#. An import's version: {0} is the version name, {1} the version code (a number).
+#: src/launcher/ui/views.cpp:3844
+#: src/launcher/ui/views.cpp:5067
+#, python-brace-format
+msgid "Version {0}"
+msgstr "版本 {0}"
+
+#: src/launcher/ui/views.cpp:3865
+msgid "Language"
+msgstr "语言"
+
+#. Choices for "Resolution per eye": the VR runtime's own size, headset sizes, a share of the runtime's size, or a typed size.
+#. Choices for "Frame rate": the VR runtime's own rate, fixed rates, or a typed rate.
+#: src/launcher/ui/views.cpp:3890
+#: src/launcher/ui/views.cpp:3904
+msgid "Runtime default"
+msgstr "运行时默认"
+
+#: src/launcher/ui/views.cpp:3892
+msgid "Percent of runtime"
+msgstr "按运行时比例"
+
+#: src/launcher/ui/views.cpp:3893
+msgid "Custom size"
+msgstr "自定义分辨率"
+
+#: src/launcher/ui/views.cpp:3981
+#: src/launcher/ui/views.cpp:3998
+#: src/launcher/ui/views.cpp:4002
+msgid "Display"
+msgstr "显示"
+
+#: src/launcher/ui/views.cpp:3981
+#: src/launcher/ui/views.cpp:4057
+msgid "Resolution per eye"
+msgstr "单眼分辨率"
+
+#: src/launcher/ui/views.cpp:3981
+msgid "Dynamic resolution"
+msgstr "动态分辨率"
+
+#: src/launcher/ui/views.cpp:3982
+msgid "Foveated rendering"
+msgstr "注视点渲染"
+
+#: src/launcher/ui/views.cpp:3982
+msgid "Frame rate"
+msgstr "帧率"
+
+#: src/launcher/ui/views.cpp:3982
+msgid "Desktop mirror"
+msgstr "桌面镜像"
+
+#. Settings, "Emulated headset" card: a game's choice that follows the global setting.
+#: src/launcher/ui/views.cpp:4031
+#: src/launcher/ui/views.cpp:4033
+#: src/launcher/ui/views.cpp:4138
+#: src/launcher/ui/views.cpp:4164
+#: src/launcher/ui/views.cpp:4225
+#: src/launcher/ui/views.cpp:4248
+#: src/launcher/ui/views.cpp:4278
+#: src/launcher/ui/views.cpp:4319
+#: src/launcher/ui/views.cpp:4351
+#: src/launcher/ui/views.cpp:4365
+#: src/launcher/ui/views.cpp:4395
+#: src/launcher/ui/views.cpp:4463
+#: src/launcher/ui/views.cpp:4669
+#: src/launcher/ui/views.cpp:4685
+#: src/launcher/ui/views.cpp:6737
+#: src/launcher/ui/views.cpp:6759
+msgid "Use global setting"
+msgstr "使用全局设置"
+
+#: src/launcher/ui/views.cpp:4090
+msgid "Percent of runtime size"
+msgstr "占运行时分辨率比例"
+
+#: src/launcher/ui/views.cpp:4105
+msgid "Size per eye"
+msgstr "单眼尺寸"
+
+#. Settings row: make games render at the resolution above although they scale it up themselves.
+#: src/launcher/ui/views.cpp:4127
+msgid "Match game resolution"
+msgstr "匹配游戏分辨率"
+
+#: src/launcher/ui/views.cpp:4149
+msgid "Many Quest games render larger than asked. Automatic learns by how much and asks for less, saving GPU time."
+msgstr "许多 Quest 游戏实际渲染分辨率高于请求值。开启“自动”可学习倍率并按需降低请求值，节省 GPU 开销。"
+
+#: src/launcher/ui/views.cpp:4168
+#: src/launcher/ui/views.cpp:4252
+#: src/launcher/ui/views.cpp:4293
+#: src/launcher/ui/views.cpp:4327
+msgid "Mode"
+msgstr "模式"
+
+#: src/launcher/ui/views.cpp:4184
+msgid "Minimum scale"
+msgstr "最低缩放"
+
+#: src/launcher/ui/views.cpp:4196
+msgid "Response speed"
+msgstr "响应速度"
+
+#: src/launcher/ui/views.cpp:4199
+msgid "Slow"
+msgstr "慢"
+
+#: src/launcher/ui/views.cpp:4199
+msgid "Normal"
+msgstr "正常"
+
+#: src/launcher/ui/views.cpp:4199
+msgid "Fast"
+msgstr "快"
+
+#. Settings row: texture filtering that keeps textures sharp at a distance.
+#: src/launcher/ui/views.cpp:4214
+msgid "Anisotropic filtering"
+msgstr "各向异性过滤"
+
+#. Choices for "Foveated rendering".
+#: src/launcher/ui/views.cpp:4245
+msgid "Dynamic"
+msgstr "动态"
+
+#. Choices for "Foveated rendering".
+#: src/launcher/ui/views.cpp:4245
+msgid "Fixed"
+msgstr "固定"
+
+#: src/launcher/ui/views.cpp:4265
+msgid "Strength"
+msgstr "强度"
+
+#. Choices for "Foveation strength".
+#: src/launcher/ui/views.cpp:4275
+msgid "Low"
+msgstr "低"
+
+#. Choices for "Foveation strength".
+#: src/launcher/ui/views.cpp:4275
+msgid "Medium"
+msgstr "中"
+
+#. Choices for "Foveation strength".
+#: src/launcher/ui/views.cpp:4275
+msgid "High"
+msgstr "高"
+
+#: src/launcher/ui/views.cpp:4305
+msgid "Custom frame rate"
+msgstr "自定义帧率"
+
+#. Choices for "Desktop mirror": the eye's picture cropped to the window, or the whole eye.
+#: src/launcher/ui/views.cpp:4316
+msgid "Cropped"
+msgstr "裁剪"
+
+#. Choices for "Desktop mirror": the eye's picture cropped to the window, or the whole eye.
+#: src/launcher/ui/views.cpp:4316
+msgid "Whole eye"
+msgstr "完整画面"
+
+#: src/launcher/ui/views.cpp:4340
+msgid "Eye"
+msgstr "显示眼睛"
+
+#. Choices for "Mirror eye".
+#: src/launcher/ui/views.cpp:4348
+msgctxt "eye"
+msgid "Left"
+msgstr "左眼"
+
+#. Choices for "Mirror eye".
+#: src/launcher/ui/views.cpp:4348
+msgctxt "eye"
+msgid "Right"
+msgstr "右眼"
+
+#: src/launcher/ui/views.cpp:4360
+msgid "Fullscreen"
+msgstr "全屏"
+
+#. Choices for "Mirror fullscreen".
+#: src/launcher/ui/views.cpp:4362
+msgid "Off (F11 switches)"
+msgstr "关闭（按 F11 切换）"
+
+#. Choices for "Mirror fullscreen".
+#: src/launcher/ui/views.cpp:4362
+msgid "On (F11 switches)"
+msgstr "开启（按 F11 切换）"
+
+#. Settings row: also play the game's sound on the PC's speakers or headphones.
+#: src/launcher/ui/views.cpp:4384
+msgid "Audio on PC too"
+msgstr "同时在电脑播放音频"
+
+#. Choices for "Audio on PC too".
+#. Choices for "Performance overlay".
+#. Choices of a troubleshooting setting, after its default.
+#: src/launcher/ui/views.cpp:4392
+#: src/launcher/ui/views.cpp:4460
+#: src/launcher/ui/views.cpp:4630
+msgid "On"
+msgstr "开启"
+
+#. Settings row: the microphone games use.
+#: src/launcher/ui/views.cpp:4426
+msgid "Microphone"
+msgstr "麦克风"
+
+#. Choices for "Microphone": the PC's default input, and the headset's own microphone.
+#: src/launcher/ui/views.cpp:4428
+msgid "System default"
+msgstr "系统默认"
+
+#. Choices for "Microphone": the PC's default input, and the headset's own microphone.
+#. A connected headset: {0} is its model, {1} how many games it has.
+#. Settings, "Emulated headset" card row: the headset games are told they run on.
+#: src/launcher/ui/views.cpp:4428
+#: src/launcher/ui/views.cpp:5128
+#: src/launcher/ui/views.cpp:6751
+msgid "Headset"
+msgstr "头显"
+
+#. Settings row: show the frame rate, frame times and the game's CPU, GPU and memory use in the headset while playing.
+#: src/launcher/ui/views.cpp:4452
+msgid "Performance overlay"
+msgstr "性能浮窗"
+
+#: src/launcher/ui/views.cpp:4499
+msgid "Restart the game to apply these changes."
+msgstr "请重启游戏以应用这些更改。"
+
+#. Faint link under a game's settings that opens its troubleshooting switches.
+#: src/launcher/ui/views.cpp:4554
+msgid "Troubleshooting settings changed"
+msgstr "故障排查设置已更改"
+
+#. Warning before a game's troubleshooting switches are shown.
+#. Title of a game's troubleshooting switches.
+#: src/launcher/ui/views.cpp:4567
+#: src/launcher/ui/views.cpp:4584
+msgid "Troubleshooting settings"
+msgstr "故障排查设置"
+
+#: src/launcher/ui/views.cpp:4568
+msgid "Change these only when asked. They can cause glitches or crashes."
+msgstr "仅在需要排查问题时修改这些选项，否则可能导致画面异常或崩溃。"
+
+#: src/launcher/ui/views.cpp:4573
+#: src/launcher/ui/views.cpp:4913
+#: src/launcher/ui/views.cpp:4934
+#: src/launcher/ui/views.cpp:4982
+#: src/launcher/ui/views.cpp:5457
+#: src/launcher/ui/views.cpp:5627
+#: src/launcher/ui/views.cpp:5690
+#: src/launcher/ui/views.cpp:5746
+#: src/launcher/ui/views.cpp:5763
+#: src/launcher/ui/views.cpp:5807
+#: src/launcher/ui/views.cpp:5914
+#: src/launcher/ui/views.cpp:6022
+#: src/launcher/ui/views.cpp:6050
+#: src/launcher/ui/views.cpp:6050
+#: src/launcher/ui/views.cpp:6070
+#: src/launcher/ui/views.cpp:6131
+#: src/launcher/ui/views.cpp:6132
+#: src/launcher/ui/views.cpp:6536
+#: src/launcher/ui/views.cpp:6655
+msgid "Cancel"
+msgstr "取消"
+
+#: src/launcher/ui/views.cpp:4574
+#: src/launcher/ui/views.cpp:4575
+msgid "Show them"
+msgstr "仍然显示"
+
+#. Advanced setting: the GPU checks that a game's reads stay inside its buffers and images.
+#: src/launcher/ui/views.cpp:4591
+msgid "GPU bounds checks"
+msgstr "GPU 越界检查"
+
+#: src/launcher/ui/views.cpp:4592
+msgid "Stops out-of-range GPU reads, which crash PC graphics drivers. Off can fix effects that look wrong, but the game may crash."
+msgstr "阻止可能导致 PC 显卡驱动崩溃的越界读取。关闭可能修复部分渲染异常，但游戏可能崩溃。"
+
+#: src/launcher/ui/views.cpp:4594
+#: src/launcher/ui/views.cpp:4599
+#: src/launcher/ui/views.cpp:4604
+#: src/launcher/ui/views.cpp:4609
+#: src/launcher/ui/views.cpp:4619
+msgid "Default (On)"
+msgstr "默认（开启）"
+
+#. Advanced setting: new descriptor sets start with empty descriptors.
+#: src/launcher/ui/views.cpp:4596
+msgid "Start new resource slots empty"
+msgstr "新建资源槽位默认置空"
+
+#: src/launcher/ui/views.cpp:4597
+msgid "Fills the shader resource slots a game has not written yet with empty ones, as a Quest does. Prevents GPU crashes on AMD graphics cards."
+msgstr "将游戏尚未写入的着色器资源槽位填充为空，与 Quest 行为一致，可避免 AMD 显卡崩溃。"
+
+#. Advanced setting: games may bind empty (null) shader resources.
+#: src/launcher/ui/views.cpp:4601
+msgid "Allow empty resources"
+msgstr "允许空资源"
+
+#: src/launcher/ui/views.cpp:4602
+msgid "Lets a game use empty shader resources, as a Quest does. Turn off only to test a graphics driver problem."
+msgstr "允许游戏使用空的着色器资源，与 Quest 行为一致。仅在测试显卡驱动问题时关闭。"
+
+#. Advanced setting: shader variables start at zero.
+#: src/launcher/ui/views.cpp:4606
+msgid "Zero shader variables"
+msgstr "着色器变量初始化为零"
+
+#: src/launcher/ui/views.cpp:4607
+msgid "Starts shader variables at zero, as a Quest's driver does. Prevents speckles or flicker in games that read a variable before setting it."
+msgstr "将着色器变量初始化为零，与 Quest 驱动一致，可防止游戏先读后写变量时出现噪点或闪烁。"
+
+#. Advanced setting: render pass inputs are read as ordinary images, one layer per eye.
+#: src/launcher/ui/views.cpp:4611
+msgid "Read pass inputs as images"
+msgstr "将 Pass 输入作为图像读取"
+
+#: src/launcher/ui/views.cpp:4612
+msgid "Reads render pass inputs as plain images, one layer per eye. Automatic turns it on for AMD GPUs, which otherwise show the left eye in the right eye."
+msgstr "将渲染通道输入作为每眼一层的普通图像读取。“自动”会在 AMD 显卡上开启，避免右眼显示左眼画面。"
+
+#: src/launcher/ui/views.cpp:4614
+msgid "Default (Automatic)"
+msgstr "默认（自动）"
+
+#. Advanced setting: games are offered the Quest's foveated rendering interface.
+#: src/launcher/ui/views.cpp:4616
+msgid "Foveation support"
+msgstr "注视点渲染支持"
+
+#: src/launcher/ui/views.cpp:4617
+msgid "Offers games the Quest's foveated rendering interface. A game's chosen level sets the strength. Off can help a game that shows nothing or flickers."
+msgstr "向游戏提供 Quest 注视点渲染接口，由游戏决定强度。若画面黑屏或闪烁可尝试关闭。"
+
+#: src/launcher/ui/views.cpp:4644
+#: src/launcher/ui/views.cpp:5990
+#: src/launcher/ui/views.cpp:6568
+#: src/launcher/ui/views.cpp:6657
+#: src/launcher/ui/views.cpp:6659
+msgid "Done"
+msgstr "完成"
+
+#: src/launcher/ui/views.cpp:4645
+#: src/launcher/ui/views.cpp:4646
+msgid "Reset to defaults"
+msgstr "恢复默认"
+
+#: src/launcher/ui/views.cpp:4725
+msgid "Sign in manually"
+msgstr "手动登录"
+
+#. Manual sign-in steps; step 2 pastes the address back into Venture.
+#: src/launcher/ui/views.cpp:4731
+msgid "1. Open this link in any browser and sign in to Meta."
+msgstr "1. 在任意浏览器中打开此链接并登录 Meta。"
+
+#: src/launcher/ui/views.cpp:4732
+msgid "Open this link in any browser and sign in to Meta. When it asks, let it open Venture."
+msgstr "在任意浏览器中打开此链接并登录 Meta；提示时请允许打开 Venture。"
+
+#: src/launcher/ui/views.cpp:4734
+#: src/launcher/ui/views.cpp:4752
+#: src/launcher/ui/views.cpp:6622
+msgid "Copy link"
+msgstr "复制链接"
+
+#: src/launcher/ui/views.cpp:4734
+#: src/launcher/ui/views.cpp:4744
+msgid "Open"
+msgstr "打开"
+
+#: src/launcher/ui/views.cpp:4748
+msgid "No browser opened. Copy the link instead."
+msgstr "未能打开浏览器，请改为复制链接。"
+
+#: src/launcher/ui/views.cpp:4754
+#: src/launcher/ui/views.cpp:4773
+msgid "Link copied."
+msgstr "已复制链接。"
+
+#: src/launcher/ui/views.cpp:4759
+msgid "Paste the address instead"
+msgstr "改为粘贴回调地址"
+
+#: src/launcher/ui/views.cpp:4762
+msgid "2. Paste the oculus:// address that Meta's Continue button tries to open."
+msgstr "2. 粘贴点击 Meta“继续”按钮后尝试打开的 oculus:// 地址。"
+
+#: src/launcher/ui/views.cpp:4764
+msgid "In Firefox, press Ctrl+Shift+K before Continue, then copy the message it shows."
+msgstr "在 Firefox 中，点击“继续”前按 Ctrl+Shift+K，然后复制控制台显示的消息。"
+
+#: src/launcher/ui/views.cpp:4780
+msgid "Accounts"
+msgstr "账号"
+
+#: src/launcher/ui/views.cpp:4789
+#: src/launcher/ui/views.cpp:4890
+msgid "Waiting for Meta…"
+msgstr "正在等待 Meta…"
+
+#: src/launcher/ui/views.cpp:4819
+msgid "Open at startup"
+msgstr "启动时打开"
+
+#: src/launcher/ui/views.cpp:4821
+msgid "Sign out"
+msgstr "退出登录"
+
+#: src/launcher/ui/views.cpp:4822
+msgid "Remove from Venture"
+msgstr "从 Venture 移除"
+
+#: src/launcher/ui/views.cpp:4830
+msgid "Reconnect"
+msgstr "重新连接"
+
+#. Button making another signed-in account the active one.
+#: src/launcher/ui/views.cpp:4832
+msgid "Switch"
+msgstr "切换"
+
+#. State under an account's name on the Accounts page.
+#: src/launcher/ui/views.cpp:4854
+msgid "Active  ·  offline"
+msgstr "当前  ·  离线"
+
+#. State under an account's name on the Accounts page.
+#: src/launcher/ui/views.cpp:4854
+msgid "Active"
+msgstr "当前"
+
+#: src/launcher/ui/views.cpp:4855
+msgid "Sign-in expired"
+msgstr "登录已过期"
+
+#: src/launcher/ui/views.cpp:4857
+msgid "Signed out  ·  games and saves are kept"
+msgstr "已退出  ·  保留游戏和存档"
+
+#: src/launcher/ui/views.cpp:4858
+msgid "Opens at startup"
+msgstr "启动时打开"
+
+#: src/launcher/ui/views.cpp:4890
+msgid "Add account"
+msgstr "添加账号"
+
+#: src/launcher/ui/views.cpp:4894
+msgid "Up to four accounts can be signed in. Sign one out to add another."
+msgstr "最多可同时登录四个账号。请先退出一个账号再添加。"
+
+#. Title of the dialog removing an account; {0} is its name.
+#: src/launcher/ui/views.cpp:4927
+#, python-brace-format
+msgid "Remove {0}?"
+msgstr "确定移除 {0}？"
+
+#. Title of the dialog removing an account; {0} is its name.
+#: src/launcher/ui/views.cpp:4927
+msgid "Remove this account?"
+msgstr "确定移除此账号？"
+
+#: src/launcher/ui/views.cpp:4928
+msgid "Installed games stay. You can add this account again."
+msgstr "已安装的游戏会保留，你可以随时重新添加此账号。"
+
+#: src/launcher/ui/views.cpp:4932
+msgid "Also delete its saves"
+msgstr "同时删除其存档"
+
+#: src/launcher/ui/views.cpp:4962
+msgid "Game data folder added."
+msgstr "已添加游戏数据目录。"
+
+#: src/launcher/ui/views.cpp:4964
+msgid "Could not add the selected folder."
+msgstr "无法添加所选目录。"
+
+#: src/launcher/ui/views.cpp:4970
+msgid "Could not open the folder picker on this device."
+msgstr "无法在此设备上打开目录选择器。"
+
+#: src/launcher/ui/views.cpp:4979
+#, python-brace-format
+msgid "Remove \"{0}\"?"
+msgstr "确定移除“{0}”？"
+
+#: src/launcher/ui/views.cpp:4980
+msgid "XRdroid will stop using this folder. Its files on disk stay where they are."
+msgstr "XRdroid 将不再使用此目录，磁盘上的文件会保留在原处。"
+
+#: src/launcher/ui/views.cpp:4990
+msgid "Game data folder removed."
+msgstr "已移除游戏数据目录。"
+
+#: src/launcher/ui/views.cpp:4992
+msgid "Could not remove the folder."
+msgstr "无法移除该目录。"
+
+#: src/launcher/ui/views.cpp:5016
+msgid "Search games"
+msgstr "搜索游戏"
+
+#: src/launcher/ui/views.cpp:5068
+#, python-brace-format
+msgid "Version {0} ({1})"
+msgstr "版本 {0}（{1}）"
+
+#. An import's size: {1} is the size, such as 1.2 GB, {0} how many files.
+#: src/launcher/ui/views.cpp:5070
+#, python-brace-format
+msgid "{1} in {0} file"
+msgid_plural "{1} in {0} files"
+msgstr[0] "{1}（{0} 个文件）"
+
+#. Size of an import's save data.
+#: src/launcher/ui/views.cpp:5073
+#, python-brace-format
+msgid "saves {0}"
+msgstr "存档 {0}"
+
+#. How many of an import's files could not be read.
+#: src/launcher/ui/views.cpp:5075
+#, python-brace-format
+msgid "{0} skipped"
+msgstr "已跳过 {0}"
+
+#: src/launcher/ui/views.cpp:5092
+#, python-brace-format
+msgid "{0} game selected"
+msgid_plural "{0} games selected"
+msgstr[0] "已选择 {0} 款游戏"
+
+#: src/launcher/ui/views.cpp:5095
+#, python-brace-format
+msgid "Import {0} game"
+msgid_plural "Import {0} games"
+msgstr[0] "导入 {0} 款游戏"
+
+#: src/launcher/ui/views.cpp:5117
+msgid "From a headset"
+msgstr "从头显导入"
+
+#: src/launcher/ui/views.cpp:5124
+msgid "No headset connected"
+msgstr "未连接头显"
+
+#. A connected headset: {0} is its model, {1} how many games it has.
+#: src/launcher/ui/views.cpp:5128
+#, python-brace-format
+msgid "{0}  ·  {1} games"
+msgstr "{0}  ·  {1} 款游戏"
+
+#: src/launcher/ui/views.cpp:5131
+msgid "Looking for a headset"
+msgstr "正在查找头显"
+
+#: src/launcher/ui/views.cpp:5138
+msgid "Connect a Quest with USB and allow debugging on the headset, then scan."
+msgstr "通过 USB 连接 Quest 并在头显内允许调试，然后点击扫描。"
+
+#: src/launcher/ui/views.cpp:5139
+#: src/launcher/ui/views.cpp:5146
+msgid "Scan headset"
+msgstr "扫描头显"
+
+#: src/launcher/ui/views.cpp:5174
+#: src/launcher/ui/views.cpp:5183
+msgid "Connect"
+msgstr "连接"
+
+#: src/launcher/ui/views.cpp:5178
+msgid "Over Wi-Fi"
+msgstr "通过 Wi-Fi"
+
+#: src/launcher/ui/views.cpp:5194
+msgid "From this computer"
+msgstr "从本机导入"
+
+#. Import page section where games run as the headset's own apps: files on the headset.
+#: src/launcher/ui/views.cpp:5196
+msgid "From files on this headset"
+msgstr "从本头显文件导入"
+
+#: src/launcher/ui/views.cpp:5202
+msgid "Choose APK or ZIP"
+msgstr "选择 APK 或 ZIP"
+
+#: src/launcher/ui/views.cpp:5202
+msgid "Choose files"
+msgstr "选择文件"
+
+#: src/launcher/ui/views.cpp:5203
+#: src/launcher/ui/views.cpp:5213
+#: src/launcher/ui/views.cpp:6022
+msgid "Choose folder"
+msgstr "选择文件夹"
+
+#: src/launcher/ui/views.cpp:5207
+msgid "A game's APK with its data"
+msgstr "游戏 APK 及其数据包"
+
+#: src/launcher/ui/views.cpp:5225
+msgid "Reading the game files..."
+msgstr "正在读取游戏文件…"
+
+#: src/launcher/ui/views.cpp:5247
+#: src/launcher/ui/views.cpp:5260
+msgid "Manage"
+msgstr "管理"
+
+#: src/launcher/ui/views.cpp:5251
+msgid "No folders added"
+msgstr "尚未添加目录"
+
+#: src/launcher/ui/views.cpp:5252
+#, python-brace-format
+msgid "{0} folder(s) configured"
+msgstr "已配置 {0} 个目录"
+
+#: src/launcher/ui/views.cpp:5273
+msgid "From your Meta account"
+msgstr "从你的 Meta 账号"
+
+#: src/launcher/ui/views.cpp:5282
+msgid "A game you own, by its store link"
+msgstr "通过商店链接添加已拥有的游戏"
+
+#: src/launcher/ui/views.cpp:5296
+msgid "Save data"
+msgstr "存档数据"
+
+#: src/launcher/ui/views.cpp:5316
+msgid "Install or import a game first."
+msgstr "请先安装或导入游戏。"
+
+#: src/launcher/ui/views.cpp:5318
+#: src/launcher/ui/views.cpp:5327
+#: src/launcher/ui/views.cpp:6048
+msgid "From a folder"
+msgstr "从文件夹"
+
+#: src/launcher/ui/views.cpp:5318
+#: src/launcher/ui/views.cpp:5330
+#: src/launcher/ui/views.cpp:6049
+msgid "From headset"
+msgstr "从头显"
+
+#: src/launcher/ui/views.cpp:5319
+#: src/launcher/ui/views.cpp:5333
+msgid "To headset"
+msgstr "发送到头显"
+
+#: src/launcher/ui/views.cpp:5336
+msgid "Replaces the game's saves on the headset and closes it there; the headset's current saves are kept in a backup on this computer."
+msgstr "将关闭头显上的游戏并替换其存档；原有头显存档会先备份到此电脑。"
+
+#: src/launcher/ui/views.cpp:5384
+msgid "Import games"
+msgstr "导入游戏"
+
+#. Import dialog heading when several games are picked; {0} is how many.
+#: src/launcher/ui/views.cpp:5398
+#, python-brace-format
+msgid "{0} games"
+msgstr "{0} 款游戏"
+
+#. A drive to install to: {0} is its name, {1} its free space.
+#: src/launcher/ui/views.cpp:5425
+#: src/launcher/ui/views.cpp:5605
+#, python-brace-format
+msgid "{0}  ·  {1} free"
+msgstr "{0}  ·  可用 {1}"
+
+#: src/launcher/ui/views.cpp:5434
+#: src/launcher/ui/views.cpp:5614
+msgid "Install to"
+msgstr "安装到"
+
+#: src/launcher/ui/views.cpp:5439
+#, python-brace-format
+msgid "Not enough space: the new games need {0}."
+msgstr "空间不足：新游戏需要 {0}。"
+
+#: src/launcher/ui/views.cpp:5450
+#: src/launcher/ui/views.cpp:5451
+msgid "Updates in place."
+msgstr "将在原位置更新。"
+
+#: src/launcher/ui/views.cpp:5452
+#, python-brace-format
+msgid "{0} installed game updates where it is."
+msgid_plural "{0} installed games update where they are."
+msgstr[0] "{0} 款已安装游戏将在原位置更新。"
+
+#: src/launcher/ui/views.cpp:5461
+#: src/launcher/ui/views.cpp:5632
+#: src/launcher/ui/views.cpp:6457
+msgid "Don't ask again"
+msgstr "不再询问"
+
+#: src/launcher/ui/views.cpp:5492
+#: src/launcher/ui/views.cpp:5642
+#: src/launcher/ui/views.cpp:5654
+msgid "This game is no longer in your library."
+msgstr "此游戏已不在你的游戏库中。"
+
+#: src/launcher/ui/views.cpp:5528
+msgid "This game"
+msgstr "此游戏"
+
+#: src/launcher/ui/views.cpp:5535
+msgid "Install game"
+msgstr "安装游戏"
+
+#: src/launcher/ui/views.cpp:5558
+msgid "Version"
+msgstr "版本"
+
+#. After a version in the version list: the newest release.
+#: src/launcher/ui/views.cpp:5566
+msgctxt "version"
+msgid "latest"
+msgstr "最新"
+
+#. After a version in the version list: this version is installed.
+#: src/launcher/ui/views.cpp:5569
+msgctxt "version"
+msgid "installed"
+msgstr "已安装"
+
+#. Last choice of the version list: install every version; {0} is how many.
+#: src/launcher/ui/views.cpp:5573
+#, python-brace-format
+msgid "All versions ({0})"
+msgstr "所有版本（{0}）"
+
+#: src/launcher/ui/views.cpp:5618
+#, python-brace-format
+msgid "Not enough space: the game needs {0}."
+msgstr "空间不足：游戏需要 {0}。"
+
+#. {0} is how many versions (more than one).
+#: src/launcher/ui/views.cpp:5646
+#, python-brace-format
+msgid "{0} versions are downloading."
+msgstr "正在下载 {0} 个版本。"
+
+#: src/launcher/ui/views.cpp:5647
+msgid "The version is downloading."
+msgstr "该版本正在下载。"
+
+#: src/launcher/ui/views.cpp:5648
+msgid "That version is installed already."
+msgstr "该版本已安装。"
+
+#: src/launcher/ui/views.cpp:5648
+msgid "Every version is installed already."
+msgstr "所有版本均已安装。"
+
+#: src/launcher/ui/views.cpp:5684
+#, python-brace-format
+msgid "Uninstall {0}?"
+msgstr "确定卸载 {0}？"
+
+#: src/launcher/ui/views.cpp:5684
+msgid "Uninstall this game?"
+msgstr "确定卸载此游戏？"
+
+#: src/launcher/ui/views.cpp:5686
+msgid "Removes the game from this PC. Keeps your saves."
+msgstr "从本机移除该游戏，但保留你的存档。"
+
+#. Uninstall dialog where each game is the headset's own app: Venture removes only its copy.
+#: src/launcher/ui/views.cpp:5688
+msgid "Removes only Venture's copy. Headset games and saves stay."
+msgstr "仅移除 Venture 的副本，头显上的游戏和存档保持不变。"
+
+#. The Android 2D component downloading, before a 2D app starts.
+#: src/launcher/ui/views.cpp:5739
+msgid "Downloading Android 2D support"
+msgstr "正在下载 Android 2D 支持"
+
+#: src/launcher/ui/views.cpp:5740
+#, python-brace-format
+msgid "{0} starts after the download."
+msgstr "下载完成后将自动启动 {0}。"
+
+#: src/launcher/ui/views.cpp:5743
+#: src/launcher/ui/views.cpp:6403
+#, python-brace-format
+msgid "Downloading… {0}%"
+msgstr "正在下载… {0}%"
+
+#: src/launcher/ui/views.cpp:5744
+#: src/launcher/ui/views.cpp:6404
+msgid "Downloading…"
+msgstr "正在下载…"
+
+#. Asked when Play is chosen on an app that uses Android's 2D interface (a flat window, or menus inside a VR app) before its support is downloaded.
+#: src/launcher/ui/views.cpp:5758
+msgid "This game needs Android 2D support"
+msgstr "此游戏需要 Android 2D 支持"
+
+#. Asked when Play is chosen on an app that uses Android's 2D interface (a flat window, or menus inside a VR app) before its support is downloaded.
+#: src/launcher/ui/views.cpp:5758
+msgid "The download failed"
+msgstr "下载失败"
+
+#: src/launcher/ui/views.cpp:5760
+#, python-brace-format
+msgid "{0} needs a one-time download ({1})."
+msgstr "{0} 需要一次性下载（{1}）。"
+
+#: src/launcher/ui/views.cpp:5763
+msgid "Download and play"
+msgstr "下载并游玩"
+
+#: src/launcher/ui/views.cpp:5779
+msgid "The download failed."
+msgstr "下载失败。"
+
+#. Warning when Compress textures changes from Always to Automatic or Off.
+#: src/launcher/ui/views.cpp:5801
+msgid "Disable texture compression?"
+msgstr "确定禁用纹理压缩？"
+
+#: src/launcher/ui/views.cpp:5802
+msgid "May quadruple video memory use. Avoid on GPUs under 20 GB."
+msgstr "显存占用可能会增至四倍。显存小于 20 GB 的显卡建议保持开启。"
+
+#: src/launcher/ui/views.cpp:5808
+#: src/launcher/ui/views.cpp:5809
+msgid "Change anyway"
+msgstr "仍然更改"
+
+#: src/launcher/ui/views.cpp:5838
+msgid "Copy command"
+msgstr "复制命令"
+
+#. Shown at start in the Linux Flatpak when SteamVR is the active OpenXR runtime but its folder (for example a Steam library on another drive) is outside the Flatpak's permissions.
+#: src/launcher/ui/views.cpp:5857
+msgid "Flatpak can’t access SteamVR"
+msgstr "Flatpak 无法访问 SteamVR"
+
+#: src/launcher/ui/views.cpp:5858
+msgid "Run this command in a terminal to allow read-only access, then restart Venture."
+msgstr "请在终端运行此命令以授予只读权限，然后重启 Venture。"
+
+#: src/launcher/ui/views.cpp:5859
+msgid "Use the AppImage, tarball or your distribution's package to access SteamVR."
+msgstr "请改用 AppImage、压缩包或发行版软件包以访问 SteamVR。"
+
+#: src/launcher/ui/views.cpp:5867
+msgid "OK"
+msgstr "确定"
+
+#: src/launcher/ui/views.cpp:5911
+#, python-brace-format
+msgid "Restore saves for {0}?"
+msgstr "确定恢复 {0} 的存档？"
+
+#: src/launcher/ui/views.cpp:5912
+#, python-brace-format
+msgid "Backup from {0}. Replaced saves are kept under Before restore."
+msgstr "来自 {0} 的备份。被替换的存档将保存在“恢复前”下。"
+
+#. {0} is the game's name.
+#: src/launcher/ui/views.cpp:5926
+#, python-brace-format
+msgid "Save backups for {0}"
+msgstr "{0} 的存档备份"
+
+#: src/launcher/ui/views.cpp:5927
+msgid "After every session"
+msgstr "每次游玩后"
+
+#: src/launcher/ui/views.cpp:5927
+msgid "Daily"
+msgstr "每天"
+
+#: src/launcher/ui/views.cpp:5927
+msgid "Weekly"
+msgstr "每周"
+
+#: src/launcher/ui/views.cpp:5932
+msgid "Automatic backups"
+msgstr "自动备份"
+
+#: src/launcher/ui/views.cpp:5951
+msgid "No backups yet."
+msgstr "暂无备份。"
+
+#: src/launcher/ui/views.cpp:5965
+msgid "Before restore"
+msgstr "恢复前"
+
+#: src/launcher/ui/views.cpp:5966
+msgid "Before import"
+msgstr "导入前"
+
+#: src/launcher/ui/views.cpp:5966
+msgid "Manual"
+msgstr "手动"
+
+#: src/launcher/ui/views.cpp:5989
+msgid "Close the game to back up or restore saves."
+msgstr "请关闭游戏后再备份或恢复存档。"
+
+#: src/launcher/ui/views.cpp:5990
+msgid "Back up now"
+msgstr "立即备份"
+
+#: src/launcher/ui/views.cpp:6013
+msgid "The app can read, change and delete files in this folder and its subfolders. Look for the folder under removable storage the next time you launch the app."
+msgstr "应用可读取、修改和删除此文件夹及其子文件夹中的文件。下次启动时可在可移动存储中看到该文件夹。"
+
+#: src/launcher/ui/views.cpp:6015
+#, python-brace-format
+msgid "Share a PC folder with {0}"
+msgstr "向 {0} 共享电脑文件夹"
+
+#: src/launcher/ui/views.cpp:6015
+msgid "Share PC folder"
+msgstr "共享电脑文件夹"
+
+#: src/launcher/ui/views.cpp:6022
+msgid "Change folder"
+msgstr "更改文件夹"
+
+#: src/launcher/ui/views.cpp:6024
+#: src/launcher/ui/views.cpp:6024
+msgid "Stop sharing"
+msgstr "停止共享"
+
+#: src/launcher/ui/views.cpp:6031
+msgid "Folder sharing stopped."
+msgstr "已停止文件夹共享。"
+
+#. Title of the save import dialog; {0} is the game's name.
+#: src/launcher/ui/views.cpp:6045
+#, python-brace-format
+msgid "Import saves for {0}"
+msgstr "为 {0} 导入存档"
+
+#. Title of the save import dialog; {0} is the game's name.
+#: src/launcher/ui/views.cpp:6045
+msgid "Import saves"
+msgstr "导入存档"
+
+#: src/launcher/ui/views.cpp:6046
+msgid "Venture backs up the saves it replaces."
+msgstr "Venture 会先备份被替换的存档。"
+
+#: src/launcher/ui/views.cpp:6066
+#, python-brace-format
+msgid "Send the saves of {0} to the headset?"
+msgstr "确定将 {0} 的存档发送到头显？"
+
+#: src/launcher/ui/views.cpp:6067
+msgid "Send this game's saves to the headset?"
+msgstr "确定将此游戏的存档发送到头显？"
+
+#: src/launcher/ui/views.cpp:6068
+msgid "Closes the game and replaces headset saves after backing them up."
+msgstr "将先备份头显存档，再关闭游戏并替换。"
+
+#: src/launcher/ui/views.cpp:6070
+msgid "Send to headset"
+msgstr "发送到头显"
+
+#: src/launcher/ui/views.cpp:6101
+msgid "Link to store page"
+msgstr "关联到商店页面"
+
+#. {0} is an Android package name such as com.studio.game.
+#: src/launcher/ui/views.cpp:6103
+#, python-brace-format
+msgid "Paste the Meta store link or ID for {0}."
+msgstr "请粘贴 {0} 的 Meta 商店链接或 ID。"
+
+#: src/launcher/ui/views.cpp:6116
+msgid "Checking the store page…"
+msgstr "正在检查商店页面…"
+
+#. {0} is a game's store name, {1} and {2} Android package names.
+#: src/launcher/ui/views.cpp:6122
+#, python-brace-format
+msgid "This store page is for {0} ({1}), not {2}. Link it anyway only for a modified build or another edition of the same game."
+msgstr "此商店页面属于 {0}（{1}），而非 {2}。仅在同一游戏的修改版或其他版本时才建议强制关联。"
+
+#: src/launcher/ui/views.cpp:6131
+msgid "Link anyway"
+msgstr "仍然关联"
+
+#: src/launcher/ui/views.cpp:6132
+msgid "Link"
+msgstr "关联"
+
+#. Title of the dialog cancelling a download; {0} is the game's name.
+#: src/launcher/ui/views.cpp:6152
+#, python-brace-format
+msgid "Cancel {0}?"
+msgstr "确定取消 {0}？"
+
+#. Title of the dialog cancelling a download; {0} is the game's name.
+#: src/launcher/ui/views.cpp:6152
+msgid "Cancel this download?"
+msgstr "确定取消此下载？"
+
+#: src/launcher/ui/views.cpp:6153
+msgid "Deletes the download. Installed files stay."
+msgstr "将删除已下载的数据，已安装的文件会保留。"
+
+#: src/launcher/ui/views.cpp:6155
+msgid "Keep downloading"
+msgstr "继续下载"
+
+#: src/launcher/ui/views.cpp:6155
+msgid "Cancel download"
+msgstr "取消下载"
+
+#: src/launcher/ui/views.cpp:6308
+msgid "Close your game first, then update."
+msgstr "请先关闭游戏再进行更新。"
+
+#: src/launcher/ui/views.cpp:6313
+#, python-brace-format
+msgid "Finish or pause downloads before updating {0}."
+msgstr "更新 {0} 前请先完成或暂停所有下载。"
+
+#. Title of the update dialog while the update downloads and installs; {0} is the new version.
+#: src/launcher/ui/views.cpp:6391
+#, python-brace-format
+msgid "Updating to {0} {1}"
+msgstr "正在更新到 {0} {1}"
+
+#: src/launcher/ui/views.cpp:6394
+msgid "Your game starts after the update."
+msgstr "更新完成后将自动启动你的游戏。"
+
+#: src/launcher/ui/views.cpp:6395
+#, python-brace-format
+msgid "{0} restarts after updating."
+msgstr "更新完成后 {0} 将自动重启。"
+
+#. Update progress once the download is complete and the files are being replaced.
+#: src/launcher/ui/views.cpp:6399
+msgid "Installing…"
+msgstr "正在安装…"
+
+#: src/launcher/ui/views.cpp:6411
+#, python-brace-format
+msgid "Current version: {0}"
+msgstr "当前版本：{0}"
+
+#. Update dialog: {0} is the installed version. More text follows on the same line.
+#: src/launcher/ui/views.cpp:6414
+#, python-brace-format
+msgid "You're on {0}. "
+msgstr "你当前的版本为 {0}。"
+
+#. Update dialog on a headset when Stable offers a release older than the installed pre-release.
+#: src/launcher/ui/views.cpp:6417
+msgid "Downgrading requires uninstalling Venture, which deletes its data."
+msgstr "降级需要卸载 Venture，这会删除其数据。"
+
+#: src/launcher/ui/views.cpp:6419
+msgid "Download from the release page."
+msgstr "请从发布页面下载。"
+
+#: src/launcher/ui/views.cpp:6421
+msgid "Venture closes to update. Games and saves stay."
+msgstr "Venture 将关闭以完成更新，游戏和存档会保留。"
+
+#. Update dialog on Windows: Update now downloads, installs and starts the new version.
+#: src/launcher/ui/views.cpp:6424
+msgid "Venture restarts after updating. Games and saves stay."
+msgstr "更新完成后 Venture 将重启，游戏和存档会保留。"
+
+#: src/launcher/ui/views.cpp:6426
+#, python-brace-format
+msgid "Confirm in Android to update and restart {0}."
+msgstr "请在 Android 提示中确认更新并重启 {0}。"
+
+#: src/launcher/ui/views.cpp:6428
+msgid "Venture replaces the AppImage and restarts."
+msgstr "Venture 将替换 AppImage 并重启。"
+
+#. Update dialog when the offered version is a pre-release (experimental channel).
+#: src/launcher/ui/views.cpp:6432
+msgid "Experimental release. May contain bugs."
+msgstr "实验性版本，可能存在缺陷。"
+
+#. Title of the update dialog; {0} is the new version.
+#: src/launcher/ui/views.cpp:6436
+#, python-brace-format
+msgid "{0} {1} is available"
+msgstr "{0} {1} 已发布"
+
+#: src/launcher/ui/views.cpp:6448
+#, python-brace-format
+msgid "Game starts in {0} s."
+msgstr "游戏将在 {0} 秒后启动。"
+
+#: src/launcher/ui/views.cpp:6459
+#: src/launcher/ui/views.cpp:6460
+msgid "What's new"
+msgstr "更新内容"
+
+#: src/launcher/ui/views.cpp:6462
+msgid "Download"
+msgstr "下载"
+
+#: src/launcher/ui/views.cpp:6466
+msgid "Play now"
+msgstr "立即游玩"
+
+#: src/launcher/ui/views.cpp:6466
+msgid "Not now"
+msgstr "暂不"
+
+#. Title of the dialog shown when the update channel is set to Experimental.
+#: src/launcher/ui/views.cpp:6530
+msgid "Switch to experimental updates?"
+msgstr "切换到实验版更新？"
+
+#. Message of the Switch to experimental updates? dialog.
+#: src/launcher/ui/views.cpp:6532
+msgid "Early releases may have bugs. Switch back anytime."
+msgstr "早期版本可能存在缺陷，随时可以切回稳定版。"
+
+#. Main button of the Switch to experimental updates? dialog.
+#: src/launcher/ui/views.cpp:6535
+msgid "Switch to experimental"
+msgstr "切换到实验版"
+
+#: src/launcher/ui/views.cpp:6568
+msgid "Copy"
+msgstr "复制"
+
+#: src/launcher/ui/views.cpp:6603
+msgid "Uploading debug report…"
+msgstr "正在上传调试报告…"
+
+#: src/launcher/ui/views.cpp:6604
+msgid "Excludes your name, folders and account details."
+msgstr "不含你的姓名、目录和账号信息。"
+
+#: src/launcher/ui/views.cpp:6606
+msgid "Uploading…"
+msgstr "正在上传…"
+
+#: src/launcher/ui/views.cpp:6608
+msgid "Couldn't upload the debug report"
+msgstr "无法上传调试报告"
+
+#. {0} is why the upload failed (a sentence), {1} the report's file name.
+#: src/launcher/ui/views.cpp:6610
+#, python-brace-format
+msgid "{0} Saved as {1}."
+msgstr "{0} 已保存为 {1}。"
+
+#: src/launcher/ui/views.cpp:6613
+msgid "Debug report uploaded"
+msgstr "调试报告已上传"
+
+#: src/launcher/ui/views.cpp:6614
+msgid "Share this link on GitHub. It expires in 90 days."
+msgstr "请将此链接分享至 GitHub，90 天后过期。"
+
+#: src/launcher/ui/views.cpp:6642
+msgid "Save copy"
+msgstr "保存副本"
+
+#: src/launcher/ui/views.cpp:6645
+msgid "Show file"
+msgstr "显示文件"
+
+#: src/launcher/ui/views.cpp:6670
+#, python-brace-format
+msgid "Saved a copy in {0}."
+msgstr "已保存副本至 {0}。"
+
+#: src/launcher/ui/views.cpp:6672
+msgid "Could not save a copy of the report."
+msgstr "无法保存报告副本。"
+
+#: src/launcher/ui/views.cpp:6674
+msgid "External storage is unavailable."
+msgstr "外部存储不可用。"
+
+#. Settings, "Emulated headset" card row: the controllers games are told they have.
+#: src/launcher/ui/views.cpp:6753
+msgid "Controllers"
+msgstr "手柄"
+
+#. Settings, "Emulated headset" card, "Device name" row: the game's Android names the headset chosen above.
+#: src/launcher/ui/views.cpp:6763
+msgid "The headset"
+msgstr "所选模拟头显"
+
+#. Settings, "Emulated headset" card, "Device name" row: the game's Android names this device.
+#: src/launcher/ui/views.cpp:6765
+msgid "This device"
+msgstr "本机真实型号"
+
+#. Settings, "Emulated headset" card row: the make and model a game's Android reports (android.os.Build).
+#: src/launcher/ui/views.cpp:6770
+msgid "Device name"
+msgstr "设备名称"
+
+#. Settings, "Emulated headset" card row: the headset Venture tells the Meta store it is, which picks the build Meta offers.
+#: src/launcher/ui/views.cpp:6785
+msgid "Meta store headset"
+msgstr "Meta 商店头显"
+
+#. {0} is the update's file name.
+#: src/launcher/updater.cpp:272
+#: src/launcher/updater.cpp:289
+#, python-brace-format
+msgid "The release does not list a checksum for {0}."
+msgstr "此发布未列出 {0} 的校验和。"
+
+#: src/launcher/updater.cpp:281
+msgid "The downloaded update did not match its checksum. Try again."
+msgstr "下载的更新校验和不匹配，请重试。"
+
+#: src/launcher/updater.cpp:305
+#: src/launcher/updater.cpp:350
+#: src/launcher/updater.cpp:354
+#: src/launcher/updater.cpp:369
+msgid "The update is not a Venture release."
+msgstr "此更新不是有效的 Venture 版本。"
+
+#: src/launcher/updater.cpp:312
+#: src/launcher/updater.cpp:335
+#: src/launcher/updater.cpp:396
+msgid "The update names a file outside Venture's folder."
+msgstr "此更新包含指向 Venture 目录之外的文件。"
+
+#: src/launcher/updater.cpp:338
+#, python-brace-format
+msgid "Could not write {0}."
+msgstr "无法写入 {0}。"
+
+#: src/launcher/updater.cpp:342
+#, python-brace-format
+msgid "Could not write {0}. Is the disk full?"
+msgstr "无法写入 {0}，磁盘是否已满？"
+
+#: src/launcher/updater.cpp:483
+msgid "This copy of Venture updates from the release page."
+msgstr "此版本的 Venture 需从发布页面更新。"
+
+#: src/launcher/updater.cpp:485
+msgid "Could not find this AppImage."
+msgstr "未找到当前 AppImage 文件。"

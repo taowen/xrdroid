@@ -33,9 +33,7 @@ else()
   set(VENTURE_LAUNCHER_VERSION "${VENTURE_VERSION_FULL}")
 endif()
 target_compile_definitions(venture_launcher_core PRIVATE VENTURE_VERSION="${VENTURE_LAUNCHER_VERSION}")
-set(venture_gui_sources main.cpp app.cpp ui/style.cpp ui/touch_scroll.cpp ui/views.cpp ui/chrome.cpp ui/logo.cpp ui/rich_text.cpp assets/texture_cache.cpp
-  assets/controller_art.cpp
-  assets/render_model.cpp)
+set(venture_gui_sources main.cpp app.cpp ui/style.cpp ui/touch_scroll.cpp ui/views.cpp ui/chrome.cpp ui/logo.cpp ui/rich_text.cpp assets/texture_cache.cpp)
 if(ANDROID)
   # The APK's native library (src/android_app): SDL's Java activity runs the
   # launcher's SDL_main from libventure.so.
@@ -49,23 +47,16 @@ if(ANDROID)
 else()
   add_executable(venture WIN32 ${venture_gui_sources})
 endif()
-# The logos ship inside the executable; assets/venture.svg, assets/steam.svg,
-# assets/discord.svg and assets/heart.svg are their only sources.
+# The logos ship inside the executable; assets/venture.svg and assets/steam.svg
+# are their only sources.
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/assets/venture.svg VENTURE_LOGO_SVG)
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/assets/steam.svg STEAM_LOGO_SVG)
-file(READ ${CMAKE_CURRENT_SOURCE_DIR}/assets/discord.svg DISCORD_LOGO_SVG)
-file(READ ${CMAKE_CURRENT_SOURCE_DIR}/assets/heart.svg HEART_SVG)
-file(READ ${CMAKE_CURRENT_SOURCE_DIR}/assets/heart-outline.svg HEART_OUTLINE_SVG)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets/venture.svg
-  ${CMAKE_CURRENT_SOURCE_DIR}/assets/steam.svg ${CMAKE_CURRENT_SOURCE_DIR}/assets/discord.svg
-  ${CMAKE_CURRENT_SOURCE_DIR}/assets/heart.svg ${CMAKE_CURRENT_SOURCE_DIR}/assets/heart-outline.svg)
+  ${CMAKE_CURRENT_SOURCE_DIR}/assets/steam.svg)
 file(CONFIGURE OUTPUT ${CMAKE_CURRENT_BINARY_DIR}/generated/launcher/logo_svg.h
   CONTENT "#pragma once
 inline constexpr char kVentureLogoSvg[] = R\"svg(${VENTURE_LOGO_SVG})svg\";
 inline constexpr char kSteamLogoSvg[] = R\"svg(${STEAM_LOGO_SVG})svg\";
-inline constexpr char kDiscordLogoSvg[] = R\"svg(${DISCORD_LOGO_SVG})svg\";
-inline constexpr char kHeartSvg[] = R\"svg(${HEART_SVG})svg\";
-inline constexpr char kHeartOutlineSvg[] = R\"svg(${HEART_OUTLINE_SVG})svg\";
 " @ONLY)
 # The icon font for systems without Segoe's (tools/make_icon_font.py builds it).
 file(READ ${CMAKE_CURRENT_SOURCE_DIR}/assets/venture-icons.ttf ICON_FONT_HEX HEX)

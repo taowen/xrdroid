@@ -22,6 +22,7 @@
 #include "quest_layer/pico_log.h"
 #include "quest_layer/pico_views.h"
 #include "runtime/core/device_identity.h"
+#include "runtime/xr/display_size.h"
 #include "runtime/xr/layer_resolution.h"
 
 #include <algorithm>
@@ -46,6 +47,7 @@ struct Instance {
   std::unordered_map<XrPath, std::size_t> translated_binding_counts;
   std::set<XrPath> native_profiles;
   const DeviceIdentity* device = &native_device_identity();
+  xr::DisplayOverride display{};
   xr::LayerBudget budget{};
   std::atomic<XrTime> predicted_time{0};
   std::atomic<bool> stereo_target_created{false};
@@ -137,6 +139,9 @@ PFN_xrDestroySpace current_destroy_space();
 // Identity, performance/refresh caching, eye tracking, metrics & boundary (pico_extensions.cpp).
 XRAPI_ATTR XrResult XRAPI_CALL instance_properties(XrInstance handle, XrInstanceProperties* props);
 XRAPI_ATTR XrResult XRAPI_CALL system_properties(XrInstance handle, XrSystemId system, XrSystemProperties* out);
+XRAPI_ATTR XrResult XRAPI_CALL enumerate_views(XrInstance handle, XrSystemId system, XrViewConfigurationType type,
+                                               std::uint32_t capacity, std::uint32_t* count,
+                                               XrViewConfigurationView* views);
 XRAPI_ATTR XrResult XRAPI_CALL set_performance_level(XrSession session, XrPerfSettingsDomainEXT domain,
                                                      XrPerfSettingsLevelEXT level);
 XRAPI_ATTR XrResult XRAPI_CALL get_refresh_rate(XrSession session, float* rate);

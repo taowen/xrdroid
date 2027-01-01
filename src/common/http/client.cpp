@@ -564,15 +564,6 @@ Response get_metavr_os_sdk(std::stop_token stop) {
   return memory("https://repo1.maven.org/maven2/com/meta/metavr/metavr-os-jsdk/maven-metadata.xml", nullptr,
                 256 * 1024, stop, {});
 }
-Response get_controller_model(std::string_view path, std::stop_token stop) {
-  const bool plain = !path.empty() && path.ends_with(".glb") && path.find("..") == path.npos &&
-                     std::ranges::all_of(path, [](char c) {
-                       return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '/' || c == '.';
-                     });
-  if (!plain) throw std::runtime_error("Invalid controller model name.");
-  return memory("https://cdn.jsdelivr.net/npm/@webxr-input-profiles/assets@1.0.20/dist/profiles/" + std::string(path),
-                nullptr, 32 * 1024 * 1024, stop, {});
-}
 Response get_oculusdb_package(std::string_view package, std::stop_token stop) {
   if (!paths::safe_package(package))
     throw std::runtime_error("Invalid package name.");

@@ -8,6 +8,7 @@
 #include "common/android/xr_startup.h"
 
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 #include <string>
@@ -16,6 +17,7 @@
 #include "android_game/game_log.h"
 #include "android_game/vrapi/native.h"
 #include "common/log.h"
+#include "common/paths.h"
 #include "xr/api.h"
 #include "xr/host_extensions.h"
 #include "xr/host_xr.h"
@@ -40,10 +42,16 @@ void remember_java(const hle::vrapi::abi::Java *java) {
   // VrApi's ovrJava carries a global reference to the activity (VrApi_Types.h).
   g_activity = reinterpret_cast<jobject>(java->activity);
   // This library's records for the Venture app's debug report.
+  // Inside the sandbox, venture-settings.json lives in Venture's host OBB
+  // directory (VENTURE_GAME_OBB_DIR), not the guest's virtual obb_view.
   JNIEnv *env = nullptr;
-  if (g_vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_OK ||
-      g_vm->AttachCurrentThread(&env, nullptr) == JNI_OK)
+  const char *env_obb = std::getenv("VENTURE_GAME_OBB_DIR");
+  if (env_obb && *env_obb) {
+    android_game::start_log(paths::from_utf8(env_obb), "vrapi");
+  } else if (g_vm->GetEnv(reinterpret_cast<void **>(&env), JNI_VERSION_1_6) == JNI_OK ||
+             g_vm->AttachCurrentThread(&env, nullptr) == JNI_OK) {
     android_game::start_log(android_game::obb_dir(env, g_activity), "vrapi");
+  }
 }
 JavaVM *java_vm() {
   std::lock_guard lock(java_mutex);

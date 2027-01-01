@@ -79,6 +79,34 @@ XRAPI_ATTR XrResult XRAPI_CALL system_properties(XrInstance handle, XrSystemId s
   return result;
 }
 
+XRAPI_ATTR XrResult XRAPI_CALL enumerate_views(XrInstance handle, XrSystemId system, XrViewConfigurationType type,
+                                               std::uint32_t capacity, std::uint32_t* count,
+                                               XrViewConfigurationView* views) {
+  auto instance = find_instance(handle);
+  if (!instance) return XR_ERROR_HANDLE_INVALID;
+  const auto next = resolve<PFN_xrEnumerateViewConfigurationViews>(
+      instance->next, handle, "xrEnumerateViewConfigurationViews");
+  if (!next) return XR_ERROR_FUNCTION_UNSUPPORTED;
+  const auto result = next(handle, system, type, capacity, count, views);
+  if (XR_SUCCEEDED(result) && views && count && *count > 0 && capacity >= *count &&
+      (type == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO || type == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_MONO)) {
+    const auto host_w = views[0].recommendedImageRectWidth;
+    const auto host_h = views[0].recommendedImageRectHeight;
+    for (std::uint32_t i = 0; i < *count; ++i) {
+      const auto size = xr::override_view_size(instance->display, views[i]);
+      if (size.width > 0 && size.height > 0) {
+        views[i].recommendedImageRectWidth = std::uint32_t(size.width);
+        views[i].recommendedImageRectHeight = std::uint32_t(size.height);
+      }
+    }
+    char msg[128];
+    std::snprintf(msg, sizeof(msg), "shim: overrode recommended eye resolution to %ux%u (from %ux%u)",
+                  views[0].recommendedImageRectWidth, views[0].recommendedImageRectHeight, host_w, host_h);
+    PICO_LOG_ONCE(std::string(msg));
+  }
+  return result;
+}
+
 XRAPI_ATTR XrResult XRAPI_CALL set_performance_level(XrSession session, XrPerfSettingsDomainEXT domain,
                                                      XrPerfSettingsLevelEXT level) {
   auto state = find_session_state(session);

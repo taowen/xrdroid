@@ -1,6 +1,3 @@
-#define STB_IMAGE_RESIZE_IMPLEMENTATION
-#define STB_IMAGE_RESIZE_STATIC
-#include <stb_image_resize2.h>
 #include "launcher/exit_report.h"
 #include "launcher/app.h"
 #include "launcher/document_picker.h"
@@ -284,8 +281,6 @@ App::App(Options options) : Core(std::move(options)) {
         .first->second.advanced["gpu-bounds-checks"] = "off";
   if (options_.smoke_view == "account")
     page_ = 3;
-  if (options_.smoke_view.starts_with("controls"))
-    page_ = 5;
   // The manual sign-in steps, with an example link (nothing is sent to Meta).
   // manual-sign-in-paste: where Venture cannot open oculus:// links.
   if (options_.smoke_view == "manual-sign-in" || options_.smoke_view == "manual-sign-in-paste") {
@@ -319,9 +314,7 @@ App::App(Options options) : Core(std::move(options)) {
     update_->file = update::Asset{"Venture-windows64-setup.exe", release + "download/v" + version + "/Venture-windows64-setup.exe"};
     update_->sums = update::Asset{"SHA256SUMS", release + "download/v" + version + "/SHA256SUMS"};
   }
-  // Screenshots of the Controls page read a controls file there (draw_controls).
-  if (!options_.smoke_import.empty() &&
-      !(options_.smoke_view.starts_with("controls") && options_.smoke_import.extension() == ".json"))
+  if (!options_.smoke_import.empty())
     scan_local(options_.smoke_import);
 }
 App::~App() {
@@ -331,10 +324,6 @@ App::~App() {
   for (auto &[pixels, texture] : logos_)
     SDL_DestroyTexture(texture);
   for (auto &[pixels, texture] : steam_logos_)
-    SDL_DestroyTexture(texture);
-  for (auto &[pixels, texture] : discord_logos_)
-    SDL_DestroyTexture(texture);
-  for (auto &[pixels, texture] : hearts_)
     SDL_DestroyTexture(texture);
   if (ImGui::GetCurrentContext()) {
     ImGui_ImplSDLRenderer3_Shutdown();
@@ -549,70 +538,10 @@ SDL_Texture *App::logo(int pixels) {
     }
   return it->second;
 }
-SDL_Texture *App::controller_texture(const art::Image *image, int width, int height) {
-  if (!image || image->rgba.empty() || width <= 0 || height <= 0) return nullptr;
-  // Never larger than drawn: a bigger window shows the picture itself.
-  if (width >= image->width || height >= image->height) width = image->width, height = image->height;
-  auto &slot = controller_textures_[image];
-  if (slot.texture && slot.width == width && slot.height == height) return slot.texture;
-  if (slot.texture) SDL_DestroyTexture(slot.texture);
-  slot = {nullptr, width, height};
-  std::vector<unsigned char> scaled;
-  const unsigned char *pixels = image->rgba.data();
-  if (width != image->width || height != image->height) {
-    scaled.resize(size_t(width) * height * 4);
-    // Straight alpha in, straight alpha out; stb weights by alpha, so edges keep no dark fringe.
-    if (!stbir_resize_uint8_srgb(image->rgba.data(), image->width, image->height, image->width * 4, scaled.data(),
-                                 width, height, width * 4, STBIR_RGBA))
-      return nullptr;
-    pixels = scaled.data();
-  }
-  if (SDL_Surface *surface = SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_ABGR8888,
-                                                   const_cast<unsigned char *>(pixels), width * 4)) {
-    slot.texture = SDL_CreateTextureFromSurface(renderer_, surface);
-    if (slot.texture) SDL_SetTextureScaleMode(slot.texture, SDL_SCALEMODE_LINEAR);
-    SDL_DestroySurface(surface);
-  }
-  return slot.texture;
-}
-SDL_Texture *App::turned_texture(const art::Image *image, const std::shared_ptr<const art::Shot> &shot) {
-  if (!image || !shot || shot->rgba.empty()) return nullptr;
-  auto &slot = turned_textures_[image];
-  if (slot.shot != shot) {
-    if (slot.texture) SDL_DestroyTexture(slot.texture);
-    slot.texture = nullptr;
-    slot.shot = shot;
-    if (SDL_Surface *surface = SDL_CreateSurfaceFrom(shot->width, shot->height, SDL_PIXELFORMAT_ABGR8888,
-                                                     const_cast<unsigned char *>(shot->rgba.data()), shot->width * 4)) {
-      slot.texture = SDL_CreateTextureFromSurface(renderer_, surface);
-      if (slot.texture) SDL_SetTextureScaleMode(slot.texture, SDL_SCALEMODE_LINEAR);
-      SDL_DestroySurface(surface);
-    }
-  }
-  return slot.texture;
-}
 SDL_Texture *App::steam_logo(int pixels) {
   auto [it, inserted] = steam_logos_.try_emplace(pixels, nullptr);
   if (inserted)
     if (SDL_Surface *surface = ui::steam_logo_surface(pixels)) {
-      it->second = SDL_CreateTextureFromSurface(renderer_, surface);
-      SDL_DestroySurface(surface);
-    }
-  return it->second;
-}
-SDL_Texture *App::discord_logo(int pixels) {
-  auto [it, inserted] = discord_logos_.try_emplace(pixels, nullptr);
-  if (inserted)
-    if (SDL_Surface *surface = ui::discord_logo_surface(pixels)) {
-      it->second = SDL_CreateTextureFromSurface(renderer_, surface);
-      SDL_DestroySurface(surface);
-    }
-  return it->second;
-}
-SDL_Texture *App::heart(int pixels, bool outline) {
-  auto [it, inserted] = hearts_.try_emplace(outline ? -pixels : pixels, nullptr);
-  if (inserted)
-    if (SDL_Surface *surface = ui::heart_surface(pixels, outline)) {
       it->second = SDL_CreateTextureFromSurface(renderer_, surface);
       SDL_DestroySurface(surface);
     }
@@ -629,12 +558,11 @@ void App::tick() {
       action([&] { play_as(id, play_key(id)); });
   }
   take_import_picks();
-  take_controls_files();
   textures_->drain();
 }
 #ifndef __ANDROID__
 // SDL's dialogs give paths here (launcher/document_picker.h).
-bool pick_documents(bool, std::function<void(std::vector<std::string>)>, bool) { return false; }
+bool pick_documents(bool, std::function<void(std::vector<std::string>)>) { return false; }
 #endif
 
 void App::choose_import(bool folder) {
@@ -723,52 +651,6 @@ void App::choose_location(const std::string &app_id, LocationUse use, const std:
     SDL_ShowOpenFileDialog(picked, pick, window_, nullptr, 0, start, false);
   else
     show_folder_dialog(picked, pick, window_, start);
-}
-
-void App::choose_controls_file(bool save, const std::string &game) {
-  if (pick_documents(false, [this, save, game](std::vector<std::string> uris) {
-        if (uris.size() != 1) return;
-        {
-          std::lock_guard lock(import_mutex_);
-          controls_file_picks_.push_back({save, game, paths::from_utf8(uris.front())});
-        }
-        wake();
-      }, save))
-    return;
-  auto picked = [](void *data, const char *const *files, int) {
-    std::unique_ptr<std::pair<App *, ControlsFilePick>> pick(static_cast<std::pair<App *, ControlsFilePick> *>(data));
-    if (!files) {
-      log::warn("controls", "The file dialog failed: {}", SDL_GetError());
-      return;
-    }
-    if (!*files) return;  // cancelled
-    pick->second.file = paths::from_utf8(*files);
-    {
-      std::lock_guard lock(pick->first->import_mutex_);
-      pick->first->controls_file_picks_.push_back(std::move(pick->second));
-    }
-    pick->first->wake();
-  };
-  static SDL_DialogFileFilter filters[] = {{nullptr, "json"}};
-  // i18n: File type filter in the system's file picker for controls files (.json).
-  filters[0].name = i18n::tr("Controls (Venture or SteamVR)");
-  auto *pick = new std::pair<App *, ControlsFilePick>{this, {save, game, {}}};
-  if (save)
-    SDL_ShowSaveFileDialog(picked, pick, window_, filters, 1, nullptr);
-  else
-    SDL_ShowOpenFileDialog(picked, pick, window_, filters, 1, nullptr, false);
-}
-
-void App::take_controls_files() {
-  std::vector<ControlsFilePick> picks;
-  {
-    std::lock_guard lock(import_mutex_);
-    picks.swap(controls_file_picks_);
-  }
-  for (auto &p : picks) {
-    if (p.save) export_controls(p.file, p.game);
-    else import_controls(p.file, p.game);
-  }
 }
 
 void App::take_import_picks() {
@@ -874,11 +756,10 @@ void App::report_smoke() {
   if (options_.smoke_report == "log") {
     // Only aggregate counters belong in logcat. Don't capture the user's screen.
     if (options_.smoke_view == "standalone-tour")
-      log::info("launcher", "UI tour landscapeTitle={} settings={} controls={} mods={} gameControls={} gameSettings={}",
-                smoke_pages_.title, smoke_pages_.settings, smoke_pages_.controls, smoke_pages_.mods,
-                smoke_pages_.game_controls, smoke_pages_.game_settings);
-    log::info("launcher", "Launcher features controls={} display={} gameSettings={} mods={} language={} mirror={}",
-              shows(Feature::controls), shows(Feature::display), shows(Feature::game_settings),
+      log::info("launcher", "UI tour landscapeTitle={} settings={} mods={} gameSettings={}",
+                smoke_pages_.title, smoke_pages_.settings, smoke_pages_.mods, smoke_pages_.game_settings);
+    log::info("launcher", "Launcher features display={} gameSettings={} mods={} language={} mirror={}",
+              shows(Feature::display), shows(Feature::game_settings),
               shows(Feature::game_mods), shows(Feature::game_language), shows(Feature::desktop_mirror));
     log::info("launcher", "Library check signedIn={} installed={} visible={} artworkTextures={}",
               session_.has_value(), installs_.size(), visible_games().size(), textures_->uploaded());
@@ -1104,17 +985,10 @@ int App::run() {
         settle_frames = std::max(settle_frames, 3);
       }
       // A dropped APK, folder or archive opens the import page with it.
-      // A .json dropped on a Controls page is a controls file. Mods (a .qmod,
-      // a patched APK of an installed version, a file a game's mod takes on its
-      // page) go to their game.
+      // Mods (a .qmod, a patched APK of an installed version, a file a game's
+      // mod takes on its page) go to their game.
       if (e.type == SDL_EVENT_DROP_FILE && e.drop.data) {
-        const auto file = paths::from_utf8(e.drop.data);
-        auto ext = file.extension().string();
-        std::ranges::transform(ext, ext.begin(), [](unsigned char c) { return char(std::tolower(c)); });
-        if (ext == ".json" && ImGui::GetFrameCount() - controls_drawn_frame_ <= 2)
-          import_controls(file, controls_drawn_game_);
-        else
-          take_dropped(file);
+        take_dropped(paths::from_utf8(e.drop.data));
       }
 #ifdef __ANDROID__
       const bool rescale = e.type == SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED ||

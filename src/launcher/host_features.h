@@ -53,7 +53,6 @@ enum class Feature {
   texture_compression, // Compress textures and its threshold
   translated_code,     // Keep translated code
   logs_folder,         // Troubleshooting > Open logs
-  controls,            // the Controls page and a game's Controls tab
   game_mods,           // a game's Mods tab
   game_settings,       // a game's own Settings tab
   game_data_folders,   // a game's Show save data / Show game data

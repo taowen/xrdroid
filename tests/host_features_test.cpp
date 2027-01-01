@@ -37,7 +37,7 @@ TEST_CASE("host features: where games are the device's own apps, the PC's settin
   CHECK(shown(Feature::import_folder, device));
   // Whether a game's Android names the emulated headset: only where games run as the device's own apps.
   CHECK(shown(Feature::android_identity, device));
-  for (auto f : {Feature::game_language, Feature::controls, Feature::display, Feature::game_settings, Feature::game_mods,
+  for (auto f : {Feature::game_language, Feature::display, Feature::game_settings, Feature::game_mods,
                  Feature::performance_overlay})
     CHECK(shown(f, device));
 }

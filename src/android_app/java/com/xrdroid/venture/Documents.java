@@ -30,21 +30,17 @@ final class Documents {
     private Documents() {}
 
     // Request codes of their own, beside Permissions' and above SDL's counters.
-    private static final int PICK_FILES = 0x5640, PICK_FOLDER = 0x5641, CREATE_CONTROLS = 0x5643;
+    private static final int PICK_FILES = 0x5640, PICK_FOLDER = 0x5641;
     // Entries looked at per pick and folder depth, as the desktop's folder scan.
     private static final int LIMIT = 20000, DEPTH = 3;
 
     /** Opens the picker for files (several at once) or a folder; false when none can show. */
-    static boolean pick(final boolean folder, final boolean createControls) {
+    static boolean pick(final boolean folder) {
         Context context = Device.context();
         if (!(context instanceof Activity)) return false;
         final Activity activity = (Activity) context;
         final Intent intent;
-        if (createControls) {
-            intent = new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("application/json").putExtra(Intent.EXTRA_TITLE, "venture-controls.json")
-                    .addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-        } else if (folder) {
+        if (folder) {
             intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
             if ("Pico".equalsIgnoreCase(android.os.Build.MANUFACTURER)) {
                 intent.setPackage("com.android.documentsui");
@@ -55,13 +51,13 @@ final class Documents {
             intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
                     .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
         }
-        if (!createControls) intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         if (intent.resolveActivity(activity.getPackageManager()) == null) return false;
         activity.runOnUiThread(new Runnable() {
             @Override
             public void run() {
                 try {
-                    activity.startActivityForResult(intent, createControls ? CREATE_CONTROLS : folder ? PICK_FOLDER : PICK_FILES);
+                    activity.startActivityForResult(intent, folder ? PICK_FOLDER : PICK_FILES);
                 } catch (Exception e) {
                     Native.documentsPicked(new String[0]);
                 }
@@ -70,21 +66,9 @@ final class Documents {
         return true;
     }
 
-    static boolean writeControls(String target, String json) {
-        Uri uri = Uri.parse(target);
-        if (!"content".equals(uri.getScheme())) return false;
-        try (java.io.OutputStream out = Native.appContext.getContentResolver().openOutputStream(uri, "wt")) {
-            if (out == null) return false;
-            out.write(json.getBytes(java.nio.charset.StandardCharsets.UTF_8));
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
     /** The activity's result; false when it was not a pick of these. */
     static boolean onResult(int code, int result, Intent data) {
-        if (code != PICK_FILES && code != PICK_FOLDER && code != CREATE_CONTROLS) return false;
+        if (code != PICK_FILES && code != PICK_FOLDER) return false;
         List<String> uris = new ArrayList<>();
         if (result == Activity.RESULT_OK && data != null) {
             ClipData clip = data.getClipData();

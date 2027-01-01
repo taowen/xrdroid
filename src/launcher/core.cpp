@@ -1869,7 +1869,7 @@ static void check_sandbox_entitlement(const meta::Plan& plan, const std::string&
                                       std::stop_token stop) {
   using namespace ovrplatform;
   if (account.empty() || !valid_id(plan.app_id) || plan.package.empty())
-    throw std::runtime_error("缺少 Meta 账号或应用信息，请刷新游戏库。");
+    throw std::runtime_error(i18n::tr("Missing Meta account or app information. Refresh your library."));
   auto provider = owned_library_provider(
       AppIdentity{plan.app_id, plan.package, plan.binary_id, std::stoll(plan.version_code), plan.version},
       runtime_secret_store(account), meta_http_transport());
@@ -1880,28 +1880,28 @@ static void check_sandbox_entitlement(const meta::Plan& plan, const std::string&
   switch (result.code) {
     case ErrorCode::none: return;
     case ErrorCode::unauthenticated:
-      throw std::runtime_error("Meta 登录已失效，请重新登录后再启动。");
+      throw std::runtime_error(i18n::tr("Meta sign-in has expired. Sign in again before launching."));
     case ErrorCode::not_entitled:
-      throw std::runtime_error("Meta 未确认当前账号拥有这款游戏，请检查所选账号。");
+      throw std::runtime_error(i18n::tr("Meta did not confirm that the selected account owns this game. Check the chosen account."));
     case ErrorCode::identity_mismatch:
-      throw std::runtime_error("Meta 账号、应用包名或平台不匹配，请刷新游戏库。");
+      throw std::runtime_error(i18n::tr("Meta account, package name, or platform does not match. Refresh your library."));
     case ErrorCode::unavailable:
-      throw std::runtime_error("暂时无法访问 Meta，请检查网络后重试。");
+      throw std::runtime_error(i18n::tr("Could not reach Meta right now. Check your network and try again."));
     default:
-      throw std::runtime_error("Meta 返回的权益信息不完整，暂时无法确认游戏授权。");
+      throw std::runtime_error(i18n::tr("Meta returned incomplete entitlement data. Could not verify game ownership."));
   }
 }
 
 void Core::sandbox_game(const library::Install& install, bool launch, const library::LaunchChoice& choice) {
   const std::string id = install.id();
-  if (launch_pending_.contains(id)) throw std::runtime_error("This game is still being installed in the sandbox.");
+  if (launch_pending_.contains(id)) throw std::runtime_error(i18n::tr("This game is still being installed in the sandbox."));
   const bool offline = install.plan.local;
   const std::string account_key = offline ? std::string("local") : choice.account_key;
   const auto* game = offline ? nullptr : account_game(id, account_key);
   if (!offline && (!game || choice.status == library::LaunchStatus::reconnect))
-    throw std::runtime_error("Sign in with the Meta account that owns this game.");
+    throw std::runtime_error(i18n::tr("Sign in with the Meta account that owns this game."));
   if (game && game->trial_seconds)
-    throw std::runtime_error("Time-limited trials are not supported in the sandbox.");
+    throw std::runtime_error(i18n::tr("Time-limited trials are not supported in the sandbox."));
   const auto scope = launch && !offline
                          ? headset::sandbox_owner_scope(account_key, false) : std::string{};
   Json headset_settings = Json::object();
@@ -1922,7 +1922,8 @@ void Core::sandbox_game(const library::Install& install, bool launch, const libr
                             {"offline", offline}};
   }
   launch_pending_.insert(id);
-  notice_ = launch && !offline ? "正在向 Meta 核实游戏权益…" : "正在安装到沙盒…";
+  notice_ = launch && !offline ? i18n::tr("Checking game entitlement with Meta\xE2\x80\xA6")
+                               : i18n::tr("Installing in sandbox\xE2\x80\xA6");
   headset_worker_->submit([this, install, id, launch, offline, scope, key = account_key,
                            headset_settings = std::move(headset_settings)](std::stop_token stop) -> Worker::Completion {
     std::string failure;
@@ -1943,7 +1944,7 @@ void Core::sandbox_game(const library::Install& install, bool launch, const libr
       notice_.clear();
       if (!launch) sandbox_results_[id] = failure;
       if (!failure.empty()) error(failure);
-      else if (!launch) notice_ = "已安装到沙盒";
+      else if (!launch) notice_ = i18n::tr("Installed in sandbox");
     };
   });
 }
