@@ -34,6 +34,22 @@ static const char *next_sig_token(const char *cursor, char *out, size_t cap) {
 }
 
 static int rewrite_one_field(JNIEnv *env, jobject jin, jobject jfwd, const char *tok, int *modified) {
+    if (strcmp(tok, "[Ljava/lang/String;") == 0) {
+        if (!g_sb_jni.parcel_create_str_arr || !g_sb_jni.parcel_write_str_arr) return 0;
+        jint pos = (*env)->CallIntMethod(env, jin, g_sb_jni.parcel_data_pos);
+        jobjectArray arr = (jobjectArray)(*env)->CallObjectMethod(
+            env, jin, g_sb_jni.parcel_create_str_arr);
+        if ((*env)->ExceptionCheck(env)) {
+            (*env)->ExceptionClear(env);
+            (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, pos);
+            return 0;
+        }
+        (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_str_arr, arr);
+        int werr = (*env)->ExceptionCheck(env);
+        if (werr) (*env)->ExceptionClear(env);
+        if (arr) (*env)->DeleteLocalRef(env, arr);
+        return werr ? -1 : 1;
+    }
     if (strcmp(tok, "Ljava/lang/String;") == 0 || strcmp(tok, "Ljava/lang/CharSequence;") == 0) {
         // CharSequence wire format is polymorphic; stop structured rewriting and
         // copy the tail verbatim so leading package/token rewrites are kept.

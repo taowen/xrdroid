@@ -138,6 +138,14 @@
             android:configChanges="fontScale|density|smallestScreenSize|screenSize|uiMode|screenLayout|orientation|navigation|keyboardHidden|keyboard|locale">
             <meta-data android:name="pvr.app.type" android:value="vr" />
         </activity>
+        <activity android:name="com.xrdroid.sandbox.StubActivity2D" android:exported="false"
+            android:process=":stub1" android:launchMode="singleTask"
+            android:taskAffinity="com.xrdroid.venture.game2d" android:excludeFromRecents="true"
+            android:resizeableActivity="true" android:screenOrientation="userLandscape"
+            android:theme="@android:style/Theme.Material.NoActionBar"
+            android:configChanges="fontScale|density|smallestScreenSize|screenSize|uiMode|screenLayout|orientation|navigation|keyboardHidden|keyboard|locale">
+            <layout android:defaultWidth="1280dp" android:defaultHeight="720dp" />
+        </activity>
 
         <service android:name=".DownloadService" android:exported="false"
             android:foregroundServiceType="dataSync" android:stopWithTask="true" />

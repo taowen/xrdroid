@@ -86,26 +86,21 @@ final class SandboxGuestBinder {
     // resolve JNI FindClass calls against ClassLoader.getSystemClassLoader().
     // Append a filtered fallback loader after guest/device classes so real
     // implementations always win (mirrors arctrl QuestPlatformSupplements.kt).
-    static void installMetaFrameworkFallback(ClassLoader target, final ClassLoader metaLoader) {
-        if (!(target instanceof BaseDexClassLoader)) return;
+    static void installMetaFrameworkFallback(ClassLoader target, ClassLoader metaLoader) {
+        if (!(target instanceof BaseDexClassLoader) || metaLoader == null) return;
         try {
             Field field = BaseDexClassLoader.class.getDeclaredField("sharedLibraryLoadersAfter");
             field.setAccessible(true);
             ClassLoader[] existing = (ClassLoader[]) field.get(target);
+            if (existing != null) {
+                for (ClassLoader cl : existing) {
+                    if (cl == metaLoader) return;
+                }
+            }
             int len = existing == null ? 0 : existing.length;
             ClassLoader[] updated = new ClassLoader[len + 1];
             if (len > 0) System.arraycopy(existing, 0, updated, 0, len);
-            updated[len] = new ClassLoader(null) {
-                @Override protected Class<?> loadClass(String name, boolean resolve)
-                        throws ClassNotFoundException {
-                    if (!name.startsWith("com.oculus.os.")
-                            && !name.startsWith("horizonos.")
-                            && !name.startsWith("metavr.os.")) {
-                        throw new ClassNotFoundException(name);
-                    }
-                    return metaLoader.loadClass(name);
-                }
-            };
+            updated[len] = metaLoader;
             field.set(target, updated);
         } catch (Throwable t) {
             Log.w(TAG, "Could not install meta fallback on " + target.getClass().getName()

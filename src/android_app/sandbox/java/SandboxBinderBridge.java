@@ -52,6 +52,7 @@ final class SandboxBinderBridge {
         {"voiceinteraction", "com.android.internal.app.IVoiceInteractionManagerService"},
         {"uri_grants", "android.app.IUriGrantsManager"},
         {"restrictions", "android.content.IRestrictionsManager"},
+        {"account", "android.accounts.IAccountManager"},
     };
 
     private static final Map<String, IBinder> sWrapped = new HashMap<>();

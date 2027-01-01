@@ -141,14 +141,14 @@ public final class PackagedGuestTest {
     }
 
     private static void checkNativeCache(Path root) throws Exception {
-        Path dir = root.resolve("native"), entry = dir.resolve("entry.so");
+        Path dir = root.resolve("native"), entry = dir.resolve("libtestgame.so");
         ActivityInfo activity = new ActivityInfo();
         activity.name = "android.app.NativeActivity";
         activity.metaData = new android.os.Bundle();
         activity.metaData.putString("android.app.lib_name", "testgame");
         GuestArchive.prepareEntry(dir.toFile(), activity);
         check(!Files.isWritable(entry) && !Files.exists(dir.resolve("libopenxr_loader.so"))
-                && !Files.exists(dir.resolve("libtestgame.so")), "unexpected native extraction");
+                && !Files.exists(dir.resolve("entry.so")), "unexpected native extraction");
         byte[] original = Files.readAllBytes(entry);
         long inode = Os.stat(entry.toString()).st_ino;
         GuestArchive.prepareEntry(dir.toFile(), activity);

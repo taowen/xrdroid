@@ -109,7 +109,8 @@ inline jobject find_activity(JavaVM* vm, std::string& out_class_name, bool stub_
           }
           if (cls) env->DeleteLocalRef(cls);
         }
-        const bool is_stub = (name == "com.xrdroid.sandbox.StubActivity");
+        const bool is_stub = (name == "com.xrdroid.sandbox.StubActivity"
+                              || name == "com.xrdroid.sandbox.StubActivity2D");
         const int score = stub_only
                               ? (is_stub ? (!paused ? 2 : 1) : 0)
                               : ((!paused && is_stub) ? 4 : (!paused ? 3 : (is_stub ? 2 : 1)));

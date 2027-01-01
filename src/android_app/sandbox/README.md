@@ -26,13 +26,15 @@ adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActi
 
 | 文件 | 职责 |
 |---|---|
-| `StubActivity.java` | 轻量宿主 VR 幕布（`pvr.app.type=vr`），持有真实 Full-Space `WindowToken`，退出时调用 `reportVirtualFs()`。 |
-| `SandboxRuntime.java` | 客体启动编排：安装 seccomp-bpf、挂载虚拟文件系统与 `/proc/self/cmdline` 重定向、预建真实客体 `LoadedApk` 与单一共享 `PathClassLoader`、`GuestPlatformInit.attachInGuestLoader`、`handleBindApplication` 与主 Activity 启动。 |
-| `SandboxGuestBinder.java` | 准备 `meta-framework.jar`（`assets/game/meta/*.dex`）双挂载回退并派发 `ActivityThread.H.BIND_APPLICATION`。 |
+| `StubActivity.java` / `StubActivity2D.java` | 轻量宿主容器幕布：`StubActivity` 持有 `pvr.app.type=vr` Full-Space `WindowToken`，`StubActivity2D` 供 Horizon OS 2D Panel 应用（如 YouTube VR）以普通空间 2D 窗口显示；退出时调用 `reportVirtualFs()`。 |
+| `SandboxRuntime.java` | 客体启动编排：安装 seccomp-bpf、挂载虚拟文件系统与 `/proc/self/cmdline` 重定向、预建真实客体 `LoadedApk` 并复用系统 `PathClassLoader`（`addDexPath` / `addNativePath`）、`GuestPlatformInit.attachInGuestLoader`、`handleBindApplication` 与主 Activity 启动。 |
+| `SandboxSharedLibs.java` | 对齐 `sanbuff-cpp` `vdesk_pkg_loader.c`（`FUN_00285db8`）：拷贝宿主 `primaryCpuAbi`/`secondaryCpuAbi`，解析 `<uses-library>`（含 `targetSdk < 28` 隐式 `org.apache.http.legacy`）填入 `ApplicationInfo.sharedLibraryInfos` 与 `sharedLibraryFiles`。 |
+| `SandboxGuestBinder.java` | 准备 `meta-framework.jar`（`assets/game/meta/*.dex`），直接作为真实 `PathClassLoader` 挂载到 `sharedLibraryLoadersAfter`，并派发 `ActivityThread.H.BIND_APPLICATION`。 |
 | `SandboxLifecycle.java` | 虚拟 Activity 栈、宿主暂停/恢复同步、`REQUEST_PERMISSIONS`/`REQUEST_PERMISSIONS_VR` 权限处理与 API 30+/33+ 存储权限兼容。 |
 | `SandboxTransactions.java` | 反射派发 `ClientTransaction`（`LaunchActivityItem` 含 `referrer`、`ResumeActivityItem`、`PauseActivityItem` 设 `dontReport=true`、`DestroyActivityItem`）与 API 30–36 `dispatchActivityResult`。 |
 | `SandboxPackageStore.java` | 缓存客体 `PackageInfo`（含真实签名、`InstallSourceInfo="com.oculus.ocms"`、短类名归一化与组件元数据），供 `sandbox_pm.c` 和 `AppBindData` 查询。 |
-| `SandboxBinderBridge.java` | 向 `ServiceManager.sCache` 和框架单例安装原生 `AIBinder` 代理（`*$Stub$Proxy`），包含 `IUriGrantsManager` 与 `IRestrictionsManager` 在内的 31 个系统服务及动态 `TRANSACTION_*` 签名注册。 |
+| `SandboxBroadcasts.java` | 动态/静态 `BroadcastReceiver` 注册、匹配与投递（含 API 34+ `sentFromUid`/`sentFromPackage`、`goAsync()` 与 `finishReceiver`）。 |
+| `SandboxBinderBridge.java` | 向 `ServiceManager.sCache` 和框架单例安装原生 `AIBinder` 代理（`*$Stub$Proxy`），包含 `IUriGrantsManager`、`IRestrictionsManager` 与 `IAccountManager` 在内的 33 个系统服务及动态 `TRANSACTION_*` 签名注册。 |
 | `SandboxCompat.java` | 声明 `sandbox_compat.c` / `sandbox_audio.c` 的原生 Android 13–16 与 PICO OS 兼容接口（含 `nativeFinalizeGuestProcess`）。 |
 | `GameDataDirs.java` / `GameDataMounter.java` | 多目录游戏数据管理与零拷贝挂载：支持本机目录与 SAF 外置 U 盘持久化授权、按优先级查找并挂载至 `cache/virtual/external-game-data/`（path 或 fd-backed `seccomp-bpf` 扩展项）。 |
 | `GameStore.java` / `GuestArchive.java` / `ManifestFinder.java` / `XrGuestLayout.java` | 游戏库导入与 SHA-256 校验、ARM64 原生库提取与只读校验、OBB 零字节占位（上限 256）与 `obb_view` 符号链接视图（`plan.json` 与 `venture-settings.json` 严格路由到宿主 OBB 目录）、清单入口解析及 `virtual/default/<package>` 目录布局。 |
@@ -44,9 +46,10 @@ adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActi
 |---|---|
 | `seccomp_internal.h` / `seccomp.c` / `seccomp_trap.c` | 纯 `seccomp-bpf`（`TSYNC`）策略安装（`execve`/`execveat`/`ptrace`/`process_vm_*` 拒绝、`prctl(PR_GET_SECCOMP)` 返回 0）、`SIGSYS` 保护与客体 handler 链接、1024B 信号栈安全缓冲、OBB 占位（含 fd-backed 与写/删保护）/存档目录（精确匹配与 inode 回退）/路径前缀/精确文件（`/proc/{self,thread-self,<pid>}/cmdline`）重定向、`statx` 与 `readlinkat`/`getcwd` 反向路径还原，以及 `raw_svc` 统一系统调用入口。 |
 | `sandbox_binder_internal.h` / `sandbox_binder_core.c` / `sandbox_binder_jni.c` | 统一 `libbinder_ndk` `AIBinder` 代理引擎（按远端句柄去重与 `reserved`/`in_use` 并发安全、post-hook 负返回值传播）、`AParcel` ↔ `android.os.Parcel` 桥接、共享 `sb_resolve_tx()`、`AttributionSourceState` 递归改写（含 `packageName`、`attributionTag`、`uid`、`pid` 与 `next[]`），以及包含 `IBinder` 令牌触发条件在内的事务分派。 |
-| `sandbox_binder_rewriter.c` | 签名驱动的通用请求参数改写器（使用 `AttributionSourceState.CREATOR` 与通用 `Parcelable` `CREATOR` 透传；遇到多态 `CharSequence` 时停止结构化解析并原样拷贝尾部，保留前置包名改写）。 |
+| `sandbox_binder_rewriter.c` | 签名驱动的通用请求参数改写器（支持 `[Ljava/lang/String;` 透传、`AttributionSourceState.CREATOR` 与通用 `Parcelable` `CREATOR`；遇到多态 `CharSequence` 时停止结构化解析并原样拷贝尾部，保留前置包名改写）。 |
 | `sandbox_pm.c` | `IPackageManager` 原生预钩子（返回客体签名、`PackageInfo`、`ApplicationInfo`、组件信息、`InstallSourceInfo`、UID、`getPackagesForUid`/`getNameForUid`、权限检查与 Intent 解析）。 |
-| `sandbox_activity.c` | `IActivityTaskManager` / `IActivityManager` / `IActivityClientController` 原生钩子（客体 `ClientTransaction` 启动与销毁、虚拟令牌 `activityPaused`/`activityResumed`/`activityTopResumedStateLost` 拦截与 `getPackageForToken`/`getLaunchedFromPackage`、API 34+ `RECEIVER_EXPORTED` 补齐、`ContentProvider` 包装与按 `pid` 匹配改写 `getRunningAppProcesses`）。 |
+| `sandbox_activity.c` | `IActivityTaskManager` / `IActivityManager` / `IActivityClientController` 原生钩子（客体 `ClientTransaction` 启动与销毁、虚拟 `BinderProxy` 令牌管理、`activityLocalRelaunch`、`ContentProvider` 包装与按 `pid` 匹配改写 `getRunningAppProcesses`）。 |
+| `sandbox_broadcast.c` | 原生 `AIBinder` 广播注册/发送/完成钩子，协作 `SandboxBroadcasts.java`。 |
 | `sandbox_window_session.c` | `IWindowSession` 原生钩子（改写 `LayoutParams.packageName`、虚拟 `token` → 宿主 VR `WindowToken`，以及按标识符边界重写 `<guestPkg>/<activity>` 标题字段）。 |
 | `sandbox_compat.c` | Android 13–16 与 PICO OS 兼容层：隐藏 API 白名单、`IExtApplicationInfo` 与 `ApplicationInfoSysEx` 继承、完整 `Settings.{System,Secure,Global,Config}` 与 `ActivityThread` 缓存清理、`prctl(PR_SET_NAME)` 与 `mAllApplications` 宿主移除，以及 W^X 库权限规范化。 |
 | `sandbox_audio.c` | 通过 JNI `RegisterNatives` 改写 `AudioTrack` / `AudioRecord` / `MediaPlayer` / `SoundPool` / `ToneGenerator` / `MediaRecorder` / `AudioEffect` / `Visualizer` / `MediaDrm` 的 `native_setup` 归因包名（动态使用 `sb_host_pkg()`）。 |

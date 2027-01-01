@@ -5,7 +5,9 @@ import android.app.ActivityManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.os.Process;
 import android.util.Log;
 import com.xrdroid.venture.SandboxSession;
@@ -17,7 +19,9 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.TreeMap;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -355,7 +359,7 @@ public final class GameStore {
                     throw new IOException("沙盒 APK 校验失败，请重新导入游戏");
                 if (cached.canWrite()) cached.setReadOnly();
                 GuestArchive.prepareCode(context, guest, pkg);
-                GuestArchive.enforceLibraryPolicy(guest);
+                GuestArchive.enforceLibraryPolicy(context, guest);
                 GuestArchive.markPrepared(context, guest);
             }
             GuestArchive.linkAdapters(context, guest);
@@ -374,9 +378,8 @@ public final class GameStore {
                             : SandboxSession.beginStore(key, scope, info, archive.getLongVersionCode());
                     try {
                         select(context, key);
-                        context.startActivity(new Intent(context, StubActivity.class).setAction(Intent.ACTION_MAIN)
-                                .addCategory("org.khronos.openxr.intent.category.IMMERSIVE_HMD")
-                                .addCategory("com.picovr.intent.category.VR").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                        Intent launchIntent = buildStubLaunchIntent(context, guest);
+                        context.startActivity(launchIntent);
                         com.xrdroid.venture.VentureActivity.hideForGuestLaunch();
                     } catch (Exception failure) {
                         SandboxSession.cancel(session);
@@ -391,5 +394,73 @@ public final class GameStore {
             Log.e("XRdroid", "Venture game installation failed", e);
             return "游戏安装或启动失败 " + e.getMessage();
         }
+    }
+
+    private static Intent buildStubLaunchIntent(Context context, File guestDir) {
+        boolean vrMode = true;
+        String activity = null;
+        String reason = null;
+        boolean hasLayout = false;
+        ManifestXml.ParsedManifest parsed = null;
+        File apk = new File(guestDir, "base.apk");
+        try {
+            parsed = ManifestXml.parseApk(apk);
+            Set<String> enabled = null;
+            Set<String> exported = null;
+            PackageInfo pi = context.getPackageManager().getPackageArchiveInfo(
+                    apk.getPath(), PackageManager.GET_ACTIVITIES);
+            if (pi != null && pi.activities != null) {
+                enabled = new HashSet<>();
+                exported = new HashSet<>();
+                for (ActivityInfo item : pi.activities) {
+                    if (item == null || item.name == null) continue;
+                    if (item.enabled) enabled.add(item.name);
+                    if (item.exported) exported.add(item.name);
+                }
+            }
+            ManifestXml.Selection sel = ManifestXml.selectLauncher(parsed, enabled, exported);
+            if (sel != null) {
+                activity = sel.activityName;
+                reason = sel.reason;
+                boolean hasVrCat = "main+vr-filter".equals(reason)
+                        || "main+vr-activity".equals(reason)
+                        || "vr-only".equals(reason);
+                boolean isNative = "android.app.NativeActivity".equals(activity);
+                boolean vrOnlyMeta = "vr_only".equalsIgnoreCase(parsed.vrApplicationMode);
+                for (ManifestXml.ActivityEntry entry : parsed.activities) {
+                    String target = (entry.alias && entry.targetActivity != null)
+                            ? entry.targetActivity : entry.name;
+                    if (activity.equals(target) && entry.hasLayout) {
+                        hasLayout = true;
+                        break;
+                    }
+                }
+                String simple = activity;
+                int dot = simple.lastIndexOf('.');
+                if (dot >= 0) simple = simple.substring(dot + 1);
+                boolean panelHint = parsed.usesHorizonOsSdk || hasLayout || simple.contains("Panel");
+                if (!hasVrCat || (panelHint && !isNative && !vrOnlyMeta && !parsed.requiresHeadtracking)) {
+                    vrMode = false;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w("XRdroid", "Launch mode inspection failed; defaulting to VR: " + t.getMessage());
+        }
+        Log.i("XRdroid", "Launch mode=" + (vrMode ? "VR(StubActivity)" : "2D(StubActivity2D)")
+                + " pkg=" + (parsed == null ? null : parsed.packageName)
+                + " activity=" + activity
+                + " reason=" + reason
+                + " horizonOsSdk=" + (parsed != null && parsed.usesHorizonOsSdk)
+                + " layout=" + hasLayout
+                + " vrAppMode=" + (parsed == null ? null : parsed.vrApplicationMode)
+                + " reqHeadtracking=" + (parsed != null && parsed.requiresHeadtracking));
+        if (vrMode) {
+            return new Intent(context, StubActivity.class).setAction(Intent.ACTION_MAIN)
+                    .addCategory("org.khronos.openxr.intent.category.IMMERSIVE_HMD")
+                    .addCategory("com.picovr.intent.category.VR")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        }
+        return new Intent(context, StubActivity2D.class).setAction(Intent.ACTION_MAIN)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     }
 }

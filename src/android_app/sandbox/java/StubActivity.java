@@ -20,11 +20,13 @@ import android.view.WindowManager;
  * Full-Space VR container and WindowToken while guest Activities run under
  * their own real LoadedApk via ClientTransaction / LaunchActivityItem.
  */
-public final class StubActivity extends Activity {
+public class StubActivity extends Activity {
     private static final String TAG = "XRdroid";
     static volatile StubActivity sInstance;
     private static volatile boolean sFinishing;
     private boolean mLifecycleBound;
+
+    boolean isVrMode() { return true; }
     private final ServiceConnection mLifecycleConn = new ServiceConnection() {
         @Override public void onServiceConnected(ComponentName name, IBinder service) {}
         @Override public void onServiceDisconnected(ComponentName name) {}

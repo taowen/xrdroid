@@ -40,10 +40,6 @@ final class GuestArchive {
             "libfrda.so", "libfrda.config.so", "libfrida.so", "libfrida.config.so",
             "libfrida-gadget.so", "libfrida-gadget.config.so");
 
-    static boolean excludedLibrary(String name) {
-        return EXCLUDED.contains(System.mapLibraryName(name));
-    }
-
     private static boolean excludedFile(String name, ZipFile zip) {
         return EXCLUDED.contains(name) || ("libscript.so".equals(name)
                 && zip.getEntry(ABI + "libfrda.config.so") != null);
@@ -70,17 +66,43 @@ final class GuestArchive {
         return data;
     }
 
-    static void enforceLibraryPolicy(File guest) throws IOException {
+    private static boolean ensureSymlink(Path link, Path target) throws IOException {
+        if (Files.isSymbolicLink(link) && Files.readSymbolicLink(link).equals(target)) {
+            return false;
+        }
+        boolean removed = Files.deleteIfExists(link);
+        Path temp = link.resolveSibling("." + link.getFileName() + ".new");
+        Files.deleteIfExists(temp);
+        Files.createSymbolicLink(temp, target);
+        Files.move(temp, link, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        return removed;
+    }
+
+    static void enforceLibraryPolicy(Context context, File guest) throws IOException {
         Path dir = guest.toPath();
         if (Files.isSymbolicLink(dir)) throw new IOException("Invalid guest directory");
+        Path stubTarget = new File(context.getApplicationInfo().nativeLibraryDir,
+                "libxrdroid_ignored.so").toPath();
+        boolean hasStub = Files.isRegularFile(stubTarget);
         try (ZipFile zip = new ZipFile(dir.resolve("base.apk").toFile())) {
             for (String name : EXCLUDED) {
-                boolean removed = Files.deleteIfExists(dir.resolve(name));
-                if (removed || zip.getEntry(ABI + name) != null)
-                    Log.i("XRdroid", "Excluded guest library " + name + " cached=" + removed);
+                Path link = dir.resolve(name);
+                boolean inApk = zip.getEntry(ABI + name) != null;
+                boolean removed = (inApk && hasStub)
+                        ? ensureSymlink(link, stubTarget)
+                        : Files.deleteIfExists(link);
+                if (removed || inApk) {
+                    Log.i("XRdroid", "Excluded guest library " + name + " cached=" + removed
+                            + " stubbed=" + (inApk && hasStub));
+                }
             }
-            if (excludedFile("libscript.so", zip) && Files.deleteIfExists(dir.resolve("libscript.so")))
-                Log.i("XRdroid", "Excluded cached Frida script libscript.so");
+            if (excludedFile("libscript.so", zip)) {
+                Path link = dir.resolve("libscript.so");
+                boolean removed = hasStub
+                        ? ensureSymlink(link, stubTarget)
+                        : Files.deleteIfExists(link);
+                if (removed) Log.i("XRdroid", "Excluded cached Frida script libscript.so");
+            }
         }
     }
 
@@ -155,7 +177,7 @@ final class GuestArchive {
             Log.i("XRdroid", "Copied original APK into sandbox: " + source.getName());
         }
         prepareCode(context, stage, expectedPackage);
-        enforceLibraryPolicy(stage);
+        enforceLibraryPolicy(context, stage);
         markPrepared(context, stage);
         if (destination.exists() || !stage.renameTo(destination)) throw new IOException("Cannot publish guest");
     }
@@ -175,7 +197,8 @@ final class GuestArchive {
         try (ZipFile archive = new ZipFile(new File(dir, "base.apk"))) {
             if (!nativeApp && archive.getEntry("classes.dex") == null) throw new IOException("Missing guest DEX");
             extractNativeLibs(archive, dir.toPath(), main);
-            if (nativeApp && !isArm64Elf(new File(dir, "entry.so"))) {
+            Files.deleteIfExists(dir.toPath().resolve("entry.so"));
+            if (nativeApp && !isArm64Elf(new File(dir, main))) {
                 throw new IOException("Invalid ARM64 entry " + main);
             }
         }
@@ -192,11 +215,7 @@ final class GuestArchive {
             Path target = host.resolve(name);
             Path link = dir.resolve(name);
             if (!Files.isRegularFile(target)) throw new IOException("Missing adapter " + name);
-            if (Files.isSymbolicLink(link) && Files.readSymbolicLink(link).equals(target)) continue;
-            Path temp = dir.resolve("." + name + ".new");
-            Files.deleteIfExists(temp);
-            Files.createSymbolicLink(temp, target);
-            Files.move(temp, link, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            ensureSymlink(link, target);
         }
     }
 
@@ -213,7 +232,7 @@ final class GuestArchive {
             if (!name.matches("lib[A-Za-z0-9_+.~-]+[.]so")) continue;
             if (HOST_LIBRARIES.contains(name) || excludedFile(name, archive)) continue;
             if (!seen.add(name)) throw new IOException("Duplicate " + name);
-            Path file = dir.resolve(name.equals(main) ? "entry.so" : name);
+            Path file = dir.resolve(name);
             if (intact(file, item, buffer, name)) continue;
             Path temp = Files.createTempFile(dir, "library", ".tmp");
             try {

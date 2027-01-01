@@ -7,13 +7,17 @@ import android.content.pm.PackageInfo;
 import android.os.IBinder;
 import android.os.Process;
 import android.util.Log;
+import dalvik.system.BaseDexClassLoader;
 import dalvik.system.PathClassLoader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
+import java.util.Collection;
+import java.util.Collections;
 import java.util.Map;
 
 /**
@@ -40,37 +44,6 @@ final class SandboxRuntime {
     static native void reportVirtualFs();
 
     private SandboxRuntime() {}
-
-    private static final class GuestClassLoader extends PathClassLoader {
-        private final String entryLib;
-        private final File entryFile;
-        private final File ignoredStub;
-
-        GuestClassLoader(String dexPath, String libraryPath, ClassLoader parent,
-                         String entryLib, File entryFile, File ignoredStub) {
-            super(dexPath, libraryPath, parent);
-            this.entryLib = (entryLib != null && !entryLib.isEmpty()) ? entryLib : "main";
-            this.entryFile = entryFile;
-            this.ignoredStub = ignoredStub;
-        }
-
-        @Override public String findLibrary(String name) {
-            String actual = "guest_entry".equals(name) ? entryLib : name;
-            if (GuestArchive.excludedLibrary(actual)) {
-                if (ignoredStub != null && ignoredStub.isFile()) {
-                    Log.i(TAG, "Redirected excluded guest library " + actual + " to no-op stub");
-                    return ignoredStub.getPath();
-                }
-                Log.w(TAG, "Rejected guest library " + actual);
-                throw new UnsatisfiedLinkError(System.mapLibraryName(actual));
-            }
-            if (entryFile != null && entryFile.isFile()
-                    && ("guest_entry".equals(name) || name.equals(entryLib))) {
-                return entryFile.getPath();
-            }
-            return super.findLibrary(actual);
-        }
-    }
 
     static synchronized void startGuest(StubActivity host) {
         if (sStarted) return;
@@ -101,7 +74,7 @@ final class SandboxRuntime {
         mountVirtualFilesystem(appCtx, buildDir, guestApk, guestPkg, layout);
 
         // 2) Guest PackageInfo (with real signing certs) + PICO OS AppSpatialConfig inheritance.
-        PackageInfo guestInfo = SandboxPackageStore.load(appCtx, buildDir, guestApk);
+        PackageInfo guestInfo = SandboxPackageStore.load(appCtx, buildDir, guestApk, host.isVrMode());
         SandboxCompat.nativeInheritHostAppInfo(hostAi, guestInfo.applicationInfo);
 
         // 3) Native libbinder_ndk AIBinder proxies (zero Java reflect Proxy).
@@ -110,7 +83,7 @@ final class SandboxRuntime {
         SandboxCompat.nativeClearSettingsCaches();
         SandboxCompat.nativeInstallAudioHooks();
 
-        // 4) Pre-create genuine guest LoadedApk + single shared PathClassLoader.
+        // 4) Pre-create genuine guest LoadedApk and use Android's real PathClassLoader.
         ClassLoader guestLoader;
         try {
             Object at = Class.forName("android.app.ActivityThread")
@@ -122,14 +95,28 @@ final class SandboxRuntime {
             if (loadedApk == null) {
                 throw new IllegalStateException("getPackageInfoNoCheck returned null");
             }
-            String dexPath = guestApk.getPath() + File.pathSeparator + hostAi.sourceDir;
-            String libPath = hostAi.nativeLibraryDir + File.pathSeparator + buildDir.getPath()
-                    + File.pathSeparator + guestApk.getPath() + "!/lib/arm64-v8a";
+            guestLoader = (ClassLoader) loadedApk.getClass().getMethod("getClassLoader").invoke(loadedApk);
+            if (guestLoader == null) {
+                throw new IllegalStateException("LoadedApk.getClassLoader() returned null");
+            }
+            Log.i(TAG, "Guest LoadedApk classLoader=" + guestLoader.getClass().getName()
+                    + " sharedJars=" + SandboxPackageStore.sharedLibraryCount());
+            if (guestLoader instanceof BaseDexClassLoader) {
+                try {
+                    Method addDexPath = BaseDexClassLoader.class.getMethod("addDexPath", String.class);
+                    addDexPath.invoke(guestLoader, hostAi.sourceDir);
+                } catch (Throwable t) {
+                    Log.w(TAG, "BaseDexClassLoader.addDexPath(hostApk) failed", t);
+                    throw t;
+                }
+                try {
+                    Method addNativePath = BaseDexClassLoader.class.getMethod("addNativePath", Collection.class);
+                    addNativePath.invoke(guestLoader, Collections.singletonList(hostAi.nativeLibraryDir));
+                } catch (Throwable t) {
+                    Log.w(TAG, "BaseDexClassLoader.addNativePath(hostLibDir) skipped: " + t.getMessage());
+                }
+            }
             ClassLoader boot = Object.class.getClassLoader();
-            File entrySo = new File(buildDir, "entry.so");
-            File ignoredStub = new File(hostAi.nativeLibraryDir, "libxrdroid_ignored.so");
-            guestLoader = new GuestClassLoader(
-                    dexPath, libPath, boot, SandboxPackageStore.nativeLibName(), entrySo, ignoredStub);
             File metaJar = SandboxGuestBinder.prepareMetaFrameworkJar(appCtx);
             if (metaJar != null) {
                 PathClassLoader metaLoader = new PathClassLoader(metaJar.getPath(), boot);
@@ -142,16 +129,23 @@ final class SandboxRuntime {
                     Log.w(TAG, "Meta framework fallback check failed", e);
                 }
             }
-            SandboxGuestBinder.setField(loadedApk, "mClassLoader", guestLoader);
-            SandboxGuestBinder.setField(loadedApk, "mDefaultClassLoader", guestLoader);
 
             String factoryName = guestInfo.applicationInfo.appComponentFactory;
             if (factoryName != null && !factoryName.isEmpty()) {
+                Object existingFactory = null;
                 try {
-                    Object factory = guestLoader.loadClass(factoryName).getDeclaredConstructor().newInstance();
-                    SandboxGuestBinder.setField(loadedApk, "mAppComponentFactory", factory);
-                } catch (Throwable t) {
-                    Log.w(TAG, "Guest AppComponentFactory unavailable: " + factoryName, t);
+                    Field f = loadedApk.getClass().getDeclaredField("mAppComponentFactory");
+                    f.setAccessible(true);
+                    existingFactory = f.get(loadedApk);
+                } catch (Throwable ignored) {
+                }
+                if (existingFactory == null) {
+                    try {
+                        Object factory = guestLoader.loadClass(factoryName).getDeclaredConstructor().newInstance();
+                        SandboxGuestBinder.setField(loadedApk, "mAppComponentFactory", factory);
+                    } catch (Throwable t) {
+                        Log.w(TAG, "Guest AppComponentFactory unavailable: " + factoryName, t);
+                    }
                 }
             }
 

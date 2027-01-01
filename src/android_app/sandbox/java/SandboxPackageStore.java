@@ -42,7 +42,7 @@ final class SandboxPackageStore {
     private static volatile String sGuestPkg;
     private static volatile String sPrimaryActivity;
     private static volatile boolean sNativeActivity;
-    private static volatile String sNativeLibName;
+    private static volatile int sSharedLibraryCount;
     private static final Map<String, Integer> sComponentStates = new HashMap<>();
     private static final Map<String, Object> sPublishedProviders = new HashMap<>();
     private static final List<LocalObserver> sLocalObservers = new ArrayList<>();
@@ -62,7 +62,7 @@ final class SandboxPackageStore {
     private SandboxPackageStore() {}
 
     @SuppressWarnings("deprecation")
-    static synchronized PackageInfo load(Context host, File buildDir, File guestApk) {
+    static synchronized PackageInfo load(Context host, File buildDir, File guestApk, boolean vrMode) {
         int flags = PackageManager.GET_META_DATA | PackageManager.GET_ACTIVITIES
                 | PackageManager.GET_SERVICES | PackageManager.GET_RECEIVERS
                 | PackageManager.GET_PROVIDERS | PackageManager.GET_PERMISSIONS
@@ -88,7 +88,7 @@ final class SandboxPackageStore {
         ai.dataDir = dataDir;
         ai.deviceProtectedDataDir = deDataDir;
         try {
-            java.lang.reflect.Field f = ApplicationInfo.class.getDeclaredField("credentialProtectedDataDir");
+            Field f = ApplicationInfo.class.getDeclaredField("credentialProtectedDataDir");
             f.setAccessible(true);
             f.set(ai, dataDir);
         } catch (Throwable ignored) {
@@ -96,28 +96,13 @@ final class SandboxPackageStore {
         ai.uid = Process.myUid();
         ai.flags |= ApplicationInfo.FLAG_HAS_CODE;
 
-        // Expose Venture's APK assets (e.g. openxr/1/api_layers/implicit.d/venture_quest_layer.json)
-        // at lowest priority inside the guest's AssetManager while guest assets always win.
-        String hostApk = host.getApplicationInfo().sourceDir;
-        if (hostApk != null && !hostApk.isEmpty()) {
-            String[] existing = ai.sharedLibraryFiles;
-            boolean present = false;
-            if (existing != null) {
-                for (String s : existing) {
-                    if (hostApk.equals(s)) {
-                        present = true;
-                        break;
-                    }
-                }
-            }
-            if (!present) {
-                int len = existing != null ? existing.length : 0;
-                String[] merged = new String[len + 1];
-                if (len > 0) System.arraycopy(existing, 0, merged, 0, len);
-                merged[len] = hostApk;
-                ai.sharedLibraryFiles = merged;
-            }
+        try {
+            sParsedManifest = ManifestXml.parseApk(guestApk);
+        } catch (Throwable t) {
+            sParsedManifest = null;
+            Log.w(TAG, "ManifestXml.parseApk cache skipped: " + t.getMessage());
         }
+        sSharedLibraryCount = SandboxSharedLibs.apply(host, ai, sParsedManifest).size();
 
         ActivityInfo entry = null;
         try {
@@ -128,9 +113,6 @@ final class SandboxPackageStore {
         if (entry != null) {
             sPrimaryActivity = entry.name;
             sNativeActivity = "android.app.NativeActivity".equals(entry.name);
-            if (sNativeActivity && entry.metaData != null) {
-                sNativeLibName = entry.metaData.getString("android.app.lib_name");
-            }
         } else if (info.activities != null && info.activities.length > 0 && info.activities[0] != null) {
             sPrimaryActivity = info.activities[0].name;
             sNativeActivity = "android.app.NativeActivity".equals(sPrimaryActivity);
@@ -142,7 +124,7 @@ final class SandboxPackageStore {
                 a.applicationInfo = ai;
                 a.packageName = pkg;
                 if (a.processName == null || a.processName.isEmpty()) a.processName = pkg;
-                if (a.name != null && a.name.equals(sPrimaryActivity)) {
+                if (vrMode && a.name != null && a.name.equals(sPrimaryActivity)) {
                     Bundle md = a.metaData != null ? new Bundle(a.metaData) : new Bundle();
                     md.putString("pvr.app.type", "vr");
                     a.metaData = md;
@@ -175,12 +157,6 @@ final class SandboxPackageStore {
         }
         sGuestPkg = pkg;
         sPackageInfo = info;
-        try {
-            sParsedManifest = ManifestXml.parseApk(guestApk);
-        } catch (Throwable t) {
-            sParsedManifest = null;
-            Log.w(TAG, "ManifestXml.parseApk cache skipped: " + t.getMessage());
-        }
         return info;
     }
 
@@ -193,7 +169,7 @@ final class SandboxPackageStore {
     static String guestPackage() { return sGuestPkg; }
     static String primaryActivity() { return sPrimaryActivity; }
     static boolean isNativeActivity() { return sNativeActivity; }
-    static String nativeLibName() { return sNativeLibName; }
+    static int sharedLibraryCount() { return sSharedLibraryCount; }
     static ManifestXml.ParsedManifest parsedManifest() { return sParsedManifest; }
 
     // Called from native sandbox_pm.c.

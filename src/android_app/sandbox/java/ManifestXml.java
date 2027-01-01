@@ -35,7 +35,9 @@ final class ManifestXml {
     private static final int ATTR_NAME = 0x01010003;
     private static final int ATTR_ENABLED = 0x0101000e;
     private static final int ATTR_EXPORTED = 0x01010010;
+    private static final int ATTR_VALUE = 0x01010024;
     private static final int ATTR_TARGET_ACTIVITY = 0x01010202;
+    private static final int ATTR_REQUIRED = 0x0101028e;
 
     private static final String ACTION_MAIN = "android.intent.action.MAIN";
     private static final String CATEGORY_LAUNCHER = "android.intent.category.LAUNCHER";
@@ -58,6 +60,7 @@ final class ManifestXml {
         boolean enabled = true;
         Boolean exported;
         boolean hasNativeLibMeta;
+        boolean hasLayout;
         final List<IntentFilter> filters = new ArrayList<>();
         final Set<String> allActions = new LinkedHashSet<>();
         final Set<String> allCategories = new LinkedHashSet<>();
@@ -72,9 +75,13 @@ final class ManifestXml {
 
     static final class ParsedManifest {
         String packageName;
+        boolean usesHorizonOsSdk;
+        boolean requiresHeadtracking;
+        String vrApplicationMode;
         final List<ActivityEntry> activities = new ArrayList<>();
         final List<ComponentEntry> services = new ArrayList<>();
         final List<ComponentEntry> receivers = new ArrayList<>();
+        final Set<String> usesLibraries = new LinkedHashSet<>();
     }
 
     static final class Selection {
@@ -270,10 +277,18 @@ final class ManifestXml {
                 }
 
                 boolean isManifest = depth == 1 && "manifest".equals(tag);
+                boolean isUsesHorizonOsSdk = depth == 2 && "manifest".equals(parent)
+                        && "uses-horizonos-sdk".equals(tag);
+                boolean isUsesFeature = depth == 2 && "manifest".equals(parent)
+                        && "uses-feature".equals(tag);
+                boolean isAppMeta = depth == 3 && "application".equals(parent)
+                        && "meta-data".equals(tag);
                 boolean isActivity = depth == 3 && "application".equals(parent)
                         && ("activity".equals(tag) || "activity-alias".equals(tag));
                 boolean isComponent = depth == 3 && "application".equals(parent)
                         && ("service".equals(tag) || "receiver".equals(tag));
+                boolean isUsesLibrary = depth == 3 && "application".equals(parent)
+                        && "uses-library".equals(tag);
                 boolean isIntentFilter = depth == 4 && "intent-filter".equals(tag)
                         && ((currentActivity != null && ("activity".equals(parent) || "activity-alias".equals(parent)))
                             || (currentComponent != null && currentComponentTag != null && currentComponentTag.equals(parent)));
@@ -282,10 +297,17 @@ final class ManifestXml {
                 boolean isActivityMeta = depth == 4 && "meta-data".equals(tag)
                         && currentActivity != null
                         && ("activity".equals(parent) || "activity-alias".equals(parent));
+                boolean isActivityLayout = depth == 4 && "layout".equals(tag)
+                        && currentActivity != null
+                        && ("activity".equals(parent) || "activity-alias".equals(parent));
 
-                if (isActivity) {
+                if (isUsesHorizonOsSdk) {
+                    parsed.usesHorizonOsSdk = true;
+                } else if (isActivity) {
                     currentActivity = new ActivityEntry();
                     currentActivity.alias = "activity-alias".equals(tag);
+                } else if (isActivityLayout) {
+                    currentActivity.hasLayout = true;
                 } else if (isComponent) {
                     currentComponent = new ComponentEntry();
                     currentComponentTag = tag;
@@ -294,6 +316,8 @@ final class ManifestXml {
                 }
 
                 String entryName = null;
+                String entryValue = null;
+                boolean featureRequired = true;
                 for (int i = 0; i < attrCount; i++) {
                     int attr = ext + attrStart + i * attrSize;
                     int nameIdx = r.u32(attr + 4);
@@ -308,6 +332,18 @@ final class ManifestXml {
 
                     if (isManifest && resId == 0 && "package".equals(attrName)) {
                         parsed.packageName = textVal;
+                    } else if (isUsesFeature) {
+                        if (resId == ATTR_NAME || (resId == 0 && "name".equals(attrName))) {
+                            entryName = textVal;
+                        } else if (resId == ATTR_REQUIRED || (resId == 0 && "required".equals(attrName))) {
+                            featureRequired = parseBool(dataType, data, textVal, true);
+                        }
+                    } else if (isAppMeta) {
+                        if (resId == ATTR_NAME || (resId == 0 && "name".equals(attrName))) {
+                            entryName = textVal;
+                        } else if (resId == ATTR_VALUE || (resId == 0 && "value".equals(attrName))) {
+                            entryValue = textVal;
+                        }
                     } else if (isActivity) {
                         if (resId == ATTR_NAME || (resId == 0 && "name".equals(attrName))) {
                             currentActivity.name = resolveClassName(parsed.packageName, textVal);
@@ -322,6 +358,11 @@ final class ManifestXml {
                         if (resId == ATTR_NAME || (resId == 0 && "name".equals(attrName))) {
                             currentComponent.name = resolveClassName(parsed.packageName, textVal);
                         }
+                    } else if (isUsesLibrary) {
+                        if ((resId == ATTR_NAME || (resId == 0 && "name".equals(attrName)))
+                                && textVal != null && !textVal.isEmpty()) {
+                            parsed.usesLibraries.add(textVal);
+                        }
                     } else if (isFilterEntry || isActivityMeta) {
                         if (resId == ATTR_NAME || (resId == 0 && "name".equals(attrName))) {
                             entryName = textVal;
@@ -329,7 +370,12 @@ final class ManifestXml {
                     }
                 }
 
-                if (isFilterEntry && entryName != null && !entryName.isEmpty()) {
+                if (isUsesFeature && "android.hardware.vr.headtracking".equals(entryName) && featureRequired) {
+                    parsed.requiresHeadtracking = true;
+                } else if (isAppMeta && "com.samsung.android.vr.application.mode".equals(entryName)
+                        && entryValue != null && !entryValue.isEmpty()) {
+                    parsed.vrApplicationMode = entryValue;
+                } else if (isFilterEntry && entryName != null && !entryName.isEmpty()) {
                     if ("action".equals(tag)) {
                         currentFilter.actions.add(entryName);
                         if (currentActivity != null) currentActivity.allActions.add(entryName);
