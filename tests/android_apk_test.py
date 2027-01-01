@@ -832,14 +832,17 @@ class ManifestPermissions(unittest.TestCase):
     # Vendor XR permission requested dynamically by GuestPlatformInit only when
     # a sandboxed guest game declares hand tracking.
     SANDBOX_XR = {'com.picovr.permission.HAND_TRACKING'}
-    # Storage/media permissions declared for sandboxed Quest apps (e.g. 4XVR)
-    # running in :stub1; Venture's launcher UI never requests these itself.
+    # Storage, media, and audio permissions declared for sandboxed Quest apps
+    # (e.g. 4XVR, UNDERDOGS) running in :stub1; Venture's launcher UI never
+    # requests these itself.
     SANDBOX_GUEST = {
         'android.permission.MANAGE_EXTERNAL_STORAGE',
         'android.permission.READ_EXTERNAL_STORAGE',
         'android.permission.READ_MEDIA_IMAGES',
         'android.permission.READ_MEDIA_VIDEO',
         'android.permission.READ_MEDIA_AUDIO',
+        'android.permission.RECORD_AUDIO',
+        'android.permission.MODIFY_AUDIO_SETTINGS',
     }
     NEVER = set()
 

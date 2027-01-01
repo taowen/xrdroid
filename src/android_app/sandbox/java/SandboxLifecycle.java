@@ -338,8 +338,8 @@ final class SandboxLifecycle {
         StubActivity host = sHost;
         if (host == null || perms == null) return -1;
         // Resolve declared host permissions first. Asking PermissionController for
-        // an undeclared or non-runtime permission (e.g. com.oculus.permission.* or
-        // unbundled RECORD_AUDIO) flashes PicoVrGrantPermissionsActivity for ~20 ms,
+        // an undeclared or non-runtime permission (e.g. com.oculus.permission.*)
+        // flashes PicoVrGrantPermissionsActivity for ~20 ms,
         // triggering a transient StubActivity.onPause() that deadlocks Unity 2022.3.
         Set<String> hostDeclared = new HashSet<>();
         PackageManager pm = host.getPackageManager();
