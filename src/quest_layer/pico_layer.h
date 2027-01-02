@@ -18,6 +18,7 @@
 #include "quest_layer/android_activity.h"
 #include "quest_layer/hands.h"
 #include "quest_layer/haptics.h"
+#include "quest_layer/local_origin.h"
 #include "quest_layer/pico_log.h"
 #include "quest_layer/pico_views.h"
 #include "runtime/core/device_identity.h"
@@ -38,7 +39,7 @@
 namespace venture::quest_layer {
 
 struct Instance {
-  bool align_local_origin = false;
+  LaunchAlignment launch_alignment = LaunchAlignment::Disabled;
   XrInstance handle = XR_NULL_HANDLE;
   PFN_xrGetInstanceProcAddr next = nullptr;
   std::set<std::string, std::less<>> emulated;

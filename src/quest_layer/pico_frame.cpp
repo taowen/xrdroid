@@ -525,9 +525,8 @@ static XrTime reference_time(Instance& instance) {
   return now;
 }
 
-// Impress places its home panel on LOCAL -Z. PICO can retain an origin far
-// from the launch pose. Use one level origin per session so the scene, rays
-// and hit testing all stay in the same frame as the user moves.
+// PICO can retain a LOCAL origin far from the launch pose. Use one level
+// origin per session so the scene and input stay aligned as the user moves.
 static XrPosef launch_origin(Instance& instance, XrSession session) {
   XrPosef origin{{0, 0, 0, 1}, {}};
   const auto now = reference_time(instance);
@@ -560,7 +559,7 @@ static XrPosef launch_origin(Instance& instance, XrSession session) {
 // the standalone runtime does: LOCAL lowered to the measured STAGE floor
 // height, or STAGE itself when the floor height cannot be measured yet.
 XrReferenceSpaceCreateInfo emulated_floor_space(Instance& instance, XrSession session,
-                                                XrReferenceSpaceCreateInfo native) {
+                                                XrReferenceSpaceCreateInfo native, const XrPosef& requested) {
   const auto now = reference_time(instance);
   XrSpace local = XR_NULL_HANDLE;
   XrSpace stage = XR_NULL_HANDLE;
@@ -577,9 +576,10 @@ XrReferenceSpaceCreateInfo emulated_floor_space(Instance& instance, XrSession se
               (where.locationFlags & XR_SPACE_LOCATION_POSITION_VALID_BIT) != 0;
   if (local && instance.destroy_space) instance.destroy_space(local);
   if (stage && instance.destroy_space) instance.destroy_space(stage);
+  native.poseInReferenceSpace = fallback_floor_pose(native.poseInReferenceSpace, requested, lowered,
+                                                    where.pose.position.y);
   if (lowered) {
     native.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_LOCAL;
-    native.poseInReferenceSpace.position.y -= where.pose.position.y;
     PICO_LOG_ONCE("shim: PICO runtime refused LOCAL_FLOOR; emulated floor from LOCAL at the STAGE floor height");
   } else {
     native.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_STAGE;
@@ -601,34 +601,28 @@ XRAPI_ATTR XrResult XRAPI_CALL create_reference_space(XrSession session, const X
     }
     return result;
   };
-  if (info && (int(info->referenceSpaceType) == 1000043000 || int(info->referenceSpaceType) == 1000043001)) {
-    const bool floor = int(info->referenceSpaceType) == 1000043001;
-    auto host = *info;
-    host.referenceSpaceType = floor ? XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR : XR_REFERENCE_SPACE_TYPE_STAGE;
+  if (!info) return make(info);
+  auto host = *info;
+  constexpr auto raw_space = static_cast<XrReferenceSpaceType>(1000043000);
+  constexpr auto floor_space = static_cast<XrReferenceSpaceType>(1000043001);
+  const bool legacy_floor = info->referenceSpaceType == floor_space;
+  if (legacy_floor || info->referenceSpaceType == raw_space) {
+    host.referenceSpaceType = legacy_floor ? XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR : XR_REFERENCE_SPACE_TYPE_STAGE;
     PICO_LOG_ONCE("shim: mapped legacy raw and floor reference spaces");
-    auto result = make(&host);
-    if (floor && result == XR_ERROR_REFERENCE_SPACE_UNSUPPORTED && !host.next) {
-      host = emulated_floor_space(*instance, session, host);
-      result = make(&host);
-    }
-    return result;
   }
-  if (instance->align_local_origin && info && info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL) {
+  if (aligns_space(instance->launch_alignment, host.referenceSpaceType)) {
     auto owner = find_session_state(session);
     if (!owner) return XR_ERROR_HANDLE_INVALID;
     std::call_once(owner->home_origin_once, [&] { owner->home_origin = launch_origin(*instance, session); });
-    auto host = *info;
-    const auto& origin = owner->home_origin;
-    const float a = origin.orientation.y, b = origin.orientation.w;
-    const auto& q = info->poseInReferenceSpace.orientation;
-    const auto& p = info->poseInReferenceSpace.position;
-    auto& pose = host.poseInReferenceSpace;
-    pose.orientation = {b*q.x+a*q.z, b*q.y+a*q.w, b*q.z-a*q.x, b*q.w-a*q.y};
-    pose.position = {origin.position.x + (1-2*a*a)*p.x + 2*a*b*p.z, origin.position.y + p.y,
-                     origin.position.z + (1-2*a*a)*p.z - 2*a*b*p.x};
-    return make(&host);
+    host.poseInReferenceSpace = align_local_pose(owner->home_origin, info->poseInReferenceSpace,
+                                                host.referenceSpaceType);
   }
-  return make(info);
+  auto result = make(&host);
+  if (legacy_floor && result == XR_ERROR_REFERENCE_SPACE_UNSUPPORTED && !host.next) {
+    host = emulated_floor_space(*instance, session, host, info->poseInReferenceSpace);
+    result = make(&host);
+  }
+  return result;
 }
 
 XRAPI_ATTR XrResult XRAPI_CALL destroy_space(XrSpace space) {

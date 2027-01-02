@@ -574,6 +574,9 @@ GameSettings write_game_settings(const library::Install& install, const fs::path
       log::info("headset", "Presenting Android Build {} {} ({}) for {}",
                 product->manufacturer, product->model, product->device, install.plan.package);
     }
+  // OVRPlugin reports a generic Unity application name. Select the launch
+  // policy here, where the imported Android package is known.
+  if (install.plan.package == "com.ubisoft.justdancevr") effective["alignLocalAndFloor"] = true;
   paths::atomic_write(config, effective.dump());
   return {config, std::move(effective)};
 }

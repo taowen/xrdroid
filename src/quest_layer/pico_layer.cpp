@@ -88,6 +88,8 @@ void load_game_settings(Instance& state, const XrInstanceCreateInfo& info) {
   if (!std::filesystem::exists(file, ec)) return;
   try {
     const auto settings = parse_json(paths::read(file, 256 * 1024));
+    if (field(settings, "alignLocalAndFloor") == true)
+      state.launch_alignment = LaunchAlignment::LocalAndFloor;
     if (const auto* selected = named_device_identity(str(settings, "headset")))
       state.device = selected;
     pico_log::write("Game settings loaded for " + std::string(state.device->manifest_name));
@@ -544,6 +546,11 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
 #endif
   const auto* link = layer_info->nextInfo;
   auto state = std::make_shared<Instance>();
+  const std::string_view app_name(info->applicationInfo.applicationName);
+  if ((app_name == "com.google.android.apps.youtube.vr.oculus" &&
+       std::string_view(info->applicationInfo.engineName) == "Impress") ||
+      app_name == "VirtualDesktop.Android")
+    state->launch_alignment = LaunchAlignment::Local;
   load_game_settings(*state, *info);
   state->next = link->nextGetInstanceProcAddr;
   global_next.store(state->next, std::memory_order_release);
@@ -582,11 +589,6 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
     if (!enabled(ext)) names.push_back(ext);
     return true;
   };
-  const std::string_view app_name(info->applicationInfo.applicationName);
-  state->align_local_origin =
-      (app_name == "com.google.android.apps.youtube.vr.oculus" &&
-       std::string_view(info->applicationInfo.engineName) == "Impress") ||
-      app_name == "VirtualDesktop.Android";
   state->has_pico_controller = enable_if_present("XR_BD_controller_interaction");
   state->has_palm_pose = enabled("XR_EXT_palm_pose");
   // Floor spaces and the clock the layer needs to emulate them when the

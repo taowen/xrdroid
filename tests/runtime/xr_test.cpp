@@ -9,6 +9,7 @@ using EGLenum = unsigned int;
 #include <cstdlib>
 #include <algorithm>
 #include "xr/menu_chord.h"
+#include "../../src/quest_layer/local_origin.h"
 #include "xr_menu_binding_fixture.h"
 #include "../mock_openxr_runtime/control.h"
 #include "core/thread_runtime.h"
@@ -161,6 +162,49 @@ struct HapticRootFallbackFixture {
   }
 };
 }
+
+TEST_CASE("Launch alignment only affects opted-in local reference spaces") {
+  using venture::quest_layer::LaunchAlignment;
+  using venture::quest_layer::aligns_space;
+  for (auto mode : {LaunchAlignment::Disabled, LaunchAlignment::Local, LaunchAlignment::LocalAndFloor}) {
+    CHECK_FALSE(aligns_space(mode, XR_REFERENCE_SPACE_TYPE_STAGE));
+    CHECK_FALSE(aligns_space(mode, XR_REFERENCE_SPACE_TYPE_VIEW));
+    CHECK(aligns_space(mode, XR_REFERENCE_SPACE_TYPE_LOCAL) == (mode != LaunchAlignment::Disabled));
+    CHECK(aligns_space(mode, XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR) == (mode == LaunchAlignment::LocalAndFloor));
+  }
+}
+
+TEST_CASE("Launch alignment keeps LOCAL and LOCAL_FLOOR horizontal poses together") {
+  const float k = std::sqrt(0.5f);
+  const XrPosef launch{{0, k, 0, k}, {3, 1.4f, -2}};
+  const XrPosef offset{{k, 0, 0, k}, {1, 0.25f, -2}};
+  for (auto type : {XR_REFERENCE_SPACE_TYPE_LOCAL, XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR}) {
+    const bool floor = type == XR_REFERENCE_SPACE_TYPE_LOCAL_FLOOR;
+    const auto pose = venture::quest_layer::align_local_pose(launch, offset, type);
+    CHECK(pose.position.x == doctest::Approx(1));
+    CHECK(pose.position.z == doctest::Approx(-3));
+    CHECK(pose.position.y == doctest::Approx(floor ? 0.25 : 1.65));
+    CHECK(pose.orientation.x == doctest::Approx(0.5));
+    CHECK(pose.orientation.y == doctest::Approx(0.5));
+    CHECK(pose.orientation.z == doctest::Approx(-0.5));
+    CHECK(pose.orientation.w == doctest::Approx(0.5));
+  }
+}
+
+TEST_CASE("Legacy floor fallback keeps launch offsets out of STAGE") {
+  const XrPosef requested{{0, 0, 0, 1}, {1, 0.25f, -2}};
+  const XrPosef aligned{{0, 1, 0, 0}, {2, 0.25f, 3}};
+  const auto local = venture::quest_layer::fallback_floor_pose(aligned, requested, true, 1.5f);
+  CHECK(local.position.y == -1.25f);
+  CHECK(local.position.x == aligned.position.x);
+  CHECK(local.orientation.y == aligned.orientation.y);
+  const auto stage = venture::quest_layer::fallback_floor_pose(aligned, requested, false, 0);
+  CHECK(stage.position.x == requested.position.x);
+  CHECK(stage.position.y == requested.position.y);
+  CHECK(stage.position.z == requested.position.z);
+  CHECK(stage.orientation.w == requested.orientation.w);
+}
+
 TEST_CASE("XR queue priority is high only on a local Steam Frame") {
   using namespace venture::gfx;
   CHECK(steam_frame_model("SM8650 MP rev1 4slam 2et"));
