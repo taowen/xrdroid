@@ -196,7 +196,16 @@ class OfflineProvider final : public Provider {
     // Return identity_mismatch so Session's presence thread stops immediately without retrying.
     return {failure(ErrorCode::identity_mismatch)};
   }
-  HttpResponse graph_request(HttpRequest, std::stop_token) override {
+  HttpResponse graph_request(HttpRequest request, std::stop_token) override {
+    // Social reads/writes keep their answer shape without a Meta token: the
+    // offline player has no friends, destinations or invitable users. Returning
+    // unauthenticated here made a signed-in launch that fell back offline get
+    // -20001 from ovr_User_GetLoggedInUserFriends.
+    if (request.endpoint == "social-send-invites")
+      return {200, R"({"invites":{"data":[]}})", {}};
+    if (request.endpoint == "social-friends" || request.endpoint == "social-destinations" ||
+        request.endpoint == "social-invitable")
+      return {200, R"({"data":[]})", {}};
     return {0, {}, failure(ErrorCode::unauthenticated)};
   }
   Result service(std::string_view name, const RequestArgs& args, std::stop_token) override {

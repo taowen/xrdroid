@@ -143,16 +143,16 @@ class OfflineFallbackProvider final : public Provider {
                          [&] { return offline_->service(name, args, stop); });
   }
   HttpResponse graph_request(HttpRequest request, std::stop_token stop) override {
-    if (offline()) return offline_->graph_request(HttpRequest{}, stop);
+    if (offline()) return offline_->graph_request(std::move(request), stop);
     HttpResponse response;
     try {
-      response = online_->graph_request(std::move(request), stop);
+      response = online_->graph_request(request, stop);
     } catch (...) {
       response = HttpResponse{0, {}, failure(ErrorCode::unavailable)};
     }
     if (response.error && credential_fallback_error(response.error)) {
       use_offline(response.error);
-      return offline_->graph_request(HttpRequest{}, stop);
+      return offline_->graph_request(std::move(request), stop);
     }
     return response;
   }
