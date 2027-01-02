@@ -47,6 +47,8 @@ std::string take_exception(JNIEnv*);
 
 // Opens a link in the device's browser (Device.openUrl); false when it cannot.
 bool open_url(std::string_view url);
+// Open only the private Meta sign-in Activity, with no browser fallback.
+bool open_sign_in(std::string_view url);
 
 // What Android gives every list for a finger (ViewConfiguration, Device.touchConfig):
 // how far it moves before it drags and the slowest and fastest fling, in the

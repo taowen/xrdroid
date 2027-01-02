@@ -4914,7 +4914,9 @@ void App::draw_account() {
     }
     ImGui::SetCursorScreenPos({row.x, row.y + line});
     ImGui::Dummy({0, 0});
+#ifndef __ANDROID__
     if (signing_in_ && !verifying_ && !auth_url_.empty()) manual_sign_in();
+#endif
   }
   end_card();
 }

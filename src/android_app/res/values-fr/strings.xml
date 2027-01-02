@@ -2,5 +2,6 @@
 <resources>
     <string name="storage_reason">XRdroid place les fichiers d\'extension de chaque jeu dans Android/obb, où le jeu les lit. Sur cette version d\'Android, il faut pour cela l\'accès au stockage.</string>
     <string name="download_active">XRdroid télécharge des jeux</string>
-    <string name="open_browser">Ouvrir dans le navigateur</string>
+    <string name="sign_in_unavailable">Impossible de charger la connexion Meta. Vérifiez le réseau et Android System WebView.</string>
+    <string name="sign_in_retry">Réessayer</string>
 </resources>

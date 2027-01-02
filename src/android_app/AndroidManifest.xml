@@ -113,14 +113,6 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
-            <!-- Meta's sign-in address from the device's browser (manual sign-in). -->
-            <intent-filter>
-                <action android:name="android.intent.action.VIEW" />
-                <category android:name="android.intent.category.DEFAULT" />
-                <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="oculus" />
-                <data android:scheme="oculus-client" />
-            </intent-filter>
         </activity>
 
         <activity android:name=".PicoSignInActivity" android:exported="false"

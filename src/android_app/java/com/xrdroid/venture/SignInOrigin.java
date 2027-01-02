@@ -13,6 +13,11 @@ final class SignInOrigin {
         return false;
     }
 
+    static boolean isStart(String url) {
+        return url != null && url.startsWith("https://auth.meta.com/native_sso/confirm?")
+                && allowed(url);
+    }
+
     static boolean allowed(String address) {
         try {
             URI uri = URI.create(address);

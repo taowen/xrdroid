@@ -140,11 +140,11 @@ std::vector<unsigned char> bytes(JNIEnv* env, jbyteArray array) {
   return out;
 }
 
-bool open_url(std::string_view url) {
+static bool launch_url(const char* method, std::string_view url) {
   if (!ready() || !g_classes.device) return false;
   JNIEnv* e = env();
   LocalFrame frame(e);
-  jmethodID id = e->GetStaticMethodID(g_classes.device, "openUrl", "(Ljava/lang/String;)Z");
+  jmethodID id = e->GetStaticMethodID(g_classes.device, method, "(Ljava/lang/String;)Z");
   if (!id) {
     e->ExceptionClear();
     return false;
@@ -152,6 +152,9 @@ bool open_url(std::string_view url) {
   const bool opened = e->CallStaticBooleanMethod(g_classes.device, id, java_string(e, url));
   return take_exception(e).empty() && opened;
 }
+
+bool open_url(std::string_view url) { return launch_url("openUrl", url); }
+bool open_sign_in(std::string_view url) { return launch_url("openSignIn", url); }
 
 std::optional<TouchConfig> touch_config() {
   if (!ready() || !g_classes.device) return std::nullopt;

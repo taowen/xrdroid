@@ -3,5 +3,6 @@
     <string name="app_name" translatable="false">XRdroid</string>
     <string name="storage_reason">XRdroid places each game\'s expansion files in Android/obb, where the game reads them. On this Android version that needs storage access.</string>
     <string name="download_active">XRdroid is downloading games</string>
-    <string name="open_browser">Open in browser</string>
+    <string name="sign_in_unavailable">Cannot load Meta sign-in. Check your connection and Android System WebView, then try again.</string>
+    <string name="sign_in_retry">Retry</string>
 </resources>

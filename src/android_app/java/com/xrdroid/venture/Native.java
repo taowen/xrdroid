@@ -48,9 +48,9 @@ public final class Native {
     private static native void nativeInit(Context context, String dataDir, String cacheDir, String apk, int sdk,
                                           String locales);
 
-    // Meta sign-in: the oculus:// address from the device's browser.
+    // Meta sign-in in the private WebView.
     static native boolean isCallback(String url);
-    /** An oculus:// address from the device's browser, for a waiting manual sign-in. */
+    /** Final callback, or an empty string when the Activity was cancelled. */
     static native void signInLink(String url);
 
     /** The documents the user picked (Documents.pick); empty when cancelled. */

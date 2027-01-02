@@ -41,15 +41,15 @@ final class Device {
                             context.getResources().getDisplayMetrics().density};
     }
 
+    static boolean openSignIn(String url) {
+        return SignIn.open(url);
+    }
+
     /** Opens a link in the device's browser; false when nothing can show it. */
     static boolean openUrl(String url) {
         try {
-            Intent view = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            Context ctx = context();
-            VentureActivity activity = ctx instanceof VentureActivity ? (VentureActivity) ctx : VentureActivity.instance();
-            if (url.startsWith("https://auth.meta.com/native_sso/confirm?") && activity != null)
-                return SignIn.open(activity, view);
-            start(view);
+            if (SignInOrigin.isStart(url)) return openSignIn(url);
+            start(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
             return true;
         } catch (Exception e) {
             return false;

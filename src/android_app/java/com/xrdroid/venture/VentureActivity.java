@@ -240,7 +240,6 @@ public class VentureActivity extends SDLActivity {
         sInstance = this;
         sClosingAfterGuestExit = false;
         super.onCreate(savedInstanceState);
-        SignIn.deliverIntent(getIntent());
     }
 
     @Override
@@ -261,14 +260,8 @@ public class VentureActivity extends SDLActivity {
     }
 
     @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        SignIn.deliverIntent(intent);
-    }
-
-    @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
-        if (!SignIn.onResult(requestCode, resultCode, data) && !Documents.onResult(requestCode, resultCode, data))
+        if (!SignIn.onResult(requestCode, resultCode) && !Documents.onResult(requestCode, resultCode, data))
             super.onActivityResult(requestCode, resultCode, data);
     }
 

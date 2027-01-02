@@ -3586,3 +3586,9 @@ msgstr "此版本的 Venture 需从发布页面更新。"
 #: src/launcher/updater.cpp:485
 msgid "Could not find this AppImage."
 msgstr "未找到当前 AppImage 文件。"
+
+msgid "Could not open Meta sign-in. Try again."
+msgstr "无法打开 Meta 登录页面，请重试。"
+
+msgid "Meta sign-in could not be verified. Try again."
+msgstr "无法验证本次 Meta 登录，请重试。"

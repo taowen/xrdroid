@@ -5,10 +5,15 @@
 // starts `venture --sign-in-callback <data folder> <address>`, which leaves
 // the address there for the waiting sign-in and exits.
 #include "common/paths.h"
+#include <optional>
 #include <string>
 #include <string_view>
 
 namespace venture::launcher::sign_in_link {
+#ifdef __ANDROID__
+// No result yet, an empty string on cancellation, or the WebView callback.
+std::optional<std::string> take_android_result();
+#endif
 // Makes this program the oculus:// handler until restore(); false when the
 // system has no place for one (no xdg-mime). In the Flatpak the package's own
 // desktop entry (org.venture_emu.Venture.SignIn.desktop, exported to the host)

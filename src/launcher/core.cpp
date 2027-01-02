@@ -1,6 +1,7 @@
 #include "launcher/core.h"
 #ifdef __ANDROID__
 #include "launcher/headset_play.h"
+#include "common/platform/android/jni.h"
 #endif
 #include "launcher/debug_report.h"
 #include "launcher/i18n/i18n.h"
@@ -1332,6 +1333,19 @@ void Core::sign_in() {
           return;
         log::info("auth", "Meta's sign-in link: {}", url_for_log(url));
         auth_ = auth;
+#ifdef __ANDROID__
+        if (!options_.cli) {
+          // Never expose the challenge in a manual link or invoke the system browser.
+          auth_url_.clear();
+          auth_manual_ = false;
+          (void)sign_in_link::take_android_result();
+          if (!meta::auth_navigation_allowed(url) || !android::open_sign_in(url)) {
+            cancel_sign_in();
+            error(i18n::tr("Could not open Meta sign-in. Try again."));
+          }
+          return;
+        }
+#endif
         auth_url_ = url;
         auth_paste_error_.clear();
         // Sign-in happens in the user's own browser, which has their saved
@@ -2766,6 +2780,20 @@ void Core::tick() {
       launch_game(request->target, request->account, request->details, request);
     } catch (...) { request->finish(false); }
   }
+#ifdef __ANDROID__
+  if (signing_in_ && auth_ && !auth_manual_ && !verifying_) {
+    if (auto result = sign_in_link::take_android_result()) {
+      if (result->empty()) {
+        cancel_sign_in();
+      } else if (!auth_->accepts(*result)) {
+        cancel_sign_in();
+        error(i18n::tr("Meta sign-in could not be verified. Try again."));
+      } else {
+        complete_sign_in(std::move(*result));
+      }
+    }
+  }
+#else
   // Only for a window: the command line keeps asking for the address.
   if (!options_.cli && !options_.automation) {
     const bool wanted = signing_in_ && auth_manual_;
@@ -2794,9 +2822,11 @@ void Core::tick() {
       auth_paste_open_ = false;
     }
   }
+#endif
   auto now = now_ms();
   if (now - last_poll_ > 400) {
     last_poll_ = now;
+#ifndef __ANDROID__
     if (link_handler_ == 1 && !verifying_)
       try {
         if (auto address = sign_in_link::receive(data_); !address.empty()) {
@@ -2806,6 +2836,7 @@ void Core::tick() {
       } catch (const std::exception &e) {
         log::warn("auth", "The browser's sign-in address could not be read: {}", e.what());
       }
+#endif
     for (auto &[id, r] : running_) {
       auto previous = r.exit;
       r.exit = r.process.poll();
