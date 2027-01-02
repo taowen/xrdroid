@@ -7,6 +7,7 @@
 #include "sandbox_binder_internal.h"
 
 #include <android/log.h>
+#include <stdio.h>
 #include <string.h>
 
 static const char *next_sig_token(const char *cursor, char *out, size_t cap) {
@@ -165,6 +166,35 @@ static int rewrite_one_field(JNIEnv *env, jobject jin, jobject jfwd, const char 
                 (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, pos);
                 (*env)->DeleteLocalRef(env, creator);
                 return 0;
+            }
+            if (obj && strcmp(tok, "Landroid/hardware/display/VirtualDisplayConfig;") == 0) {
+                jclass vd_cls = (*env)->GetObjectClass(env, obj);
+                jfieldID name_fid = vd_cls ? (*env)->GetFieldID(env, vd_cls, "mName", "Ljava/lang/String;") : NULL;
+                if (name_fid) {
+                    jstring jname = (jstring)(*env)->GetObjectField(env, obj, name_fid);
+                    if (jname) {
+                        const char *utf = (*env)->GetStringUTFChars(env, jname, NULL);
+                        if (utf) {
+                            int already = (utf[0] == 'n' || utf[0] == 'N') &&
+                                          (utf[1] == 's' || utf[1] == 'S') &&
+                                          utf[2] == '_';
+                            if (!already) {
+                                char buf[256];
+                                snprintf(buf, sizeof(buf), "ns_%s", utf);
+                                jstring jnew = (*env)->NewStringUTF(env, buf);
+                                if (jnew) {
+                                    (*env)->SetObjectField(env, obj, name_fid, jnew);
+                                    (*env)->DeleteLocalRef(env, jnew);
+                                    if (modified) *modified = 1;
+                                }
+                            }
+                            (*env)->ReleaseStringUTFChars(env, jname, utf);
+                        }
+                        (*env)->DeleteLocalRef(env, jname);
+                    }
+                }
+                if (vd_cls) (*env)->DeleteLocalRef(env, vd_cls);
+                (*env)->ExceptionClear(env);
             }
             (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_typed_object, obj, (jint)0);
             int werr = (*env)->ExceptionCheck(env);

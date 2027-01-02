@@ -107,6 +107,7 @@ final class SandboxBinderBridge {
         patchWindowSessionSingleton();
         patchAppOpsSingleton(host);
         patchStorageManagerSingleton(host);
+        patchDisplayManagerSingleton();
         sInstalled = true;
         Log.i(TAG, "SandboxBinderBridge installed " + sWrapped.size() + " native AIBinder proxies");
     }
@@ -402,6 +403,31 @@ final class SandboxBinderBridge {
             Log.i(TAG, "IStorageManager proxy installed: " + stubProxy.getClass().getName());
         } catch (Throwable t) {
             Log.w(TAG, "patchStorageManagerSingleton failed: " + t.getMessage());
+        }
+    }
+
+    private static void patchDisplayManagerSingleton() {
+        IBinder proxy = sWrapped.get("display");
+        if (proxy == null) return;
+        Object stubProxy = asInterface("android.hardware.display.IDisplayManager$Stub", proxy);
+        if (stubProxy == null) return;
+        try {
+            Class<?> dmgCls = Class.forName("android.hardware.display.DisplayManagerGlobal");
+            Object instance = null;
+            Method getInst = findMethod(dmgCls, "getInstance", 0);
+            if (getInst != null) instance = getInst.invoke(null);
+            if (instance == null) {
+                Field sInst = findField(dmgCls, "sInstance");
+                if (sInst != null) instance = sInst.get(null);
+            }
+            if (instance == null) return;
+            Field mDm = findField(dmgCls, "mDm");
+            if (mDm != null) {
+                mDm.set(instance, stubProxy);
+                Log.i(TAG, "IDisplayManager proxy installed: " + stubProxy.getClass().getName());
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "patchDisplayManagerSingleton failed: " + t.getMessage());
         }
     }
 

@@ -158,6 +158,14 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.lp_token = find_field(env, g_sb_jni.lp_cls, "token", "Landroid/os/IBinder;");
     g_sb_jni.lp_title = find_field(env, g_sb_jni.lp_cls, "mTitle", "Ljava/lang/CharSequence;");
     g_sb_jni.lp_a11y_title = find_field(env, g_sb_jni.lp_cls, "accessibilityTitle", "Ljava/lang/CharSequence;");
+    g_sb_jni.lp_type = find_field(env, g_sb_jni.lp_cls, "type", "I");
+    g_sb_jni.lp_spatial_info = find_field(env, g_sb_jni.lp_cls, "spatialContainerInfo",
+                                          "Lcom/spatial/app/SpatialContainerInfo;");
+    jclass sci_cls = load_global_class(env, "com/spatial/app/SpatialContainerInfo");
+    if (sci_cls) {
+        g_sb_jni.spatial_info_pkg = find_field(env, sci_cls, "packageName", "Ljava/lang/String;");
+        (*env)->DeleteGlobalRef(env, sci_cls);
+    }
     jclass cph_cls = load_global_class(env, "android/app/ContentProviderHolder");
     if (cph_cls) {
         g_sb_jni.cp_holder_provider = find_field(env, cph_cls, "provider",

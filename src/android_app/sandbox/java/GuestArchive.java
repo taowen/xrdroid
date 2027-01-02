@@ -21,7 +21,9 @@ import java.nio.file.StandardCopyOption;
 import java.util.Arrays;
 import java.util.Enumeration;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 import java.util.zip.CRC32;
@@ -205,8 +207,6 @@ final class GuestArchive {
     }
 
     private static final long PLATFORM_LOADER_SCAN_LIMIT = 16L << 20;
-    private static final List<String> PLATFORM_LOADER_ALIASES = Arrays.asList(
-            "libovrplatform.so", "libOVRPlatform64_1.so", "libovrplatform64_1.so");
     private static final byte[] EXPORT_PLATFORM_INIT =
             "ovr_PlatformInitializeAndroid".getBytes(StandardCharsets.US_ASCII);
     private static final byte[] EXPORT_PLATFORM_INIT_ASYNC =
@@ -296,55 +296,87 @@ final class GuestArchive {
         return false;
     }
 
-    private static boolean isPlatformLoaderCopy(ZipFile archive, ZipEntry item,
-                                                String name, byte[] buffer) throws IOException {
-        if (PLATFORM_LOADER_ALIASES.contains(name)) return true;
+    private static boolean isBundledPlatformLoader(Path file, String name) {
         if (name.startsWith("libaot-")) return false;
-        long size = item.getSize();
-        if (size <= 0 || size > PLATFORM_LOADER_SCAN_LIMIT) return false;
-        return hasPlatformInitExport(readExactEntry(archive, item, buffer));
+        try {
+            long size = Files.size(file);
+            if (size <= 0 || size > PLATFORM_LOADER_SCAN_LIMIT) return false;
+            return hasPlatformInitExport(Files.readAllBytes(file));
+        } catch (IOException ignored) {
+            return false;
+        }
     }
 
-    // Unity resolves some libraries relative to the plugin's dladdr path,
-    // outside ClassLoader.findLibrary. Link to the installed files so both
-    // lookup routes use one loader instance. Android moves them on updates.
+    // Only link host adapters that are NOT declared inside base.apk.
+    // APK-provided libraries stay verbatim on disk so guest self-integrity
+    // checks see the real file; seccomp redirects linker64 opens to host shims.
     static void linkAdapters(Context context, File guest) throws IOException {
         Path dir = guest.toPath();
         if (Files.isSymbolicLink(dir)) throw new IOException("Invalid guest directory");
         Path host = new File(context.getApplicationInfo().nativeLibraryDir).toPath();
+        HashSet<String> inApk = new HashSet<>();
+        File apk = dir.resolve("base.apk").toFile();
+        if (apk.isFile()) {
+            try (ZipFile archive = new ZipFile(apk)) {
+                Enumeration<? extends ZipEntry> entries = archive.entries();
+                while (entries.hasMoreElements()) {
+                    ZipEntry item = entries.nextElement();
+                    if (item.isDirectory() || !item.getName().startsWith(ABI)) continue;
+                    inApk.add(item.getName().substring(ABI.length()));
+                }
+            }
+        }
         for (String name : HOST_LIBRARIES) {
+            if (inApk.contains(name)) continue;
             Path target = host.resolve(name);
             Path link = dir.resolve(name);
             if (!Files.isRegularFile(target)) throw new IOException("Missing adapter " + name);
             ensureSymlink(link, target);
         }
         Path platformTarget = host.resolve("libovrplatformloader.so");
-        if (Files.isRegularFile(platformTarget)) {
+        if (Files.isRegularFile(platformTarget) && !inApk.contains("libovrplatform.so")) {
             ensureSymlink(dir.resolve("libovrplatform.so"), platformTarget);
-            File apk = dir.resolve("base.apk").toFile();
-            if (apk.isFile()) {
-                byte[] buffer = new byte[65536];
-                try (ZipFile archive = new ZipFile(apk)) {
-                    Enumeration<? extends ZipEntry> entries = archive.entries();
-                    while (entries.hasMoreElements()) {
-                        ZipEntry item = entries.nextElement();
-                        if (item.isDirectory() || !item.getName().startsWith(ABI)) continue;
-                        String name = item.getName().substring(ABI.length());
-                        if (!name.matches("lib[A-Za-z0-9_+.~-]+[.]so")) continue;
-                        if (HOST_LIBRARIES.contains(name) || excludedFile(name, archive)) continue;
-                        if (isPlatformLoaderCopy(archive, item, name, buffer)) {
-                            ensureSymlink(dir.resolve(name), platformTarget);
-                            Log.i("XRdroid", "Redirected bundled Meta platform loader "
-                                    + name + " -> libovrplatformloader.so");
-                        }
-                    }
-                }
-            }
         }
     }
 
-    // sanbuff-cpp AddAppActivity.extractNativeLibs, with strict basenames
-    // and the XR libraries supplied by this host excluded.
+    // Map verbatim APK-provided host/platform libraries to host HLE shims
+    // for linker64-only seccomp redirection (leaving filesystem views untouched).
+    static Map<String, String> linkerRedirects(Context context, File buildDir) throws IOException {
+        Map<String, String> redirects = new LinkedHashMap<>();
+        if (context == null || buildDir == null || !buildDir.isDirectory()) return redirects;
+        Path dir = buildDir.toPath();
+        Path host = new File(context.getApplicationInfo().nativeLibraryDir).toPath();
+        Path platformTarget = host.resolve("libovrplatformloader.so");
+        boolean hasPlatformTarget = Files.isRegularFile(platformTarget);
+        File apk = dir.resolve("base.apk").toFile();
+        if (!apk.isFile()) return redirects;
+        try (ZipFile archive = new ZipFile(apk)) {
+            Enumeration<? extends ZipEntry> entries = archive.entries();
+            while (entries.hasMoreElements()) {
+                ZipEntry item = entries.nextElement();
+                if (item.isDirectory() || !item.getName().startsWith(ABI)) continue;
+                String name = item.getName().substring(ABI.length());
+                if (!name.matches("lib[A-Za-z0-9_+.~-]+[.]so") || excludedFile(name, archive)) continue;
+                Path guestFile = dir.resolve(name);
+                if (!Files.isRegularFile(guestFile, LinkOption.NOFOLLOW_LINKS)) continue;
+                Path target = null;
+                if (HOST_LIBRARIES.contains(name)) {
+                    Path candidate = host.resolve(name);
+                    if (Files.isRegularFile(candidate)) target = candidate;
+                } else if (hasPlatformTarget && isBundledPlatformLoader(guestFile, name)) {
+                    target = platformTarget;
+                }
+                if (target != null) {
+                    redirects.put(guestFile.toString(), target.toString());
+                    Log.i("XRdroid", "Linker redirect " + name + " -> " + target.getFileName());
+                }
+            }
+        }
+        return redirects;
+    }
+
+    // sanbuff-cpp AddAppActivity.extractNativeLibs, with strict basenames.
+    // Keep all non-excluded APK libraries verbatim on disk for integrity checks.
     private static void extractNativeLibs(ZipFile archive, Path dir, String main) throws IOException {
         HashSet<String> seen = new HashSet<>();
         byte[] buffer = new byte[65536];
@@ -354,11 +386,7 @@ final class GuestArchive {
             if (item.isDirectory() || !item.getName().startsWith(ABI)) continue;
             String name = item.getName().substring(ABI.length());
             if (!name.matches("lib[A-Za-z0-9_+.~-]+[.]so")) continue;
-            if (HOST_LIBRARIES.contains(name) || excludedFile(name, archive)) continue;
-            if (isPlatformLoaderCopy(archive, item, name, buffer)) {
-                Log.i("XRdroid", "Skipped bundled Meta platform loader " + name);
-                continue;
-            }
+            if (excludedFile(name, archive)) continue;
             if (!seen.add(name)) throw new IOException("Duplicate " + name);
             Path file = dir.resolve(name);
             if (intact(file, item, buffer, name)) continue;

@@ -16,6 +16,10 @@ SC_INTERNAL struct exact_map exact_maps[MAX_EXACT_MAPS];
 SC_INTERNAL size_t exact_map_count;
 SC_INTERNAL struct ro_prefix ro_prefixes[MAX_RO_PREFIXES];
 SC_INTERNAL size_t ro_prefix_count;
+SC_INTERNAL struct linker_map linker_maps[MAX_LINKER_MAPS];
+SC_INTERNAL size_t linker_map_count;
+SC_INTERNAL struct pc_range linker_ranges[MAX_LINKER_RANGES];
+SC_INTERNAL size_t linker_range_count;
 
 // Port of sanbuff-cpp native/restored/libnative/src/0033502c_FUN_0033502c.c.
 // TSYNC returns the offending TID on partial failure. A thread-only fallback
@@ -196,6 +200,86 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_registerExactFile
                                "Invalid exact file mapping");
 }
 
+static int add_linker_map(const char *guest_path, const char *host_path) {
+    if (mounted) return EBUSY;
+    if (linker_map_count == MAX_LINKER_MAPS) return ENOSPC;
+    if (!guest_path || !host_path || guest_path[0] != '/' || host_path[0] != '/') return EINVAL;
+    char from[PATH_MAX], to[PATH_MAX];
+    if (strlcpy(from, guest_path, PATH_MAX) >= PATH_MAX ||
+        strlcpy(to, host_path, PATH_MAX) >= PATH_MAX) return ENAMETOOLONG;
+    for (size_t i = 0; i < linker_map_count; ++i) {
+        if (strcmp(linker_maps[i].from, from) == 0) {
+            return strcmp(linker_maps[i].to, to) == 0 ? 0 : EEXIST;
+        }
+    }
+    struct linker_map *m = &linker_maps[linker_map_count];
+    memset(m, 0, sizeof(*m));
+    if (lstat(from, &m->guest)) return errno;
+    if (!S_ISREG(m->guest.st_mode)) return EINVAL;
+    if (stat(to, &m->host)) return errno;
+    if (!S_ISREG(m->host.st_mode) || same_file(&m->guest, &m->host)) return EINVAL;
+    strlcpy(m->from, from, PATH_MAX);
+    strlcpy(m->to, to, PATH_MAX);
+    m->enabled = 1;
+    ++linker_map_count;
+    return 0;
+}
+
+static void init_linker_ranges(void) {
+    linker_range_count = 0;
+    if (linker_map_count == 0) return;
+    FILE *fp = fopen("/proc/self/maps", "re");
+    if (!fp) {
+        __android_log_print(ANDROID_LOG_WARN, "XRdroid",
+                            "seccomp cannot open /proc/self/maps for linker64: %d", errno);
+        return;
+    }
+    char line[PATH_MAX + 128];
+    while (fgets(line, sizeof(line), fp) && linker_range_count < MAX_LINKER_RANGES) {
+        unsigned long start = 0, end = 0;
+        char perms[8] = {0};
+        int path_off = 0;
+        if (sscanf(line, "%lx-%lx %7s %*s %*s %*s %n", &start, &end, perms, &path_off) != 3) {
+            continue;
+        }
+        if (perms[2] != 'x' || end <= start || path_off <= 0) continue;
+        char *path = line + path_off;
+        size_t len = strlen(path);
+        while (len > 0 && (path[len - 1] == '\n' || path[len - 1] == '\r' || path[len - 1] == ' ')) {
+            path[--len] = '\0';
+        }
+        const char *suffix = "/linker64";
+        size_t slen = strlen(suffix);
+        if (len >= slen && strcmp(path + len - slen, suffix) == 0) {
+            linker_ranges[linker_range_count].start = (uintptr_t)start;
+            linker_ranges[linker_range_count].end = (uintptr_t)end;
+            ++linker_range_count;
+        }
+    }
+    fclose(fp);
+    __android_log_print(ANDROID_LOG_INFO, "XRdroid",
+                        "seccomp linker64 ranges=%zu maps=%zu",
+                        linker_range_count, linker_map_count);
+}
+
+JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_registerLinkerRedirect(
+        JNIEnv *env, jclass clazz, jstring guest_so, jstring host_shim) {
+    (void)clazz;
+    const char *from = (*env)->GetStringUTFChars(env, guest_so, NULL);
+    if (!from) return;
+    const char *to = (*env)->GetStringUTFChars(env, host_shim, NULL);
+    int error = to ? add_linker_map(from, to) : ENOMEM;
+    (*env)->ReleaseStringUTFChars(env, guest_so, from);
+    if (!to) return;
+    (*env)->ReleaseStringUTFChars(env, host_shim, to);
+    if (error) {
+        __android_log_print(ANDROID_LOG_WARN, "XRdroid",
+                            "registerLinkerRedirect failed: %d", error);
+        (*env)->ThrowNew(env, (*env)->FindClass(env, "java/lang/IllegalStateException"),
+                         "Invalid linker redirect");
+    }
+}
+
 JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_registerExpansion(
         JNIEnv *env, jclass clazz, jstring marker, jstring source) {
     (void)clazz;
@@ -289,7 +373,7 @@ static unsigned int build_archive_rules(struct sock_filter rules[128]) {
         rules[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, always_trap_nrs[i], 0, 1);
         rules[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP | APK_TRAP);
     }
-    if (save_map_count > 0 || exact_map_count > 0) {
+    if (save_map_count > 0 || exact_map_count > 0 || linker_map_count > 0) {
         static const unsigned int save_nrs[] = {
             __NR_openat, __NR_openat2, __NR_mkdirat, __NR_unlinkat, __NR_faccessat, __NR_faccessat2,
             __NR_renameat, __NR_renameat2, __NR_readlinkat,
@@ -437,12 +521,38 @@ static int verify_archive_mount(void) {
                             "seccomp save isolation verified dirs=%zu prefixes=%zu exact=%zu (SIGSYS guard active)",
                             dir_maps, prefix_maps, exact_map_count);
     }
+    if (linker_map_count > 0) {
+        if (linker_range_count == 0) {
+            __android_log_print(ANDROID_LOG_ERROR, "XRdroid",
+                                "seccomp self-test failed: no executable linker64 mapping");
+            return EPROTO;
+        }
+        for (size_t i = 0; i < linker_map_count; ++i) {
+            const struct linker_map *lm = &linker_maps[i];
+            if (!lm->enabled) continue;
+            int lfd = open(lm->from, O_RDONLY | O_CLOEXEC);
+            if (lfd < 0) return errno;
+            ok = matches(lfd, &lm->guest);
+            close(lfd);
+            if (!ok || stat(lm->from, &other) || !same_file(&other, &lm->guest) ||
+                other.st_size != lm->guest.st_size) {
+                __android_log_print(ANDROID_LOG_ERROR, "XRdroid",
+                                    "seccomp self-test failed: linker redirect leaked to libc for %s",
+                                    lm->from);
+                return EPROTO;
+            }
+        }
+        __android_log_print(ANDROID_LOG_INFO, "XRdroid",
+                            "seccomp linker64 redirects verified maps=%zu ranges=%zu",
+                            linker_map_count, linker_range_count);
+    }
     return 0;
 }
 
 // Port of FUN_00335138 with SIGSYS mask protection and unified raw_svc_resume allow check.
 static int mount_virtual_fs(void) {
     if (mounted) return 0;
+    init_linker_ranges();
     struct sock_filter rules[128];
     struct sock_fprog program = {(unsigned short)build_archive_rules(rules), rules};
     struct sigaction action = {.sa_sigaction = archive_dispatch, .sa_flags = SA_SIGINFO | SA_NODEFER};
@@ -490,5 +600,15 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxRuntime_reportVirtualFs(J
         __android_log_print(ANDROID_LOG_INFO, "XRdroid",
                             "Save dir view dirs=%zu openat=%u rewrites=%u",
                             dir_maps, total_opens, total_rewrites);
+    }
+    if (linker_map_count > 0) {
+        unsigned int total_hits = 0;
+        for (size_t i = 0; i < linker_map_count; ++i) {
+            if (!linker_maps[i].enabled) continue;
+            total_hits += __atomic_load_n(&linker_maps[i].hits, __ATOMIC_RELAXED);
+        }
+        __android_log_print(ANDROID_LOG_INFO, "XRdroid",
+                            "Linker redirect maps=%zu hits=%u",
+                            linker_map_count, total_hits);
     }
 }

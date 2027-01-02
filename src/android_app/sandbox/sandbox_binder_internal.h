@@ -123,6 +123,9 @@ typedef struct {
     jfieldID lp_token;
     jfieldID lp_title;
     jfieldID lp_a11y_title;
+    jfieldID lp_type;
+    jfieldID lp_spatial_info;
+    jfieldID spatial_info_pkg;
     jfieldID cp_holder_provider;
     jmethodID intent_get_action;
     jmethodID intent_get_component;

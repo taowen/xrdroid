@@ -85,7 +85,15 @@
 #define SC_INTERNAL __attribute__((visibility("hidden")))
 #endif
 
-enum { MAX_EXPANSIONS = 256, MAX_SAVE_MAPS = 24, MAX_EXACT_MAPS = 16, MAX_RO_PREFIXES = 8, SC_BUF_MAX = 1024 };
+enum {
+    MAX_EXPANSIONS = 256,
+    MAX_SAVE_MAPS = 24,
+    MAX_EXACT_MAPS = 16,
+    MAX_RO_PREFIXES = 8,
+    MAX_LINKER_MAPS = 16,
+    MAX_LINKER_RANGES = 8,
+    SC_BUF_MAX = 1024
+};
 #define APK_TRAP 0x5852
 #define SIGSYS_BIT (1UL << (SIGSYS - 1))
 
@@ -124,6 +132,17 @@ struct ro_prefix {
     int enabled;
 };
 
+struct linker_map {
+    struct stat guest, host;
+    char from[PATH_MAX], to[PATH_MAX];
+    unsigned int hits;
+    int enabled;
+};
+
+struct pc_range {
+    uintptr_t start, end;
+};
+
 // Kernel ABI for ARM64 rt_sigaction (sanbuff-cpp 00333c80 / 00337374).
 struct k_sigaction {
     unsigned long handler;
@@ -150,6 +169,10 @@ SC_DECL(struct exact_map exact_maps[MAX_EXACT_MAPS]);
 SC_DECL(size_t exact_map_count);
 SC_DECL(struct ro_prefix ro_prefixes[MAX_RO_PREFIXES]);
 SC_DECL(size_t ro_prefix_count);
+SC_DECL(struct linker_map linker_maps[MAX_LINKER_MAPS]);
+SC_DECL(size_t linker_map_count);
+SC_DECL(struct pc_range linker_ranges[MAX_LINKER_RANGES]);
+SC_DECL(size_t linker_range_count);
 // Preserve single-map alias for standalone tests/android/sandbox_assets/save_dir.c.
 #define saves (save_maps[0])
 

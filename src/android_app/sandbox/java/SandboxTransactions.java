@@ -62,6 +62,7 @@ final class SandboxTransactions {
         Object resumeItem = makeItem("android.app.servertransaction.ResumeActivityItem",
                 "obtain", token, null, null, null, compat, null, true, false);
         addLifecycleItem(ct, resumeItem);
+        tryAddTopResumedItem(ct, token, true);
         schedule(ct, appThread);
     }
 
@@ -72,6 +73,7 @@ final class SandboxTransactions {
         Object item = makeItem("android.app.servertransaction.ResumeActivityItem",
                 "obtain", token, null, null, null, defaultCompatInfo(), null, true, false);
         addLifecycleItem(ct, item);
+        tryAddTopResumedItem(ct, token, true);
         schedule(ct, appThread);
     }
 
@@ -79,10 +81,20 @@ final class SandboxTransactions {
         Object at = currentActivityThread();
         Object appThread = at.getClass().getMethod("getApplicationThread").invoke(at);
         Object ct = makeClientTransaction(appThread, token);
+        tryAddTopResumedItem(ct, token, false);
         Object item = makeItem("android.app.servertransaction.PauseActivityItem",
                 "obtain", token, null, null, null, defaultCompatInfo(), null, false, true);
         addLifecycleItem(ct, item);
         schedule(ct, appThread);
+    }
+
+    private static void tryAddTopResumedItem(Object ct, IBinder token, boolean onTop) {
+        try {
+            Object topItem = makeItem("android.app.servertransaction.TopResumedActivityChangeItem",
+                    "obtain", token, null, null, null, defaultCompatInfo(), null, onTop, false);
+            addTransactionItem(ct, topItem);
+        } catch (Throwable ignored) {
+        }
     }
 
     static void dispatchDestroyTransaction(IBinder token, boolean finished)

@@ -147,8 +147,8 @@ public final class PackagedGuestTest {
         activity.metaData = new android.os.Bundle();
         activity.metaData.putString("android.app.lib_name", "testgame");
         GuestArchive.prepareEntry(dir.toFile(), activity);
-        check(!Files.isWritable(entry) && !Files.exists(dir.resolve("libopenxr_loader.so"))
-                && !Files.exists(dir.resolve("entry.so")), "unexpected native extraction");
+        check(!Files.isWritable(entry) && !Files.exists(dir.resolve("entry.so")),
+                "unexpected native extraction");
         byte[] original = Files.readAllBytes(entry);
         long inode = Os.stat(entry.toString()).st_ino;
         GuestArchive.prepareEntry(dir.toFile(), activity);
@@ -171,6 +171,80 @@ public final class PackagedGuestTest {
         check(!Files.isSymbolicLink(entry) && Arrays.equals(original, Files.readAllBytes(entry))
                 && Arrays.equals(Files.readAllBytes(save), new byte[]{42}), "replaced symlink target");
         System.out.println("PASS ARM64 cache reuse, same-size corruption, missing entry, symlink target preserved");
+    }
+
+    private static byte[] buildSyntheticPlatformElf(String exportName) {
+        byte[] elf = new byte[0x800];
+        elf[0] = 127; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
+        elf[4] = 2; elf[5] = 1; // ELF64, little-endian
+        putU16Le(elf, 18, 183); // EM_AARCH64
+        putU64Le(elf, 40, 0x400L); // e_shoff
+        putU16Le(elf, 58, 64); // e_shentsize
+        putU16Le(elf, 60, 3);  // NULL, .dynstr, .dynsym
+        byte[] dynstr = ("\0" + exportName + "\0").getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(dynstr, 0, elf, 0x100, dynstr.length);
+        // .dynsym entry 1: defined GLOBAL FUNC
+        putU32Le(elf, 0x200 + 24, 1);
+        elf[0x200 + 24 + 4] = (byte) ((1 << 4) | 2); // STB_GLOBAL | STT_FUNC
+        putU16Le(elf, 0x200 + 24 + 6, 1); // non-zero shndx
+        int shoff = 0x400;
+        putSectionHeader(elf, shoff, 1, 0, 3, 2, 0, 0x100, dynstr.length, 0, 0, 1, 0); // SHT_STRTAB
+        putSectionHeader(elf, shoff, 2, 0, 11, 2, 0, 0x200, 48, 1, 1, 8, 24); // SHT_DYNSYM
+        return elf;
+    }
+
+    private static void checkPlatformLoaderPreservation(Base base, Path root) throws Exception {
+        Path hostLibDir = Files.createDirectories(root.resolve("host-libs"));
+        Path hostPlatform = hostLibDir.resolve("libovrplatformloader.so");
+        Files.write(hostPlatform, new byte[]{1, 2, 3, 4});
+        base.host.nativeLibraryDir = hostLibDir.getPath();
+
+        // 1) A non-Meta library named libOVRPlatform64_1.so must NOT be redirected.
+        Path decoyDir = Files.createDirectories(root.resolve("plat-decoy"));
+        byte[] decoyBytes = buildSyntheticPlatformElf("unrelated_export");
+        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(
+                Files.newOutputStream(decoyDir.resolve("base.apk")))) {
+            zos.putNextEntry(new java.util.zip.ZipEntry("classes.dex"));
+            zos.write(new byte[]{1, 2, 3});
+            zos.closeEntry();
+            zos.putNextEntry(new java.util.zip.ZipEntry("lib/arm64-v8a/libOVRPlatform64_1.so"));
+            zos.write(decoyBytes);
+            zos.closeEntry();
+        }
+        ActivityInfo dex = new ActivityInfo();
+        dex.name = ACTIVITY;
+        GuestArchive.prepareEntry(decoyDir.toFile(), dex);
+        Path decoySo = decoyDir.resolve("libOVRPlatform64_1.so");
+        check(Files.isRegularFile(decoySo, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                && Arrays.equals(decoyBytes, Files.readAllBytes(decoySo)),
+                "decoy libOVRPlatform64_1.so must remain verbatim");
+        check(GuestArchive.linkerRedirects(base, decoyDir.toFile()).isEmpty(),
+                "decoy libOVRPlatform64_1.so must not be flagged as platform loader");
+
+        // 2) Real Meta platform loader exporting ovr_PlatformInitializeAndroidAsynchronous
+        //    must remain verbatim on disk AND appear in linkerRedirects -> host shim.
+        Path realDir = Files.createDirectories(root.resolve("plat-real"));
+        byte[] realBytes = buildSyntheticPlatformElf("ovr_PlatformInitializeAndroidAsynchronous");
+        try (java.util.zip.ZipOutputStream zos = new java.util.zip.ZipOutputStream(
+                Files.newOutputStream(realDir.resolve("base.apk")))) {
+            zos.putNextEntry(new java.util.zip.ZipEntry("classes.dex"));
+            zos.write(new byte[]{1, 2, 3});
+            zos.closeEntry();
+            zos.putNextEntry(new java.util.zip.ZipEntry("lib/arm64-v8a/libOVRPlatform64_1.so"));
+            zos.write(realBytes);
+            zos.closeEntry();
+        }
+        GuestArchive.prepareEntry(realDir.toFile(), dex);
+        GuestArchive.linkAdapters(base, realDir.toFile());
+        Path realSo = realDir.resolve("libOVRPlatform64_1.so");
+        check(Files.isRegularFile(realSo, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                && !Files.isSymbolicLink(realSo)
+                && Arrays.equals(realBytes, Files.readAllBytes(realSo)),
+                "bundled platform loader must stay verbatim (never symlinked)");
+        java.util.Map<String, String> redirects = GuestArchive.linkerRedirects(base, realDir.toFile());
+        check(hostPlatform.toString().equals(redirects.get(realSo.toString())),
+                "bundled platform loader missing linker redirect: " + redirects);
+        System.out.println("PASS verbatim platform loader preservation + ELF64 linker redirect");
     }
 
     private static void putU16Le(byte[] b, int off, int value) {
@@ -626,19 +700,47 @@ public final class PackagedGuestTest {
         manifest.activities.add(panel);
         String youtube = "com.google.android.apps.youtube.vr.oculus";
         String playback = "com.google.android.apps.youtube.vr.activities.InternalYouTubeVrActivity";
+        String impressInternal = "com.google.android.apps.youtube.vr.activities.impress.InternalYouTubeVrImpressActivity";
+        String impress = "com.google.android.apps.youtube.vr.activities.impress.YouTubeVrImpressActivity";
         check(!SandboxLifecycle.needsVrWindow(youtube, panel.name, manifest), "YouTube panel opened in VR");
         check(SandboxLifecycle.needsVrWindow(youtube, playback, manifest),
                 "private playback activity missing VR window");
+        check(SandboxLifecycle.needsVrWindow(youtube, impressInternal, manifest),
+                "Impress internal playback activity missing VR window");
+        check(SandboxLifecycle.needsVrWindow(youtube, impress, manifest),
+                "Impress playback activity missing VR window");
         check(!SandboxLifecycle.needsVrWindow(youtube, "android.app.Settings", manifest), "unrelated activity");
         check(!SandboxLifecycle.needsVrHost(youtube, panel.name, manifest, false),
                 "hybrid panel should stay on 2D host");
         check(SandboxLifecycle.needsVrHost(youtube, playback, manifest, false),
                 "hybrid playback should switch to VR host");
+        check(SandboxLifecycle.needsVrHost(youtube, impressInternal, manifest, false),
+                "hybrid Impress internal playback should switch to VR host");
+        check(SandboxLifecycle.needsVrHost(youtube, impress, manifest, false),
+                "hybrid Impress playback should switch to VR host");
+
+        ManifestXml.ActivityEntry panelAlias = new ManifestXml.ActivityEntry();
+        panelAlias.name = panel.name + "Alias";
+        panelAlias.alias = true;
+        panelAlias.targetActivity = panel.name;
+        panelAlias.allCategories.add("com.oculus.intent.category.VR");
+        manifest.activities.add(panelAlias);
+        check(!SandboxLifecycle.needsVrWindow(GAME, panel.name, manifest),
+                "explicit layout panel must stay 2D even if alias has VR category");
+
+        ManifestXml.ActivityEntry vrMetaAct = new ManifestXml.ActivityEntry();
+        vrMetaAct.name = "com.example.XrFullSpaceActivity";
+        vrMetaAct.hasVrMeta = true;
+        manifest.activities.add(vrMetaAct);
+        check(SandboxLifecycle.needsVrWindow(GAME, vrMetaAct.name, manifest),
+                "non-layout activity with hasVrMeta should route to VR");
+
         check(!SandboxLifecycle.needsVrHost(GAME, panel.name, manifest, true),
                 "VR app explicit layout activity should use 2D host");
         check(SandboxLifecycle.needsVrHost(GAME, "com.example.SecondaryActivity", manifest, true),
                 "VR app secondary activity should stay on VR host");
         check(!SandboxLifecycle.needsVrWindow(GAME, panel.name, manifest), "layout panel");
+        manifest.activities.remove(panelAlias);
         panel.hasLayout = false;
         check(SandboxLifecycle.needsVrWindow(GAME, panel.name, manifest), "immersive category");
         panel.allCategories.add("com.oculus.intent.category.2D");
@@ -676,6 +778,7 @@ public final class PackagedGuestTest {
         if (GAME.equals(pkg) && "create".equals(args[2])) {
             checkNativeCache(root.toPath());
             checkGlowBufferPatch(root.toPath());
+            checkPlatformLoaderPreservation(new Base(root, pkg), root.toPath());
         }
         Base base = new Base(root, pkg);
         String key = pkg + "/1-a";
@@ -730,7 +833,23 @@ public final class PackagedGuestTest {
                 SandboxRuntime.registerExpansion(new File(obbDir, src.getName()).getPath(), p);
             }
         }
+        File linkerDummy = new File(root, "liblinker_redirect_test.so");
+        byte[] dummyBytes = "ORIGINAL_APK_BYTES".getBytes(StandardCharsets.US_ASCII);
+        File hostSeccompSo = new File(root, "libxrdroid_seccomp.so");
+        if ("create".equals(args[2])) {
+            Files.write(linkerDummy.toPath(), dummyBytes);
+            SandboxRuntime.registerLinkerRedirect(linkerDummy.getPath(), hostSeccompSo.getPath());
+        }
         SandboxRuntime.mountVirtualFs();
+
+        if ("create".equals(args[2])) {
+            byte[] seenBytes = Files.readAllBytes(linkerDummy.toPath());
+            StructStat seenStat = Os.stat(linkerDummy.getPath());
+            check(Arrays.equals(dummyBytes, seenBytes) && seenStat.st_size == dummyBytes.length,
+                    "linker redirect leaked to libc file view");
+            System.load(linkerDummy.getPath());
+            System.out.println("PASS linker64-only seccomp redirect kept guest file view verbatim");
+        }
 
         // Verify /proc/self/cmdline and /proc/thread-self/cmdline report the guest package name!
         byte[] cmdBytes = Files.readAllBytes(new File("/proc/self/cmdline").toPath());

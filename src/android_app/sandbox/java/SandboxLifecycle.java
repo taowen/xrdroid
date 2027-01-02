@@ -46,6 +46,7 @@ final class SandboxLifecycle {
     private static final class PendingHostSwitch {
         final boolean targetVr;
         final List<Runnable> launches = new ArrayList<>();
+        final List<Runnable> finishes = new ArrayList<>();
 
         PendingHostSwitch(boolean targetVr) {
             this.targetVr = targetVr;
@@ -121,17 +122,28 @@ final class SandboxLifecycle {
     }
 
     static boolean needsVrWindow(String pkg, String activity, ManifestXml.ParsedManifest manifest) {
-        // YouTube's panel also advertises VR. Its private playback Activity
-        // can be launched by explicit component without an intent filter.
-        if ("com.google.android.apps.youtube.vr.oculus".equals(pkg))
-            return "com.google.android.apps.youtube.vr.activities.InternalYouTubeVrActivity".equals(activity);
+        if (activity == null || isExplicitPanelWindow(pkg, activity, manifest)) return false;
+        // YouTube's panel also advertises VR. Its private playback Activities
+        // (legacy and Impress XR renderer) can be launched by explicit component
+        // without an intent filter.
+        if ("com.google.android.apps.youtube.vr.oculus".equals(pkg)) {
+            return "com.google.android.apps.youtube.vr.activities.InternalYouTubeVrActivity".equals(activity)
+                    || "com.google.android.apps.youtube.vr.activities.impress.InternalYouTubeVrImpressActivity".equals(activity)
+                    || "com.google.android.apps.youtube.vr.activities.impress.YouTubeVrImpressActivity".equals(activity)
+                    || "com.google.android.apps.youtube.vr.activities.YouTubeVrActivity".equals(activity);
+        }
         if (manifest == null) return false;
         for (ManifestXml.ActivityEntry entry : manifest.activities) {
-            if (!activity.equals(entry.name) || entry.hasLayout) continue;
-            if (entry.allCategories.contains("com.oculus.intent.category.2D")) return false;
-            return entry.allCategories.contains("com.oculus.intent.category.VR")
+            boolean matches = activity.equals(entry.name)
+                    || (entry.alias && activity.equals(entry.targetActivity));
+            if (!matches || entry.hasLayout) continue;
+            if (entry.allCategories.contains("com.oculus.intent.category.2D")) continue;
+            if (entry.hasVrMeta
+                    || entry.allCategories.contains("com.oculus.intent.category.VR")
                     || entry.allCategories.contains("org.khronos.openxr.intent.category.IMMERSIVE_HMD")
-                    || entry.allCategories.contains("com.picovr.intent.category.VR");
+                    || entry.allCategories.contains("com.picovr.intent.category.VR")) {
+                return true;
+            }
         }
         return false;
     }
@@ -243,10 +255,15 @@ final class SandboxLifecycle {
     }
 
     private static void cancelHostSwitch(PendingHostSwitch pending) {
-        boolean idle;
         synchronized (SandboxLifecycle.class) {
             if (sPendingHost != pending) return;
             sPendingHost = null;
+        }
+        for (Runnable fin : pending.finishes) {
+            fin.run();
+        }
+        boolean idle;
+        synchronized (SandboxLifecycle.class) {
             idle = sStack.isEmpty();
         }
         Log.w(TAG, "Host switch cancelled (targetVr=" + pending.targetVr + ", idle=" + idle + ")");
@@ -302,6 +319,9 @@ final class SandboxLifecycle {
             Log.i(TAG, "Host switch resumed -> " + (host.isVrMode() ? "VR(StubActivity)" : "2D(StubActivity2D)"));
             for (Runnable launch : pending.launches) {
                 launch.run();
+            }
+            for (Runnable fin : pending.finishes) {
+                fin.run();
             }
             boolean finishPrev;
             boolean idle;
@@ -638,7 +658,13 @@ final class SandboxLifecycle {
             }
         }
         if (switchHost) {
+            Log.i(TAG, "Route guest Activity " + info.name + " -> " + (wantVr ? "VR" : "2D")
+                    + " (hostVr=" + (host != null && host.isVrMode()) + ")");
             return openHostWindow(host, wantVr, intent, resultTo, resultWho, reqCode);
+        }
+        if (!info.name.equals(SandboxPackageStore.primaryActivity())) {
+            Log.i(TAG, "Route guest Activity " + info.name + " -> " + (wantVr ? "VR" : "2D")
+                    + " (hostVr=" + (host != null && host.isVrMode()) + ")");
         }
         int flags = intent.getFlags();
         int mode = info.launchMode;
@@ -817,11 +843,21 @@ final class SandboxLifecycle {
         return true;
     }
 
-    static boolean finishFromBinder(IBinder token, int resultCode, Intent data) {
+    static boolean finishFromBinder(final IBinder token, final int resultCode, final Intent data) {
         Entry entry;
         synchronized (SandboxLifecycle.class) {
             entry = findEntry(token);
             if (entry == null) return false;
+            if (sPendingHost != null) {
+                final Intent copy = data != null ? new Intent(data) : null;
+                sPendingHost.finishes.add(new Runnable() {
+                    @Override public void run() {
+                        finishFromBinder(token, resultCode, copy);
+                    }
+                });
+                Log.i(TAG, "Deferring guest Activity finish during pending host switch: " + entry.className);
+                return true;
+            }
         }
         try {
             SandboxTransactions.dispatchDestroyTransaction(token, true);

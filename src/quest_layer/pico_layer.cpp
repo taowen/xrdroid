@@ -12,6 +12,7 @@
 #include "quest_layer/unity_pause_bridge.h"
 #ifdef __ANDROID__
 #include "quest_layer/hand_mesh_profile.h"
+#include <EGL/egl.h>
 #endif
 #ifdef VENTURE_DEBUG_INPUT
 #include "quest_layer/pico_debug_hooks.h"
@@ -138,10 +139,118 @@ void forget_session_state(XrSession session, const Instance&) {
 
 // --- Instance & session lifecycle -----------------------------------------
 
+#ifdef __ANDROID__
+struct GlesAndroidBinding {
+  XrStructureType type;
+  const void* next;
+  EGLDisplay display;
+  EGLConfig config;
+  EGLContext context;
+};
+
+struct EglFns {
+  decltype(&::eglGetCurrentContext) get_current_context = nullptr;
+  decltype(&::eglQueryContext) query_context = nullptr;
+  decltype(&::eglChooseConfig) choose_config = nullptr;
+  decltype(&::eglCreateContext) create_context = nullptr;
+  decltype(&::eglDestroyContext) destroy_context = nullptr;
+  decltype(&::eglGetError) get_error = nullptr;
+  bool valid() const {
+    return get_current_context && query_context && choose_config && create_context && destroy_context;
+  }
+};
+
+const EglFns& load_egl_fns() {
+  static const EglFns fns = [] {
+    EglFns f;
+    void* lib = dlopen("libEGL.so", RTLD_NOW | RTLD_LOCAL);
+    if (!lib) return f;
+    f.get_current_context = reinterpret_cast<decltype(&::eglGetCurrentContext)>(dlsym(lib, "eglGetCurrentContext"));
+    f.query_context = reinterpret_cast<decltype(&::eglQueryContext)>(dlsym(lib, "eglQueryContext"));
+    f.choose_config = reinterpret_cast<decltype(&::eglChooseConfig)>(dlsym(lib, "eglChooseConfig"));
+    f.create_context = reinterpret_cast<decltype(&::eglCreateContext)>(dlsym(lib, "eglCreateContext"));
+    f.destroy_context = reinterpret_cast<decltype(&::eglDestroyContext)>(dlsym(lib, "eglDestroyContext"));
+    f.get_error = reinterpret_cast<decltype(&::eglGetError)>(dlsym(lib, "eglGetError"));
+    return f;
+  }();
+  return fns;
+}
+
+EGLContext create_shared_egl_context(const EglFns& egl, const GlesAndroidBinding& binding) {
+  EGLint client_version = 3;
+  if (!egl.query_context(binding.display, binding.context, EGL_CONTEXT_CLIENT_VERSION, &client_version) ||
+      client_version < 2) {
+    client_version = 3;
+  }
+  const EGLint ctx_attrs[] = {EGL_CONTEXT_CLIENT_VERSION, client_version, EGL_NONE};
+
+  auto try_create = [&](EGLConfig cfg) -> EGLContext {
+    if (!cfg) return EGL_NO_CONTEXT;
+    EGLContext ctx = egl.create_context(binding.display, cfg, binding.context, ctx_attrs);
+    return ctx;
+  };
+
+  if (EGLContext ctx = try_create(binding.config); ctx != EGL_NO_CONTEXT) return ctx;
+
+  EGLint config_id = 0;
+  if (egl.query_context(binding.display, binding.context, EGL_CONFIG_ID, &config_id) && config_id > 0) {
+    const EGLint id_attrs[] = {EGL_CONFIG_ID, config_id, EGL_NONE};
+    EGLConfig cfg = nullptr;
+    EGLint num = 0;
+    if (egl.choose_config(binding.display, id_attrs, &cfg, 1, &num) && num > 0) {
+      if (EGLContext ctx = try_create(cfg); ctx != EGL_NO_CONTEXT) return ctx;
+    }
+  }
+
+  const EGLint pbuf_attrs[] = {
+      EGL_SURFACE_TYPE, EGL_PBUFFER_BIT,
+      EGL_RENDERABLE_TYPE, client_version >= 3 ? EGL_OPENGL_ES3_BIT : EGL_OPENGL_ES2_BIT,
+      EGL_NONE};
+  EGLConfig cfg = nullptr;
+  EGLint num = 0;
+  if (egl.choose_config(binding.display, pbuf_attrs, &cfg, 1, &num) && num > 0) {
+    return try_create(cfg);
+  }
+  return EGL_NO_CONTEXT;
+}
+#endif
+
 XRAPI_ATTR XrResult XRAPI_CALL create_session(XrInstance handle, const XrSessionCreateInfo* info, XrSession* session) {
   auto instance = find_instance(handle);
   if (!instance) return XR_ERROR_HANDLE_INVALID;
-  const auto result = instance->create_session(handle, info, session);
+  auto result = instance->create_session(handle, info, session);
+#ifdef __ANDROID__
+  void* shared_egl_display = nullptr;
+  void* shared_egl_context = nullptr;
+  if (XR_FAILED(result) && info && info->next && session) {
+    const auto* header = static_cast<const XrBaseInStructure*>(info->next);
+    if (header->type == XR_TYPE_GRAPHICS_BINDING_OPENGL_ES_ANDROID_KHR) {
+      const auto* binding = reinterpret_cast<const GlesAndroidBinding*>(header);
+      const auto& egl = load_egl_fns();
+      if (egl.valid() && binding->display != EGL_NO_DISPLAY && binding->context != EGL_NO_CONTEXT &&
+          egl.get_current_context() != binding->context) {
+        EGLContext shared = create_shared_egl_context(egl, *binding);
+        if (shared != EGL_NO_CONTEXT) {
+          GlesAndroidBinding retry_binding = *binding;
+          retry_binding.context = shared;
+          XrSessionCreateInfo retry_info = *info;
+          retry_info.next = &retry_binding;
+          result = instance->create_session(handle, &retry_info, session);
+          pico_log::write("shim: retried xrCreateSession with shared EGLContext -> " + std::to_string(result));
+          if (XR_SUCCEEDED(result)) {
+            shared_egl_display = binding->display;
+            shared_egl_context = shared;
+          } else {
+            egl.destroy_context(binding->display, shared);
+          }
+        } else {
+          const EGLint err = egl.get_error ? egl.get_error() : 0;
+          pico_log::write("shim: failed to create shared EGLContext (eglError=" + std::to_string(err) + ")");
+        }
+      }
+    }
+  }
+#endif
   if (XR_SUCCEEDED(result) && session) {
     static std::atomic<std::uint32_t> next_id{0};
     pico_log::write("session created");
@@ -155,6 +264,10 @@ XRAPI_ATTR XrResult XRAPI_CALL create_session(XrInstance handle, const XrSession
     state->instance = instance;
     state->views = views;
     state->id = next_id.fetch_add(1, std::memory_order_relaxed) + 1;
+#ifdef __ANDROID__
+    state->shared_egl_display = shared_egl_display;
+    state->shared_egl_context = shared_egl_context;
+#endif
     std::unique_lock lock(registry_mutex);
     sessions[*session] = std::move(state);
   }
@@ -166,6 +279,17 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_session(XrSession session) {
   if (!state) return XR_ERROR_HANDLE_INVALID;
   const auto result = state->instance->destroy_session(session);
   if (XR_SUCCEEDED(result)) {
+#ifdef __ANDROID__
+    if (state->shared_egl_display && state->shared_egl_context) {
+      const auto& egl = load_egl_fns();
+      if (egl.valid()) {
+        egl.destroy_context(static_cast<EGLDisplay>(state->shared_egl_display),
+                            static_cast<EGLContext>(state->shared_egl_context));
+      }
+      state->shared_egl_display = nullptr;
+      state->shared_egl_context = nullptr;
+    }
+#endif
     state->instance->haptics.forget(session);
 #ifdef VENTURE_DEBUG_INPUT
     debug_input::apply(session);

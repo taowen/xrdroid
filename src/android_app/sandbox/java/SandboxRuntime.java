@@ -40,6 +40,7 @@ final class SandboxRuntime {
     static native void registerReadOnlyPrefix(String path);
     static native void registerExpansion(String marker, String source);
     static native void registerExpansionFd(String marker, int fd);
+    static native void registerLinkerRedirect(String guestSo, String hostShim);
     static native void mountVirtualFs();
     static native void reportVirtualFs();
 
@@ -277,6 +278,16 @@ final class SandboxRuntime {
                     throw new IllegalStateException("Cannot prepare OBB view", e);
                 }
             }
+        }
+
+        // Register linker64-only HLE shim redirects for APK-provided libraries
+        // while keeping nativeLibraryDir verbatim for guest self-integrity checks.
+        try {
+            for (Map.Entry<String, String> entry : GuestArchive.linkerRedirects(appCtx, buildDir).entrySet()) {
+                registerLinkerRedirect(entry.getKey(), entry.getValue());
+            }
+        } catch (IOException | IllegalStateException e) {
+            Log.w(TAG, "Linker redirect registration skipped: " + e.getMessage());
         }
 
         // Protect the guest APK directory as read-only (while leaving sibling oat/ writable).

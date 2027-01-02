@@ -38,14 +38,14 @@ adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActi
 | `SandboxBinderBridge.java` | 向 `ServiceManager.sCache` 和框架单例安装原生 `AIBinder` 代理（`*$Stub$Proxy`），包含 `IUriGrantsManager`、`IRestrictionsManager` 与 `IAccountManager` 在内的 33 个系统服务及动态 `TRANSACTION_*` 签名注册。 |
 | `SandboxCompat.java` | 声明 `sandbox_compat.c` / `sandbox_audio.c` 的原生 Android 13–16 与 PICO OS 兼容接口（含 `nativeFinalizeGuestProcess`）。 |
 | `GameDataDirs.java` / `GameDataMounter.java` | 多目录游戏数据管理与零拷贝挂载：支持本机目录与 SAF 外置 U 盘持久化授权、按优先级查找并挂载至 `cache/virtual/external-game-data/`（path 或 fd-backed `seccomp-bpf` 扩展项）。 |
-| `GameStore.java` / `GuestArchive.java` / `ManifestFinder.java` / `XrGuestLayout.java` | 游戏库导入与 SHA-256 校验、ARM64 原生库提取与只读校验（含 ELF64 动态导出检测及内置 Meta Platform loader 符号链接重定向）、OBB 零字节占位（上限 256）与 `obb_view` 符号链接视图（`plan.json` 与 `venture-settings.json` 严格路由到宿主 OBB 目录）、清单入口解析及 `virtual/default/<package>` 目录布局。 |
+| `GameStore.java` / `GuestArchive.java` / `ManifestFinder.java` / `XrGuestLayout.java` | 游戏库导入与 SHA-256 校验、ARM64 原生库原样提取与只读校验（保留 APK 内原始文件供完整性自校验，仅对 APK 未声明的宿主适配库建软链，并通过 `linkerRedirects()` 按 ELF64 动态导出识别内置 Meta Platform 加载库）、OBB 零字节占位（上限 256）与 `obb_view` 符号链接视图（`plan.json` 与 `venture-settings.json` 严格路由到宿主 OBB 目录）、清单入口解析及 `virtual/default/<package>` 目录布局。 |
 | `PhotonGlowPatcher.java` / `CloudflareEdges.java` / `PhotonCdn.java` / `PhotonMedia.java` | Photon `libvulkansurface.so` `AHardwareBuffer_acquire` 泄漏修补与 Cloudflare Media3 CDN 路由优化。 |
 
 ### 原生层（`src/android_app/sandbox/`）
 
 | 文件 | 职责 |
 |---|---|
-| `seccomp_internal.h` / `seccomp.c` / `seccomp_trap.c` | 纯 `seccomp-bpf`（`TSYNC`）策略安装（`execve`/`execveat`/`ptrace`/`process_vm_*` 拒绝、`prctl(PR_GET_SECCOMP)` 返回 0）、`SIGSYS` 保护与客体 handler 链接、1024B 信号栈安全缓冲、OBB 占位（含 fd-backed 与写/删保护）/存档目录（精确匹配与 inode 回退）/路径前缀/精确文件（`/proc/{self,thread-self,<pid>}/cmdline`）重定向、`statx` 与 `readlinkat`/`getcwd` 反向路径还原，以及 `raw_svc` 统一系统调用入口。 |
+| `seccomp_internal.h` / `seccomp.c` / `seccomp_trap.c` | 纯 `seccomp-bpf`（`TSYNC`）策略安装（`execve`/`execveat`/`ptrace`/`process_vm_*` 拒绝、`prctl(PR_GET_SECCOMP)` 返回 0）、`SIGSYS` 保护与客体 handler 链接、1024B 信号栈安全缓冲、OBB 占位（含 fd-backed 与写/删保护）/存档目录（精确匹配与 inode 回退）/路径前缀/精确文件（`/proc/{self,thread-self,<pid>}/cmdline`）重定向、`linker64` PC 限定的 HLE 动态库重定向（不改变普通 `libc`/客体文件读取与 `stat` 视图）、`statx` 与 `readlinkat`/`getcwd` 反向路径还原，以及 `raw_svc` 统一系统调用入口。 |
 | `sandbox_binder_internal.h` / `sandbox_binder_core.c` / `sandbox_binder_jni.c` | 统一 `libbinder_ndk` `AIBinder` 代理引擎（按远端句柄去重与 `reserved`/`in_use` 并发安全、post-hook 负返回值传播）、`AParcel` ↔ `android.os.Parcel` 桥接、共享 `sb_resolve_tx()`、`AttributionSourceState` 递归改写（含 `packageName`、`attributionTag`、`uid`、`pid` 与 `next[]`），以及包含 `IBinder` 令牌触发条件在内的事务分派。 |
 | `sandbox_binder_rewriter.c` | 签名驱动的通用请求参数改写器（支持 `[Ljava/lang/String;` 透传、`AttributionSourceState.CREATOR` 与通用 `Parcelable` `CREATOR`；遇到多态 `CharSequence` 时停止结构化解析并原样拷贝尾部，保留前置包名改写）。 |
 | `sandbox_pm.c` | `IPackageManager` 原生预钩子（返回客体签名、`PackageInfo`、`ApplicationInfo`、组件信息、`InstallSourceInfo`、UID、`getPackagesForUid`/`getNameForUid`、权限检查与 Intent 解析）。 |

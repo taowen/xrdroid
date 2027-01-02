@@ -210,7 +210,22 @@ SC_INTERNAL void scrub_sigsys_handlers(void) {
     }
 }
 
-static __attribute__((noinline)) long handle_newfstatat(const unsigned long *args) {
+static int is_linker_pc(uintptr_t pc) {
+    for (size_t i = 0; i < linker_range_count; ++i) {
+        if (pc >= linker_ranges[i].start && pc < linker_ranges[i].end) return 1;
+    }
+    return 0;
+}
+
+static struct linker_map *linker_map_for(const struct stat *st) {
+    for (size_t i = 0; i < linker_map_count; ++i) {
+        struct linker_map *lm = &linker_maps[i];
+        if (lm->enabled && same_file(st, &lm->guest)) return lm;
+    }
+    return NULL;
+}
+
+static __attribute__((noinline)) long handle_newfstatat(const unsigned long *args, int from_linker) {
     char mapped[SC_BUF_MAX];
     struct stat *out = (struct stat *)args[2];
     int rw = rewrite_save_path(args[1], mapped);
@@ -221,6 +236,11 @@ static __attribute__((noinline)) long handle_newfstatat(const unsigned long *arg
     if (rc) return rc;
     const struct expansion *obb = expansion_for(&resolved);
     const struct save_map *sm = find_save_map_by_inode(&resolved);
+    const struct linker_map *lm = from_linker ? linker_map_for(&resolved) : NULL;
+    if (lm) {
+        return raw_svc(__NR_newfstatat, AT_FDCWD, (long)lm->to, (long)out,
+                       AT_SYMLINK_NOFOLLOW, 0, 0);
+    }
     if (sm) {
         return raw_svc(__NR_newfstatat, AT_FDCWD, (long)sm->to, (long)out,
                        AT_SYMLINK_NOFOLLOW, 0, 0);
@@ -237,9 +257,21 @@ static __attribute__((noinline)) long handle_newfstatat(const unsigned long *arg
     return 0;
 }
 
-static __attribute__((noinline)) long redirect_opened_fd(long result, int flags) {
+static __attribute__((noinline)) long redirect_opened_fd(long result, int flags, int from_linker) {
     struct stat opened;
     if (raw_svc(__NR_fstat, (int)result, (long)&opened, 0, 0, 0, 0) != 0) return result;
+    struct linker_map *lm = (from_linker && !(flags & O_PATH)) ? linker_map_for(&opened) : NULL;
+    if (lm) {
+        __atomic_fetch_add(&lm->hits, 1, __ATOMIC_RELAXED);
+        (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
+        result = raw_svc(__NR_openat, AT_FDCWD, (long)lm->to,
+                         flags & ~O_NOFOLLOW, 0, 0, 0);
+        if (result >= 0 && !matches((int)result, &lm->host)) {
+            (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
+            result = -ESTALE;
+        }
+        return result;
+    }
     const struct save_map *sm = find_save_map_by_inode(&opened);
     if (sm) {
         (void)raw_svc(__NR_close, (int)result, 0, 0, 0, 0, 0);
@@ -267,7 +299,7 @@ static __attribute__((noinline)) long redirect_opened_fd(long result, int flags)
     return result;
 }
 
-static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
+static __attribute__((noinline)) long handle_openat(const unsigned long *args, int from_linker) {
     int flags = (int)args[2];
     char mapped[SC_BUF_MAX];
     int rw = rewrite_save_path(args[1], mapped);
@@ -280,10 +312,10 @@ static __attribute__((noinline)) long handle_openat(const unsigned long *args) {
     }
     long result = raw_svc(__NR_openat, dirfd, path, flags, (long)args[3], 0, 0);
     if (result < 0 || !read_only) return result;
-    return redirect_opened_fd(result, flags);
+    return redirect_opened_fd(result, flags, from_linker);
 }
 
-static __attribute__((noinline)) long handle_statx(const unsigned long *args) {
+static __attribute__((noinline)) long handle_statx(const unsigned long *args, int from_linker) {
     char mapped[SC_BUF_MAX];
     int rw = rewrite_save_path(args[1], mapped);
     long dirfd = rw ? AT_FDCWD : (long)(int)args[0];
@@ -293,8 +325,13 @@ static __attribute__((noinline)) long handle_statx(const unsigned long *args) {
     long rc = raw_svc(__NR_newfstatat, dirfd, path, (long)&resolved, probe_flags, 0, 0);
     if (!rc) {
         long nofollow_flags = ((long)args[2] & ~AT_EMPTY_PATH) | AT_SYMLINK_NOFOLLOW;
+        const struct linker_map *lm = from_linker ? linker_map_for(&resolved) : NULL;
         const struct save_map *sm = find_save_map_by_inode(&resolved);
         const struct expansion *obb = expansion_for(&resolved);
+        if (lm) {
+            return raw_svc(__NR_statx, AT_FDCWD, (long)lm->to, nofollow_flags,
+                           (long)args[3], (long)args[4], 0);
+        }
         if (sm) {
             return raw_svc(__NR_statx, AT_FDCWD, (long)sm->to, nofollow_flags,
                            (long)args[3], (long)args[4], 0);
@@ -364,7 +401,7 @@ static __attribute__((noinline)) long handle_symlinkat(const unsigned long *args
     return raw_svc(__NR_symlinkat, target, newdirfd, linkpath, 0, 0, 0);
 }
 
-static __attribute__((noinline)) long handle_openat2(const unsigned long *args) {
+static __attribute__((noinline)) long handle_openat2(const unsigned long *args, int from_linker) {
     if (!valid_user_ptr(args[2])) return -EFAULT;
     if (args[3] < sizeof(struct sc_open_how)) return -EINVAL;
     struct sc_open_how how;
@@ -385,7 +422,7 @@ static __attribute__((noinline)) long handle_openat2(const unsigned long *args) 
         ? raw_svc(__NR_openat, dirfd, path, flags, (long)how.mode, 0, 0)
         : raw_svc(__NR_openat2, dirfd, path, (long)args[2], (long)args[3], 0, 0);
     if (result < 0 || !read_only) return result;
-    return redirect_opened_fd(result, flags);
+    return redirect_opened_fd(result, flags, from_linker);
 }
 
 static __attribute__((noinline)) long handle_readlinkat(const unsigned long *args) {
@@ -582,6 +619,8 @@ SC_INTERNAL void archive_dispatch(int sig, siginfo_t *info, void *context) {
     ucontext_t *frame = context;
     unsigned long *args = (unsigned long *)frame->uc_mcontext.regs;
     int nr = info->si_syscall;
+    int from_linker = (linker_map_count > 0)
+        && is_linker_pc(strip_tbi((unsigned long)frame->uc_mcontext.pc));
     if (nr == __NR_rt_sigaction) {
         handle_sigaction_trap(args);
     } else if (nr == __NR_rt_sigprocmask) {
@@ -597,13 +636,13 @@ SC_INTERNAL void archive_dispatch(int sig, siginfo_t *info, void *context) {
                                               0, 0, 0, 0);
         }
     } else if (nr == __NR_newfstatat) {
-        args[0] = (unsigned long)handle_newfstatat(args);
+        args[0] = (unsigned long)handle_newfstatat(args, from_linker);
     } else if (nr == __NR_statx) {
-        args[0] = (unsigned long)handle_statx(args);
+        args[0] = (unsigned long)handle_statx(args, from_linker);
     } else if (nr == __NR_openat) {
-        args[0] = (unsigned long)handle_openat(args);
+        args[0] = (unsigned long)handle_openat(args, from_linker);
     } else if (nr == __NR_openat2) {
-        args[0] = (unsigned long)handle_openat2(args);
+        args[0] = (unsigned long)handle_openat2(args, from_linker);
     } else if (nr == __NR_readlinkat) {
         args[0] = (unsigned long)handle_readlinkat(args);
     } else if (nr == __NR_mkdirat || nr == __NR_unlinkat || nr == __NR_faccessat ||

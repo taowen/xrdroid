@@ -111,6 +111,10 @@ struct Session {
   std::atomic<int> gpu_perf_level{-1};
   std::atomic<float> cached_refresh_rate{0.0f};
   std::atomic<bool> collecting_metrics{false};
+#ifdef __ANDROID__
+  void* shared_egl_display = nullptr;
+  void* shared_egl_context = nullptr;
+#endif
 };
 
 template <typename F>

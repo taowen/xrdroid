@@ -142,6 +142,23 @@ static int ws_on_add_or_relayout(JNIEnv *env, SbBinderNode *node, transaction_co
         if (tok) (*env)->DeleteLocalRef(env, tok);
     }
 
+    if (g_sb_jni.lp_type && g_sb_jni.lp_spatial_info && g_sb_jni.spatial_info_pkg) {
+        jint win_type = (*env)->GetIntField(env, lp, g_sb_jni.lp_type);
+        if (win_type == 2030 || win_type == 2037) {
+            jobject sinfo = (*env)->GetObjectField(env, lp, g_sb_jni.lp_spatial_info);
+            if (sinfo) {
+                jstring jguest = (*env)->NewStringUTF(env, sb_guest_pkg());
+                if (jguest) {
+                    (*env)->SetObjectField(env, sinfo, g_sb_jni.spatial_info_pkg, jguest);
+                    (*env)->DeleteLocalRef(env, jguest);
+                    modified = 1;
+                }
+                (*env)->DeleteLocalRef(env, sinfo);
+            }
+            (*env)->ExceptionClear(env);
+        }
+    }
+
     modified |= rewrite_title_field(env, lp, g_sb_jni.lp_title);
     modified |= rewrite_title_field(env, lp, g_sb_jni.lp_a11y_title);
 

@@ -60,6 +60,7 @@ final class ManifestXml {
         boolean enabled = true;
         Boolean exported;
         boolean hasNativeLibMeta;
+        boolean hasVrMeta;
         boolean hasLayout;
         final List<IntentFilter> filters = new ArrayList<>();
         final Set<String> allActions = new LinkedHashSet<>();
@@ -294,7 +295,7 @@ final class ManifestXml {
                             || (currentComponent != null && currentComponentTag != null && currentComponentTag.equals(parent)));
                 boolean isFilterEntry = depth == 5 && currentFilter != null
                         && ("action".equals(tag) || "category".equals(tag));
-                boolean isActivityMeta = depth == 4 && "meta-data".equals(tag)
+                boolean isActivityMeta = depth == 4 && ("meta-data".equals(tag) || "property".equals(tag))
                         && currentActivity != null
                         && ("activity".equals(parent) || "activity-alias".equals(parent));
                 boolean isActivityLayout = depth == 4 && "layout".equals(tag)
@@ -363,9 +364,15 @@ final class ManifestXml {
                                 && textVal != null && !textVal.isEmpty()) {
                             parsed.usesLibraries.add(textVal);
                         }
-                    } else if (isFilterEntry || isActivityMeta) {
+                    } else if (isFilterEntry) {
                         if (resId == ATTR_NAME || (resId == 0 && "name".equals(attrName))) {
                             entryName = textVal;
+                        }
+                    } else if (isActivityMeta) {
+                        if (resId == ATTR_NAME || (resId == 0 && "name".equals(attrName))) {
+                            entryName = textVal;
+                        } else if (resId == ATTR_VALUE || (resId == 0 && "value".equals(attrName))) {
+                            entryValue = textVal;
                         }
                     }
                 }
@@ -385,8 +392,17 @@ final class ManifestXml {
                         if (currentActivity != null) currentActivity.allCategories.add(entryName);
                         if (currentComponent != null) currentComponent.allCategories.add(entryName);
                     }
-                } else if (isActivityMeta && "android.app.lib_name".equals(entryName)) {
-                    currentActivity.hasNativeLibMeta = true;
+                } else if (isActivityMeta) {
+                    if ("android.app.lib_name".equals(entryName)) {
+                        currentActivity.hasNativeLibMeta = true;
+                    } else if ("pvr.app.type".equals(entryName)
+                            && "vr".equalsIgnoreCase(entryValue)) {
+                        currentActivity.hasVrMeta = true;
+                    } else if ("android.window.PROPERTY_XR_ACTIVITY_START_MODE".equals(entryName)
+                            && entryValue != null
+                            && entryValue.toUpperCase(Locale.ROOT).contains("FULL_SPACE")) {
+                        currentActivity.hasVrMeta = true;
+                    }
                 }
             } else if (type == CHUNK_END_ELEMENT) {
                 if (!tags.isEmpty()) {

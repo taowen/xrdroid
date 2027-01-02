@@ -267,6 +267,41 @@ class FrameCrops {
       layers[i] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(adjusted);
       PICO_LOG_ONCE("shim: clipped a projection rectangle to its swapchain");
     }
+    // PICO's compositor treats PROJECTION layers as opaque over preceding QUAD
+    // underlays even when XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT
+    // is set, hiding Android Surface UI panels (e.g. YouTube VR Home / Player
+    // HUD). Promote underlay QUAD layers to immediately after the projection
+    // layer while preserving their relative order.
+    if (info->layerCount >= 2) {
+      const XrCompositionLayerBaseHeader* const* src = layers ? layers : info->layers;
+      std::uint32_t proj_idx = info->layerCount;
+      bool has_underlay_quad = false;
+      for (std::uint32_t i = 0; i < info->layerCount; ++i) {
+        const auto* b = src[i];
+        if (!b) continue;
+        if (b->type == XR_TYPE_COMPOSITION_LAYER_PROJECTION &&
+            (b->layerFlags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT)) {
+          proj_idx = i;
+          break;
+        }
+        if (b->type == XR_TYPE_COMPOSITION_LAYER_QUAD) has_underlay_quad = true;
+      }
+      if (has_underlay_quad && proj_idx < info->layerCount) {
+        auto* reordered = copy(src, info->layerCount);
+        std::uint32_t out = 0;
+        for (std::uint32_t i = 0; i <= proj_idx; ++i) {
+          if (!src[i] || src[i]->type != XR_TYPE_COMPOSITION_LAYER_QUAD) reordered[out++] = src[i];
+        }
+        for (std::uint32_t i = 0; i < proj_idx; ++i) {
+          if (src[i] && src[i]->type == XR_TYPE_COMPOSITION_LAYER_QUAD) reordered[out++] = src[i];
+        }
+        for (std::uint32_t i = proj_idx + 1; i < info->layerCount; ++i) {
+          reordered[out++] = src[i];
+        }
+        layers = reordered;
+        PICO_LOG_ONCE("shim: promoted underlay quad layer above projection for PICO compositor");
+      }
+    }
     if (!layers) return info;
     frame = *info;
     frame.layers = layers;
