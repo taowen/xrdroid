@@ -8,7 +8,7 @@
 
 ```powershell
 cmake --build build/windows-android-arm64 --target venture_apk --parallel 5
-adb -s $env:ANDROID_SERIAL install -r build/windows-android-arm64/apk/xrdroid-1.0.2-android-arm64.apk
+adb -s $env:ANDROID_SERIAL install -r build/windows-android-arm64/apk/xrdroid-1.0.3-android-arm64.apk
 adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActivity
 ```
 
@@ -81,7 +81,7 @@ python tests/android_apk_test.py
 
 ```powershell
 cmake --build build/windows-android-arm64 --target venture_apk venture_sandbox_fixture venture_test_game_apks --parallel 5
-python -m tools.android.venture_packaged_test --serial $env:ANDROID_SERIAL --apk build/windows-android-arm64/apk/xrdroid-1.0.2-android-arm64.apk
+python -m tools.android.venture_packaged_test --serial $env:ANDROID_SERIAL --apk build/windows-android-arm64/apk/xrdroid-1.0.3-android-arm64.apk
 ```
 
 ### 3. OpenXR Probe APK 端到端测试

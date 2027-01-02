@@ -1,0 +1,5 @@
+XRdroid 1.0.3（PICO Space Pro）
+
+- 修复 OpenGL ES 交换链在 PICO 上未初始化采样器（全零 swizzle）导致的黑屏问题，修复 Virtual Desktop 渲染与串流显示，并对齐启动朝向原点。
+- Meta 登录流程收口至应用内私有 WebView（FLAG_SECURE，移除系统浏览器回退与外部回调入口），增强登录安全性与稳定性。
+- 整理 OpenGL ES 采样器兼容代码并清理冗余宿主机测试。
