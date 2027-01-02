@@ -3535,3 +3535,15 @@ msgstr ""
 #: src/launcher/updater.cpp:485
 msgid "Could not find this AppImage."
 msgstr ""
+
+#: src/launcher/ui/views.cpp
+msgid "Copy game data to"
+msgstr ""
+
+#: src/launcher/ui/views.cpp
+msgid "Choose a data folder"
+msgstr ""
+
+#: src/launcher/ui/views.cpp
+msgid "Read-only or unavailable"
+msgstr ""

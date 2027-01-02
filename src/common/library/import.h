@@ -35,6 +35,9 @@ public:
   android::Manifest manifest;
   SourceFile apk;
   std::vector<SourceFile> data;
+  // On Android a sibling package directory belongs in the configured game
+  // data root, separate from the library's flat, versioned install.
+  std::vector<SourceFile> folder_files;
   // The app's external storage on a headset (saves), named by their path
   // under /sdcard/Android/data/<package>/.
   std::vector<SourceFile> saves;
@@ -59,6 +62,8 @@ struct Document {
 class Documents {
 public:
   virtual ~Documents() = default;
+  virtual bool supports_game_data() const { return false; }
+  virtual fs::path game_data_root(std::string_view) const { return {}; }
   // Whether `picked` is one of this host's document addresses.
   virtual bool handles(std::string_view picked) const = 0;
   // Every document in the picks: each picked file, and the files of each picked
@@ -72,6 +77,8 @@ public:
   virtual std::shared_ptr<const fs::path> open(std::string_view uri) const = 0;
 };
 void set_documents(std::shared_ptr<const Documents> documents);
+// Resolve the saved directory URI against the current list at transfer time.
+fs::path game_data_root(std::string_view uri);
 // Retain the returned handle until the worker has finished reading the file.
 std::shared_ptr<const fs::path> open_document(const fs::path &picked);
 

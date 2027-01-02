@@ -20,6 +20,22 @@ std::string lower(std::string s) {
 }
 bool is_apk(const fs::path &p) { return lower(paths::utf8(p.extension())) == ".apk"; }
 constexpr std::size_t kScanLimit = 20000;  // directory entries looked at per pick
+// Android's document picker scans a picked folder as deep as Documents.java's
+// DEPTH, so a nested game data folder is found. Local desktop picks stay at
+// their historical three levels.
+constexpr int kDocumentFolderDepth = 12;
+constexpr int kLocalFolderDepth = 3;
+
+// Whether `relative` is a non-empty path of safe names, '/' separated.
+bool safe_relative(std::string_view relative) {
+  if (relative.empty()) return false;
+  for (std::size_t pos = 0; pos <= relative.size();) {
+    const auto end = std::min(relative.find('/', pos), relative.size());
+    if (!paths::safe_name(relative.substr(pos, end - pos))) return false;
+    pos = end + 1;
+  }
+  return true;
+}
 
 // Streams `file`, read at `path`, from `offset`.
 void read_file(const fs::path &path, const SourceFile &file, std::uint64_t offset,
@@ -181,6 +197,8 @@ void add_data(Source &source, const Listing &listing, std::string_view apk_locat
               std::string_view root_name = {}) {
   const auto package = source.manifest.package;
   const auto folder = "/" + package + "/";
+  const auto sibling = std::string(apk_location.substr(0, apk_location.rfind('/') + 1)) + package + "/";
+  const bool external = documents() && documents()->supports_game_data() && paths::safe_package(package);
   std::set<std::string> names;
   for (auto &[location, size] : listing) {
     const auto slash = "/" + location;
@@ -190,6 +208,13 @@ void add_data(Source &source, const Listing &listing, std::string_view apk_locat
     const bool package_root = at == std::string::npos && root_name == package;
     if ((at == std::string::npos && !package_root) || location == apk_location) continue;
     auto rest = package_root ? location : slash.substr(at + folder.size());
+    if (external && location.starts_with(sibling)) {
+      const auto relative = location.substr(sibling.size());
+      if (safe_relative(relative) && names.insert(lower(relative)).second)
+        source.folder_files.push_back({relative, size, location});
+      else source.skipped.push_back(location);
+      continue;
+    }
     if (rest.find('/') != std::string::npos) {
       source.skipped.push_back(package + "/" + rest);
       continue;
@@ -201,7 +226,7 @@ void add_data(Source &source, const Listing &listing, std::string_view apk_locat
     }
     source.data.push_back({rest, size, location});
   }
-  if (!source.data.empty()) return;
+  if (!source.data.empty() || !source.folder_files.empty()) return;
   // Expansion files beside the APK: [main|patch].<version>.<package>.obb.
   const auto dir = std::string(apk_location.substr(0, apk_location.rfind('/') + 1));
   for (auto &[location, size] : listing) {
@@ -219,6 +244,7 @@ bool split_apk(std::string_view name) { return lower(std::string(name)).starts_w
 std::uint64_t Source::bytes() const {
   std::uint64_t n = apk.size;
   for (auto &f : data) n += f.size;
+  for (auto &f : folder_files) n += f.size;
   return n;
 }
 std::uint64_t Source::save_bytes() const {
@@ -315,6 +341,7 @@ std::vector<std::unique_ptr<Source>> open_documents(std::shared_ptr<const Docume
     source->apk = {name, apk_size, uris.at(relative)};
     add_data(*source, files, relative, listing.root);
     for (auto &d : source->data) d.location = uris.at(d.location);
+    for (auto &d : source->folder_files) d.location = uris.at(d.location);
     out.push_back(std::move(source));
   }
   if (out.empty()) {
@@ -324,6 +351,13 @@ std::vector<std::unique_ptr<Source>> open_documents(std::shared_ptr<const Docume
   return out;
 }
 }  // namespace
+
+fs::path game_data_root(std::string_view uri) {
+  auto root = documents() ? documents()->game_data_root(uri) : fs::path{};
+  if (!root.is_absolute())
+    throw std::runtime_error("Choose a writable game data folder and retry the import.");
+  return root;
+}
 
 void set_documents(std::shared_ptr<const Documents> value) { documents() = std::move(value); }
 
@@ -352,7 +386,8 @@ std::vector<std::unique_ptr<Source>> open_local(const fs::path &picked, std::sto
          !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
       if (stop.stop_requested()) throw std::runtime_error("Cancelled.");
       if (listing.size() >= kScanLimit) break;
-      if (it.depth() >= 3) it.disable_recursion_pending();
+      if (it.depth() >= (documents() ? kDocumentFolderDepth - 1 : kLocalFolderDepth)) it.disable_recursion_pending();
+      if (it->is_symlink(ec)) continue;
       std::error_code entry_ec;
       // Skip the install's own OBB aliases and runtime-generated files.
       if (it->is_directory(entry_ec) &&
@@ -380,7 +415,8 @@ std::vector<std::unique_ptr<Source>> open_local(const fs::path &picked, std::sto
       source->manifest = manifest;
       source->apk = {paths::utf8(path.filename()), size, paths::utf8(path)};
       add_data(*source, listing, relative, paths::utf8(root.filename()));
-      for (auto &d : source->data) d.location = paths::utf8(root / paths::from_utf8(d.location));
+      for (auto *group : {&source->data, &source->folder_files})
+        for (auto &d : *group) d.location = paths::utf8(root / paths::from_utf8(d.location));
       out.push_back(std::move(source));
     }
     if (out.empty())

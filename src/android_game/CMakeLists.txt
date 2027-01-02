@@ -33,6 +33,7 @@ add_custom_command(
   VERBATIM)
 add_library(venture_platform_loader SHARED
   game_log.cpp
+  unity_translation.cpp
   platform/loader.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/java/natives/horizon_bridge.cpp
   platform/native_platform.cpp

@@ -3592,3 +3592,15 @@ msgstr "无法打开 Meta 登录页面，请重试。"
 
 msgid "Meta sign-in could not be verified. Try again."
 msgstr "无法验证本次 Meta 登录，请重试。"
+
+#: src/launcher/ui/views.cpp
+msgid "Copy game data to"
+msgstr "将游戏数据复制到"
+
+#: src/launcher/ui/views.cpp
+msgid "Choose a data folder"
+msgstr "请选择数据目录"
+
+#: src/launcher/ui/views.cpp
+msgid "Read-only or unavailable"
+msgstr "只读或不可用"

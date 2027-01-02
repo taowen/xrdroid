@@ -14,7 +14,7 @@ bool pick_documents(bool folder, std::function<void(std::vector<std::string>)> d
 #ifdef __ANDROID__
 struct GameDataDir {
   std::string uri, name, location, path;
-  bool accessible = true;
+  bool accessible = true, writable = false;
 };
 std::vector<GameDataDir> list_game_data_dirs();
 bool add_game_data_dir(const std::string& uri);

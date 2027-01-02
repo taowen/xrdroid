@@ -47,6 +47,14 @@ public final class GameDataDirs {
         return new File(context.getFilesDir(), STORE_FILE);
     }
 
+    // First run before explicit configuration: Download/xrdroid is the default
+    // game data folder, and is exposed when it already exists.
+    @SuppressWarnings("deprecation")
+    private static File legacyLocalDir() {
+        return new File(Environment.getExternalStoragePublicDirectory(
+                Environment.DIRECTORY_DOWNLOADS), LEGACY_LOCAL_FOLDER);
+    }
+
     static List<String> load(Context context) {
         List<String> result = new ArrayList<>();
         File file = storeFile(context);
@@ -64,10 +72,7 @@ public final class GameDataDirs {
                 return result;
             }
         }
-        // First run before explicit configuration: expose legacy Download/xrdroid if present.
-        @SuppressWarnings("deprecation")
-        File local = new File(Environment.getExternalStoragePublicDirectory(
-                Environment.DIRECTORY_DOWNLOADS), LEGACY_LOCAL_FOLDER);
+        File local = legacyLocalDir();
         if (local.isDirectory()) result.add(Uri.fromFile(local).toString());
         return result;
     }
@@ -163,6 +168,29 @@ public final class GameDataDirs {
         return false;
     }
 
+    // A queue entry stores the URI, never a list index or an arbitrary output path.
+    public static String importRoot(Context context, String selected) {
+        List<String> entries = load(context);
+        File dir;
+        if (!selected.isEmpty()) {
+            if (!entries.contains(selected)) return null;
+            dir = directPathFor(Uri.parse(selected));
+        } else if (entries.size() == 1) {
+            dir = directPathFor(Uri.parse(entries.get(0)));
+        } else if (entries.isEmpty() && !storeFile(context).isFile()) {
+            dir = legacyLocalDir();
+            if (!dir.isDirectory() && !dir.mkdirs()) return null;
+        } else {
+            // No implicit first choice for unattended or legacy jobs.
+            return null;
+        }
+        return writable(dir) ? dir.getAbsolutePath() : null;
+    }
+
+    private static boolean writable(File dir) {
+        return dir != null && dir.isDirectory() && dir.canRead() && dir.canWrite();
+    }
+
     static File directPathFor(Uri uri) {
         if ("file".equals(uri.getScheme())) {
             String p = uri.getPath();
@@ -213,6 +241,7 @@ public final class GameDataDirs {
                 row.put("location", label[1]);
                 row.put("path", label[2]);
                 row.put("accessible", isAccessible(context, uri));
+                row.put("writable", writable(directPathFor(uri)));
                 out.put(row);
             } catch (JSONException e) {
                 Log.w(TAG, "Skipping malformed game data dir entry", e);

@@ -41,6 +41,19 @@ class AndroidDocuments final : public import::Documents {
 public:
   bool handles(std::string_view picked) const override { return picked.starts_with("content://"); }
 
+  bool supports_game_data() const override { return true; }
+
+  fs::path game_data_root(std::string_view uri) const override {
+    JNIEnv* env = jni::env();
+    jni::LocalFrame frame(env);
+    auto id = method(env, "importDataRoot", "(Ljava/lang/String;)Ljava/lang/String;");
+    if (!id) return {};
+    auto result = static_cast<jstring>(env->CallStaticObjectMethod(
+        jni::classes().documents, id, jni::java_string(env, std::string(uri))));
+    if (!jni::take_exception(env).empty() || !result) return {};
+    return paths::from_utf8(jni::utf8(env, result));
+  }
+
   Listing list(const std::vector<std::string>& picks, std::stop_token) const override {
     JNIEnv* env = jni::env();
     jni::LocalFrame frame(env, int(picks.size()) + 8);
@@ -126,6 +139,7 @@ std::vector<GameDataDir> list_game_data_dirs() {
     dir.location = str(item, "location");
     dir.path = str(item, "path");
     dir.accessible = item.value("accessible", true);
+    dir.writable = item.value("writable", false);
     if (!dir.uri.empty()) out.push_back(std::move(dir));
   }
   return out;

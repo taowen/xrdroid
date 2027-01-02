@@ -150,6 +150,7 @@ Manager::Manager(fs::path data, std::function<void()> wake, Services services, b
         e->job.asset_id = str(j, "assetId");
         e->job.asset_name = str(j, "assetName");
         e->job.source = str(j, "source");
+        e->job.data_uri = str(j, "dataUri");
         e->job.package = str(j, "package");
         e->job.pinned = field(j, "pinned") == true;
         if (!e->job.source.empty() && (!valid_source(e->job.source) ||
@@ -208,6 +209,7 @@ void Manager::save_locked() {
                    {"assetId", e->job.asset_id},
                    {"assetName", e->job.asset_name},
                    {"source", e->job.source},
+                   {"dataUri", e->job.data_uri},
                    {"package", e->job.package},
                    {"pinned", e->job.pinned}});
   try {
@@ -262,12 +264,12 @@ void Manager::enqueue_asset(std::string app, fs::path root, std::string binary,
 }
 void Manager::enqueue_import(std::string app, std::string name, fs::path root,
                              std::string token, std::string account,
-                             std::string source, std::string package) {
+                             std::string source, std::string package, std::string data_uri) {
   if (!valid_source(source) || !paths::safe_package(package))
     throw std::runtime_error("Invalid import source.");
   enqueue_job(std::move(app), std::move(name), std::move(root),
               std::move(token), std::move(account), {}, {}, {}, {},
-              std::move(source), std::move(package));
+              std::move(source), std::move(package), false, std::move(data_uri));
 }
 bool Manager::cancel_asset(std::string_view app, std::string_view binary,
                            std::string_view filename,
@@ -308,7 +310,7 @@ void Manager::enqueue_job(std::string app, std::string name, fs::path root,
                           std::string binary, std::string sku,
                           std::string asset_id, std::string asset_name,
                           std::string source, std::string package,
-                          bool pinned) {
+                          bool pinned, std::string data_uri) {
   // Imports need no account ("local") or sign-in: Meta only supplies the
   // files a source lacks, when an account owns the game.
   const bool import = !source.empty();
@@ -338,6 +340,7 @@ void Manager::enqueue_job(std::string app, std::string name, fs::path root,
       // A base download and an import of the same game are one job; the
       // latest request decides where its files come from.
       e->job.source = std::move(source);
+      e->job.data_uri = std::move(data_uri);
       e->job.package = std::move(package);
       e->token = std::move(token);
       e->cancel = std::stop_source{};
@@ -357,6 +360,7 @@ void Manager::enqueue_job(std::string app, std::string name, fs::path root,
   e->job.asset_name = std::move(asset_name);
   e->job.source = std::move(source);
   e->job.package = std::move(package);
+  e->job.data_uri = std::move(data_uri);
   e->job.pinned = pinned;
   e->job.generation = next_generation_++;
   e->job.state = State::queued;
@@ -490,7 +494,7 @@ void Manager::resume(const Job &job, std::string token) {
   if (!job.source.empty())
     enqueue_import(job.app_id, job.name, job.root, std::move(token),
                    job.account == "local" ? job.account : active_key(),
-                   job.source, job.package);
+                   job.source, job.package, job.data_uri);
   else if (!job.asset_id.empty())
     enqueue_asset(job.app_id, job.root, job.binary_id, job.asset_id,
                   job.asset_name, std::move(token), active_key(), job.pinned);
@@ -1079,11 +1083,12 @@ std::string copy(const import::Source &source, const import::SourceFile &file,
 } // namespace
 
 uint64_t Manager::run_import(Entry &e, meta::Store *store, std::stop_token stop) {
-  std::string spec, package, account, app_id;
+  std::string spec, package, account, app_id, data_uri;
   fs::path root;
   {
     std::lock_guard lock(mutex_);
     spec = e.job.source;
+    data_uri = e.job.data_uri;
     package = e.job.package;
     root = e.job.root;
     account = e.job.account;
@@ -1117,6 +1122,7 @@ uint64_t Manager::run_import(Entry &e, meta::Store *store, std::stop_token stop)
                 "No owned Meta build {} of {}; importing the source's files only.",
                 source->manifest.version_code, package);
   }
+  const auto data_root = source->folder_files.empty() ? fs::path{} : import::game_data_root(data_uri);
   auto imported = catalog ? import::plan(*catalog, *source)
                           : import::local_plan(*source, digits(app_id, 5) ? app_id : "");
   auto &plan = imported.plan;
@@ -1184,6 +1190,12 @@ uint64_t Manager::run_import(Entry &e, meta::Store *store, std::stop_token stop)
     total += step.file.size;
     if (!present(step.file))
       remaining += step.file.size;
+  }
+  const auto folder = data_root / paths::from_utf8(package);
+  for (const auto &file : source->folder_files) {
+    if (file.size > UINT64_MAX - total) throw std::runtime_error("Invalid data folder size.");
+    total += file.size;
+    if (!fs::exists(folder / paths::from_utf8(file.name))) remaining += file.size;
   }
   if (!saves.empty()) {
     total += source->save_bytes();
@@ -1257,6 +1269,41 @@ uint64_t Manager::run_import(Entry &e, meta::Store *store, std::stop_token stop)
       throw std::runtime_error(step.file.name + " did not pass the size check.");
     finished += step.file.size;
   }
+  // Publish each complete file separately. A data folder may already hold
+  // user edits, or may be the very folder the import was picked from.
+  for (const auto &file : source->folder_files) {
+    if (stop.stop_requested()) throw std::runtime_error("Transfer paused.");
+    const auto target = folder / paths::from_utf8(file.name);
+    if (!data_root.is_absolute() || !paths::within(data_root, folder) ||
+        fs::is_symlink(folder) || !paths::within(folder, target) || fs::is_symlink(target))
+      throw std::runtime_error("Invalid game data path.");
+    if (!fs::exists(target)) {
+      fs::create_directories(target.parent_path());
+      {
+        std::lock_guard lock(mutex_);
+        e.job.file = file.name;
+        e.job.importing = true;
+      }
+      auto temp = target.parent_path() / std::format(".xrdroid-{}.tmp",
+          std::chrono::steady_clock::now().time_since_epoch().count());
+      if (fs::exists(temp) || fs::is_symlink(temp)) throw std::runtime_error("Data staging conflict.");
+      try {
+        copy(*source, file, temp, stop, [&](uint64_t done) {
+          std::lock_guard lock(mutex_);
+          e.job.done = finished + done;
+        }, false);
+        if (fs::exists(target)) fs::remove(temp);
+        else fs::rename(temp, target);
+      } catch (...) {
+        std::error_code ec;
+        fs::remove(temp, ec);
+        throw;
+      }
+    }
+    finished += file.size;
+  }
+  if (!source->folder_files.empty())
+    log::info("downloads", "Game data folder ready for {} ({} files)", package, source->folder_files.size());
   if (!saves.empty()) {
     // Staged beside the target and published whole, so an interrupted
     // import never leaves half a save.

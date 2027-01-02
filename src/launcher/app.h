@@ -351,7 +351,8 @@ private:
   void draw_report();
   void draw_remove_account();
 #ifdef __ANDROID__
-  std::vector<GameDataDir> game_data_dirs_;
+  std::vector<GameDataDir> game_data_dirs_, import_data_dirs_;
+  int import_data_choice_ = 0;
   bool game_data_dirs_loaded_ = false;
   std::optional<GameDataDir> remove_game_data_dir_;
   std::map<std::string, std::string> game_data_match_;

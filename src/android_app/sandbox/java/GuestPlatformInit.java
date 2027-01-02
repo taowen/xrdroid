@@ -20,6 +20,7 @@ import org.venture_emu.game.PlatformInit;
 public final class GuestPlatformInit extends PlatformInit.WithOpenXr {
     private static final String PICO_HAND = "com.picovr.permission.HAND_TRACKING";
     private static final String PICO_EYE = "com.picovr.permission.EYE_TRACKING";
+    private static final String THRILL_PACKAGE = "com.fyian.TheThrillOfTheFight";
     private static String activeBuildKey;
     private static boolean pendingHandTracking;
     private static boolean attached;
@@ -160,6 +161,8 @@ public final class GuestPlatformInit extends PlatformInit.WithOpenXr {
         } catch (Throwable t) {
             Log.w("XRdroid", "Platform loader attach unavailable", t);
         }
+        if (attached && buildKey.startsWith(THRILL_PACKAGE + "/"))
+            UnityTranslation.start(THRILL_PACKAGE);
         if (pendingHandTracking) {
             pendingHandTracking = false;
             Log.i("XRdroid", "Scheduling PICO hand tracking permission for guest");

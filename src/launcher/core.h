@@ -338,7 +338,7 @@ protected:
     std::string spec, package, version_name, location, label;
     std::int64_t version_code = 0;
     uint64_t bytes = 0, save_bytes = 0;
-    size_t files = 0, saves = 0, skipped = 0;
+    size_t files = 0, saves = 0, skipped = 0, folder_files = 0;
     bool selected = false;
   };
   struct ImportScan {
@@ -376,7 +376,8 @@ protected:
   // New games go to `root` (default: the games folder); one already installed
   // stays in its library folder.
   // steam: whether new games go to Steam; unset takes the default for new games.
-  void start_import(bool device, const fs::path &root = {}, std::optional<bool> steam = {});
+  void start_import(bool device, const fs::path &root = {}, std::optional<bool> steam = {},
+                    const std::string &data_uri = {});
   ImportMatch import_match(const ImportItem &item) const;
   fs::path adb_path() const;
   void refresh();

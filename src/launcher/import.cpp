@@ -18,7 +18,8 @@ Core::ImportItem Core::import_item(const import::Source &source) {
   item.version_code = source.manifest.version_code;
   item.location = source.describe();
   item.bytes = source.bytes();
-  item.files = 1 + source.data.size();
+  item.files = 1 + source.data.size() + source.folder_files.size();
+  item.folder_files = source.folder_files.size();
   item.saves = source.saves.size();
   item.save_bytes = source.save_bytes();
   item.skipped = source.skipped.size();
@@ -180,7 +181,8 @@ Core::ImportMatch Core::import_match(const ImportItem &item) const {
   return m;
 }
 
-void Core::start_import(bool device, const fs::path &root, std::optional<bool> steam) {
+void Core::start_import(bool device, const fs::path &root, std::optional<bool> steam,
+                        const std::string &data_uri) {
   auto &scan = device ? import_device_ : import_local_;
   std::vector<std::string> accounts;
   size_t queued = 0;
@@ -225,7 +227,8 @@ void Core::start_import(bool device, const fs::path &root, std::optional<bool> s
     }
     const bool pure_local = key == "local" && token.empty() && id == item.package;
     downloads_->enqueue_import(id, (!pure_local && match.game) ? match.game->name : item.label.empty() ? item.package : item.label,
-                               target, std::move(token), key, item.spec, item.package);
+                               target, std::move(token), key, item.spec, item.package,
+                               item.folder_files ? data_uri : std::string{});
     // A new game takes the Steam choice, as an install does.
     if (!current && settings_.add_games_to_steam && steam_sync_allowed_)
       set_in_steam(id, steam.value_or(settings_.steam_add_new));

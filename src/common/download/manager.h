@@ -19,7 +19,7 @@ struct Job {
   // An import: where its files come from (import::Source::spec) and the
   // package there. `importing` is set while the current file is copied from
   // it rather than downloaded.
-  std::string source, package;
+  std::string source, package, data_uri;
   bool importing = false;
   // The import brought saves, but this computer's saves for the game were kept.
   bool saves_kept = false;
@@ -77,7 +77,7 @@ public:
   // package when Meta's is unknown.
   void enqueue_import(std::string app, std::string name, fs::path root,
                       std::string token, std::string account,
-                      std::string source, std::string package);
+                      std::string source, std::string package, std::string data_uri = {});
   bool cancel_asset(std::string_view app, std::string_view binary,
                     std::string_view filename, std::string_view account);
   bool delete_asset(const fs::path& install, std::string_view app,
@@ -131,7 +131,7 @@ private:
                    std::string token, std::string account, std::string binary,
                    std::string sku, std::string asset_id = {},
                    std::string asset_name = {}, std::string source = {},
-                   std::string package = {}, bool pinned = false);
+                   std::string package = {}, bool pinned = false, std::string data_uri = {});
   std::string active_key() const;
   void run(std::stop_token stop);
   // An import job's files; returns the bytes written.

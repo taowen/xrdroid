@@ -33,7 +33,7 @@ final class Documents {
     // Request codes of their own, beside Permissions' and above SDL's counters.
     private static final int PICK_FILES = 0x5640, PICK_FOLDER = 0x5641;
     // Entries looked at per pick and folder depth, as the desktop's folder scan.
-    private static final int LIMIT = 20000, DEPTH = 3;
+    private static final int LIMIT = 20000, DEPTH = 12;
 
     /** Opens the picker for files (several at once) or a folder; false when none can show. */
     static boolean pick(final boolean folder) {
@@ -91,7 +91,7 @@ final class Documents {
 
     /**
      * What the picked documents hold, as JSON {root, files: [{path, size, uri}]}:
-     * a picked file by its name, a picked folder's files (three levels deep) by
+     * a picked file by its name, a picked folder's files by
      * their '/'-separated path under it. Keeps the grants across restarts, so
      * an interrupted import resumes.
      */
@@ -196,6 +196,10 @@ final class Documents {
             Log.e("Venture", "Documents.open failed for " + uri, e);
             return -1;
         }
+    }
+
+    static String importDataRoot(String uri) {
+        return com.xrdroid.sandbox.GameDataDirs.importRoot(Native.appContext, uri);
     }
 
     static String listGameDataDirs() {

@@ -5354,7 +5354,25 @@ void App::request_import(bool device) {
   if (shows(Feature::install_location))
     for (auto& location : launcher::install_locations(settings_, launcher::local_volumes()))
       import_choices_.emplace_back(location, launcher::free_space(location.folder));
-  if (!settings_.install_ask || (!steam && import_choices_.size() < 2)) return start_import(device);
+  bool ask_data = false;
+  std::string data_uri;
+#ifdef __ANDROID__
+  import_data_dirs_.clear();
+  import_data_choice_ = 0;
+  if (!device && std::ranges::any_of(import_local_.items, [&](const ImportItem& item) {
+        return item.selected && item.folder_files && import_match(item).importable;
+      })) {
+    import_data_dirs_ = list_game_data_dirs();
+    if (import_data_dirs_.size() == 1 && import_data_dirs_.front().writable) {
+      data_uri = import_data_dirs_.front().uri;
+      import_data_choice_ = 1;
+    } else {
+      ask_data = !import_data_dirs_.empty();
+    }
+  }
+#endif
+  if (!ask_data && (!settings_.install_ask || (!steam && import_choices_.size() < 2)))
+    return start_import(device, {}, {}, data_uri);
   import_choice_ = 0;
   import_steam_ = settings_.steam_add_new;
   import_remember_ = false;
@@ -5414,6 +5432,33 @@ void App::draw_import_ask() {
     // Where new games go (each library folder, or a new one on another drive) and Steam.
     bool fits = true;
     const bool any_new = updates < picked.size();
+    std::string data_uri;
+    bool choosing_data = false;
+#ifdef __ANDROID__
+    if (!device && !import_data_dirs_.empty()) {
+      choosing_data = import_data_dirs_.size() > 1 || !import_data_dirs_.front().writable;
+      if (choosing_data) {
+        divider();
+        text(fonts().regular, kSmall, color::text2, tr("Copy game data to"));
+        gap(6);
+        std::vector<std::string> labels{std::string(tr("Choose a data folder"))};
+        for (const auto& dir : import_data_dirs_) {
+          auto label = dir.location + " / " + (dir.path.empty() ? dir.name : dir.path);
+          if (!dir.writable) label += " (" + std::string(tr("Read-only or unavailable")) + ")";
+          labels.push_back(std::move(label));
+        }
+        std::vector<const char*> items;
+        for (const auto& label : labels) items.push_back(label.c_str());
+        location_dropdown("import-data-to", items.data(), int(items.size()), &import_data_choice_, w);
+        gap(10);
+      }
+      if (import_data_choice_ > 0) {
+        const auto& dir = import_data_dirs_[import_data_choice_ - 1];
+        if (dir.writable) data_uri = dir.uri;
+      }
+      fits = !data_uri.empty();
+    }
+#endif
     if (import_choices_.size() > 1 && any_new) {
       std::vector<std::string> labels;
       for (auto& [location, free] : import_choices_) {
@@ -5430,7 +5475,7 @@ void App::draw_import_ask() {
       for (auto& label : labels) items.push_back(label.c_str());
       import_choice_ = std::clamp(import_choice_, 0, int(items.size()) - 1);
       const auto& [location, free] = import_choices_[import_choice_];
-      fits = !free || free > new_bytes;
+      fits = fits && (!free || free > new_bytes);
       const float dw = w - s(130);
       divider();
       setting_row(tr("Install to"), "", dw, s(38), [&] {
@@ -5460,11 +5505,12 @@ void App::draw_import_ask() {
                                       [&](float h) {
       const ImVec2 row = ImGui::GetCursorScreenPos();
       ImGui::SetCursorScreenPos({row.x, row.y + (h - s(16)) * 0.5f});
+      if (choosing_data) return;
       checkbox("import-remember", tr("Don't ask again"), &import_remember_, {}, true);
     });
     if (clicked == 1) {
       const auto folder = import_choices_.size() > 1 ? import_choices_[import_choice_].first.folder : fs::path{};
-      action([&, device, folder, add = import_steam_, remember = import_remember_, steam] {
+      action([&, device, folder, data_uri, add = import_steam_, remember = import_remember_, steam] {
         if (remember) {
           // The chosen drive becomes the games folder; the old one stays a library folder.
           auto next = settings_;
@@ -5474,7 +5520,7 @@ void App::draw_import_ask() {
           apply_settings(std::move(next), false);
           settings_games_ = paths::utf8(settings_.games);
         }
-        start_import(device, folder, steam ? std::optional<bool>(add) : std::nullopt);
+        start_import(device, folder, steam ? std::optional<bool>(add) : std::nullopt, data_uri);
       });
     }
     if (clicked >= 0) {

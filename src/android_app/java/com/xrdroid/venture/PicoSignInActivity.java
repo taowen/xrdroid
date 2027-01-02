@@ -11,7 +11,6 @@ import android.os.Bundle;
 import android.os.Message;
 import android.util.Log;
 import android.view.ViewGroup;
-import android.view.WindowManager;
 import android.webkit.CookieManager;
 import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebChromeClient;
@@ -101,7 +100,6 @@ public final class PicoSignInActivity extends Activity {
             finish();
             return;
         }
-        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         loadSignIn();
     }
 
