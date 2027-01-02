@@ -16,7 +16,7 @@ else()
   set(VENTURE_VERSION_FULL "${PROJECT_VERSION}")
 endif()
 # Independent Android release line for XRdroid on PICO Space Pro (starts fresh at 1.0.0).
-set(XRDROID_ANDROID_VERSION "1.0.1")
+set(XRDROID_ANDROID_VERSION "1.0.2")
 # All owned generators share this interpreter and its imported target.
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 

@@ -1,0 +1,6 @@
+XRdroid 1.0.2（PICO Space Pro）
+
+- 完整支持 Meta Horizon OS 2D / VR 混合应用切换（StubActivity2D 与 oculus.software.vr.app.hybrid 特性），修复 YouTube VR 进入沉浸播放、关闭视频返回首页（对齐 PICO LOCAL 会话原点并剥离外部 QUAD 深度测试）以及“在面板中观看”切回面板并恢复播放。
+- 修复 Virtual Desktop（Xamarin/Mono）完整性自校验失败：将 HLE 适配拦截移至 linker64 动态链接层，保留客体原生库文件原样可读；补齐网络/音频权限与 read_memory 兼容。
+- 沙盒与 Android 16（PICO OS 6.4）兼容性增强：通过核心沙盒探针套件，补齐 Activity / Broadcast / Service / ContentProvider / PendingIntent 与 <uses-library> 共享库加载支持。
+- 修复旧 OBB 文件同大小内容冲突迁移问题与 OpenXR 手柄扳机/握把按键映射。

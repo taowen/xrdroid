@@ -8,7 +8,7 @@
 
 ```powershell
 cmake --build build/windows-android-arm64 --target venture_apk --parallel 5
-adb -s $env:ANDROID_SERIAL install -r build/windows-android-arm64/apk/xrdroid-1.0.1-android-arm64.apk
+adb -s $env:ANDROID_SERIAL install -r build/windows-android-arm64/apk/xrdroid-1.0.2-android-arm64.apk
 adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActivity
 ```
 
@@ -81,7 +81,7 @@ python tests/android_apk_test.py
 
 ```powershell
 cmake --build build/windows-android-arm64 --target venture_apk venture_sandbox_fixture venture_test_game_apks --parallel 5
-python -m tools.android.venture_packaged_test --serial $env:ANDROID_SERIAL --apk build/windows-android-arm64/apk/xrdroid-1.0.1-android-arm64.apk
+python -m tools.android.venture_packaged_test --serial $env:ANDROID_SERIAL --apk build/windows-android-arm64/apk/xrdroid-1.0.2-android-arm64.apk
 ```
 
 ### 3. OpenXR Probe APK 端到端测试
@@ -118,7 +118,7 @@ Android 版 XRdroid 使用与旧版 `com.taowen.xrdroid`（`xrdroid/android/late
 
 - 清单地址：`https://download.biggerdroid.com/xrdroid-pico/android/latest.json`
 - R2 路径：`arctrl-downloads/xrdroid-pico/android/xrdroid-pico-v<versionName>-<sha12>.apk`
-- 发布脚本：`scripts/publish-android-release.ps1`（支持 `-PrepareOnly` 本地暂存与 `-PublishPreparedVersion <ver>` 发布并校验 SHA-256；正式发布需要 `VENTURE_APK_KEYSTORE`）
+- 发布脚本：`tools/android/publish_release.ps1`（接受 `-Apk`、`-Version`，支持 `-PrepareOnly` 本地暂存与正式发布校验 SHA-256 及 16 KiB 对齐）
 - 版本说明：`scripts/release-notes/xrdroid-<versionName>.txt`（从 `1.0.0` 重新开始，不继承旧版历史）
 
 ## 限制与安全说明
