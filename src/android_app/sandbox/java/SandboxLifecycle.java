@@ -5,11 +5,13 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.media.AudioManager;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.Log;
+import android.view.KeyEvent;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.WeakHashMap;
@@ -339,11 +341,41 @@ final class SandboxLifecycle {
             }
             if (idle) {
                 finishAllHostsIfIdle();
+            } else if (host.isVrMode() && prevHost != null && !prevHost.isVrMode()) {
+                scheduleYouTubeVrPlaybackResume(host);
             }
             return;
         }
         if (callResume) {
             onHostResume();
+        }
+    }
+
+    private static void scheduleYouTubeVrPlaybackResume(final StubActivity vrHost) {
+        if (!"com.google.android.apps.youtube.vr.oculus".equals(SandboxPackageStore.guestPackage())) {
+            return;
+        }
+        // YouTubeVrPanel2Activity.onPause() pauses the shared MedialibPlayer
+        // during 2D -> VR switch, leaving InternalYouTubeVrImpressActivity stuck
+        // on the first paused frame after attaching its VR MediaView. Dispatch
+        // KEYCODE_MEDIA_PLAY once the VR surface is ready if playback is paused.
+        final Handler main = new Handler(Looper.getMainLooper());
+        final long[] delaysMs = {1800L, 3200L};
+        for (final long delay : delaysMs) {
+            main.postDelayed(new Runnable() {
+                @Override public void run() {
+                    if (sHost != vrHost || vrHost.isFinishing() || vrHost.isDestroyed()) return;
+                    try {
+                        AudioManager am = (AudioManager) vrHost.getSystemService(Context.AUDIO_SERVICE);
+                        if (am == null || am.isMusicActive()) return;
+                        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY));
+                        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY));
+                        Log.i(TAG, "Dispatched KEYCODE_MEDIA_PLAY after 2D->VR handoff (" + delay + "ms)");
+                    } catch (Throwable t) {
+                        Log.w(TAG, "Media play resume failed: " + t.getMessage());
+                    }
+                }
+            }, delay);
         }
     }
 
