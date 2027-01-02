@@ -47,7 +47,6 @@ public class VentureActivity extends SDLActivity {
     }
 
     public static void hideForGuestLaunch() {
-        if (sSmokeMode) return;
         final VentureActivity inst = sInstance;
         if (inst == null || inst.isFinishing()) return;
         inst.runOnUiThread(new Runnable() {

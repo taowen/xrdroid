@@ -8,6 +8,7 @@
 #include "sandbox_binder_internal.h"
 
 #include <android/log.h>
+#include <ctype.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -696,7 +697,27 @@ static int pm_post_get_pkg_installer(JNIEnv *env, SbBinderNode *n, transaction_c
     return handled;
 }
 
+static int pm_on_has_system_feature(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                    const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    jstring feat = read_pkg_arg(env, in, sp, 0);
+    if (!feat) return 0;
+    const char *utf = (*env)->GetStringUTFChars(env, feat, NULL);
+    int handled = 0;
+    if (utf) {
+        if (strcmp(utf, "oculus.software.vr.app.hybrid") == 0) {
+            handled = sb_write_bool_reply(env, out, 1) ? 1 : -1;
+        }
+        (*env)->ReleaseStringUTFChars(env, feat, utf);
+    } else if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+    }
+    (*env)->DeleteLocalRef(env, feat);
+    return handled;
+}
+
 SB_HIDDEN void sb_install_pm_hooks(JNIEnv *env) {
+    sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_hasSystemFeature"), pm_on_has_system_feature);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackageInfo"), pm_on_get_pkg_info);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getPackageInfoVersioned"), pm_on_get_pkg_info_ver);
     sb_register_pre_hook(PM_IFACE, sb_resolve_tx(env, PM_STUB, "TRANSACTION_getApplicationInfo"), pm_on_get_app_info);

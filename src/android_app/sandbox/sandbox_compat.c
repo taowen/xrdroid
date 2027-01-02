@@ -52,6 +52,7 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxCompat_nativeEnableHidden
         "Landroid/app/IActivityManager",
         "Landroid/app/IActivityTaskManager",
         "Landroid/app/IActivityClientController",
+        "Landroid/app/IRequestFinishCallback",
         "Landroid/app/IApplicationThread",
         "Landroid/app/servertransaction/",
         "Landroid/window/ActivityWindowInfo",
@@ -67,6 +68,8 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxCompat_nativeEnableHidden
         "Landroid/content/pm/ApplicationInfo",
         "Landroid/content/pm/PackageManager",
         "Landroid/content/pm/IPackageManager",
+        "Landroid/app/ApplicationPackageManager",
+        "Landroid/app/PropertyInvalidatedCache",
         "Landroid/content/pm/InstallSourceInfo",
         "Landroid/content/pm/SigningInfo",
         "Landroid/content/pm/ParceledListSlice",
@@ -291,17 +294,47 @@ JNIEXPORT void JNICALL Java_com_xrdroid_sandbox_SandboxCompat_nativeClearSetting
     clear_settings_table(env, "android/provider/Settings$Config");
 
     jclass at_cls = (*env)->FindClass(env, "android/app/ActivityThread");
-    if (!at_cls) { clear_exc(env); return; }
-    jmethodID cur = (*env)->GetStaticMethodID(env, at_cls, "currentActivityThread",
-                                              "()Landroid/app/ActivityThread;");
-    jobject at = cur ? (*env)->CallStaticObjectMethod(env, at_cls, cur) : NULL;
-    clear_exc(env);
-    if (at) {
-        clear_any_map_field(env, at_cls, at, "mProviderMap");
-        clear_any_map_field(env, at_cls, at, "mProviderRefCountMap");
-        (*env)->DeleteLocalRef(env, at);
+    if (at_cls) {
+        jmethodID cur = (*env)->GetStaticMethodID(env, at_cls, "currentActivityThread",
+                                                  "()Landroid/app/ActivityThread;");
+        jobject at = cur ? (*env)->CallStaticObjectMethod(env, at_cls, cur) : NULL;
+        clear_exc(env);
+        if (at) {
+            clear_any_map_field(env, at_cls, at, "mProviderMap");
+            clear_any_map_field(env, at_cls, at, "mProviderRefCountMap");
+            (*env)->DeleteLocalRef(env, at);
+        }
+        (*env)->DeleteLocalRef(env, at_cls);
     }
-    (*env)->DeleteLocalRef(env, at_cls);
+
+    // Flush ApplicationPackageManager's PropertyInvalidatedCache so
+    // hasSystemFeature queries hit our native IPackageManager pre-hook.
+    jclass apm_cls = (*env)->FindClass(env, "android/app/ApplicationPackageManager");
+    clear_exc(env);
+    if (apm_cls) {
+        jfieldID cache_fid = (*env)->GetStaticFieldID(
+            env, apm_cls, "mHasSystemFeatureCache",
+            "Landroid/app/PropertyInvalidatedCache;");
+        clear_exc(env);
+        if (cache_fid) {
+            jobject cache = (*env)->GetStaticObjectField(env, apm_cls, cache_fid);
+            clear_exc(env);
+            if (cache) {
+                jclass ccls = (*env)->GetObjectClass(env, cache);
+                jmethodID inv = ccls
+                    ? (*env)->GetMethodID(env, ccls, "invalidateCache", "()V")
+                    : NULL;
+                clear_exc(env);
+                if (inv) {
+                    (*env)->CallVoidMethod(env, cache, inv);
+                    clear_exc(env);
+                }
+                if (ccls) (*env)->DeleteLocalRef(env, ccls);
+                (*env)->DeleteLocalRef(env, cache);
+            }
+        }
+        (*env)->DeleteLocalRef(env, apm_cls);
+    }
 }
 
 // Align kernel thread comm and drop host Application from mAllApplications

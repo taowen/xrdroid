@@ -170,6 +170,7 @@ typedef struct {
     jmethodID lc_finish_sub_activity;
     jmethodID lc_launch_activity;
     jmethodID lc_finish_activity;
+    jmethodID lc_back_pressed;
     jmethodID lc_activity_destroyed;
     jmethodID lc_activity_stopped;
     jmethodID lc_request_permissions;

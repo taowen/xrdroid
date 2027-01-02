@@ -45,15 +45,19 @@ constexpr std::string_view kTouchPlus = "/interaction_profiles/meta/touch_contro
 constexpr std::string_view kTouchPro = "/interaction_profiles/facebook/touch_controller_pro";
 constexpr const char* kPico4 = "/interaction_profiles/bytedance/pico4_controller";
 
-constexpr std::array<std::string_view, 11> kBothHandComponents{{
+constexpr std::array<std::string_view, 15> kBothHandComponents{{
     "/input/thumbstick",
     "/input/thumbstick/x",
     "/input/thumbstick/y",
     "/input/thumbstick/click",
     "/input/thumbstick/touch",
+    "/input/trigger",
     "/input/trigger/value",
+    "/input/trigger/click",
     "/input/trigger/touch",
+    "/input/squeeze",
     "/input/squeeze/value",
+    "/input/squeeze/click",
     "/input/grip/pose",
     "/input/aim/pose",
     "/output/haptic",
@@ -135,10 +139,16 @@ XrResult translate_bindings(Instance& instance, XrInstance handle,
   if (XR_FAILED(to_path(handle, target_profile_name, &target))) return XR_ERROR_PATH_UNSUPPORTED;
   std::vector<XrActionSuggestedBinding> filtered;
   filtered.reserve(info.countSuggestedBindings);
+  std::string dropped;
   for (std::uint32_t i = 0; i < info.countSuggestedBindings; ++i) {
     const auto& b = info.suggestedBindings[i];
     const auto text = path_to_string(to_text, handle, b.binding);
-    if (supported_pico4_component(text, instance.has_palm_pose)) filtered.push_back(b);
+    if (supported_pico4_component(text, instance.has_palm_pose)) {
+      filtered.push_back(b);
+    } else if (!text.empty()) {
+      if (!dropped.empty()) dropped += ", ";
+      dropped += text;
+    }
   }
   if (filtered.empty()) return XR_ERROR_PATH_UNSUPPORTED;
   {
@@ -156,6 +166,11 @@ XrResult translate_bindings(Instance& instance, XrInstance handle,
     instance.translated_profiles[target] = info.interactionProfile;
     instance.translated_binding_counts[target] = filtered.size();
     pico_log::write("shim: mapped " + std::to_string(filtered.size()) + " bindings to " + target_profile_name);
+    if (!dropped.empty())
+      pico_log::write("shim: dropped for " + std::string(target_profile_name) + ": " + dropped);
+  } else {
+    pico_log::write("shim: failed to map " + std::to_string(filtered.size()) + " bindings to " +
+                    target_profile_name + " -> " + pico_log::result_name(res));
   }
   return res;
 }
@@ -301,6 +316,7 @@ XRAPI_ATTR XrResult XRAPI_CALL suggest_bindings(XrInstance handle,
     return XR_ERROR_FUNCTION_UNSUPPORTED;
 
   const auto source = path_to_string(to_text, handle, info->interactionProfile);
+  pico_log::write("shim: app suggested " + std::to_string(info->countSuggestedBindings) + " bindings for " + source);
   if (source == "/interaction_profiles/ext/eye_gaze_interaction" &&
       instance->emulates("XR_EXT_eye_gaze_interaction"))
     return XR_SUCCESS;

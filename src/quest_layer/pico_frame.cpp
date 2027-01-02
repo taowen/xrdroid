@@ -5,11 +5,15 @@
 #include "quest_layer/pico_layer.h"
 
 #include "common/android/pico_surface.h"
+#ifdef VENTURE_DEBUG_INPUT
+#include "quest_layer/debug_input.h"
+#endif
 #include "quest_layer/projection_depth.h"
 #include "runtime/xr/subimage_rect.h"
 
 #include <array>
 #include <cstdio>
+#include <cmath>
 #include <cstring>
 #include <ctime>
 #include <memory_resource>
@@ -21,6 +25,7 @@ struct Reference {
   std::shared_ptr<Instance> instance;
   XrSession session;
   bool retired = false;
+  XrReferenceSpaceType space_type = XR_REFERENCE_SPACE_TYPE_LOCAL;
 };
 
 struct Chain {
@@ -218,6 +223,7 @@ class FrameCrops {
   bool projection_submitted = false;
   bool passthrough_submitted = false;
   bool distinct_stereo = false;
+  std::uint64_t promoted_quad_mask = 0;
 
   const XrFrameEndInfo* apply(XrSession session, const XrFrameEndInfo* info) {
     if (!info || !info->layers || info->type != XR_TYPE_FRAME_END_INFO) return info;
@@ -255,6 +261,12 @@ class FrameCrops {
           distinct_stereo = true;
       }
       XrCompositionLayerProjectionView* views = nullptr;
+      bool any_clipped = false;
+#ifdef VENTURE_DEBUG_INPUT
+      const bool dbg_unrot = debug_input::has_view_offset();
+      const XrQuaternionf dbg_qinv = dbg_unrot ? debug_input::quat_conj(debug_input::view_offset_quat())
+                                               : XrQuaternionf{0.0f, 0.0f, 0.0f, 1.0f};
+#endif
       for (std::uint32_t j = 0; j < projection->viewCount; ++j) {
         const auto& view = projection->views[j];
         if (view.type != XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW) continue;
@@ -262,20 +274,32 @@ class FrameCrops {
         const auto next = attachments(session, view.next);
         PicoViews binding{};
         const bool cropped = clip(session, image, &binding);
+#ifdef VENTURE_DEBUG_INPUT
+        if (!cropped && next == view.next && !dbg_unrot) continue;
+#else
         if (!cropped && next == view.next) continue;
+#endif
         if (!views) views = copy(projection->views, projection->viewCount);
         views[j].subImage = image;
         views[j].next = next;
-        if (cropped && binding.mutable_stereo_fov && projection->viewCount == 2)
-          views[j].fov = xr::clipped_fov(view.fov, view.subImage.imageRect, image.imageRect,
-                                         binding.vulkan != flipped(*projection));
+#ifdef VENTURE_DEBUG_INPUT
+        if (dbg_unrot)
+          views[j].pose.orientation = debug_input::quat_mul(views[j].pose.orientation, dbg_qinv);
+#endif
+        if (cropped) {
+          any_clipped = true;
+          if (binding.mutable_stereo_fov && projection->viewCount == 2)
+            views[j].fov = xr::clipped_fov(view.fov, view.subImage.imageRect, image.imageRect,
+                                           binding.vulkan != flipped(*projection));
+        }
       }
       if (!views) continue;
       if (!layers) layers = copy(info->layers, info->layerCount);
       auto* adjusted = copy(projection);
       adjusted->views = views;
       layers[i] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(adjusted);
-      PICO_LOG_ONCE("shim: clipped a projection rectangle to its swapchain");
+      if (any_clipped)
+        PICO_LOG_ONCE("shim: clipped a projection rectangle to its swapchain");
     }
     // PICO's compositor treats PROJECTION layers as opaque over preceding QUAD
     // underlays even when XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT
@@ -303,7 +327,10 @@ class FrameCrops {
           if (!is_external_quad(session, src[i])) reordered[out++] = src[i];
         }
         for (std::uint32_t i = 0; i < proj_idx; ++i) {
-          if (is_external_quad(session, src[i])) reordered[out++] = src[i];
+          if (is_external_quad(session, src[i])) {
+            if (out < 64) promoted_quad_mask |= (std::uint64_t{1} << out);
+            reordered[out++] = src[i];
+          }
         }
         for (std::uint32_t i = proj_idx + 1; i < info->layerCount; ++i) {
           reordered[out++] = src[i];
@@ -318,6 +345,83 @@ class FrameCrops {
     return &frame;
   }
 };
+
+#ifdef VENTURE_DEBUG_INPUT
+void dump_layers(XrSession session, const XrFrameEndInfo* info) {
+  const std::uint32_t count = info && info->layers ? info->layerCount : 0;
+  pico_log::write("DEBUG layers count=" + std::to_string(count));
+  for (std::uint32_t i = 0; i < count; ++i) {
+    const auto* base = info->layers[i];
+    if (!base) {
+      pico_log::write("DEBUG layer " + std::to_string(i) + " null");
+      continue;
+    }
+    const char* kind = "OTHER";
+    switch (base->type) {
+      case XR_TYPE_COMPOSITION_LAYER_PROJECTION: kind = "PROJECTION"; break;
+      case XR_TYPE_COMPOSITION_LAYER_QUAD: kind = "QUAD"; break;
+      case XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR: kind = "CYLINDER"; break;
+      case XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR: kind = "EQUIRECT"; break;
+      case XR_TYPE_COMPOSITION_LAYER_EQUIRECT2_KHR: kind = "EQUIRECT2"; break;
+      case XR_TYPE_COMPOSITION_LAYER_PASSTHROUGH_FB: kind = "PASSTHROUGH"; break;
+      default: break;
+    }
+    char buf[320];
+    if (base->type == XR_TYPE_COMPOSITION_LAYER_QUAD) {
+      const auto* q = reinterpret_cast<const XrCompositionLayerQuad*>(base);
+      bool external = false;
+      std::uint32_t w = 0, h = 0;
+      {
+        std::lock_guard lock(swapchain_mutex);
+        const auto it = chains.find(q->subImage.swapchain);
+        if (it != chains.end() && it->second.session == session) {
+          external = it->second.external;
+          w = it->second.width;
+          h = it->second.height;
+        }
+      }
+      int space_type = -1;
+      {
+        std::lock_guard lock(space_mutex);
+        const auto it = references.find(q->space);
+        if (it != references.end()) space_type = static_cast<int>(it->second.space_type);
+      }
+      std::string next_info = "[";
+      std::string bias_info;
+      bool first = true;
+      for (const auto* n = static_cast<const XrBaseInStructure*>(q->next); n; n = n->next) {
+        if (!first) next_info += ",";
+        first = false;
+        next_info += std::to_string(static_cast<int>(n->type));
+        if (n->type == XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR) {
+          const auto* cb = reinterpret_cast<const XrCompositionLayerColorScaleBiasKHR*>(n);
+          char bb[96];
+          std::snprintf(bb, sizeof(bb), " rgba=(%.3f,%.3f,%.3f,%.3f)",
+                        cb->colorScale.r, cb->colorScale.g, cb->colorScale.b, cb->colorScale.a);
+          bias_info += bb;
+        }
+      }
+      next_info += "]";
+      const auto& rc = q->subImage.imageRect;
+      const auto& p = q->pose.position;
+      const auto& o = q->pose.orientation;
+      std::snprintf(buf, sizeof(buf),
+                    "DEBUG layer %u %s flags=0x%llx external=%d chain=%ux%u space=%d eye=%d "
+                    "rect=%d,%d,%dx%d size=%.3fx%.3f pos=(%.3f,%.3f,%.3f) rot=(%.3f,%.3f,%.3f,%.3f) "
+                    "next=%s%s",
+                    i, kind, static_cast<unsigned long long>(base->layerFlags), external ? 1 : 0, w, h,
+                    space_type, static_cast<int>(q->eyeVisibility),
+                    rc.offset.x, rc.offset.y, rc.extent.width, rc.extent.height,
+                    q->size.width, q->size.height, p.x, p.y, p.z, o.x, o.y, o.z, o.w,
+                    next_info.c_str(), bias_info.c_str());
+    } else {
+      std::snprintf(buf, sizeof(buf), "DEBUG layer %u %s type=%d flags=0x%llx",
+                    i, kind, static_cast<int>(base->type), static_cast<unsigned long long>(base->layerFlags));
+    }
+    pico_log::write(buf);
+  }
+}
+#endif
 
 }  // namespace
 
@@ -355,12 +459,15 @@ XRAPI_ATTR XrResult XRAPI_CALL end_frame(XrSession session, const XrFrameEndInfo
   auto& instance = *owner->instance;
   if (instance.retired_spaces.load(std::memory_order_relaxed) && info && (!info->layerCount || info->layers))
     collect_spaces(instance, session, *info);
-  thread_local ProjectionDepth depth;
-  const auto* compatible = depth.prepare(info);
-  if (compatible != info)
-    PICO_LOG_ONCE("Forwarding color projection without incomplete depth test");
   FrameCrops crops;
-  const auto* adjusted = crops.apply(session, compatible);
+  const auto* cropped = crops.apply(session, info);
+  thread_local ProjectionDepth depth;
+  const auto* adjusted = depth.prepare(cropped, crops.promoted_quad_mask);
+  if (adjusted != cropped)
+    PICO_LOG_ONCE("Forwarding composition layer without incomplete depth test");
+#ifdef VENTURE_DEBUG_INPUT
+  if (debug_input::consume_layer_dump()) dump_layers(session, adjusted);
+#endif
   const auto result = instance.end_frame(session, adjusted);
   if (XR_SUCCEEDED(result)) {
     if (crops.projection_submitted) PICO_LOG_ONCE("projection frame accepted");
@@ -388,18 +495,17 @@ XRAPI_ATTR XrResult XRAPI_CALL locate_views(XrSession session, const XrViewLocat
                   "shim: aligned PICO canted stereo views (%.2f deg) to parallel eye cameras", cant_deg);
     PICO_LOG_ONCE(std::string(msg));
   }
+#ifdef VENTURE_DEBUG_INPUT
+  if (debug_input::has_view_offset()) {
+    const XrQuaternionf qoff = debug_input::view_offset_quat();
+    for (std::uint32_t i = 0; i < *count; ++i)
+      views[i].pose.orientation = debug_input::quat_mul(views[i].pose.orientation, qoff);
+  }
+#endif
   return result;
 }
 
-// A runtime can refuse LOCAL_FLOOR even though the layer mapped Quest's legacy
-// floor space (XR_OCULUS_common_reference_spaces 1000043001) to it, e.g. when
-// XR_EXT_local_floor is unavailable or the host refuses it. OVRPlugin then
-// keeps a null app space and every xrEndFrame fails validation with
-// "layers[0]->space must not be XR_NULL_HANDLE". Emulate the floor space like
-// the standalone runtime does: LOCAL lowered to the measured STAGE floor
-// height, or STAGE itself when the floor height cannot be measured yet.
-XrReferenceSpaceCreateInfo emulated_floor_space(Instance& instance, XrSession session,
-                                                XrReferenceSpaceCreateInfo native) {
+static XrTime reference_time(Instance& instance) {
   using ConvertTimespecFn = XrResult(XRAPI_PTR*)(XrInstance, const struct timespec*, XrTime*);
   XrTime now = instance.predicted_time.load(std::memory_order_relaxed);
   if (now <= 0) {
@@ -413,6 +519,46 @@ XrReferenceSpaceCreateInfo emulated_floor_space(Instance& instance, XrSession se
       }
     }
   }
+  return now;
+}
+
+// Impress places its home panel on LOCAL -Z. PICO can retain an origin far
+// from the launch pose. Use one level origin per session so the scene, rays
+// and hit testing all stay in the same frame as the user moves.
+static XrPosef launch_origin(Instance& instance, XrSession session) {
+  XrPosef origin{{0, 0, 0, 1}, {}};
+  const auto now = reference_time(instance);
+  if (!now || !instance.locate_space || !instance.destroy_space) return origin;
+  XrSpace local{}, view{};
+  XrReferenceSpaceCreateInfo ref{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr, XR_REFERENCE_SPACE_TYPE_LOCAL, origin};
+  if (XR_FAILED(instance.create_reference_space(session, &ref, &local))) return origin;
+  ref.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
+  if (XR_SUCCEEDED(instance.create_reference_space(session, &ref, &view))) {
+    XrSpaceLocation loc{XR_TYPE_SPACE_LOCATION};
+    constexpr auto valid = XR_SPACE_LOCATION_ORIENTATION_VALID_BIT | XR_SPACE_LOCATION_POSITION_VALID_BIT;
+    if (XR_SUCCEEDED(instance.locate_space(view, local, now, &loc)) && (loc.locationFlags & valid) == valid) {
+      const auto& q = loc.pose.orientation;
+      const float yaw = std::atan2(2 * (q.x*q.z + q.w*q.y), 1 - 2 * (q.x*q.x + q.y*q.y));
+      origin.orientation = {0, std::sin(yaw/2), 0, std::cos(yaw/2)};
+      origin.position = loc.pose.position;
+      pico_log::write("Impress LOCAL launch yaw " + std::to_string(yaw));
+    }
+    instance.destroy_space(view);
+  }
+  instance.destroy_space(local);
+  return origin;
+}
+
+// A runtime can refuse LOCAL_FLOOR even though the layer mapped Quest's legacy
+// floor space (XR_OCULUS_common_reference_spaces 1000043001) to it, e.g. when
+// XR_EXT_local_floor is unavailable or the host refuses it. OVRPlugin then
+// keeps a null app space and every xrEndFrame fails validation with
+// "layers[0]->space must not be XR_NULL_HANDLE". Emulate the floor space like
+// the standalone runtime does: LOCAL lowered to the measured STAGE floor
+// height, or STAGE itself when the floor height cannot be measured yet.
+XrReferenceSpaceCreateInfo emulated_floor_space(Instance& instance, XrSession session,
+                                                XrReferenceSpaceCreateInfo native) {
+  const auto now = reference_time(instance);
   XrSpace local = XR_NULL_HANDLE;
   XrSpace stage = XR_NULL_HANDLE;
   const auto probe = [&](XrReferenceSpaceType type, XrSpace& out) {
@@ -447,7 +593,8 @@ XRAPI_ATTR XrResult XRAPI_CALL create_reference_space(XrSession session, const X
     const auto result = instance->create_reference_space(session, adjusted, space);
     if (XR_SUCCEEDED(result) && space && instance->destroy_space) {
       std::lock_guard lock(space_mutex);
-      references[*space] = {instance, session};
+      references[*space] = {instance, session, false,
+                            adjusted ? adjusted->referenceSpaceType : XR_REFERENCE_SPACE_TYPE_LOCAL};
     }
     return result;
   };
@@ -462,6 +609,21 @@ XRAPI_ATTR XrResult XRAPI_CALL create_reference_space(XrSession session, const X
       result = make(&host);
     }
     return result;
+  }
+  if (instance->impress_home && info && info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL) {
+    auto owner = find_session_state(session);
+    if (!owner) return XR_ERROR_HANDLE_INVALID;
+    std::call_once(owner->home_origin_once, [&] { owner->home_origin = launch_origin(*instance, session); });
+    auto host = *info;
+    const auto& origin = owner->home_origin;
+    const float a = origin.orientation.y, b = origin.orientation.w;
+    const auto& q = info->poseInReferenceSpace.orientation;
+    const auto& p = info->poseInReferenceSpace.position;
+    auto& pose = host.poseInReferenceSpace;
+    pose.orientation = {b*q.x+a*q.z, b*q.y+a*q.w, b*q.z-a*q.x, b*q.w-a*q.y};
+    pose.position = {origin.position.x + (1-2*a*a)*p.x + 2*a*b*p.z, origin.position.y + p.y,
+                     origin.position.z + (1-2*a*a)*p.z - 2*a*b*p.x};
+    return make(&host);
   }
   return make(info);
 }

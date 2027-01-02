@@ -582,6 +582,9 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
     if (!enabled(ext)) names.push_back(ext);
     return true;
   };
+  state->impress_home = std::string_view(info->applicationInfo.applicationName) ==
+                            "com.google.android.apps.youtube.vr.oculus" &&
+                        std::string_view(info->applicationInfo.engineName) == "Impress";
   state->has_pico_controller = enable_if_present("XR_BD_controller_interaction");
   state->has_palm_pose = enabled("XR_EXT_palm_pose");
   // Floor spaces and the clock the layer needs to emulate them when the

@@ -38,6 +38,7 @@
 namespace venture::quest_layer {
 
 struct Instance {
+  bool impress_home = false;
   XrInstance handle = XR_NULL_HANDLE;
   PFN_xrGetInstanceProcAddr next = nullptr;
   std::set<std::string, std::less<>> emulated;
@@ -106,6 +107,8 @@ struct Session {
   std::shared_ptr<Instance> instance;
   PicoViews views;
   FrameStats stats;
+  std::once_flag home_origin_once;
+  XrPosef home_origin{{0, 0, 0, 1}, {}};
   std::uint32_t id = 0;
   std::atomic<int> cpu_perf_level{-1};
   std::atomic<int> gpu_perf_level{-1};

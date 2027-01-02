@@ -14,6 +14,7 @@ inline std::atomic<PFN_xrStringToPath> s2p{nullptr};
 inline std::atomic<PFN_xrCreateAction> mk_act{nullptr};
 inline std::atomic<PFN_xrDestroyAction> rm_act{nullptr};
 inline std::atomic<PFN_xrCreateActionSpace> mk_spc{nullptr};
+inline std::atomic<PFN_xrCreateReferenceSpace> mk_ref{nullptr};
 inline std::atomic<PFN_xrDestroySpace> rm_spc{nullptr};
 inline std::atomic<PFN_xrSyncActions> sync{nullptr};
 inline std::atomic<PFN_xrGetActionStateBoolean> get_bool{nullptr};
@@ -50,6 +51,14 @@ inline XRAPI_ATTR XrResult XRAPI_CALL w_rm_act(XrAction action) {
 
 inline XRAPI_ATTR XrResult XRAPI_CALL w_mk_spc(XrSession sess, const XrActionSpaceCreateInfo* info, XrSpace* out) {
   auto fn = mk_spc.load(std::memory_order_acquire);
+  if (!fn) return XR_ERROR_FUNCTION_UNSUPPORTED;
+  const auto r = fn(sess, info, out);
+  if (XR_SUCCEEDED(r) && info && out) debug_input::apply(sess, info, out);
+  return r;
+}
+
+inline XRAPI_ATTR XrResult XRAPI_CALL w_mk_ref(XrSession sess, const XrReferenceSpaceCreateInfo* info, XrSpace* out) {
+  auto fn = mk_ref.load(std::memory_order_acquire);
   if (!fn) return XR_ERROR_FUNCTION_UNSUPPORTED;
   const auto r = fn(sess, info, out);
   if (XR_SUCCEEDED(r) && info && out) debug_input::apply(sess, info, out);
@@ -115,7 +124,7 @@ inline XRAPI_ATTR XrResult XRAPI_CALL w_loc_spc(XrSpace space, XrSpace base, XrT
   if (!fn) return XR_ERROR_FUNCTION_UNSUPPORTED;
   const auto r = fn(space, base, time, out);
   debug_input::observe(r, space, base, time, out);
-  if (XR_SUCCEEDED(r) && out) debug_input::apply(space, base, time, out);
+  if (XR_SUCCEEDED(r) && out) debug_input::apply(space, base, time, out, fn);
   return r;
 }
 
@@ -125,7 +134,8 @@ inline XRAPI_ATTR XrResult XRAPI_CALL w_loc_many(XrSession sess, const XrSpacesL
   if (!fn) return XR_ERROR_FUNCTION_UNSUPPORTED;
   const auto r = fn(sess, info, out);
   if (info && out) debug_input::observe(r, sess, info, out);
-  if (XR_SUCCEEDED(r) && info && out) debug_input::apply(sess, info, out);
+  if (XR_SUCCEEDED(r) && info && out)
+    debug_input::apply(sess, info, out, loc_spc.load(std::memory_order_acquire));
   return r;
 }
 
@@ -135,7 +145,8 @@ inline XRAPI_ATTR XrResult XRAPI_CALL w_loc_many_khr(XrSession sess, const XrSpa
   if (!fn) return XR_ERROR_FUNCTION_UNSUPPORTED;
   const auto r = fn(sess, info, out);
   if (info && out) debug_input::observe(r, sess, info, out);
-  if (XR_SUCCEEDED(r) && info && out) debug_input::apply(sess, info, out);
+  if (XR_SUCCEEDED(r) && info && out)
+    debug_input::apply(sess, info, out, loc_spc.load(std::memory_order_acquire));
   return r;
 }
 
@@ -149,6 +160,7 @@ inline PFN_xrVoidFunction wrap(std::string_view name, PFN_xrVoidFunction target)
   if (name == "xrCreateAction") return store(mk_act, &w_mk_act);
   if (name == "xrDestroyAction") return store(rm_act, &w_rm_act);
   if (name == "xrCreateActionSpace") return store(mk_spc, &w_mk_spc);
+  if (name == "xrCreateReferenceSpace") return store(mk_ref, &w_mk_ref);
   if (name == "xrDestroySpace") return store(rm_spc, &w_rm_spc);
   if (name == "xrSyncActions") return store(sync, &w_sync);
   if (name == "xrGetActionStateBoolean") return store(get_bool, &w_get_bool);

@@ -264,6 +264,8 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
         "(Landroid/content/Intent;Landroid/os/IBinder;Ljava/lang/String;I)I");
     g_sb_jni.lc_finish_activity = find_static_method(
         env, lc, "finishFromBinder", "(Landroid/os/IBinder;ILandroid/content/Intent;)Z");
+    g_sb_jni.lc_back_pressed = find_static_method(
+        env, lc, "onBackPressedFromBinder", "(Landroid/os/IBinder;Landroid/os/IBinder;)Z");
     g_sb_jni.lc_activity_destroyed = find_static_method(
         env, lc, "onDestroyedFromBinder", "(Landroid/os/IBinder;)Z");
     g_sb_jni.lc_activity_stopped = find_static_method(

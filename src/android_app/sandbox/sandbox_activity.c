@@ -241,6 +241,71 @@ static int acc_on_finish_activity(JNIEnv *env, SbBinderNode *n, transaction_code
     return sb_write_int_reply(out, ok ? 1 : 0) ? 1 : -1;
 }
 
+static int acc_on_back_pressed(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                               const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c; (void)fwd;
+    jlong saved = 0;
+    jobject jin = sb_wrap_parcel(env, in, &saved);
+    if (!jin) return 0;
+    (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, (jint)sp);
+    jobject token = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_strong_binder);
+    jobject callback = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_strong_binder);
+    (*env)->ExceptionClear(env);
+    sb_unwrap_parcel(env, jin, saved);
+    if (!token || !sb_is_virtual_token(env, token)) {
+        if (token) (*env)->DeleteLocalRef(env, token);
+        if (callback) (*env)->DeleteLocalRef(env, callback);
+        return 0;
+    }
+    if (g_sb_jni.lc_back_pressed) {
+        (void)(*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls,
+                                               g_sb_jni.lc_back_pressed, token, callback);
+    }
+    (*env)->DeleteLocalRef(env, token);
+    if (callback) (*env)->DeleteLocalRef(env, callback);
+    (*env)->ExceptionClear(env);
+    return sb_write_optional_empty_ok(out);
+}
+
+static int acc_on_move_activity_task_to_back(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                              const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n; (void)c;
+    jlong in_saved = 0, fwd_saved = 0;
+    jobject jin = sb_wrap_parcel(env, in, &in_saved);
+    if (!jin) return 0;
+    (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, (jint)sp);
+    jobject token = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_strong_binder);
+    jboolean non_root = (*env)->CallBooleanMethod(env, jin, g_sb_jni.parcel_read_bool);
+    (*env)->ExceptionClear(env);
+    sb_unwrap_parcel(env, jin, in_saved);
+    if (!token || !sb_is_virtual_token(env, token)) {
+        if (token) (*env)->DeleteLocalRef(env, token);
+        return 0;
+    }
+    if (!non_root && g_sb_jni.lc_is_root_token) {
+        jboolean is_root = (*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls,
+                                                           g_sb_jni.lc_is_root_token, token);
+        (*env)->ExceptionClear(env);
+        if (!is_root) {
+            (*env)->DeleteLocalRef(env, token);
+            return sb_write_bool_reply(env, out, 0) ? 1 : -1;
+        }
+    }
+    jobject host_tok = sb_get_host_token(env, token);
+    (*env)->DeleteLocalRef(env, token);
+    if (!host_tok) return sb_write_bool_reply(env, out, 0) ? 1 : -1;
+    jobject jfwd = sb_wrap_parcel(env, fwd, &fwd_saved);
+    int ok = 0;
+    if (jfwd) {
+        (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_strong_binder, host_tok);
+        (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_bool, non_root);
+        ok = !(*env)->ExceptionCheck(env);
+        (*env)->ExceptionClear(env);
+        sb_unwrap_parcel(env, jfwd, fwd_saved);
+    }
+    return ok ? 2 : 0;
+}
+
 static int acc_on_activity_destroyed(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                                      const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)fwd;
@@ -577,6 +642,8 @@ SB_HIDDEN void sb_install_activity_hooks(JNIEnv *env) {
     sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_startActivities"), handle_start_activities);
     sb_register_post_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_getRunningAppProcesses"), am_post_running_processes);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_finishActivity"), acc_on_finish_activity);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_onBackPressed"), acc_on_back_pressed);
+    sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_moveActivityTaskToBack"), acc_on_move_activity_task_to_back);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_finishActivityAffinity"), acc_on_finish_affinity);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_finishSubActivity"), acc_on_finish_sub_activity);
     sb_register_pre_hook(ACC_IFACE, sb_resolve_tx(env, ACC_STUB, "TRANSACTION_activityLocalRelaunch"), acc_on_virtual_token_noop);

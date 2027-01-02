@@ -5,13 +5,11 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
-import android.media.AudioManager;
 import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.Log;
-import android.view.KeyEvent;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.WeakHashMap;
@@ -48,6 +46,7 @@ final class SandboxLifecycle {
     private static final class PendingHostSwitch {
         final boolean targetVr;
         final List<Runnable> launches = new ArrayList<>();
+        boolean resumePlayback;
         final List<Runnable> finishes = new ArrayList<>();
 
         PendingHostSwitch(boolean targetVr) {
@@ -125,15 +124,7 @@ final class SandboxLifecycle {
 
     static boolean needsVrWindow(String pkg, String activity, ManifestXml.ParsedManifest manifest) {
         if (activity == null || isExplicitPanelWindow(pkg, activity, manifest)) return false;
-        // YouTube's panel also advertises VR. Its private playback Activities
-        // (legacy and Impress XR renderer) can be launched by explicit component
-        // without an intent filter.
-        if ("com.google.android.apps.youtube.vr.oculus".equals(pkg)) {
-            return "com.google.android.apps.youtube.vr.activities.InternalYouTubeVrActivity".equals(activity)
-                    || "com.google.android.apps.youtube.vr.activities.impress.InternalYouTubeVrImpressActivity".equals(activity)
-                    || "com.google.android.apps.youtube.vr.activities.impress.YouTubeVrImpressActivity".equals(activity)
-                    || "com.google.android.apps.youtube.vr.activities.YouTubeVrActivity".equals(activity);
-        }
+        if (GuestQuirks.forcesVrWindow(pkg, activity)) return true;
         if (manifest == null) return false;
         for (ManifestXml.ActivityEntry entry : manifest.activities) {
             boolean matches = activity.equals(entry.name)
@@ -214,6 +205,8 @@ final class SandboxLifecycle {
         final Intent play = new Intent(intent);
         final Runnable launch = makePendingLaunch(play, caller, who, code);
         final PendingHostSwitch pending = new PendingHostSwitch(targetVr);
+        pending.resumePlayback = GuestQuirks.hasVideoAudio(fromHost);
+        Log.i(TAG, "Host switch resumePlayback=" + pending.resumePlayback);
         pending.launches.add(launch);
         final Context fallbackCtx;
         synchronized (SandboxLifecycle.class) {
@@ -341,41 +334,13 @@ final class SandboxLifecycle {
             }
             if (idle) {
                 finishAllHostsIfIdle();
-            } else if (host.isVrMode() && prevHost != null && !prevHost.isVrMode()) {
-                scheduleYouTubeVrPlaybackResume(host);
+            } else if (pending.resumePlayback && prevHost != null && prevHost.isVrMode() != host.isVrMode()) {
+                GuestQuirks.resumeMedia(host);
             }
             return;
         }
         if (callResume) {
             onHostResume();
-        }
-    }
-
-    private static void scheduleYouTubeVrPlaybackResume(final StubActivity vrHost) {
-        if (!"com.google.android.apps.youtube.vr.oculus".equals(SandboxPackageStore.guestPackage())) {
-            return;
-        }
-        // YouTubeVrPanel2Activity.onPause() pauses the shared MedialibPlayer
-        // during 2D -> VR switch, leaving InternalYouTubeVrImpressActivity stuck
-        // on the first paused frame after attaching its VR MediaView. Dispatch
-        // KEYCODE_MEDIA_PLAY once the VR surface is ready if playback is paused.
-        final Handler main = new Handler(Looper.getMainLooper());
-        final long[] delaysMs = {1800L, 3200L};
-        for (final long delay : delaysMs) {
-            main.postDelayed(new Runnable() {
-                @Override public void run() {
-                    if (sHost != vrHost || vrHost.isFinishing() || vrHost.isDestroyed()) return;
-                    try {
-                        AudioManager am = (AudioManager) vrHost.getSystemService(Context.AUDIO_SERVICE);
-                        if (am == null || am.isMusicActive()) return;
-                        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_MEDIA_PLAY));
-                        am.dispatchMediaKeyEvent(new KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_MEDIA_PLAY));
-                        Log.i(TAG, "Dispatched KEYCODE_MEDIA_PLAY after 2D->VR handoff (" + delay + "ms)");
-                    } catch (Throwable t) {
-                        Log.w(TAG, "Media play resume failed: " + t.getMessage());
-                    }
-                }
-            }, delay);
         }
     }
 
@@ -559,7 +524,33 @@ final class SandboxLifecycle {
             return true;
         }
         resumeTopIfPaused();
+        finishEmptyInactiveHosts();
         return true;
+    }
+
+    private static void finishEmptyInactiveHosts() {
+        final StubActivity inactive;
+        synchronized (SandboxLifecycle.class) {
+            if (sPendingHost != null || sStack.isEmpty() || sHost == null) return;
+            inactive = sHost.isVrMode() ? sPanelHost : sVrHost;
+            if (!isEmptyInactiveHost(inactive)) return;
+        }
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override public void run() {
+                synchronized (SandboxLifecycle.class) {
+                    if (!isEmptyInactiveHost(inactive)) return;
+                }
+                StubActivity.finishActivity(inactive);
+            }
+        });
+    }
+
+    // Recheck after posting in case the window was reused for a new launch.
+    private static boolean isEmptyInactiveHost(StubActivity host) {
+        if (host == null || host == sHost || sPendingHost != null
+                || host.isFinishing() || host.isDestroyed()) return false;
+        return host.isVrMode() ? host == sVrHost && !hasEntriesForTokenLocked(sVrToken)
+                               : host == sPanelHost && !hasEntriesForTokenLocked(sPanelToken);
     }
 
     private static boolean handleEmptyStackAfterRemoval() {
@@ -775,6 +766,9 @@ final class SandboxLifecycle {
                 Log.w(TAG, "ClearTop destroy failed for " + victim.className + ": " + t.getMessage());
             }
         }
+        if (!toDestroy.isEmpty()) {
+            finishEmptyInactiveHosts();
+        }
         if (reuseTarget != null) {
             boolean needResumeReused = false;
             synchronized (SandboxLifecycle.class) {
@@ -891,6 +885,7 @@ final class SandboxLifecycle {
             }
         }
         resumeTopIfPaused();
+        finishEmptyInactiveHosts();
         return true;
     }
 
@@ -910,6 +905,7 @@ final class SandboxLifecycle {
                 return true;
             }
         }
+        Log.i(TAG, "Finishing guest Activity: " + entry.className);
         try {
             SandboxTransactions.dispatchDestroyTransaction(token, true);
         } catch (Throwable t) {
@@ -939,7 +935,28 @@ final class SandboxLifecycle {
             }
             if (!found) return false;
         }
-        handleEmptyStackAfterRemoval();
+        if (!handleEmptyStackAfterRemoval()) {
+            finishEmptyInactiveHosts();
+        }
+        return true;
+    }
+
+    static boolean onBackPressedFromBinder(IBinder token, IBinder callback) {
+        if (!isVirtualToken(token)) return false;
+        Log.i(TAG, "onBackPressedFromBinder for virtual token (callback=" + (callback != null) + ")");
+        if (callback == null) {
+            finishFromBinder(token, android.app.Activity.RESULT_CANCELED, null);
+            return true;
+        }
+        try {
+            Object cb = Class.forName("android.app.IRequestFinishCallback$Stub")
+                    .getMethod("asInterface", IBinder.class)
+                    .invoke(null, callback);
+            cb.getClass().getMethod("requestFinish").invoke(cb);
+        } catch (Throwable t) {
+            Log.w(TAG, "requestFinish failed, finishing directly: " + t.getMessage());
+            finishFromBinder(token, android.app.Activity.RESULT_CANCELED, null);
+        }
         return true;
     }
 
