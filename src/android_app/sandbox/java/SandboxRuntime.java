@@ -255,7 +255,19 @@ final class SandboxRuntime {
             registerOptionalPrefix("/sdcard/Android/obb/" + guestPkg, externalObbDir, false);
         } else {
             File obbDir = new File(buildDir, "obb_view");
-            if (!obbDir.isDirectory()) obbDir = layout.obb;
+            // A metadata-only install creates an empty view under the read-only APK
+            // tree. Let the guest create its own files (e.g. DASH manifests) in its
+            // writable OBB directory. Keep populated views and their markers intact.
+            if (!obbDir.isDirectory()) {
+                obbDir = layout.obb;
+            } else if (layout.obb != null) {
+                try (java.nio.file.DirectoryStream<java.nio.file.Path> entries =
+                             Files.newDirectoryStream(obbDir.toPath())) {
+                    if (!entries.iterator().hasNext()) obbDir = layout.obb;
+                } catch (IOException e) {
+                    Log.w(TAG, "Cannot inspect OBB view, keeping mounted view", e);
+                }
+            }
             if (obbDir != null) {
                 registerOptionalPrefix("/storage/emulated/0/Android/obb/" + guestPkg, obbDir, false);
                 registerOptionalPrefix("/sdcard/Android/obb/" + guestPkg, obbDir, false);
