@@ -145,6 +145,22 @@ public final class GameStore {
         }
     }
 
+    // Never replace a legacy copy with a redirect based on file length alone.
+    private static boolean sameContent(Path a, Path b, long size) throws IOException {
+        try (java.io.DataInputStream left = new java.io.DataInputStream(Files.newInputStream(a));
+             java.io.DataInputStream right = new java.io.DataInputStream(Files.newInputStream(b))) {
+            byte[] x = new byte[65536], y = new byte[x.length];
+            while (size > 0) {
+                int count = (int) Math.min(x.length, size);
+                left.readFully(x, 0, count);
+                right.readFully(y, 0, count);
+                if (!java.util.Arrays.equals(x, y)) return false;
+                size -= count;
+            }
+            return left.read() == -1 && right.read() == -1;
+        }
+    }
+
     // Validate the whole plan before converting any previous installation.
     // The native registration table in seccomp_internal.h has 256 entries.
     private static TreeMap<String, String> planExpansions(Path folder, JSONArray files,
@@ -168,7 +184,7 @@ public final class GameStore {
                 BasicFileAttributes before = Files.readAttributes(dest, BasicFileAttributes.class,
                         LinkOption.NOFOLLOW_LINKS);
                 if (before.size() != 0) {
-                    if (before.size() != source.length())
+                    if (before.size() != source.length() || !sameContent(dest, source.toPath(), before.size()))
                         throw new IOException("Existing OBB differs from the library: " + name);
                     copies.put(dest, before);
                 }

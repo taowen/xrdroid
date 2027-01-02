@@ -197,7 +197,20 @@ public final class PackagedGuestTest {
         Path hostLibDir = Files.createDirectories(root.resolve("host-libs"));
         Path hostPlatform = hostLibDir.resolve("libovrplatformloader.so");
         Files.write(hostPlatform, new byte[]{1, 2, 3, 4});
-        base.host.nativeLibraryDir = hostLibDir.getPath();
+        for (String adapter : Arrays.asList("libopenxr_loader.so", "libvrapi.so",
+                "libvrintegrationloader.so", "libventure_quest_layer.so", "libventure_gles.so")) {
+            Files.write(hostLibDir.resolve(adapter), new byte[]{1});
+        }
+        String previousDir = base.host.nativeLibraryDir;
+        base.host.nativeLibraryDir = hostLibDir.toString();
+        try {
+            checkPlatformRedirects(base, root, hostPlatform);
+        } finally {
+            base.host.nativeLibraryDir = previousDir;
+        }
+    }
+
+    private static void checkPlatformRedirects(Base base, Path root, Path hostPlatform) throws Exception {
 
         // 1) A non-Meta library named libOVRPlatform64_1.so must NOT be redirected.
         Path decoyDir = Files.createDirectories(root.resolve("plat-decoy"));
@@ -883,7 +896,11 @@ public final class PackagedGuestTest {
             Path sym = new File(base.getFilesDir(), "sym").toPath();
             Os.symlink(hostSave.getPath(), sym.toString());
             String target = Files.readSymbolicLink(sym).toString();
-            check(hostSave.getPath().equals(target), "readlinkat reverse-translate mismatch: " + target);
+            // The virtual package advertises /data/user/0/<pkg>, not the fixture root.
+            check(("/data/user/0/" + pkg + "/files/save").equals(target),
+                    "readlinkat reverse-translate mismatch: " + target);
+            check(Files.isSameFile(hostSave.toPath(), new File(target).toPath()),
+                    "virtual link target does not resolve to the saved file");
             Files.delete(sym);
             File tmpOps = new File(base.getFilesDir(), "tmp-ops");
             File tmpLink = new File(base.getFilesDir(), "tmp-link");
