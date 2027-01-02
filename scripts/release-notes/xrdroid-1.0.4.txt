@@ -1,0 +1,6 @@
+XRdroid 1.0.4（PICO Space Pro）
+
+- 新增多进程远程/隔离客体服务池（:svc1..:svc8）并正确转发 updateServiceGroup 与 unbindService 代理，修复 4XVR 内置 GeckoView 浏览器打开网页闪退的问题。
+- 优化平台回退逻辑：未登录或 Meta 拒绝应用凭证时自动回退至本地平台实现，社交接口返回空结果；统一 Meta 登录与 OBB 资源下载流程。
+- 统一 2D/VR 宿主切换策略并重构 SandboxLifecycle；修复 Photon VR180 沉浸模式遮挡、手势输入及解码器预载；修复 Just Dance VR 空间对齐与 H3VR2 扩展 OBB 只读降级。
+- 支持导入游戏数据目录与 Unity 翻译适配。
