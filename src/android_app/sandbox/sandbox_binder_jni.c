@@ -137,7 +137,6 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.lp_creator = load_creator(env, "android/view/WindowManager$LayoutParams");
     g_sb_jni.cn_creator = load_creator(env, "android/content/ComponentName");
     g_sb_jni.vp_creator = load_creator(env, "android/content/pm/VersionedPackage");
-    g_sb_jni.attr_src_creator = load_creator(env, "android/content/AttributionSource");
     g_sb_jni.attr_state_creator = load_creator(env, "android/content/AttributionSourceState");
     g_sb_jni.cp_holder_creator = load_creator(env, "android/app/ContentProviderHolder");
     g_sb_jni.prov_info_creator = load_creator(env, "android/content/pm/ProviderInfo");
@@ -185,8 +184,6 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
                                                       "(Ljava/lang/String;)[Ljava/lang/String;");
     g_sb_jni.uri_parse = find_static_method(env, g_sb_jni.uri_cls, "parse",
                                             "(Ljava/lang/String;)Landroid/net/Uri;");
-    g_sb_jni.uri_get_authority = find_method(env, g_sb_jni.uri_cls, "getAuthority",
-                                             "()Ljava/lang/String;");
 
     jclass ps = g_sb_jni.pkg_store_cls;
     g_sb_jni.ps_get_pkg_info = find_static_method(env, ps, "getPackageInfo",

@@ -302,7 +302,10 @@ final class SandboxRuntime {
     }
 
     private static boolean containsHostArtifact(String s) {
-        return s.contains("libnative.so") || s.contains("libvhost.so") || s.contains("sanbuff");
+        return s.contains("libxrdroid_seccomp.so")
+                || s.contains("libxrdroid_ignored.so")
+                || s.contains("libventure_")
+                || s.contains("com.xrdroid.venture");
     }
 
     private static void registerOptionalDir(File hostDir, File guestDir) {

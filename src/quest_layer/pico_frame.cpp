@@ -28,6 +28,7 @@ struct Chain {
   XrSession session;
   std::uint32_t width = 0, height = 0, mip_count = 1;
   PicoViews views;
+  bool external = false;
   bool flip_external = false;
 #ifdef XR_USE_GRAPHICS_API_VULKAN
   XrSwapchainStateSamplerVulkanFB vulkan = xr::default_sampler();
@@ -78,7 +79,7 @@ void remember_chain(XrSession session, XrSwapchain handle, const XrSwapchainCrea
   if (!owner) return;
   const bool flip_external = external && owner->views.vulkan;
   std::lock_guard lock(swapchain_mutex);
-  chains[handle] = {owner->instance, session, info.width, info.height, info.mipCount, owner->views, flip_external};
+  chains[handle] = {owner->instance, session, info.width, info.height, info.mipCount, owner->views, external, flip_external};
 }
 
 void collect_spaces(Instance& instance, XrSession session, const XrFrameEndInfo& info) {
@@ -196,6 +197,15 @@ class FrameCrops {
     return reinterpret_cast<const XrCompositionLayerBaseHeader*>(result);
   }
 
+  static bool is_external_quad(XrSession session, const XrCompositionLayerBaseHeader* base) {
+    if (!base || base->type != XR_TYPE_COMPOSITION_LAYER_QUAD) return false;
+    const auto* q = reinterpret_cast<const XrCompositionLayerQuad*>(base);
+    if (!q->subImage.swapchain) return false;
+    std::lock_guard lock(swapchain_mutex);
+    const auto it = chains.find(q->subImage.swapchain);
+    return it != chains.end() && it->second.session == session && it->second.external;
+  }
+
   static bool flipped(const XrCompositionLayerProjection& projection) {
     for (auto* item = static_cast<const XrBaseInStructure*>(projection.next); item; item = item->next)
       if (item->type == XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB)
@@ -284,22 +294,22 @@ class FrameCrops {
           proj_idx = i;
           break;
         }
-        if (b->type == XR_TYPE_COMPOSITION_LAYER_QUAD) has_underlay_quad = true;
+        if (is_external_quad(session, b)) has_underlay_quad = true;
       }
       if (has_underlay_quad && proj_idx < info->layerCount) {
         auto* reordered = copy(src, info->layerCount);
         std::uint32_t out = 0;
         for (std::uint32_t i = 0; i <= proj_idx; ++i) {
-          if (!src[i] || src[i]->type != XR_TYPE_COMPOSITION_LAYER_QUAD) reordered[out++] = src[i];
+          if (!is_external_quad(session, src[i])) reordered[out++] = src[i];
         }
         for (std::uint32_t i = 0; i < proj_idx; ++i) {
-          if (src[i] && src[i]->type == XR_TYPE_COMPOSITION_LAYER_QUAD) reordered[out++] = src[i];
+          if (is_external_quad(session, src[i])) reordered[out++] = src[i];
         }
         for (std::uint32_t i = proj_idx + 1; i < info->layerCount; ++i) {
           reordered[out++] = src[i];
         }
         layers = reordered;
-        PICO_LOG_ONCE("shim: promoted underlay quad layer above projection for PICO compositor");
+        PICO_LOG_ONCE("shim: promoted external AndroidSurface underlay quad above projection");
       }
     }
     if (!layers) return info;

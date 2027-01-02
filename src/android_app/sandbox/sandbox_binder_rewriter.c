@@ -34,6 +34,39 @@ static const char *next_sig_token(const char *cursor, char *out, size_t cap) {
     return cursor;
 }
 
+// PICO OS treats VirtualDisplays without an "ns_" prefix as separate spatial
+// panels; prefix guest VirtualDisplayConfig.mName so offscreen XR view surfaces
+// (e.g. YouTube VR's DirectAndroidViewVirtualWindow) stay non-spatial.
+static void rewrite_virtual_display_config(JNIEnv *env, jobject obj, int *modified) {
+    jclass vd_cls = (*env)->GetObjectClass(env, obj);
+    jfieldID name_fid = vd_cls ? (*env)->GetFieldID(env, vd_cls, "mName", "Ljava/lang/String;") : NULL;
+    if (name_fid) {
+        jstring jname = (jstring)(*env)->GetObjectField(env, obj, name_fid);
+        if (jname) {
+            const char *utf = (*env)->GetStringUTFChars(env, jname, NULL);
+            if (utf) {
+                int already = (utf[0] == 'n' || utf[0] == 'N') &&
+                              (utf[1] == 's' || utf[1] == 'S') &&
+                              utf[2] == '_';
+                if (!already) {
+                    char buf[256];
+                    snprintf(buf, sizeof(buf), "ns_%s", utf);
+                    jstring jnew = (*env)->NewStringUTF(env, buf);
+                    if (jnew) {
+                        (*env)->SetObjectField(env, obj, name_fid, jnew);
+                        (*env)->DeleteLocalRef(env, jnew);
+                        if (modified) *modified = 1;
+                    }
+                }
+                (*env)->ReleaseStringUTFChars(env, jname, utf);
+            }
+            (*env)->DeleteLocalRef(env, jname);
+        }
+    }
+    if (vd_cls) (*env)->DeleteLocalRef(env, vd_cls);
+    (*env)->ExceptionClear(env);
+}
+
 static int rewrite_one_field(JNIEnv *env, jobject jin, jobject jfwd, const char *tok, int *modified) {
     if (strcmp(tok, "[Ljava/lang/String;") == 0) {
         if (!g_sb_jni.parcel_create_str_arr || !g_sb_jni.parcel_write_str_arr) return 0;
@@ -168,33 +201,7 @@ static int rewrite_one_field(JNIEnv *env, jobject jin, jobject jfwd, const char 
                 return 0;
             }
             if (obj && strcmp(tok, "Landroid/hardware/display/VirtualDisplayConfig;") == 0) {
-                jclass vd_cls = (*env)->GetObjectClass(env, obj);
-                jfieldID name_fid = vd_cls ? (*env)->GetFieldID(env, vd_cls, "mName", "Ljava/lang/String;") : NULL;
-                if (name_fid) {
-                    jstring jname = (jstring)(*env)->GetObjectField(env, obj, name_fid);
-                    if (jname) {
-                        const char *utf = (*env)->GetStringUTFChars(env, jname, NULL);
-                        if (utf) {
-                            int already = (utf[0] == 'n' || utf[0] == 'N') &&
-                                          (utf[1] == 's' || utf[1] == 'S') &&
-                                          utf[2] == '_';
-                            if (!already) {
-                                char buf[256];
-                                snprintf(buf, sizeof(buf), "ns_%s", utf);
-                                jstring jnew = (*env)->NewStringUTF(env, buf);
-                                if (jnew) {
-                                    (*env)->SetObjectField(env, obj, name_fid, jnew);
-                                    (*env)->DeleteLocalRef(env, jnew);
-                                    if (modified) *modified = 1;
-                                }
-                            }
-                            (*env)->ReleaseStringUTFChars(env, jname, utf);
-                        }
-                        (*env)->DeleteLocalRef(env, jname);
-                    }
-                }
-                if (vd_cls) (*env)->DeleteLocalRef(env, vd_cls);
-                (*env)->ExceptionClear(env);
+                rewrite_virtual_display_config(env, obj, modified);
             }
             (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_typed_object, obj, (jint)0);
             int werr = (*env)->ExceptionCheck(env);

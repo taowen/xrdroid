@@ -215,6 +215,9 @@ final class SandboxLifecycle {
         pending.launches.add(launch);
         final Context fallbackCtx;
         synchronized (SandboxLifecycle.class) {
+            if (sPendingHost != null) {
+                pending.finishes.addAll(sPendingHost.finishes);
+            }
             sPendingHost = pending;
             if (fromHost != null && !fromHost.isFinishing() && !fromHost.isDestroyed()) {
                 fallbackCtx = fromHost;
@@ -719,8 +722,14 @@ final class SandboxLifecycle {
                 }
             }
         }
-        if (pauseTop != null && !pauseTop.paused) {
-            pauseTop.paused = true;
+        boolean needPauseTop = false;
+        synchronized (SandboxLifecycle.class) {
+            if (pauseTop != null && !pauseTop.paused) {
+                pauseTop.paused = true;
+                needPauseTop = true;
+            }
+        }
+        if (needPauseTop) {
             try {
                 SandboxTransactions.dispatchPauseTransaction(pauseTop.token);
             } catch (Throwable t) {
@@ -735,8 +744,14 @@ final class SandboxLifecycle {
             }
         }
         if (reuseTarget != null) {
-            if (reuseTarget.paused) {
-                reuseTarget.paused = false;
+            boolean needResumeReused = false;
+            synchronized (SandboxLifecycle.class) {
+                if (reuseTarget.paused) {
+                    reuseTarget.paused = false;
+                    needResumeReused = true;
+                }
+            }
+            if (needResumeReused) {
                 try {
                     SandboxTransactions.dispatchResumeTransaction(reuseTarget.token);
                 } catch (Throwable t) {
@@ -787,9 +802,13 @@ final class SandboxLifecycle {
                 }
             }
             sStack.add(new Entry(token, info.name, affinity, effCaller, effWho, effReq));
+            if (prevTop != null && !prevTop.paused) {
+                prevTop.paused = true;
+            } else {
+                prevTop = null;
+            }
         }
-        if (prevTop != null && !prevTop.paused) {
-            prevTop.paused = true;
+        if (prevTop != null) {
             try {
                 SandboxTransactions.dispatchPauseTransaction(prevTop.token);
             } catch (Throwable t) {
@@ -892,7 +911,7 @@ final class SandboxLifecycle {
         return true;
     }
 
-    static boolean onStoppedFromBinder(IBinder token) {
+    static synchronized boolean onStoppedFromBinder(IBinder token) {
         Entry e = findEntry(token);
         if (e == null) return false;
         e.paused = true;

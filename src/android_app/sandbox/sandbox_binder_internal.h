@@ -105,7 +105,6 @@ typedef struct {
     jobject lp_creator;
     jobject cn_creator;
     jobject vp_creator;
-    jobject attr_src_creator;
     jobject attr_state_creator;
     jobject cp_holder_creator;
     jobject prov_info_creator;
@@ -135,7 +134,6 @@ typedef struct {
     jmethodID intent_set_data;
     jmethodID intent_get_str_array_extra;
     jmethodID uri_parse;
-    jmethodID uri_get_authority;
 
     jmethodID ps_get_pkg_info;
     jmethodID ps_get_app_info;
