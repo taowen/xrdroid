@@ -4,7 +4,9 @@
 #include <cstdlib>
 #include <memory>
 #include <set>
+#include <string_view>
 #include <unordered_map>
+#include <utility>
 
 #include "common/log.h"
 #include "common/meta/store.h"
@@ -70,6 +72,119 @@ std::shared_ptr<AssetService> obb_asset_service(const AppIdentity& app, const Na
     return {};
   }
 }
+
+bool credential_fallback_error(Error error) {
+  return error.code == ErrorCode::unavailable || error.code == ErrorCode::unauthenticated ||
+         error.code == ErrorCode::not_entitled;
+}
+
+// A signed-in launch normally uses the Meta account's application credentials.
+// When Meta refuses them for the app id the game declares (a local import with
+// an app id Meta does not issue tokens for, or a server error), the game still
+// starts on the offline viewer instead of failing platform initialization.
+class OfflineFallbackProvider final : public Provider {
+ public:
+  OfflineFallbackProvider(std::shared_ptr<Provider> online, std::shared_ptr<Provider> offline)
+      : online_(std::move(online)), offline_(std::move(offline)) {}
+
+  Error prepare() override {
+    Error error;
+    try {
+      error = online_->prepare();
+    } catch (...) {
+      error = failure(ErrorCode::unavailable);
+    }
+    if (!error) {
+      // The broker relayed an identity error with the credentials packet
+      // (-20003 for an app id Meta will not issue a token for); asking for
+      // the viewer detects it before the guest initializes.
+      try {
+        error = online_->logged_in_user({}).error;
+      } catch (...) {
+        error = failure(ErrorCode::unavailable);
+      }
+    }
+    if (error && credential_fallback_error(error)) {
+      use_offline(error);
+      return {};
+    }
+    return error;
+  }
+  void declare_app_id(std::string_view id) override {
+    online_->declare_app_id(id);
+    offline_->declare_app_id(id);
+  }
+  Result entitlement(std::stop_token stop) override {
+    return with_fallback([&] { return online_->entitlement(stop); },
+                         [&] { return offline_->entitlement(stop); });
+  }
+  Result logged_in_user(std::stop_token stop) override {
+    return with_fallback([&] { return online_->logged_in_user(stop); },
+                         [&] { return offline_->logged_in_user(stop); });
+  }
+  Result access_token(std::stop_token stop) override {
+    return with_fallback([&] { return online_->access_token(stop); },
+                         [&] { return offline_->access_token(stop); });
+  }
+  Result user_proof(std::stop_token stop) override {
+    return with_fallback([&] { return online_->user_proof(stop); },
+                         [&] { return offline_->user_proof(stop); });
+  }
+  Result heartbeat(std::string_view options, std::stop_token stop) override {
+    if (offline()) return offline_->heartbeat(options, stop);
+    try {
+      return online_->heartbeat(options, stop);
+    } catch (...) {
+      return {failure(ErrorCode::unavailable)};
+    }
+  }
+  Result service(std::string_view name, const RequestArgs& args, std::stop_token stop) override {
+    return with_fallback([&] { return online_->service(name, args, stop); },
+                         [&] { return offline_->service(name, args, stop); });
+  }
+  HttpResponse graph_request(HttpRequest request, std::stop_token stop) override {
+    if (offline()) return offline_->graph_request(HttpRequest{}, stop);
+    HttpResponse response;
+    try {
+      response = online_->graph_request(std::move(request), stop);
+    } catch (...) {
+      response = HttpResponse{0, {}, failure(ErrorCode::unavailable)};
+    }
+    if (response.error && credential_fallback_error(response.error)) {
+      use_offline(response.error);
+      return offline_->graph_request(HttpRequest{}, stop);
+    }
+    return response;
+  }
+
+ private:
+  bool offline() const { return offline_active_.load(std::memory_order_acquire); }
+  void use_offline(Error error) {
+    if (!offline_active_.exchange(true, std::memory_order_acq_rel))
+      log::warn("ovrplatform",
+                "Meta credentials unavailable for this game (error {}); continuing with the offline platform",
+                static_cast<int>(error.code));
+  }
+  template <class Online, class Offline>
+  Result with_fallback(Online online, Offline offline_call) {
+    if (offline()) return offline_call();
+    Result result;
+    try {
+      result = online();
+    } catch (...) {
+      result.error = failure(ErrorCode::unavailable);
+    }
+    if (result.error && credential_fallback_error(result.error)) {
+      use_offline(result.error);
+      return offline_call();
+    }
+    return result;
+  }
+
+  std::shared_ptr<Provider> online_;
+  std::shared_ptr<Provider> offline_;
+  std::atomic_bool offline_active_{false};
+};
 }  // namespace
 
 BrokerIdentity broker_identity(const BrokerCall& broker) {
@@ -130,13 +245,16 @@ void NativePlatform::start() {
     broker = [error](const Json&) { return Json{{"error", static_cast<int>(error)}}; };
   }
   // With a signed-in Meta account, identity, user proof and access token come
-  // from that account through the broker. A signed-out launch (a local import
-  // started without signing in) keeps the original pure-offline viewer
-  // identity and answers, as does a signed-out store launch the host allows.
-  // Store-side answers (entitlement, IAP, assets, achievements, leaderboards)
-  // stay on the local arctrl logic in both cases.
-  auto provider = signed_in ? brokered_provider(identity_.app, identity_.account, broker, config.http)
-                            : offline_provider();
+  // from that account through the broker; if Meta refuses the app's
+  // credentials the provider falls back to the offline viewer. A signed-out
+  // launch uses the offline viewer directly. Store-side answers (entitlement,
+  // IAP, assets, achievements, leaderboards) stay on the local arctrl logic.
+  std::shared_ptr<Provider> provider;
+  if (signed_in)
+    provider = std::make_shared<OfflineFallbackProvider>(
+        brokered_provider(identity_.app, identity_.account, broker, config.http), offline_provider());
+  else
+    provider = offline_provider();
   session_ = std::make_unique<Session>(identity_.app, provider, std::move(memory));
   if (!config.obb_dir.empty()) seed_local_store_from_plan(*session_, config.obb_dir / "plan.json");
   register_offline_handlers(*session_, config.obb_dir.string());
