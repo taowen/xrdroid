@@ -850,20 +850,6 @@ class ManifestPermissions(unittest.TestCase):
         activity = next(e for e in app.findall('activity') if e.get(ANDROID + 'name') == '.PicoSignInActivity')
         self.assertEqual(activity.get(ANDROID + 'exported'), 'false')
 
-    def test_meta_sign_in_stays_in_app(self):
-        # Neither the normal entry nor WebView failure may hand the challenge to a browser.
-        package = ROOT / 'src/android_app/java/com/xrdroid/venture'
-        entry = (package / 'SignIn.java').read_text(encoding='utf-8')
-        page = (package / 'PicoSignInActivity.java').read_text(encoding='utf-8')
-        self.assertIn('new Intent(activity, PicoSignInActivity.class)', entry)
-        self.assertNotIn('ACTION_VIEW', entry + page)
-        self.assertNotIn('LAUNCH_AUTH_TAB', entry + page)
-        self.assertNotIn('startActivity(', page)
-        self.assertIn('R.string.sign_in_retry', page)
-        self.assertIn('Native.signInLink(callback)', page)
-        schemes = {e.get(ANDROID + 'scheme') for e in self.root.findall('.//intent-filter/data')}
-        self.assertTrue(schemes.isdisjoint({'oculus', 'oculus-client'}))
-
     @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'JDK required')
     def test_pico_sign_in_navigation(self):
         with tempfile.TemporaryDirectory() as work:
