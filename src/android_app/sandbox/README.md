@@ -103,6 +103,8 @@ python -m tools.android.xr_probe_test --serial $env:ANDROID_SERIAL
 
 ### 5. 单 APK 的 OpenXR 输入调试
 
+完整步骤见 [OpenXR 模拟输入与 YouTube VR 回归](../../../tools/android/xr_hud.md)。先运行 `list` 查看当前应用注册的动作，再把下面的 `aim_pose` 换成实际名称。
+
 ```powershell
 python -m tools.android.xr_input --serial $env:ANDROID_SERIAL on
 python -m tools.android.xr_input --serial $env:ANDROID_SERIAL list
