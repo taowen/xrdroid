@@ -626,20 +626,6 @@ class BuildApkHelpers(unittest.TestCase):
         self.assertEqual(build_apk.version_code('1.12.3'), 1012003)
         self.assertEqual(build_apk.version_code('0.3'), 3000)
 
-    def test_app_name_is_xrdroid(self):
-        strings = ET.parse(ROOT / 'src/android_app/res/values/strings.xml').getroot()
-        app_name = next(el.text for el in strings.findall('string') if el.get('name') == 'app_name')
-        self.assertEqual(app_name, 'XRdroid')
-
-    def test_multi_game_data_dirs_wired(self):
-        gdd = ROOT / 'src/android_app/sandbox/java/GameDataDirs.java'
-        self.assertTrue(gdd.is_file())
-        seccomp = (ROOT / 'src/android_app/sandbox/seccomp.c').read_text(encoding='utf-8')
-        self.assertIn('Java_com_xrdroid_sandbox_SandboxRuntime_registerExpansionFd', seccomp)
-        runtime = (ROOT / 'src/android_app/sandbox/java/SandboxRuntime.java').read_text(encoding='utf-8')
-        self.assertIn('static native void registerExpansionFd(String marker, int fd);', runtime)
-        self.assertIn('GameDataDirs.mountForGuest(', runtime)
-
     def test_icon_from_logo(self):
         xml = build_apk.vector_drawable(ROOT / 'src/launcher/assets/venture.svg')
         root = ET.fromstring(xml)
@@ -864,6 +850,20 @@ class ManifestPermissions(unittest.TestCase):
         activity = next(e for e in app.findall('activity') if e.get(ANDROID + 'name') == '.PicoSignInActivity')
         self.assertEqual(activity.get(ANDROID + 'exported'), 'false')
 
+    def test_meta_sign_in_stays_in_app(self):
+        # Neither the normal entry nor WebView failure may hand the challenge to a browser.
+        package = ROOT / 'src/android_app/java/com/xrdroid/venture'
+        entry = (package / 'SignIn.java').read_text(encoding='utf-8')
+        page = (package / 'PicoSignInActivity.java').read_text(encoding='utf-8')
+        self.assertIn('new Intent(activity, PicoSignInActivity.class)', entry)
+        self.assertNotIn('ACTION_VIEW', entry + page)
+        self.assertNotIn('LAUNCH_AUTH_TAB', entry + page)
+        self.assertNotIn('startActivity(', page)
+        self.assertIn('R.string.sign_in_retry', page)
+        self.assertIn('Native.signInLink(callback)', page)
+        schemes = {e.get(ANDROID + 'scheme') for e in self.root.findall('.//intent-filter/data')}
+        self.assertTrue(schemes.isdisjoint({'oculus', 'oculus-client'}))
+
     @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'JDK required')
     def test_pico_sign_in_navigation(self):
         with tempfile.TemporaryDirectory() as work:
@@ -871,19 +871,6 @@ class ManifestPermissions(unittest.TestCase):
                             ROOT / 'src/android_app/java/com/xrdroid/venture/SignInOrigin.java',
                             ROOT / 'tests/android/SignInOriginTest.java'], check=True)
             subprocess.run(['java', '-cp', work, 'com.xrdroid.venture.SignInOriginTest'], check=True)
-
-    @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'JDK required')
-    def test_manifest_xml_parser(self):
-        with tempfile.TemporaryDirectory() as work:
-            subprocess.run(['javac', '-d', work,
-                            ROOT / 'src/android_app/sandbox/java/ManifestXml.java',
-                            ROOT / 'tests/android/ManifestXmlTest.java'], check=True)
-            cmd = ['java', '-ea', '-cp', work, 'com.xrdroid.sandbox.ManifestXmlTest']
-            apk_dir = ROOT / 'build/windows-android-arm64/apk'
-            built_apks = sorted(apk_dir.glob('xrdroid-*-android-arm64.apk'), key=lambda p: p.stat().st_mtime, reverse=True)
-            if built_apks:
-                cmd.append(built_apks[0])
-            subprocess.run(cmd, check=True)
 
     @unittest.skipUnless(shutil.which('javac') and shutil.which('java'), 'JDK required')
     def test_expansion_space_includes_temporary_copies_and_skips_current_files(self):

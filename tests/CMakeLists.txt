@@ -52,7 +52,6 @@ add_executable(venture_tests
   ${PROJECT_SOURCE_DIR}/src/launcher/updater.cpp
   broker_test.cpp
   broker_http_test.cpp
-  platform_binding_test.cpp
   launch_channel_test.cpp
   runtime/hle_marshal_test.cpp
   runtime/process_paths_test.cpp

@@ -68,8 +68,6 @@ python -m tools.android.xr_hud --via -0.13 -0.63 --aim -0.05 -0.67 --press-if bu
 * 从面板再次进入沉浸模式，关闭视频，复位视角后重新选择首页上的视频。检查手柄悬停高亮和实际点开的内容是否一致。测试暂停状态时，在切换前先手动暂停，确认没有自动恢复。
 * result.json 记录会话、耗时、匹配结果和是否发出按键。before.txt 和可用时的 after.txt 记录相邻帧的合成层。截图可能含个人内容，保留在本地。
 
-无需头显的脚本回归可运行 `python -m unittest discover -s tests -p xr_hud_test.py -v`。
-
 ## 实现边界
 
 YouTube VR 的 Impress 首页使用 LOCAL 空间。PICO 保留的原点可能与应用启动时的朝向相差很大。兼容层只对该应用及引擎在每个 XR 会话首次创建 LOCAL 时采样一次头显位置和水平朝向。后续姿态相对这一起点计算。若定位尚不可用则保留运行时原点。
