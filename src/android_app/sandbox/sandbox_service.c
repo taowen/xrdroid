@@ -13,6 +13,7 @@
 static jint g_tx_bind_service = -1;
 static jint g_tx_bind_instance = -1;
 static jint g_tx_bind_isolated = -1;
+static jint g_tx_update_group = -1;
 
 static int am_on_start_service(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                                const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
@@ -262,13 +263,16 @@ static int am_on_bind_service(JNIEnv *env, SbBinderNode *n, transaction_code_t c
     return handled;
 }
 
-static int am_on_unbind_service(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
-                                const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
-    (void)n; (void)c;
-    if (!g_sb_jni.services_cls || !g_sb_jni.svc_unbind) return 0;
-    jobject conn = sb_read_leading_binder(env, in, sp);
+static int am_on_service_connection(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
+                                    const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
+    (void)n;
+    const int unbind = (jint)c != g_tx_update_group;
+    if (!g_sb_jni.services_cls) return 0;
+    int32_t tail = sp;
+    jobject conn = sb_read_binder_prefix(env, in, sp, &tail);
     if (!conn) return 0;
-    jboolean ok = (*env)->CallStaticBooleanMethod(env, g_sb_jni.services_cls, g_sb_jni.svc_unbind, conn);
+    jboolean ok = unbind && g_sb_jni.svc_unbind &&
+        (*env)->CallStaticBooleanMethod(env, g_sb_jni.services_cls, g_sb_jni.svc_unbind, conn);
     if ((*env)->ExceptionCheck(env)) {
         sb_log_clear_exc(env, "am_on_unbind_service");
         (*env)->DeleteLocalRef(env, conn);
@@ -278,11 +282,11 @@ static int am_on_unbind_service(JNIEnv *env, SbBinderNode *n, transaction_code_t
         (*env)->DeleteLocalRef(env, conn);
         return sb_write_bool_reply(env, out, 1) ? 1 : -1;
     }
-    if (g_sb_jni.svc_unbind_remote) {
+    if (g_sb_jni.svc_remote_connection) {
         jobject wrapped = (*env)->CallStaticObjectMethod(
-            env, g_sb_jni.services_cls, g_sb_jni.svc_unbind_remote, conn);
+            env, g_sb_jni.services_cls, g_sb_jni.svc_remote_connection, conn, (jboolean)unbind);
         if ((*env)->ExceptionCheck(env)) {
-            sb_log_clear_exc(env, "svc_unbind_remote");
+            sb_log_clear_exc(env, "svc_remote_connection");
             wrapped = NULL;
         }
         if (wrapped) {
@@ -292,12 +296,13 @@ static int am_on_unbind_service(JNIEnv *env, SbBinderNode *n, transaction_code_t
             if (jfwd) {
                 (*env)->CallVoidMethod(env, jfwd, g_sb_jni.parcel_write_strong_binder, wrapped);
                 w_ok = !(*env)->ExceptionCheck(env);
-                if (!w_ok) sb_log_clear_exc(env, "am_on_unbind_service remote");
+                if (!w_ok) sb_log_clear_exc(env, "am_on_service_connection remote");
                 sb_unwrap_parcel(env, jfwd, fwd_saved);
             }
             (*env)->DeleteLocalRef(env, wrapped);
             (*env)->DeleteLocalRef(env, conn);
-            return w_ok ? 2 : 0;
+            // Preserve the group and importance arguments after IServiceConnection.
+            return w_ok && sb_copy_tail(env, in, tail, fwd) ? 2 : -1;
         }
     }
     (*env)->DeleteLocalRef(env, conn);
@@ -331,7 +336,9 @@ SB_HIDDEN void sb_install_service_hooks(JNIEnv *env) {
     sb_register_pre_hook(AM_IFACE, g_tx_bind_service, am_on_bind_service);
     sb_register_pre_hook(AM_IFACE, g_tx_bind_instance, am_on_bind_service);
     sb_register_pre_hook(AM_IFACE, g_tx_bind_isolated, am_on_bind_service);
-    sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_unbindService"), am_on_unbind_service);
+    g_tx_update_group = sb_resolve_tx(env, AM_STUB, "TRANSACTION_updateServiceGroup");
+    sb_register_pre_hook(AM_IFACE, g_tx_update_group, am_on_service_connection);
+    sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_unbindService"), am_on_service_connection);
     sb_register_pre_hook(AM_IFACE, sb_resolve_tx(env, AM_STUB, "TRANSACTION_unbindFinished"), am_on_unbind_finished);
     __android_log_print(ANDROID_LOG_INFO, SB_TAG, "Installed native AIBinder local service hooks");
 }

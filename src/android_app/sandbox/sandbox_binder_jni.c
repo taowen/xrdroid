@@ -295,8 +295,8 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
             "(Landroid/content/Intent;Landroid/os/IBinder;Ljava/lang/String;)[Ljava/lang/Object;");
         g_sb_jni.svc_unbind = find_static_method(
             env, sv, "unbindService", "(Landroid/os/IBinder;)Z");
-        g_sb_jni.svc_unbind_remote = find_static_method(
-            env, sv, "unbindRemoteService", "(Landroid/os/IBinder;)Landroid/os/IBinder;");
+        g_sb_jni.svc_remote_connection = find_static_method(
+            env, sv, "remoteServiceConnection", "(Landroid/os/IBinder;Z)Landroid/os/IBinder;");
         g_sb_jni.svc_is_local_token = find_static_method(
             env, sv, "isLocalServiceToken", "(Landroid/os/IBinder;)Z");
     }
@@ -513,12 +513,17 @@ SB_HIDDEN int sb_write_optional_empty_ok(AParcel *out) {
 }
 
 SB_HIDDEN jobject sb_read_leading_binder(JNIEnv *env, const AParcel *in, int32_t sp) {
+    return sb_read_binder_prefix(env, in, sp, NULL);
+}
+
+SB_HIDDEN jobject sb_read_binder_prefix(JNIEnv *env, const AParcel *in, int32_t sp, int32_t *tail) {
     jlong saved = 0;
     jobject jin = sb_wrap_parcel(env, in, &saved);
     if (!jin) return NULL;
     (*env)->CallVoidMethod(env, jin, g_sb_jni.parcel_set_data_pos, (jint)sp);
     jobject binder = (*env)->CallObjectMethod(env, jin, g_sb_jni.parcel_read_strong_binder);
     (*env)->ExceptionClear(env);
+    if (tail) *tail = AParcel_getDataPosition(in);
     sb_unwrap_parcel(env, jin, saved);
     AParcel_setDataPosition(in, sp);
     return binder;

@@ -226,12 +226,14 @@ final class SandboxServices {
         return freeLru != null ? freeLru : busyLru;
     }
 
-    static IBinder unbindRemoteService(IBinder origConnBinder) {
+    // AMS keys both updateServiceGroup and unbindService by the binder it
+    // received at bind time. A priority change must not consume the binding.
+    static IBinder remoteServiceConnection(IBinder origConnBinder, boolean unbind) {
         if (origConnBinder == null) return null;
         synchronized (SandboxServices.class) {
-            RemoteConn rc = sRemoteConns.remove(origConnBinder);
+            RemoteConn rc = unbind ? sRemoteConns.remove(origConnBinder) : sRemoteConns.get(origConnBinder);
             if (rc == null) return null;
-            if (rc.slot.refCount > 0) {
+            if (unbind && rc.slot.refCount > 0) {
                 rc.slot.refCount--;
             }
             return rc.wrappedConn;

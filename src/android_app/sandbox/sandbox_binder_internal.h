@@ -188,7 +188,7 @@ typedef struct {
     jmethodID svc_bind;
     jmethodID svc_prepare_remote_bind;
     jmethodID svc_unbind;
-    jmethodID svc_unbind_remote;
+    jmethodID svc_remote_connection;
     jmethodID svc_is_local_token;
     jmethodID bb_wrap_provider;
     jmethodID bb_wrap_service;
@@ -229,6 +229,7 @@ SB_HIDDEN int sb_write_binder_reply(JNIEnv *env, AParcel *out, jobject binder);
 SB_HIDDEN int sb_write_empty_ok_reply(AParcel *out);
 SB_HIDDEN int sb_write_optional_empty_ok(AParcel *out);
 SB_HIDDEN jobject sb_read_leading_binder(JNIEnv *env, const AParcel *in, int32_t sp);
+SB_HIDDEN jobject sb_read_binder_prefix(JNIEnv *env, const AParcel *in, int32_t sp, int32_t *tail);
 SB_HIDDEN jint sb_resolve_tx(JNIEnv *env, const char *stub, const char *field);
 SB_HIDDEN int sb_jstring_equals(JNIEnv *env, jstring s, const char *utf8);
 SB_HIDDEN int sb_is_gate_package(const char *name);

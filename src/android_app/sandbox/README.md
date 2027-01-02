@@ -136,6 +136,12 @@ python -m tools.android.xr_input --serial $env:ANDROID_SERIAL send aim_pose --co
 python -m tools.android.xr_input --serial $env:ANDROID_SERIAL off
 ```
 
+### 6. 4XVR 浏览器多进程回归
+
+在头显上启动 `cn.vr4p.oculus4xvrplayerov`，打开「浏览器」并选择哔哩哔哩。等网页显示后返回，再打开抖音。用 `adb shell ps -A` 确认主进程在两次导航后仍为同一 PID，并检查 Gecko 的 GPU 和网页子进程是否启动。
+
+Android 按绑定时收到的 `IServiceConnection` Binder 查找连接。沙盒转发 `updateServiceGroup` 时应复用 `bindService` 注册的代理并保留分组和优先级参数，只有 `unbindService` 才移除映射。若 Gecko 的 launcher 线程在 `JNIRunnable.run()` 后触发 `MOZ_CRASH(JNI exception)`，先检查 Java 异常栈是否包含 `ContextImpl.updateServiceGroup` 和 `Could not find connection`。
+
 ## 自动更新与发布
 
 Android 版 XRdroid 使用与旧版 `com.taowen.xrdroid`（`xrdroid/android/latest.json`）隔离的独立更新通道：
