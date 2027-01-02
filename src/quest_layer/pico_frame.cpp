@@ -222,6 +222,70 @@ class FrameCrops {
     return false;
   }
 
+  // CALIVERSE asks the compositor to exclude its video from capture with
+  // XR_COMPOSITION_LAYER_SECURE_CONTENT_EXCLUDE_LAYER_BIT_FB. PICO responds by
+  // marking the display protected (persist.pxr.contentprotect.status=1) and
+  // restoring it after the session. This is the guest's own OpenXR request,
+  // not XRdroid's FLAG_SECURE, so drop it before forwarding any layer.
+  const void* without_secure_content(const void* head) {
+    const auto* node = static_cast<const XrBaseInStructure*>(head);
+    if (!node) return nullptr;
+    if (node->type == XR_TYPE_COMPOSITION_LAYER_SECURE_CONTENT_FB)
+      return without_secure_content(node->next);
+    const void* next = without_secure_content(node->next);
+    if (next == node->next) return head;
+    switch (node->type) {
+      case XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB: {
+        auto* copy_node = copy(reinterpret_cast<const XrCompositionLayerImageLayoutFB*>(node));
+        copy_node->next = const_cast<void*>(next);
+        return copy_node;
+      }
+      case XR_TYPE_COMPOSITION_LAYER_ALPHA_BLEND_FB: {
+        auto* copy_node = copy(reinterpret_cast<const XrCompositionLayerAlphaBlendFB*>(node));
+        copy_node->next = const_cast<void*>(next);
+        return copy_node;
+      }
+      case XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR: {
+        auto* copy_node = copy(reinterpret_cast<const XrCompositionLayerColorScaleBiasKHR*>(node));
+        copy_node->next = const_cast<void*>(next);
+        return copy_node;
+      }
+      case XR_TYPE_COMPOSITION_LAYER_SETTINGS_FB: {
+        auto* copy_node = copy(reinterpret_cast<const XrCompositionLayerSettingsFB*>(node));
+        copy_node->next = const_cast<void*>(next);
+        return copy_node;
+      }
+      default:
+        return head;
+    }
+  }
+
+  template <class T>
+  const XrCompositionLayerBaseHeader* ignore_secure_content(const T* layer) {
+    const void* next = without_secure_content(layer->next);
+    if (next == layer->next) return reinterpret_cast<const XrCompositionLayerBaseHeader*>(layer);
+    auto* result = copy(layer);
+    result->next = const_cast<void*>(next);
+    return reinterpret_cast<const XrCompositionLayerBaseHeader*>(result);
+  }
+
+  const XrCompositionLayerBaseHeader* ignore_secure_content(const XrCompositionLayerBaseHeader* base) {
+    switch (base->type) {
+      case XR_TYPE_COMPOSITION_LAYER_PROJECTION:
+        return ignore_secure_content(reinterpret_cast<const XrCompositionLayerProjection*>(base));
+      case XR_TYPE_COMPOSITION_LAYER_QUAD:
+        return ignore_secure_content(reinterpret_cast<const XrCompositionLayerQuad*>(base));
+      case XR_TYPE_COMPOSITION_LAYER_CYLINDER_KHR:
+        return ignore_secure_content(reinterpret_cast<const XrCompositionLayerCylinderKHR*>(base));
+      case XR_TYPE_COMPOSITION_LAYER_EQUIRECT_KHR:
+        return ignore_secure_content(reinterpret_cast<const XrCompositionLayerEquirectKHR*>(base));
+      case XR_TYPE_COMPOSITION_LAYER_EQUIRECT2_KHR:
+        return ignore_secure_content(reinterpret_cast<const XrCompositionLayerEquirect2KHR*>(base));
+      default:
+        return base;
+    }
+  }
+
  public:
   bool projection_submitted = false;
   bool passthrough_submitted = false;
@@ -230,6 +294,38 @@ class FrameCrops {
 
   const XrFrameEndInfo* apply(XrSession session, const XrFrameEndInfo* info) {
     if (!info || !info->layers || info->type != XR_TYPE_FRAME_END_INFO) return info;
+#ifdef VENTURE_DEBUG_INPUT
+    // Omit whole layers before calculating indices. Never edit the guest's secure flags.
+    if (debug_input::enabled && debug_input::Clock::now().time_since_epoch().count() < debug_input::ui_only_until) {
+      frame = *info;
+      auto** visible = copy(info->layers, info->layerCount);
+      frame.layers = visible;
+      frame.layerCount = 0;
+      for (std::uint32_t i = 0; i < info->layerCount; ++i) {
+        const auto* base = info->layers[i];
+        auto* ext = base ? static_cast<const XrBaseInStructure*>(base->next) : nullptr;
+        for (unsigned depth = 0; ext && depth < 32; ++depth, ext = ext->next)
+          if (ext->type == XR_TYPE_COMPOSITION_LAYER_SECURE_CONTENT_FB) break;
+        if (!ext) visible[frame.layerCount++] = base;
+      }
+      info = &frame;
+    }
+#endif
+    const XrCompositionLayerBaseHeader** sanitized = nullptr;
+    for (std::uint32_t i = 0; i < info->layerCount; ++i) {
+      const auto* base = info->layers[i];
+      if (!base) continue;
+      const auto* replaced = ignore_secure_content(base);
+      if (replaced == base) continue;
+      if (!sanitized) sanitized = copy(info->layers, info->layerCount);
+      sanitized[i] = replaced;
+    }
+    if (sanitized) {
+      frame = *info;
+      frame.layers = sanitized;
+      info = &frame;
+      PICO_LOG_ONCE("shim: ignored guest OpenXR secure-content layer request");
+    }
     const XrCompositionLayerBaseHeader** layers = nullptr;
     for (std::uint32_t i = 0; i < info->layerCount; ++i) {
       const auto* base = info->layers[i];
@@ -305,11 +401,13 @@ class FrameCrops {
         PICO_LOG_ONCE("shim: clipped a projection rectangle to its swapchain");
     }
     // PICO's compositor treats PROJECTION layers as opaque over preceding QUAD
-    // underlays even when XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT
-    // is set, hiding Android Surface UI panels (e.g. YouTube VR Home / Player
-    // HUD). Promote underlay QUAD layers to immediately after the projection
-    // layer while preserving their relative order.
-    if (info->layerCount >= 2) {
+    // underlays in non-passthrough VR frames (e.g. YouTube VR Home / Player HUD)
+    // even when XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT is set.
+    // When a passthrough layer is active (e.g. Photon MR/VR180 flat preview),
+    // PICO already alpha-blends PROJECTION over preceding QUAD underlays;
+    // promoting the video underlay above PROJECTION would cover UI rendered
+    // over the video (such as Photon's Enter Immersive button).
+    if (info->layerCount >= 2 && !passthrough_submitted) {
       const XrCompositionLayerBaseHeader* const* src = layers ? layers : info->layers;
       std::uint32_t proj_idx = info->layerCount;
       bool has_underlay_quad = false;
@@ -527,12 +625,13 @@ static XrTime reference_time(Instance& instance) {
 
 // PICO can retain a LOCAL origin far from the launch pose. Use one level
 // origin per session so the scene and input stay aligned as the user moves.
-static XrPosef launch_origin(Instance& instance, XrSession session) {
+static XrPosef launch_origin(Instance& instance, XrSession session,
+                             XrReferenceSpaceType type = XR_REFERENCE_SPACE_TYPE_LOCAL) {
   XrPosef origin{{0, 0, 0, 1}, {}};
   const auto now = reference_time(instance);
   if (!now || !instance.locate_space || !instance.destroy_space) return origin;
   XrSpace local{}, view{};
-  XrReferenceSpaceCreateInfo ref{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr, XR_REFERENCE_SPACE_TYPE_LOCAL, origin};
+  XrReferenceSpaceCreateInfo ref{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr, type, origin};
   if (XR_FAILED(instance.create_reference_space(session, &ref, &local))) return origin;
   ref.referenceSpaceType = XR_REFERENCE_SPACE_TYPE_VIEW;
   if (XR_SUCCEEDED(instance.create_reference_space(session, &ref, &view))) {
@@ -543,7 +642,8 @@ static XrPosef launch_origin(Instance& instance, XrSession session) {
       const float yaw = std::atan2(2 * (q.x*q.z + q.w*q.y), 1 - 2 * (q.x*q.x + q.y*q.y));
       origin.orientation = {0, std::sin(yaw/2), 0, std::cos(yaw/2)};
       origin.position = loc.pose.position;
-      pico_log::write("LOCAL launch yaw " + std::to_string(yaw));
+      pico_log::write(std::string(type == XR_REFERENCE_SPACE_TYPE_STAGE ? "STAGE launch yaw " : "LOCAL launch yaw ") +
+                      std::to_string(yaw));
     }
     instance.destroy_space(view);
   }
@@ -613,9 +713,16 @@ XRAPI_ATTR XrResult XRAPI_CALL create_reference_space(XrSession session, const X
   if (aligns_space(instance->launch_alignment, host.referenceSpaceType)) {
     auto owner = find_session_state(session);
     if (!owner) return XR_ERROR_HANDLE_INVALID;
-    std::call_once(owner->home_origin_once, [&] { owner->home_origin = launch_origin(*instance, session); });
-    host.poseInReferenceSpace = align_local_pose(owner->home_origin, info->poseInReferenceSpace,
-                                                host.referenceSpaceType);
+    if (host.referenceSpaceType == XR_REFERENCE_SPACE_TYPE_STAGE) {
+      std::call_once(owner->stage_origin_once, [&] {
+        owner->stage_origin = launch_origin(*instance, session, XR_REFERENCE_SPACE_TYPE_STAGE);
+      });
+      host.poseInReferenceSpace = align_stage_pose(owner->stage_origin, info->poseInReferenceSpace);
+    } else {
+      std::call_once(owner->home_origin_once, [&] { owner->home_origin = launch_origin(*instance, session); });
+      host.poseInReferenceSpace = align_local_pose(owner->home_origin, info->poseInReferenceSpace,
+                                                  host.referenceSpaceType);
+    }
   }
   auto result = make(&host);
   if (legacy_floor && result == XR_ERROR_REFERENCE_SPACE_UNSUPPORTED && !host.next) {
@@ -648,6 +755,10 @@ XRAPI_ATTR XrResult XRAPI_CALL create_swapchain(XrSession session, const XrSwapc
   if (!create) return XR_ERROR_FUNCTION_UNSUPPORTED;
   if (!info) return XR_ERROR_VALIDATION_FAILURE;
   auto plain = *info;
+  if (plain.createFlags & XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT) {
+    plain.createFlags &= ~XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT;
+    PICO_LOG_ONCE("shim: ignored protected-content swapchain request");
+  }
   if (!instance->runtime_foveation && info->next) {
     const auto* first = static_cast<const XrBaseInStructure*>(info->next);
     if (first->type == XR_TYPE_SWAPCHAIN_CREATE_INFO_FOVEATION_FB) {
@@ -682,6 +793,13 @@ XRAPI_ATTR XrResult XRAPI_CALL create_surface(XrSession session, const XrSwapcha
     copy.next = hints.next;
     info = &copy;
     PICO_LOG_ONCE("shim: using PICO's Android Surface queue");
+  }
+  XrSwapchainCreateInfo unprotected{};
+  if (info && (info->createFlags & XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT)) {
+    unprotected = *info;
+    unprotected.createFlags &= ~XR_SWAPCHAIN_CREATE_PROTECTED_CONTENT_BIT;
+    info = &unprotected;
+    PICO_LOG_ONCE("shim: ignored protected-content swapchain request");
   }
   const auto result = instance->create_surface(session, info, out, surface);
   if (XR_SUCCEEDED(result) && info && out && instance->destroy_swapchain)

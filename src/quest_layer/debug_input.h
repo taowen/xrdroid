@@ -24,6 +24,7 @@ inline std::atomic_bool enabled{false};
 inline std::atomic<float> head_pitch_rad{0.0f};
 inline std::atomic<float> head_yaw_rad{0.0f};
 inline std::atomic_bool dump_layers_pending{false};
+inline std::atomic<Clock::duration::rep> ui_only_until{0};
 inline std::atomic<XrTime> last_xr_time{0};
 inline std::map<XrAction, std::string> names;
 inline std::map<XrAction, XrActionType> types;
@@ -50,8 +51,15 @@ struct PoseSlot {
   bool controller = false, checked = false, location_checked = false, reported = false, release = false;
 };
 
+struct HandSlot {
+  float x = 0.0f, y = 0.0f;
+  Clock::time_point until{};
+  bool pinch = false, reported = false;
+};
+
 inline std::map<std::string, ActionSlot> active_actions;
 inline std::map<std::string, PoseSlot> active_poses;
+inline std::map<std::string, HandSlot> active_hands;
 inline Clock::time_point next_check;
 
 inline void configure(const std::filesystem::path& folder) {
@@ -195,7 +203,9 @@ inline void reset() {
   tracked_sides = locate_failures = 0;
   active_actions.clear();
   active_poses.clear();
+  active_hands.clear();
   enabled = false;
+  ui_only_until = 0;
   head_pitch_rad.store(0.0f, std::memory_order_relaxed);
   head_yaw_rad.store(0.0f, std::memory_order_relaxed);
   dump_layers_pending.store(false, std::memory_order_relaxed);
@@ -255,6 +265,15 @@ inline bool has_ctrl_pose_for(const std::string& slot_hand) {
 inline bool apply(XrSession, const XrActionsSyncInfo*) {
   std::lock_guard lock(mutex);
   const auto now = Clock::now();
+  for (auto it = active_hands.begin(); it != active_hands.end();) {
+    if (now >= it->second.until) {
+      pico_log::write("DEBUG input release hand " + it->first +
+                      (it->second.reported ? "" : " (not queried)"));
+      it = active_hands.erase(it);
+      continue;
+    }
+    ++it;
+  }
   for (auto it = active_poses.begin(); it != active_poses.end();) {
     if (it->second.release) {
       it = active_poses.erase(it);
@@ -303,12 +322,14 @@ inline bool apply(XrSession, const XrActionsSyncInfo*) {
   char value[PROP_VALUE_MAX]{};
   __system_property_get("debug.xrdroid.input", value);
   if (session != value) {
+    ui_only_until = 0;
     head_pitch_rad.store(0.0f, std::memory_order_relaxed);
     head_yaw_rad.store(0.0f, std::memory_order_relaxed);
     dump_layers_pending.store(false, std::memory_order_relaxed);
     if (enabled.exchange(false)) {
       active_actions.clear();
       active_poses.clear();
+      active_hands.clear();
       pico_log::write("DEBUG input disabled");
     }
     return false;
@@ -342,11 +363,31 @@ inline bool apply(XrSession, const XrActionsSyncInfo*) {
         yaw_deg = 0.0f;
       }
       constexpr float kDegToRad = 3.14159265f / 180.0f;
-      const float cp = std::clamp(pitch_deg, -60.0f, 60.0f);
+      const float cp = std::clamp(pitch_deg, -85.0f, 85.0f);
       const float cy = std::clamp(yaw_deg, -180.0f, 180.0f);
       head_pitch_rad.store(cp * kDegToRad, std::memory_order_relaxed);
       head_yaw_rad.store(cy * kDegToRad, std::memory_order_relaxed);
       pico_log::write("DEBUG input head pitch=" + std::to_string(cp) + " yaw=" + std::to_string(cy));
+      continue;
+    }
+    if (cmd == "hand") {
+      std::string side;
+      int ms = 0, pinch = 0;
+      float x = 0.0f, y = 0.0f;
+      if (!(iss >> side >> ms >> x >> y >> pinch) ||
+          (side != "left" && side != "right") ||
+          ms < 30 || ms > 10000 || !std::isfinite(x) || !std::isfinite(y) ||
+          std::abs(x) > 1.0f || std::abs(y) > 1.0f || (pinch != 0 && pinch != 1)) {
+        pico_log::write("DEBUG input rejected invalid hand command");
+        continue;
+      }
+      active_hands[side] = HandSlot{x, y, now + std::chrono::milliseconds(ms), pinch != 0, false};
+      pico_log::write("DEBUG input begin hand " + side + (pinch ? " pinch" : " open"));
+      continue;
+    }
+    if (cmd == "ui-only") {
+      ui_only_until = (now + std::chrono::seconds(20)).time_since_epoch().count();
+      pico_log::write("DEBUG omitting secure layers for 20s");
       continue;
     }
     if (cmd == "layers") {
@@ -487,6 +528,57 @@ bool adjust(XrSpace space, Location* out, const XrSpaceLocation* head) {
   const XrQuaternionf r{a*d, b*c, -b*d, a*c};
   out->pose.orientation = quat_mul(out->pose.orientation, r);
   if (!slot.controller) out->locationFlags &= ~XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+  return true;
+}
+
+inline bool locate_debug_hand(bool left, XrSpace base, XrTime time, PFN_xrLocateSpace loc_fn,
+                              XrSpaceLocation& out_pose, bool& out_pinch) {
+  if (!enabled) return false;
+  if (time > 0) last_xr_time.store(time, std::memory_order_relaxed);
+  float x = 0.0f, y = 0.0f;
+  bool pinch = false;
+  XrSpace view = XR_NULL_HANDLE;
+  {
+    std::lock_guard lock(mutex);
+    const std::string side = left ? "left" : "right";
+    const auto it = active_hands.find(side);
+    if (it == active_hands.end()) return false;
+    if (Clock::now() >= it->second.until) return false;
+    x = it->second.x;
+    y = it->second.y;
+    pinch = it->second.pinch;
+    view = view_space;
+    if (!it->second.reported) {
+      pico_log::write("DEBUG input simulated hand " + side + (pinch ? " pinch" : " open"));
+      it->second.reported = true;
+    }
+  }
+  bool have_head = false;
+  XrSpaceLocation head{XR_TYPE_SPACE_LOCATION};
+  if (loc_fn && view != XR_NULL_HANDLE) {
+    constexpr auto need = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
+    if (XR_SUCCEEDED(loc_fn(view, base, time, &head)) && (head.locationFlags & need) == need) {
+      head.pose.orientation = quat_mul(head.pose.orientation, view_offset_quat());
+      have_head = true;
+    }
+  }
+  const XrVector3f v{left ? -0.18f : 0.18f, -0.16f, -0.35f};
+  out_pose = {XR_TYPE_SPACE_LOCATION};
+  if (have_head) {
+    const auto d = quat_rotate(head.pose.orientation, v);
+    out_pose.pose.orientation = head.pose.orientation;
+    out_pose.pose.position = {head.pose.position.x + d.x,
+                              head.pose.position.y + d.y,
+                              head.pose.position.z + d.z};
+  } else {
+    out_pose.pose = {{0, 0, 0, 1}, v};
+  }
+  const float a = std::cos(x / 2), b = std::sin(x / 2), c = std::cos(y / 2), d = std::sin(y / 2);
+  const XrQuaternionf r{a * d, b * c, -b * d, a * c};
+  out_pose.pose.orientation = quat_mul(out_pose.pose.orientation, r);
+  out_pose.locationFlags = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT |
+                           XR_SPACE_LOCATION_POSITION_TRACKED_BIT | XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT;
+  out_pinch = pinch;
   return true;
 }
 

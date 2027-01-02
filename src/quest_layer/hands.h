@@ -18,6 +18,7 @@ struct Runtime {
   PFN_xrCreateHandTrackerEXT create = nullptr;
   PFN_xrDestroyHandTrackerEXT destroy = nullptr;
   PFN_xrLocateHandJointsEXT locate = nullptr;
+  PFN_xrLocateSpace locate_space = nullptr;
 #ifdef __ANDROID__
   std::shared_ptr<xrdroid::HandMeshProfile> mesh_profile;
 #endif

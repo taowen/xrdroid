@@ -90,6 +90,8 @@ void load_game_settings(Instance& state, const XrInstanceCreateInfo& info) {
     const auto settings = parse_json(paths::read(file, 256 * 1024));
     if (field(settings, "alignLocalAndFloor") == true)
       state.launch_alignment = LaunchAlignment::LocalAndFloor;
+    if (field(settings, "alignStage") == true)
+      state.launch_alignment = LaunchAlignment::LocalAndStage;
     if (const auto* selected = named_device_identity(str(settings, "headset")))
       state.device = selected;
     pico_log::write("Game settings loaded for " + std::string(state.device->manifest_name));
@@ -673,6 +675,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
     resolve(next, *handle, "xrCreateHandTrackerEXT", hand.create);
     resolve(next, *handle, "xrDestroyHandTrackerEXT", hand.destroy);
     resolve(next, *handle, "xrLocateHandJointsEXT", hand.locate);
+    resolve(next, *handle, "xrLocateSpace", hand.locate_space);
   }
   if (hand.active() && has_hand_interaction) {
     PFN_xrStringToPath to_path = nullptr;

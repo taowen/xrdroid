@@ -3,6 +3,9 @@
 
 #include "quest_layer/pico_log.h"
 #include "runtime/xr/hands.h"
+#ifdef VENTURE_DEBUG_INPUT
+#include "quest_layer/debug_input.h"
+#endif
 #ifdef __ANDROID__
 #include "quest_layer/hand_mesh_profile.h"
 #endif
@@ -378,6 +381,34 @@ XRAPI_ATTR XrResult XRAPI_CALL locate(XrHandTrackerEXT tracker, const XrHandJoin
     hand->pinching.fill(false);
   }
   if (XR_FAILED(result)) return result;
+#ifdef VENTURE_DEBUG_INPUT
+  XrSpaceLocation debug_pose{XR_TYPE_SPACE_LOCATION};
+  bool debug_pinch = false;
+  if (debug_input::locate_debug_hand(hand->left, info->baseSpace, info->time,
+                                     hand->runtime.locate_space, debug_pose, debug_pinch)) {
+    xr::controller_hand_joints(hand->left, debug_pose, debug_pinch ? 1.0f : 0.0f, 0.0f, *joints);
+    if (outputs.data_source) {
+      outputs.data_source->isActive = XR_TRUE;
+      outputs.data_source->dataSource = XR_HAND_TRACKING_DATA_SOURCE_UNOBSTRUCTED_EXT;
+    }
+    if (outputs.scale) {
+      const auto scaled = xr::hand_scale(hand->left, *joints, outputs.velocities, *outputs.scale);
+      if (XR_FAILED(scaled)) return scaled;
+    }
+    if (outputs.aim) {
+      auto& aim = *outputs.aim;
+      auto* next = aim.next;
+      aim = {XR_TYPE_HAND_TRACKING_AIM_STATE_FB};
+      aim.next = next;
+      aim.status = XR_HAND_TRACKING_AIM_COMPUTED_BIT_FB | XR_HAND_TRACKING_AIM_VALID_BIT_FB |
+                   (debug_pinch ? XR_HAND_TRACKING_AIM_INDEX_PINCHING_BIT_FB : 0);
+      aim.aimPose = debug_pose.pose;
+      aim.pinchStrengthIndex = debug_pinch ? 1.0f : 0.0f;
+    }
+    if (outputs.capsules) xr::hand_capsules(*joints, *outputs.capsules);
+    return result;
+  }
+#endif
 #ifdef __ANDROID__
   const XrHandEXT xr_hand = hand->left ? XR_HAND_LEFT_EXT : XR_HAND_RIGHT_EXT;
   if (hand->runtime.mesh_profile) {

@@ -110,6 +110,8 @@ struct Session {
   FrameStats stats;
   std::once_flag home_origin_once;
   XrPosef home_origin{{0, 0, 0, 1}, {}};
+  std::once_flag stage_origin_once;
+  XrPosef stage_origin{{0, 0, 0, 1}, {}};
   std::uint32_t id = 0;
   std::atomic<int> cpu_perf_level{-1};
   std::atomic<int> gpu_perf_level{-1};
