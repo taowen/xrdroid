@@ -12,6 +12,8 @@ import android.os.Binder;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.Parcel;
+import android.os.RemoteException;
 import android.util.Log;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -21,15 +23,84 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * In-process lifecycle manager for local (main-process) guest Services.
- * Remote / isolated guest services fall through to the system AMS path.
+ * Lifecycle manager for local (main-process) guest Services and stub-slot
+ * router for remote/isolated guest Services (hosted in :svc1..:svc8).
  */
 final class SandboxServices {
     private static final String TAG = "XRdroid";
+    static final String CAT_TARGET_SVC = "__xrdroid_svc:";
+    static final String CAT_TARGET_PROC = "__xrdroid_proc:";
+    private static final int REMOTE_STUB_COUNT = 8;
+    private static final String ISVC_CONN_DESC = "android.app.IServiceConnection";
+
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final Map<String, LocalServiceRecord> sServices = new HashMap<>();
     private static final Map<IBinder, LocalServiceRecord> sTokens = new HashMap<>();
     private static final Map<IBinder, BoundConn> sConns = new HashMap<>();
+    private static final RemoteSlot[] sRemoteSlots = new RemoteSlot[REMOTE_STUB_COUNT];
+    private static final Map<IBinder, RemoteConn> sRemoteConns = new HashMap<>();
+    private static long sSlotClock;
+
+    static {
+        for (int i = 0; i < REMOTE_STUB_COUNT; ++i) {
+            sRemoteSlots[i] = new RemoteSlot(i + 1);
+        }
+    }
+
+    private static final class RemoteSlot {
+        final int index;
+        String processKey;
+        boolean isolated;
+        int refCount;
+        long lastUsed;
+
+        RemoteSlot(int index) {
+            this.index = index;
+        }
+    }
+
+    private static final class RemoteConn {
+        final RemoteSlot slot;
+        final IBinder wrappedConn;
+
+        RemoteConn(RemoteSlot slot, IBinder wrappedConn) {
+            this.slot = slot;
+            this.wrappedConn = wrappedConn;
+        }
+    }
+
+    private static final class RemoteServiceConnectionProxy extends Binder {
+        private final IBinder mOrigConn;
+        private final ComponentName mGuestComponent;
+
+        RemoteServiceConnectionProxy(IBinder origConn, ComponentName guestComponent) {
+            mOrigConn = origConn;
+            mGuestComponent = guestComponent;
+            attachInterface(null, ISVC_CONN_DESC);
+        }
+
+        @Override protected boolean onTransact(int code, Parcel data, Parcel reply, int flags)
+                throws RemoteException {
+            if (code == FIRST_CALL_TRANSACTION) {
+                data.enforceInterface(ISVC_CONN_DESC);
+                data.readTypedObject(ComponentName.CREATOR);
+                IBinder service = data.readStrongBinder();
+                Parcel fwd = Parcel.obtain();
+                try {
+                    fwd.writeInterfaceToken(ISVC_CONN_DESC);
+                    fwd.writeTypedObject(mGuestComponent, 0);
+                    fwd.writeStrongBinder(service);
+                    if (data.dataAvail() > 0) {
+                        fwd.appendFrom(data, data.dataPosition(), data.dataAvail());
+                    }
+                    return mOrigConn.transact(code, fwd, reply, flags);
+                } finally {
+                    fwd.recycle();
+                }
+            }
+            return super.onTransact(code, data, reply, flags);
+        }
+    }
 
     private static final class BoundConn {
         final LocalServiceRecord record;
@@ -65,7 +136,7 @@ final class SandboxServices {
 
     private SandboxServices() {}
 
-    private static ServiceInfo resolveLocalService(Intent intent) {
+    private static ServiceInfo resolveGuestService(Intent intent) {
         String guestPkg = SandboxPackageStore.guestPackage();
         if (guestPkg == null || intent == null) return null;
         ServiceInfo si = null;
@@ -77,12 +148,94 @@ final class SandboxServices {
             android.content.pm.ResolveInfo ri = SandboxPackageStore.resolveService(intent);
             if (ri != null) si = ri.serviceInfo;
         }
-        if (si == null || si.name == null) return null;
-        if ((si.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0) return null;
-        if (si.processName != null && !si.processName.isEmpty() && !guestPkg.equals(si.processName)) {
-            return null;
-        }
+        return (si != null && si.name != null) ? si : null;
+    }
+
+    private static boolean isRemoteService(ServiceInfo si, String guestPkg) {
+        if ((si.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0) return true;
+        return si.processName != null && !si.processName.isEmpty() && !guestPkg.equals(si.processName);
+    }
+
+    private static ServiceInfo resolveLocalService(Intent intent) {
+        String guestPkg = SandboxPackageStore.guestPackage();
+        ServiceInfo si = resolveGuestService(intent);
+        if (si == null || guestPkg == null) return null;
+        if (isRemoteService(si, guestPkg)) return null;
         return si;
+    }
+
+    static Object[] prepareRemoteBind(Intent intent, IBinder connBinder, String instanceName) {
+        String guestPkg = SandboxPackageStore.guestPackage();
+        ServiceInfo si = resolveGuestService(intent);
+        if (si == null || guestPkg == null) return null;
+        boolean isolated = (si.flags & ServiceInfo.FLAG_ISOLATED_PROCESS) != 0
+                || (instanceName != null && !instanceName.isEmpty());
+        if (!isolated && !isRemoteService(si, guestPkg)) return null;
+
+        String targetProc = (si.processName != null && !si.processName.isEmpty())
+                ? si.processName : guestPkg;
+        String hostPkg = SandboxRuntime.hostPackage();
+        if (hostPkg == null || hostPkg.isEmpty()) hostPkg = "com.xrdroid.venture";
+
+        RemoteSlot chosen;
+        IBinder wrappedConn = connBinder;
+        synchronized (SandboxServices.class) {
+            chosen = allocateRemoteSlotLocked(targetProc, isolated);
+            chosen.processKey = targetProc;
+            chosen.isolated = isolated;
+            chosen.refCount++;
+            chosen.lastUsed = ++sSlotClock;
+            if (connBinder != null) {
+                ComponentName guestComp = new ComponentName(guestPkg, si.name);
+                wrappedConn = new RemoteServiceConnectionProxy(connBinder, guestComp);
+                sRemoteConns.put(connBinder, new RemoteConn(chosen, wrappedConn));
+            }
+        }
+
+        // Route via StubService$S<N> using Intent categories so mExtras (which may
+        // carry ParcelFileDescriptors or guest Parcelables) is never unparceled here.
+        Intent stubIntent = new Intent(intent);
+        stubIntent.setClassName(hostPkg, "com.xrdroid.sandbox.StubService$S" + chosen.index);
+        stubIntent.addCategory(CAT_TARGET_SVC + si.name);
+        stubIntent.addCategory(CAT_TARGET_PROC + targetProc);
+        Log.i(TAG, "Route remote guest service " + si.name + " (" + targetProc
+                + (isolated ? ", isolated" : "") + ") -> :svc" + chosen.index);
+        return new Object[] { stubIntent, wrappedConn };
+    }
+
+    private static RemoteSlot allocateRemoteSlotLocked(String processKey, boolean isolated) {
+        if (!isolated) {
+            for (RemoteSlot slot : sRemoteSlots) {
+                if (slot.refCount > 0 && !slot.isolated && processKey.equals(slot.processKey)) {
+                    return slot;
+                }
+            }
+        }
+        RemoteSlot freeLru = null;
+        RemoteSlot busyLru = sRemoteSlots[0];
+        for (RemoteSlot slot : sRemoteSlots) {
+            if (slot.refCount == 0) {
+                if (freeLru == null || slot.lastUsed < freeLru.lastUsed) {
+                    freeLru = slot;
+                }
+            }
+            if (slot.lastUsed < busyLru.lastUsed) {
+                busyLru = slot;
+            }
+        }
+        return freeLru != null ? freeLru : busyLru;
+    }
+
+    static IBinder unbindRemoteService(IBinder origConnBinder) {
+        if (origConnBinder == null) return null;
+        synchronized (SandboxServices.class) {
+            RemoteConn rc = sRemoteConns.remove(origConnBinder);
+            if (rc == null) return null;
+            if (rc.slot.refCount > 0) {
+                rc.slot.refCount--;
+            }
+            return rc.wrappedConn;
+        }
     }
 
     private static LocalServiceRecord getOrCreateLocked(ServiceInfo si) {
@@ -119,11 +272,10 @@ final class SandboxServices {
         return appBase;
     }
 
-    private static void ensureCreatedOnMain(LocalServiceRecord rec) {
-        if (rec.created || rec.destroyed) return;
+    static Service createGuestService(String className, IBinder token) {
         Application app = SandboxPackageStore.currentGuestApplication();
         if (app == null) {
-            throw new IllegalStateException("No guest Application for service " + rec.info.name);
+            throw new IllegalStateException("No guest Application for service " + className);
         }
         try {
             Object at = Class.forName("android.app.ActivityThread")
@@ -131,7 +283,7 @@ final class SandboxServices {
             Object am = ActivityManager.class.getMethod("getService").invoke(null);
             Context baseCtx = createServiceBaseContext(app, at);
             Service svc = (Service) app.getClassLoader()
-                    .loadClass(rec.info.name).getDeclaredConstructor().newInstance();
+                    .loadClass(className).getDeclaredConstructor().newInstance();
             Method attach = null;
             for (Method m : Service.class.getDeclaredMethods()) {
                 if ("attach".equals(m.getName()) && m.getParameterCount() == 6) {
@@ -143,17 +295,27 @@ final class SandboxServices {
                 throw new NoSuchMethodException("Service.attach(6)");
             }
             attach.setAccessible(true);
-            attach.invoke(svc, baseCtx, at, rec.info.name, rec.token, app, am);
+            attach.invoke(svc, baseCtx, at, className, token, app, am);
+            svc.onCreate();
+            return svc;
+        } catch (Throwable t) {
+            Log.e(TAG, "Failed creating guest service " + className, t);
+            return null;
+        }
+    }
+
+    private static void ensureCreatedOnMain(LocalServiceRecord rec) {
+        if (rec.created || rec.destroyed) return;
+        Service svc = createGuestService(rec.info.name, rec.token);
+        if (svc != null) {
             rec.service = svc;
             rec.created = true;
-            svc.onCreate();
-        } catch (Throwable t) {
-            rec.destroyed = true;
-            synchronized (SandboxServices.class) {
-                if (sServices.get(rec.info.name) == rec) sServices.remove(rec.info.name);
-                sTokens.remove(rec.token);
-            }
-            Log.e(TAG, "Failed creating local service " + rec.info.name, t);
+            return;
+        }
+        rec.destroyed = true;
+        synchronized (SandboxServices.class) {
+            if (sServices.get(rec.info.name) == rec) sServices.remove(rec.info.name);
+            sTokens.remove(rec.token);
         }
     }
 

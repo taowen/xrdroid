@@ -26,6 +26,7 @@ struct Reference {
   XrSession session;
   bool retired = false;
   XrReferenceSpaceType space_type = XR_REFERENCE_SPACE_TYPE_LOCAL;
+  XrPosef video_pose{{0, 0, 0, 1}, {}};
 };
 
 struct Chain {
@@ -124,13 +125,14 @@ class FrameCrops {
   }
 
   static bool clip(XrSession session, XrSwapchainSubImage& image, PicoViews* views = nullptr,
-                   bool* flip_external = nullptr) {
+                   bool* flip_external = nullptr, bool* external = nullptr) {
     if (!image.swapchain) return false;
     struct Extent {
       XrSwapchain handle;
       std::uint32_t width, height;
       PicoViews views;
       bool flip_external;
+      bool external;
     };
     struct Cache {
       XrSession session;
@@ -147,10 +149,12 @@ class FrameCrops {
       const auto it = chains.find(image.swapchain);
       if (it == chains.end() || it->second.session != session) return false;
       found = cache.entries.begin() + cache.next;
-      *found = {image.swapchain, it->second.width, it->second.height, it->second.views, it->second.flip_external};
+      *found = {image.swapchain, it->second.width, it->second.height, it->second.views,
+                it->second.flip_external, it->second.external};
       cache.next = (cache.next + 1) % cache.entries.size();
     }
     if (flip_external) *flip_external = found->flip_external;
+    if (external) *external = found->external;
     const auto rect = xr::clipped_subimage(image.imageRect, found->width, found->height);
     if (!rect) return false;
     if (views) *views = found->views;
@@ -184,14 +188,39 @@ class FrameCrops {
     const auto* layer = reinterpret_cast<const T*>(base);
     auto image = layer->subImage;
     bool flip_external = false;
-    const bool cropped = clip(session, image, nullptr, &flip_external);
+    bool external = false;
+    const bool cropped = clip(session, image, nullptr, &flip_external, &external);
+    // Photon can send NaNs while switching from its flat preview to VR180.
+    // Keep the orientation across swapchain replacement, scoped to the same
+    // reference space. A single malformed overlay makes PICO reject both eyes.
+    const auto& q = layer->pose.orientation;
+    const auto& p = layer->pose.position;
+    const float norm = q.x*q.x + q.y*q.y + q.z*q.z + q.w*q.w;
+    const bool bad_rotation = !std::isfinite(norm) || norm < 1e-8f;
+    const bool bad_position = !std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z);
+    XrPosef previous{{0, 0, 0, 1}, {}};
+    if (external || bad_rotation || bad_position) {
+      std::lock_guard lock(space_mutex);
+      auto it = references.find(layer->space);
+      if (it != references.end() && it->second.session == session) {
+        previous = it->second.video_pose;
+        if (external && !bad_position && std::abs(norm - 1.f) < 0.001f)
+          it->second.video_pose = layer->pose;
+      }
+    }
     const auto* layout = flip_external && (base->type == XR_TYPE_COMPOSITION_LAYER_QUAD ||
                                            base->type == XR_TYPE_COMPOSITION_LAYER_EQUIRECT2_KHR)
                              ? static_cast<const XrCompositionLayerImageLayoutFB*>(layer->next)
                              : nullptr;
     const bool flip = layout && layout->type == XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB;
-    if (!cropped && !flip) return base;
+    if (!cropped && !flip && !bad_rotation && !bad_position) return base;
     auto* result = copy(layer);
+    if (bad_rotation) result->pose.orientation = previous.orientation;
+    if (bad_position)
+      result->pose.position = base->type == XR_TYPE_COMPOSITION_LAYER_QUAD ? previous.position : XrVector3f{};
+    if (bad_rotation || bad_position)
+      PICO_LOG_ONCE("shim: repaired invalid overlay pose type=" + std::to_string(base->type) +
+                    " rotation=" + std::to_string(bad_rotation) + " position=" + std::to_string(bad_position));
     if (cropped) {
       result->subImage = image;
       PICO_LOG_ONCE("shim: clipped an overlay rectangle to its swapchain");

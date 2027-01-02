@@ -109,7 +109,8 @@ final class SandboxGuestBinder {
     }
 
     static void invokeBindApplication(Object at, PackageInfo guestInfo, Object loadedApk,
-                                      Object compat, StubActivity host)
+                                      Object compat, Context hostCtx, String processName,
+                                      boolean isMainProcess)
             throws ReflectiveOperationException {
         try {
             Security.removeProvider("AndroidNSSP");
@@ -120,11 +121,14 @@ final class SandboxGuestBinder {
         ctor.setAccessible(true);
         Object bindData = ctor.newInstance();
         String pkg = guestInfo.packageName;
-        Configuration cfg = new Configuration(host.getResources().getConfiguration());
-        List<ProviderInfo> providers = SandboxPackageStore.providersForMainProcess();
+        String procName = (processName != null && !processName.isEmpty()) ? processName : pkg;
+        Configuration cfg = new Configuration(hostCtx.getResources().getConfiguration());
+        List<ProviderInfo> providers = isMainProcess
+                ? SandboxPackageStore.providersForMainProcess()
+                : java.util.Collections.<ProviderInfo>emptyList();
         setField(bindData, "appInfo", guestInfo.applicationInfo);
         setField(bindData, "info", loadedApk);
-        setField(bindData, "processName", pkg);
+        setField(bindData, "processName", procName);
         setField(bindData, "providers", providers);
         setField(bindData, "compatInfo", compat);
         setField(bindData, "config", cfg);
@@ -134,7 +138,7 @@ final class SandboxGuestBinder {
 
         try {
             Method setArgV0 = Process.class.getMethod("setArgV0", String.class);
-            setArgV0.invoke(null, pkg);
+            setArgV0.invoke(null, procName);
         } catch (Throwable ignored) {
         }
 

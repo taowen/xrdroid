@@ -140,6 +140,25 @@
             <layout android:defaultWidth="1280dp" android:defaultHeight="720dp" />
         </activity>
 
+        <!-- Dedicated child-process stub pool for multi-process guest Services
+             (e.g. GeckoView GPU/tab subprocesses in 4XVR). -->
+        <service android:name="com.xrdroid.sandbox.StubService$S1" android:exported="false"
+            android:process=":svc1" android:stopWithTask="true" />
+        <service android:name="com.xrdroid.sandbox.StubService$S2" android:exported="false"
+            android:process=":svc2" android:stopWithTask="true" />
+        <service android:name="com.xrdroid.sandbox.StubService$S3" android:exported="false"
+            android:process=":svc3" android:stopWithTask="true" />
+        <service android:name="com.xrdroid.sandbox.StubService$S4" android:exported="false"
+            android:process=":svc4" android:stopWithTask="true" />
+        <service android:name="com.xrdroid.sandbox.StubService$S5" android:exported="false"
+            android:process=":svc5" android:stopWithTask="true" />
+        <service android:name="com.xrdroid.sandbox.StubService$S6" android:exported="false"
+            android:process=":svc6" android:stopWithTask="true" />
+        <service android:name="com.xrdroid.sandbox.StubService$S7" android:exported="false"
+            android:process=":svc7" android:stopWithTask="true" />
+        <service android:name="com.xrdroid.sandbox.StubService$S8" android:exported="false"
+            android:process=":svc8" android:stopWithTask="true" />
+
         <service android:name=".DownloadService" android:exported="false"
             android:foregroundServiceType="dataSync" android:stopWithTask="true" />
 

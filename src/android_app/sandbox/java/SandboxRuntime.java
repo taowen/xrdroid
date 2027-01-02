@@ -31,6 +31,7 @@ import java.util.Map;
 final class SandboxRuntime {
     private static final String TAG = "XRdroid";
     private static boolean sStarted;
+    private static String sHostPackage;
 
     // Native seccomp-bpf exports (seccomp.c).
     static native void installGuestFilter();
@@ -48,18 +49,46 @@ final class SandboxRuntime {
 
     static synchronized boolean isStarted() { return sStarted; }
 
+    static String hostPackage() { return sHostPackage; }
+
     static synchronized void startGuest(StubActivity host) {
         if (sStarted) return;
         sStarted = true;
-        Context appCtx = host.getApplicationContext();
-        String hostPkg = host.getPackageName();
-        ApplicationInfo hostAi = appCtx.getApplicationInfo();
         IBinder hostToken = SandboxGuestBinder.readActivityToken(host);
+        ClassLoader guestLoader = bootstrapGuestProcess(host, host, hostToken, host.isVrMode(), null, true);
+
+        // 7) Launch guest's main Activity (DEX or NativeActivity) via ClientTransaction.
+        String guestPkg = SandboxPackageStore.guestPackage();
+        String mainActivity = SandboxPackageStore.primaryActivity();
+        if (mainActivity == null || mainActivity.isEmpty()) {
+            throw new IllegalStateException("Missing main Activity for " + guestPkg);
+        }
+        Log.i(TAG, "Starting Sanbuff-virtualized guest " + guestPkg + "/" + mainActivity);
+        SandboxLifecycle.launchMainActivity(guestPkg, mainActivity);
+        PhotonMedia.attachIfNeeded(host.getApplicationContext(), guestPkg, guestLoader);
+    }
+
+    static synchronized void startGuestChildProcess(Context serviceCtx, String targetProcessName) {
+        if (sStarted) return;
+        sStarted = true;
+        bootstrapGuestProcess(serviceCtx, null, null, false, targetProcessName, false);
+        Log.i(TAG, "Started sandboxed guest child process " + targetProcessName);
+    }
+
+    private static ClassLoader bootstrapGuestProcess(Context hostCtx, StubActivity hostActivity,
+                                                     IBinder hostToken, boolean vrMode,
+                                                     String targetProcessName, boolean isMainProcess) {
+        Context appCtx = hostCtx.getApplicationContext();
+        String hostPkg = hostCtx.getPackageName();
+        sHostPackage = hostPkg;
+        ApplicationInfo hostAi = appCtx.getApplicationInfo();
 
         File buildDir = GameStore.active(new File(hostAi.dataDir, "files"));
         File guestApk = new File(buildDir, "base.apk");
         String guestPkg = buildDir.getParentFile().getName();
         String buildKey = guestPkg + "/" + buildDir.getName();
+        String effectiveProc = (targetProcessName != null && !targetProcessName.isEmpty())
+                ? targetProcessName : guestPkg;
 
         System.loadLibrary("xrdroid_seccomp");
         SandboxCompat.nativeEnableHiddenApiExemptions();
@@ -74,14 +103,16 @@ final class SandboxRuntime {
         }
 
         // 1) Pure seccomp-bpf virtual filesystem + /proc/self/cmdline redirection.
-        mountVirtualFilesystem(appCtx, buildDir, guestApk, guestPkg, layout);
+        mountVirtualFilesystem(appCtx, buildDir, guestApk, guestPkg, effectiveProc, layout);
 
         // 2) Guest PackageInfo (with real signing certs) + PICO OS AppSpatialConfig inheritance.
-        PackageInfo guestInfo = SandboxPackageStore.load(appCtx, buildDir, guestApk, host.isVrMode());
+        PackageInfo guestInfo = SandboxPackageStore.load(appCtx, buildDir, guestApk, vrMode);
         SandboxCompat.nativeInheritHostAppInfo(hostAi, guestInfo.applicationInfo);
 
         // 3) Native libbinder_ndk AIBinder proxies (zero Java reflect Proxy).
-        SandboxHostCoordinator.attachHost(host, hostToken);
+        if (hostActivity != null) {
+            SandboxHostCoordinator.attachHost(hostActivity, hostToken);
+        }
         SandboxBinderBridge.install(appCtx, guestPkg, hostPkg, hostToken);
         SandboxCompat.nativeClearSettingsCaches();
         SandboxCompat.nativeInstallAudioHooks();
@@ -152,39 +183,36 @@ final class SandboxRuntime {
                 }
             }
 
-            // 5) Attach Venture OpenXR & Meta Platform inside the guest's single linker namespace.
-            String extFiles = layout.externalFiles != null ? layout.externalFiles.getPath() : null;
-            File hostObb = appCtx.getObbDir();
-            if (hostObb != null && !hostObb.isDirectory()) hostObb.mkdirs();
-            String obbDir = hostObb != null
-                    ? hostObb.getPath()
-                    : (layout.obb != null ? layout.obb.getPath() : null);
-            Class<?> initCls = guestLoader.loadClass("com.xrdroid.sandbox.GuestPlatformInit");
-            Method attachM = initCls.getMethod("attachInGuestLoader",
-                    Context.class, String.class, String.class,
-                    String.class, String.class, String.class);
-            attachM.invoke(null, appCtx, layout.files.getPath(), layout.cache.getPath(),
-                    extFiles, obbDir, buildKey);
+            // 5) Attach Venture OpenXR & Meta Platform inside the guest's single linker namespace
+            //    (main guest process only; child Service processes do not run OpenXR/Platform).
+            if (isMainProcess) {
+                String extFiles = layout.externalFiles != null ? layout.externalFiles.getPath() : null;
+                File hostObb = appCtx.getObbDir();
+                if (hostObb != null && !hostObb.isDirectory()) hostObb.mkdirs();
+                String obbDir = hostObb != null
+                        ? hostObb.getPath()
+                        : (layout.obb != null ? layout.obb.getPath() : null);
+                Class<?> initCls = guestLoader.loadClass("com.xrdroid.sandbox.GuestPlatformInit");
+                Method attachM = initCls.getMethod("attachInGuestLoader",
+                        Context.class, String.class, String.class,
+                        String.class, String.class, String.class);
+                attachM.invoke(null, appCtx, layout.files.getPath(), layout.cache.getPath(),
+                        extFiles, obbDir, buildKey);
+            }
 
             // 6) Dispatch real ActivityThread.handleBindApplication (BIND_APPLICATION).
-            SandboxGuestBinder.invokeBindApplication(at, guestInfo, loadedApk, compat, host);
-            SandboxCompat.nativeFinalizeGuestProcess(guestPkg);
+            SandboxGuestBinder.invokeBindApplication(
+                    at, guestInfo, loadedApk, compat, hostCtx, effectiveProc, isMainProcess);
+            SandboxCompat.nativeFinalizeGuestProcess(effectiveProc);
+            return guestLoader;
         } catch (Throwable t) {
-            throw new IllegalStateException("Guest BIND_APPLICATION failed for " + guestPkg, t);
+            throw new IllegalStateException("Guest BIND_APPLICATION failed for " + effectiveProc, t);
         }
-
-        // 7) Launch guest's main Activity (DEX or NativeActivity) via ClientTransaction.
-        String mainActivity = SandboxPackageStore.primaryActivity();
-        if (mainActivity == null || mainActivity.isEmpty()) {
-            throw new IllegalStateException("Missing main Activity for " + guestPkg);
-        }
-        Log.i(TAG, "Starting Sanbuff-virtualized guest " + guestPkg + "/" + mainActivity);
-        SandboxLifecycle.launchMainActivity(guestPkg, mainActivity);
-        PhotonMedia.attachIfNeeded(appCtx, guestPkg, guestLoader);
     }
 
     private static void mountVirtualFilesystem(Context appCtx, File buildDir, File guestApk,
-                                               String guestPkg, XrGuestLayout layout) {
+                                               String guestPkg, String processName,
+                                               XrGuestLayout layout) {
         File hostFiles = appCtx.getFilesDir();
         if (!hostFiles.isDirectory()) hostFiles.mkdirs();
         registerSaveDirectory(hostFiles.getPath(), layout.files.getPath());
@@ -214,7 +242,7 @@ final class SandboxRuntime {
         // Redirect /proc/self/cmdline and /proc/<pid>/cmdline -> .cmdline.<pid>.
         try {
             File cmdFile = new File(layout.tmpDir, ".cmdline." + Process.myPid());
-            byte[] cmdBytes = (guestPkg + "\0").getBytes(StandardCharsets.UTF_8);
+            byte[] cmdBytes = (processName + "\0").getBytes(StandardCharsets.UTF_8);
             Files.write(cmdFile.toPath(), cmdBytes);
             registerExactFile("/proc/self/cmdline", cmdFile.getPath());
             registerExactFile("/proc/thread-self/cmdline", cmdFile.getPath());

@@ -76,7 +76,7 @@ public final class GameStore {
         List<ActivityManager.RunningAppProcessInfo> running = am.getRunningAppProcesses();
         if (running != null) {
             for (ActivityManager.RunningAppProcessInfo process : running) {
-                if ((HOST + ":stub1").equals(process.processName)
+                if (isGuestSandboxProcess(process.processName)
                         && process.uid == Process.myUid()) {
                     stubPids.add(process.pid);
                 }
@@ -107,7 +107,7 @@ public final class GameStore {
             List<ActivityManager.RunningAppProcessInfo> now = am.getRunningAppProcesses();
             if (now != null) {
                 for (ActivityManager.RunningAppProcessInfo process : now) {
-                    if ((HOST + ":stub1").equals(process.processName)
+                    if (isGuestSandboxProcess(process.processName)
                             && process.uid == Process.myUid()) {
                         alive = true;
                         break;
@@ -122,6 +122,11 @@ public final class GameStore {
                 break;
             }
         }
+    }
+
+    private static boolean isGuestSandboxProcess(String processName) {
+        return (HOST + ":stub1").equals(processName)
+                || (processName != null && processName.startsWith(HOST + ":svc"));
     }
 
     private static void select(Context context, String key) throws IOException {

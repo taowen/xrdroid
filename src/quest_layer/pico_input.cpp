@@ -17,6 +17,7 @@ namespace {
 
 struct ControllerSpace {
   XrSession session;
+  XrAction action;
   XrPath user;
 };
 
@@ -36,6 +37,7 @@ struct SessionUserHash {
 };
 
 std::mutex controller_mutex;
+std::unordered_map<XrAction, XrActionSet> pose_actions;
 std::unordered_map<XrAction, XrActionSet> controller_actions;
 std::unordered_map<XrSpace, ControllerSpace> controller_spaces;
 std::unordered_map<SessionUserKey, CachedProfile, SessionUserHash> profile_cache;
@@ -185,6 +187,7 @@ void input_forget_session(XrSession session) {
 
 void input_forget_instance() {
   std::lock_guard lock(controller_mutex);
+  pose_actions.clear();
   controller_actions.clear();
   controller_spaces.clear();
   profile_cache.clear();
@@ -200,11 +203,14 @@ XRAPI_ATTR XrResult XRAPI_CALL create_action(XrActionSet set, const XrActionCrea
   if (!instance || !instance->create_action) return XR_ERROR_HANDLE_INVALID;
   const auto res = instance->create_action(set, info, action);
   if (XR_SUCCEEDED(res) && info && action &&
-      info->actionType == XR_ACTION_TYPE_POSE_INPUT &&
-      (std::strcmp(info->actionName, "get_hand_pose") == 0 ||
-       std::strcmp(info->actionName, "get_hand_pose_detached") == 0)) {
+      info->actionType == XR_ACTION_TYPE_POSE_INPUT) {
     std::lock_guard lock(controller_mutex);
-    controller_actions[*action] = set;
+    pose_actions[*action] = set;
+    if (std::strcmp(info->actionName, "get_hand_pose") == 0 ||
+        std::strcmp(info->actionName, "get_hand_pose_detached") == 0 ||
+        std::strcmp(info->actionName, "grip") == 0) {
+      controller_actions[*action] = set;
+    }
   }
   return res;
 }
@@ -215,6 +221,7 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_action(XrAction action) {
   const auto res = instance->destroy_action(action);
   if (XR_SUCCEEDED(res)) {
     std::lock_guard lock(controller_mutex);
+    pose_actions.erase(action);
     controller_actions.erase(action);
   }
   return res;
@@ -226,6 +233,7 @@ XRAPI_ATTR XrResult XRAPI_CALL destroy_action_set(XrActionSet set) {
   const auto res = instance->destroy_action_set(set);
   if (XR_SUCCEEDED(res)) {
     std::lock_guard lock(controller_mutex);
+    std::erase_if(pose_actions, [&](const auto& entry) { return entry.second == set; });
     std::erase_if(controller_actions, [&](const auto& entry) { return entry.second == set; });
   }
   return res;
@@ -238,8 +246,8 @@ XRAPI_ATTR XrResult XRAPI_CALL create_action_space(XrSession session, const XrAc
   const auto res = instance->create_action_space(session, info, space);
   if (XR_SUCCEEDED(res) && info && space && info->subactionPath != XR_NULL_PATH) {
     std::lock_guard lock(controller_mutex);
-    if (controller_actions.contains(info->action))
-      controller_spaces[*space] = {session, info->subactionPath};
+    if (pose_actions.contains(info->action))
+      controller_spaces[*space] = {session, info->action, info->subactionPath};
   }
   return res;
 }
@@ -268,7 +276,8 @@ XRAPI_ATTR XrResult XRAPI_CALL locate_space(XrSpace space, XrSpace base, XrTime 
   bool is_controller_grip = false;
   {
     std::lock_guard lock(controller_mutex);
-    if (const auto it = controller_spaces.find(space); it != controller_spaces.end()) {
+    if (const auto it = controller_spaces.find(space);
+        it != controller_spaces.end() && controller_actions.contains(it->second.action)) {
       grip = it->second;
       is_controller_grip = true;
     }
@@ -325,6 +334,20 @@ XRAPI_ATTR XrResult XRAPI_CALL suggest_bindings(XrInstance handle,
       (source == kTouchPro && instance->emulates("XR_FB_touch_controller_pro"));
 
   if (is_touch_profile(source) && !info->next) {
+    if (info->suggestedBindings) {
+      std::lock_guard lock(controller_mutex);
+      for (std::uint32_t i = 0; i < info->countSuggestedBindings; ++i) {
+        const auto& b = info->suggestedBindings[i];
+        const auto text = path_to_string(to_text, handle, b.binding);
+        if (text.ends_with("/input/grip/pose")) {
+          if (const auto it = pose_actions.find(b.action); it != pose_actions.end()) {
+            controller_actions[b.action] = it->second;
+          } else {
+            controller_actions.emplace(b.action, XR_NULL_HANDLE);
+          }
+        }
+      }
+    }
     bool translated = false;
     if (instance->has_pico_controller &&
         XR_SUCCEEDED(translate_bindings(*instance, handle, to_text, to_path, suggest, *info, kPico4)))

@@ -290,8 +290,13 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
             env, sv, "stopServiceToken", "(Landroid/os/IBinder;I)I");
         g_sb_jni.svc_bind = find_static_method(
             env, sv, "bindService", "(Landroid/content/Intent;Landroid/os/IBinder;)I");
+        g_sb_jni.svc_prepare_remote_bind = find_static_method(
+            env, sv, "prepareRemoteBind",
+            "(Landroid/content/Intent;Landroid/os/IBinder;Ljava/lang/String;)[Ljava/lang/Object;");
         g_sb_jni.svc_unbind = find_static_method(
             env, sv, "unbindService", "(Landroid/os/IBinder;)Z");
+        g_sb_jni.svc_unbind_remote = find_static_method(
+            env, sv, "unbindRemoteService", "(Landroid/os/IBinder;)Landroid/os/IBinder;");
         g_sb_jni.svc_is_local_token = find_static_method(
             env, sv, "isLocalServiceToken", "(Landroid/os/IBinder;)Z");
     }

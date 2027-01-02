@@ -306,9 +306,24 @@ static __attribute__((noinline)) long handle_openat(const unsigned long *args, i
     long dirfd = rw ? AT_FDCWD : (long)(int)args[0];
     long path = rw ? (long)mapped : (long)args[1];
     int read_only = !(flags & (O_ACCMODE | O_CREAT | O_TRUNC));
-    if (!read_only && (is_readonly_apk_path(args[1]) || is_readonly_apk_path((unsigned long)path) ||
-                       is_expansion_at(dirfd, path))) {
-        return -EACCES;
+    if (!read_only) {
+        if (is_readonly_apk_path(args[1]) || is_readonly_apk_path((unsigned long)path)) {
+            return -EACCES;
+        }
+        if (is_expansion_at(dirfd, path)) {
+            // Unity/.NET File.Open(path, FileMode.Open) defaults to O_RDWR (and
+            // OpenOrCreate adds O_CREAT) even when only reading an asset pack
+            // (e.g. H3VR2 footlong.base.hdog). Downgrade non-truncating O_RDWR
+            // / O_RDONLY|O_CREAT opens on mounted expansions to O_RDONLY while
+            // keeping write/truncate attempts rejected.
+            int acc = flags & O_ACCMODE;
+            if ((acc == O_RDONLY || acc == O_RDWR) && !(flags & (O_TRUNC | O_APPEND))) {
+                flags = (flags & ~(O_ACCMODE | O_CREAT)) | O_RDONLY;
+                read_only = 1;
+            } else {
+                return -EACCES;
+            }
+        }
     }
     long result = raw_svc(__NR_openat, dirfd, path, flags, (long)args[3], 0, 0);
     if (result < 0 || !read_only) return result;
@@ -412,15 +427,26 @@ static __attribute__((noinline)) long handle_openat2(const unsigned long *args, 
     long path = rw ? (long)mapped : (long)args[1];
     int flags = (int)how.flags;
     int read_only = !(flags & (O_ACCMODE | O_CREAT | O_TRUNC));
-    if (!read_only && (is_readonly_apk_path(args[1]) || is_readonly_apk_path((unsigned long)path) ||
-                       is_expansion_at(dirfd, path))) {
-        return -EACCES;
+    if (!read_only) {
+        if (is_readonly_apk_path(args[1]) || is_readonly_apk_path((unsigned long)path)) {
+            return -EACCES;
+        }
+        if (is_expansion_at(dirfd, path)) {
+            int acc = flags & O_ACCMODE;
+            if ((acc == O_RDONLY || acc == O_RDWR) && !(flags & (O_TRUNC | O_APPEND))) {
+                flags = (flags & ~(O_ACCMODE | O_CREAT)) | O_RDONLY;
+                how.flags = (uint64_t)flags;
+                read_only = 1;
+            } else {
+                return -EACCES;
+            }
+        }
     }
     // Zygote's seccomp filter on Android 16 may block openat2; when resolve == 0,
     // dispatch directly through the allowed openat syscall.
     long result = (how.resolve == 0)
         ? raw_svc(__NR_openat, dirfd, path, flags, (long)how.mode, 0, 0)
-        : raw_svc(__NR_openat2, dirfd, path, (long)args[2], (long)args[3], 0, 0);
+        : raw_svc(__NR_openat2, dirfd, path, (long)&how, sizeof(how), 0, 0);
     if (result < 0 || !read_only) return result;
     return redirect_opened_fd(result, flags, from_linker);
 }

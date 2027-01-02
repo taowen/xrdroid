@@ -186,7 +186,9 @@ typedef struct {
     jmethodID svc_stop;
     jmethodID svc_stop_token;
     jmethodID svc_bind;
+    jmethodID svc_prepare_remote_bind;
     jmethodID svc_unbind;
+    jmethodID svc_unbind_remote;
     jmethodID svc_is_local_token;
     jmethodID bb_wrap_provider;
     jmethodID bb_wrap_service;
