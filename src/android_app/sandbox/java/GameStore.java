@@ -32,8 +32,6 @@ public final class GameStore {
     private static final String HOST = "com.xrdroid.venture";
     private static final String PACKAGE = "[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+";
     private static volatile boolean sLaunching;
-    // The install request whose launch waits for the Photon WebView sign-in.
-    private static String pendingPhotonLaunch;
 
     public static boolean isLaunching() {
         return sLaunching;
@@ -385,12 +383,6 @@ public final class GameStore {
             boolean launch = info.getBoolean("launch");
             Log.i("XRdroid", "Venture game ready " + pkg + " launch=" + launch);
             if (launch) {
-                if (PhotonSession.needsSignIn(context, pkg)) {
-                    pendingPhotonLaunch = request;
-                    Log.i("XRdroid", "Photon needs a WebView sign-in before launch");
-                    context.startActivity(com.xrdroid.venture.PhotonLoginActivity.intent(context));
-                    return null;
-                }
                 String scope = info.getString("ownerScope");
                 sLaunching = true;
                 try {
@@ -420,18 +412,6 @@ public final class GameStore {
         }
     }
 
-    /** Continues the launch that waited for the Photon WebView sign-in. */
-    public static synchronized String resumePhotonLaunch(Context context) {
-        String request = pendingPhotonLaunch;
-        pendingPhotonLaunch = null;
-        if (request == null) return null;
-        return install(context, request);
-    }
-
-    public static synchronized void clearPendingPhotonLaunch() {
-        pendingPhotonLaunch = null;
-    }
-
     private static Intent buildStubLaunchIntent(Context context, File guestDir) {
         boolean vrMode = true;
         String activity = null;
@@ -458,11 +438,6 @@ public final class GameStore {
             if (sel != null) {
                 activity = sel.activityName;
                 reason = sel.reason;
-                boolean hasVrCat = "main+vr-filter".equals(reason)
-                        || "main+vr-activity".equals(reason)
-                        || "vr-only".equals(reason);
-                boolean isNative = "android.app.NativeActivity".equals(activity);
-                boolean vrOnlyMeta = "vr_only".equalsIgnoreCase(parsed.vrApplicationMode);
                 for (ManifestXml.ActivityEntry entry : parsed.activities) {
                     String target = (entry.alias && entry.targetActivity != null)
                             ? entry.targetActivity : entry.name;
@@ -471,13 +446,7 @@ public final class GameStore {
                         break;
                     }
                 }
-                String simple = activity;
-                int dot = simple.lastIndexOf('.');
-                if (dot >= 0) simple = simple.substring(dot + 1);
-                boolean panelHint = parsed.usesHorizonOsSdk || hasLayout || simple.contains("Panel");
-                if (!hasVrCat || (panelHint && !isNative && !vrOnlyMeta && !parsed.requiresHeadtracking)) {
-                    vrMode = false;
-                }
+                vrMode = SandboxHostPolicy.prefersVrLaunch(parsed.packageName, activity, reason, parsed);
             }
         } catch (Throwable t) {
             Log.w("XRdroid", "Launch mode inspection failed; defaulting to VR: " + t.getMessage());

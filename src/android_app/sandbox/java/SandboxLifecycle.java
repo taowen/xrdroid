@@ -2,641 +2,136 @@
 package com.xrdroid.sandbox;
 
 import android.content.ComponentName;
-import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ActivityInfo;
+import android.content.pm.ResolveInfo;
 import android.os.Binder;
-import android.os.Handler;
 import android.os.IBinder;
-import android.os.Looper;
 import android.util.Log;
-import java.util.ArrayList;
 import java.util.List;
-import java.util.WeakHashMap;
 
 /**
- * Virtual Activity stack & ClientTransaction dispatcher ported from sanbuff-cpp
- * (vdesk_lifecycle_launch.c, vdesk_lifecycle_state.c). Launches real guest
- * Activities under their own LoadedApk while attaching their windows to
- * StubActivity's real PICO VR WindowToken via sandbox_window_session.c.
+ * Lock-free facade and ClientTransaction dispatcher for the sandboxed virtual
+ * Activity lifecycle, aligned with sanbuff-cpp's encapsulated architecture
+ * (vdesk_activity_state.cpp, vdesk_lifecycle_launch.c, vdesk_lifecycle_state.c,
+ * vdesk_activity_client.c).
+ *
+ * Host/window classification lives in {@link SandboxHostPolicy}, self-guarded
+ * virtual Activity state in {@link SandboxActivityStack}, and 2D/VR host
+ * coordination in {@link SandboxHostCoordinator}. All Android IPC and
+ * ClientTransaction calls execute in this dispatcher with no shared lock.
  */
 final class SandboxLifecycle {
     private static final String TAG = "XRdroid";
 
-    private static final class Entry {
-        final IBinder token;
-        final String className;
-        final String taskAffinity;
-        IBinder callerToken;
-        String resultWho;
-        int requestCode;
-        boolean paused;
-
-        Entry(IBinder token, String className, String taskAffinity,
-              IBinder callerToken, String resultWho, int reqCode) {
-            this.token = token;
-            this.className = className;
-            this.taskAffinity = taskAffinity != null ? taskAffinity : "";
-            this.callerToken = callerToken;
-            this.resultWho = resultWho;
-            this.requestCode = reqCode;
-        }
-    }
-
-    private static final class PendingHostSwitch {
-        final boolean targetVr;
-        final List<Runnable> launches = new ArrayList<>();
-        boolean resumePlayback;
-        final List<Runnable> finishes = new ArrayList<>();
-
-        PendingHostSwitch(boolean targetVr) {
-            this.targetVr = targetVr;
-        }
-    }
-
-    private static final List<Entry> sStack = new ArrayList<>();
-    // Keep the original window association for late Binder calls during teardown.
-    private static final WeakHashMap<IBinder, IBinder> sKnownTokens = new WeakHashMap<>();
-    private static boolean sInitialVrMode = true;
-    private static Context sAppCtx;
-    private static IBinder sHostToken;
-    private static volatile StubActivity sHost;
-    private static StubActivity sVrHost;
-    private static IBinder sVrToken;
-    private static StubActivity sPanelHost;
-    private static IBinder sPanelToken;
-    private static PendingHostSwitch sPendingHost;
-    private static final String OPEN_VR = "com.xrdroid.venture.action.OPEN_GUEST_VR";
-    private static final String OPEN_PANEL = "com.xrdroid.venture.action.OPEN_GUEST_PANEL";
+    private static final SandboxActivityStack sStack = new SandboxActivityStack();
+    private static final SandboxHostCoordinator sHosts = new SandboxHostCoordinator(sStack);
 
     private SandboxLifecycle() {}
 
-    private static void rememberHostLocked(StubActivity host, IBinder token, boolean overwriteNullToken) {
-        if (host == null) return;
-        if (sAppCtx == null) {
-            try {
-                sAppCtx = host.getApplicationContext();
-            } catch (Throwable ignored) {
-            }
-        }
-        if (host.isVrMode()) {
-            sVrHost = host;
-            if (overwriteNullToken || token != null) sVrToken = token;
-        } else {
-            sPanelHost = host;
-            if (overwriteNullToken || token != null) sPanelToken = token;
-        }
-    }
-
-    private static void updateNativeHostToken(IBinder hostToken) {
-        if (hostToken == null) return;
-        try {
-            SandboxBinderBridge.updateHostToken(hostToken);
-        } catch (Throwable ignored) {
-            // Unit tests may exercise SandboxLifecycle without loading native libs.
-        }
-    }
-
-    static synchronized void setInitialVrMode(boolean vrMode) {
-        sInitialVrMode = vrMode;
+    static void setInitialVrMode(boolean vrMode) {
+        sHosts.setInitialVrMode(vrMode);
     }
 
     static void onHostCreated(StubActivity host) {
-        if (host == null) return;
-        IBinder token = SandboxGuestBinder.readActivityToken(host);
-        synchronized (SandboxLifecycle.class) {
-            rememberHostLocked(host, token, false);
-        }
+        sHosts.onHostCreated(host);
     }
 
     static void attachHost(StubActivity host, IBinder hostToken) {
-        synchronized (SandboxLifecycle.class) {
-            sHost = host;
-            sHostToken = hostToken;
-            rememberHostLocked(host, hostToken, true);
-        }
-        updateNativeHostToken(hostToken);
+        sHosts.attachHost(host, hostToken);
     }
 
-    static synchronized IBinder hostTokenFor(IBinder token) {
-        return sKnownTokens.get(token);
+    static void onHostResumed(StubActivity host) {
+        sHosts.onHostResumed(host, new Runnable() {
+            @Override public void run() { onHostResume(); }
+        });
     }
 
+    static boolean onHostDestroyed(StubActivity host) {
+        return sHosts.onHostDestroyed(host, new SandboxHostCoordinator.DestroyChildren() {
+            @Override public void destroy(List<SandboxActivityStack.Entry> entries) {
+                destroyEntries(entries, "Destroy child on host teardown failed");
+            }
+        }, new Runnable() {
+            @Override public void run() { resumeTopIfPaused(); }
+        });
+    }
+
+    static StubActivity activeHost() {
+        return sHosts.activeHost();
+    }
+
+    static boolean activeHost(StubActivity host) {
+        return sHosts.isActiveHost(host);
+    }
+
+    static void finishAllHostsIfIdle() {
+        sHosts.finishAllHostsIfIdle();
+    }
+
+    // Policy delegates (preserved for callers and tests).
     static boolean needsVrWindow(String pkg, String activity, ManifestXml.ParsedManifest manifest) {
-        if (activity == null || isExplicitPanelWindow(pkg, activity, manifest)) return false;
-        if (GuestQuirks.forcesVrWindow(pkg, activity)) return true;
-        if (manifest == null) return false;
-        for (ManifestXml.ActivityEntry entry : manifest.activities) {
-            boolean matches = activity.equals(entry.name)
-                    || (entry.alias && activity.equals(entry.targetActivity));
-            if (!matches || isPanelEntry(entry, manifest)) continue;
-            if (entry.hasVrMeta || ManifestXml.hasVrCategory(entry.allCategories)) return true;
-        }
-        return false;
-    }
-
-    private static boolean isPanelEntry(ManifestXml.ActivityEntry entry, ManifestXml.ParsedManifest manifest) {
-        if (entry.allCategories.contains("com.oculus.intent.category.2D")) return true;
-        // Unity GameActivity can declare window dimensions even on a VR-only launcher.
-        // A VR alias alone must not override a separate panel's layout.
-        return entry.hasLayout && !("vr_only".equalsIgnoreCase(manifest.vrApplicationMode)
-                && ManifestXml.hasVrCategory(entry.allCategories));
-    }
-
-    private static boolean isExplicitPanelWindow(String pkg, String activity,
-                                                 ManifestXml.ParsedManifest manifest) {
-        if (manifest == null || activity == null) return false;
-        for (ManifestXml.ActivityEntry entry : manifest.activities) {
-            if (!activity.equals(entry.name)) continue;
-            return isPanelEntry(entry, manifest);
-        }
-        return false;
+        return SandboxHostPolicy.needsVrWindow(pkg, activity, manifest);
     }
 
     static boolean needsVrHost(String pkg, String activity,
                                ManifestXml.ParsedManifest manifest, boolean initialVrMode) {
-        if (!initialVrMode) {
-            return needsVrWindow(pkg, activity, manifest);
-        }
-        return !isExplicitPanelWindow(pkg, activity, manifest);
+        return SandboxHostPolicy.needsVrHost(pkg, activity, manifest, initialVrMode);
     }
 
-    private static Intent buildHostIntent(Context ctx, boolean targetVr, boolean reorderToFront) {
-        Intent intent = new Intent(targetVr ? OPEN_VR : OPEN_PANEL)
-                .setComponent(new ComponentName(ctx.getPackageName(),
-                        targetVr ? StubActivity.class.getName() : StubActivity2D.class.getName()));
-        if (targetVr) {
-            intent.addCategory("org.khronos.openxr.intent.category.IMMERSIVE_HMD")
-                    .addCategory("com.picovr.intent.category.VR");
-        }
-        int flags = Intent.FLAG_ACTIVITY_NEW_TASK;
-        if (reorderToFront) flags |= Intent.FLAG_ACTIVITY_REORDER_TO_FRONT;
-        intent.addFlags(flags);
-        return intent;
-    }
-
-    private static boolean hasEntriesForTokenLocked(IBinder hostToken) {
-        if (hostToken == null) return false;
-        for (Entry e : sStack) {
-            if (sKnownTokens.get(e.token) == hostToken) return true;
-        }
-        return false;
-    }
-
-    private static Runnable makePendingLaunch(final Intent play, final IBinder caller,
-                                              final String who, final int code) {
-        return new Runnable() {
-            @Override public void run() {
-                if (launchFromBinder(play, caller, who, code) < 0) {
-                    boolean idle;
-                    synchronized (SandboxLifecycle.class) {
-                        idle = sStack.isEmpty() && sPendingHost == null;
-                    }
-                    if (idle) finishAllHostsIfIdle();
-                    else resumeTopIfPaused();
-                }
-            }
-        };
-    }
-
-    private static int openHostWindow(final StubActivity fromHost, final boolean targetVr,
-                                      Intent intent, IBinder caller, String who, int code) {
-        // Keep the guest Intent (extras, result routing) in-process; only the
-        // empty container Intent crosses AMS.
-        final Intent play = new Intent(intent);
-        final Runnable launch = makePendingLaunch(play, caller, who, code);
-        final PendingHostSwitch pending = new PendingHostSwitch(targetVr);
-        pending.resumePlayback = GuestQuirks.hasVideoAudio(fromHost);
-        Log.i(TAG, "Host switch resumePlayback=" + pending.resumePlayback);
-        pending.launches.add(launch);
-        final Context fallbackCtx;
-        synchronized (SandboxLifecycle.class) {
-            if (sPendingHost != null) {
-                pending.finishes.addAll(sPendingHost.finishes);
-            }
-            sPendingHost = pending;
-            if (fromHost != null && !fromHost.isFinishing() && !fromHost.isDestroyed()) {
-                fallbackCtx = fromHost;
-            } else if (sVrHost != null && !sVrHost.isFinishing() && !sVrHost.isDestroyed()) {
-                fallbackCtx = sVrHost;
-            } else if (sPanelHost != null && !sPanelHost.isFinishing() && !sPanelHost.isDestroyed()) {
-                fallbackCtx = sPanelHost;
-            } else {
-                fallbackCtx = sAppCtx;
-            }
-        }
-        Log.i(TAG, "Scheduling host switch -> " + (targetVr ? "VR(StubActivity)" : "2D(StubActivity2D)")
-                + " for " + play.getComponent());
-        final Handler main = new Handler(Looper.getMainLooper());
-        main.post(new Runnable() {
-            @Override public void run() {
-                final Context launcher;
-                synchronized (SandboxLifecycle.class) {
-                    if (sPendingHost != pending) return;
-                    launcher = fallbackCtx != null ? fallbackCtx : sAppCtx;
-                }
-                if (launcher == null) {
-                    cancelHostSwitch(pending);
-                    return;
-                }
-                try {
-                    launcher.startActivity(buildHostIntent(launcher, targetVr, !targetVr));
-                    main.postDelayed(new Runnable() {
-                        @Override public void run() { cancelHostSwitch(pending); }
-                    }, 15000);
-                } catch (RuntimeException e) {
-                    Log.e(TAG, "Cannot open " + (targetVr ? "VR" : "2D") + " host window", e);
-                    cancelHostSwitch(pending);
-                }
-            }
-        });
-        return 0;
-    }
-
-    private static void cancelHostSwitch(PendingHostSwitch pending) {
-        synchronized (SandboxLifecycle.class) {
-            if (sPendingHost != pending) return;
-            sPendingHost = null;
-        }
-        for (Runnable fin : pending.finishes) {
-            fin.run();
-        }
-        boolean idle;
-        synchronized (SandboxLifecycle.class) {
-            idle = sStack.isEmpty();
-        }
-        Log.w(TAG, "Host switch cancelled (targetVr=" + pending.targetVr + ", idle=" + idle + ")");
-        if (idle) finishAllHostsIfIdle();
-        else resumeTopIfPaused();
+    static boolean prefersVrLaunch(String pkg, String activity, String selectionReason,
+                                   ManifestXml.ParsedManifest manifest) {
+        return SandboxHostPolicy.prefersVrLaunch(pkg, activity, selectionReason, manifest);
     }
 
     static boolean isHostTransition(Intent intent) {
-        if (intent == null) return false;
-        String action = intent.getAction();
-        return OPEN_VR.equals(action) || OPEN_PANEL.equals(action);
+        return SandboxHostPolicy.isHostTransition(intent);
     }
 
-    static void onHostResumed(StubActivity host) {
-        if (host == null) return;
-        IBinder token = SandboxGuestBinder.readActivityToken(host);
-        PendingHostSwitch pending = null;
-        StubActivity prevHost = null;
-        IBinder prevToken = null;
-        boolean switchMatched = false;
-        boolean callResume = false;
-        boolean updatedActiveToken = false;
-        synchronized (SandboxLifecycle.class) {
-            rememberHostLocked(host, token, false);
-            if (sPendingHost != null && sPendingHost.targetVr == host.isVrMode()) {
-                pending = sPendingHost;
-                sPendingHost = null;
-                prevHost = sHost;
-                prevToken = sHostToken;
-                sHost = host;
-                sHostToken = token;
-                switchMatched = true;
-                updatedActiveToken = (token != null);
-            } else if (sHost == host) {
-                if (token != null && sHostToken != token) {
-                    sHostToken = token;
-                    updatedActiveToken = true;
-                }
-                callResume = true;
-            } else if (sHost == null || sHost.isFinishing() || sHost.isDestroyed()
-                    || (!sStack.isEmpty() && token != null
-                        && sKnownTokens.get(sStack.get(sStack.size() - 1).token) == token)) {
-                sHost = host;
-                sHostToken = token;
-                updatedActiveToken = (token != null);
-                callResume = true;
-            }
-        }
-        if (updatedActiveToken) {
-            updateNativeHostToken(token);
-        }
-        if (switchMatched) {
-            Log.i(TAG, "Host switch resumed -> " + (host.isVrMode() ? "VR(StubActivity)" : "2D(StubActivity2D)"));
-            for (Runnable launch : pending.launches) {
-                launch.run();
-            }
-            for (Runnable fin : pending.finishes) {
-                fin.run();
-            }
-            boolean finishPrev;
-            boolean idle;
-            synchronized (SandboxLifecycle.class) {
-                finishPrev = prevHost != null && prevHost != host
-                        && !prevHost.isFinishing() && !prevHost.isDestroyed()
-                        && !hasEntriesForTokenLocked(prevToken);
-                idle = sStack.isEmpty() && sPendingHost == null;
-            }
-            if (finishPrev) {
-                StubActivity.finishActivity(prevHost);
-            }
-            if (idle) {
-                finishAllHostsIfIdle();
-            } else if (pending.resumePlayback && prevHost != null && prevHost.isVrMode() != host.isVrMode()) {
-                GuestQuirks.resumeMedia(host);
-            }
-            return;
-        }
-        if (callResume) {
-            onHostResume();
-        }
+    // Test hooks.
+    static boolean isIdleForTest() {
+        return sHosts.isIdle();
     }
 
-    static StubActivity activeHost() {
-        return sHost;
+    static void beginPendingSwitchForTest(boolean targetVr) {
+        sHosts.beginPendingSwitch(targetVr);
     }
 
-    static boolean activeHost(StubActivity host) {
-        return sHost == host;
+    static void clearStateForTest() {
+        sHosts.clear();
     }
 
-    static synchronized IBinder topVirtualToken() {
-        return sStack.isEmpty() ? null : sStack.get(sStack.size() - 1).token;
+    // Stack & token queries.
+    static IBinder hostTokenFor(IBinder token) {
+        return sStack.hostTokenFor(token);
     }
 
-    static boolean onHostDestroyed(StubActivity host) {
-        List<Entry> removed = new ArrayList<>();
-        boolean keepAlive;
-        boolean shouldResume = false;
-        IBinder newHostToken = null;
-        synchronized (SandboxLifecycle.class) {
-            IBinder myToken = SandboxGuestBinder.readActivityToken(host);
-            if (host.isVrMode()) {
-                if (myToken == null) myToken = sVrToken;
-                if (sVrHost == host) {
-                    sVrHost = null;
-                    sVrToken = null;
-                }
-            } else {
-                if (myToken == null) myToken = sPanelToken;
-                if (sPanelHost == host) {
-                    sPanelHost = null;
-                    sPanelToken = null;
-                }
-            }
-            if (myToken != null) {
-                for (int i = sStack.size() - 1; i >= 0; --i) {
-                    if (sKnownTokens.get(sStack.get(i).token) == myToken) {
-                        removed.add(sStack.remove(i));
-                    }
-                }
-            }
-            StubActivity other = host.isVrMode() ? sPanelHost : sVrHost;
-            IBinder otherToken = host.isVrMode() ? sPanelToken : sVrToken;
-            StubActivity survivor = (other != null && !other.isDestroyed()) ? other : null;
-            keepAlive = (survivor != null) || (sPendingHost != null);
-            if (keepAlive) {
-                if (sHost == host) {
-                    sHost = survivor;
-                    sHostToken = survivor != null ? otherToken : null;
-                    newHostToken = sHostToken;
-                }
-                shouldResume = (survivor != null && !sStack.isEmpty());
-            } else {
-                for (int i = sStack.size() - 1; i >= 0; --i) {
-                    removed.add(sStack.remove(i));
-                }
-                sHost = null;
-                sHostToken = null;
-                sPendingHost = null;
-            }
-        }
-        if (newHostToken != null) {
-            updateNativeHostToken(newHostToken);
-        }
-        for (Entry entry : removed) {
-            try {
-                SandboxTransactions.dispatchDestroyTransaction(entry.token, true);
-            } catch (Throwable e) {
-                Log.w(TAG, "Destroy child on host teardown failed", e);
-            }
-        }
-        if (keepAlive && shouldResume) {
-            resumeTopIfPaused();
-        } else if (!keepAlive) {
-            Log.i(TAG, "Last host destroyed; exiting guest sandbox");
-        } else {
-            Log.i(TAG, "Host destroyed during transition/switch; keeping sandbox alive");
-        }
-        return !keepAlive;
+    static IBinder topVirtualToken() {
+        return sStack.topToken();
     }
 
-    static void finishAllHostsIfIdle() {
-        new Handler(Looper.getMainLooper()).post(new Runnable() {
-            @Override public void run() {
-                StubActivity vr;
-                StubActivity panel;
-                synchronized (SandboxLifecycle.class) {
-                    if (!sStack.isEmpty() || sPendingHost != null) return;
-                    vr = sVrHost;
-                    panel = sPanelHost;
-                }
-                if (vr != null) StubActivity.finishActivity(vr);
-                if (panel != null && panel != vr) StubActivity.finishActivity(panel);
-            }
-        });
+    static boolean isVirtualToken(IBinder token) {
+        return sStack.isVirtualToken(token);
     }
 
-    static synchronized boolean isIdleForTest() {
-        return sStack.isEmpty() && sPendingHost == null;
+    static boolean isRootVirtualToken(IBinder token) {
+        return sStack.isRootVirtualToken(token);
     }
 
-    static synchronized void beginPendingSwitchForTest(boolean targetVr) {
-        sPendingHost = new PendingHostSwitch(targetVr);
+    static boolean isTopVirtualToken(IBinder token) {
+        return sStack.isTopVirtualToken(token);
     }
 
-    static synchronized void clearStateForTest() {
-        sStack.clear();
-        sKnownTokens.clear();
-        sInitialVrMode = true;
-        sAppCtx = null;
-        sHost = null;
-        sHostToken = null;
-        sVrHost = null;
-        sVrToken = null;
-        sPanelHost = null;
-        sPanelToken = null;
-        sPendingHost = null;
+    static String callingPackageForToken(IBinder token) {
+        return sStack.callingPackageForToken(token);
     }
 
-    static synchronized boolean isVirtualToken(IBinder token) {
-        return token != null && sKnownTokens.containsKey(token);
+    static ComponentName callingActivityForToken(IBinder token) {
+        return sStack.callingActivityForToken(token);
     }
 
-    static synchronized boolean isRootVirtualToken(IBinder token) {
-        return token != null && !sStack.isEmpty() && sStack.get(0).token == token;
-    }
-
-    static synchronized boolean isTopVirtualToken(IBinder token) {
-        return token != null && !sStack.isEmpty() && sStack.get(sStack.size() - 1).token == token;
-    }
-
-    static synchronized String callingPackageForToken(IBinder token) {
-        Entry e = findEntry(token);
-        if (e == null || e.callerToken == null || e.requestCode < 0) return null;
-        return SandboxPackageStore.guestPackage();
-    }
-
-    static synchronized ComponentName callingActivityForToken(IBinder token) {
-        Entry e = findEntry(token);
-        if (e == null || e.callerToken == null || e.requestCode < 0) return null;
-        Entry caller = findEntry(e.callerToken);
-        String pkg = SandboxPackageStore.guestPackage();
-        if (caller == null || pkg == null) return null;
-        return new ComponentName(pkg, caller.className);
-    }
-
-    static synchronized ComponentName activityClassForToken(IBinder token) {
-        Entry e = findEntry(token);
-        String pkg = SandboxPackageStore.guestPackage();
-        if (e == null || pkg == null) return null;
-        return new ComponentName(pkg, e.className);
-    }
-
-    static boolean finishAffinityFromBinder(IBinder token) {
-        List<Entry> victims = new ArrayList<>();
-        synchronized (SandboxLifecycle.class) {
-            int idx = -1;
-            for (int i = sStack.size() - 1; i >= 0; --i) {
-                if (sStack.get(i).token == token) {
-                    idx = i;
-                    break;
-                }
-            }
-            if (idx < 0) return false;
-            String aff = sStack.get(idx).taskAffinity;
-            for (int i = idx; i >= 0; --i) {
-                Entry e = sStack.get(i);
-                if (!aff.equals(e.taskAffinity)) break;
-                victims.add(sStack.remove(i));
-            }
-        }
-        for (Entry victim : victims) {
-            try {
-                SandboxTransactions.dispatchDestroyTransaction(victim.token, true);
-            } catch (Throwable t) {
-                Log.w(TAG, "finishAffinity destroy failed for " + victim.className + ": " + t.getMessage());
-            }
-        }
-        if (handleEmptyStackAfterRemoval()) {
-            return true;
-        }
-        resumeTopIfPaused();
-        finishEmptyInactiveHosts();
-        return true;
-    }
-
-    private static void finishEmptyInactiveHosts() {
-        final StubActivity inactive;
-        synchronized (SandboxLifecycle.class) {
-            if (sPendingHost != null || sStack.isEmpty() || sHost == null) return;
-            inactive = sHost.isVrMode() ? sPanelHost : sVrHost;
-            if (!isEmptyInactiveHost(inactive)) return;
-        }
-        new Handler(Looper.getMainLooper()).post(new Runnable() {
-            @Override public void run() {
-                synchronized (SandboxLifecycle.class) {
-                    if (!isEmptyInactiveHost(inactive)) return;
-                }
-                StubActivity.finishActivity(inactive);
-            }
-        });
-    }
-
-    // Recheck after posting in case the window was reused for a new launch.
-    private static boolean isEmptyInactiveHost(StubActivity host) {
-        if (host == null || host == sHost || sPendingHost != null
-                || host.isFinishing() || host.isDestroyed()) return false;
-        return host.isVrMode() ? host == sVrHost && !hasEntriesForTokenLocked(sVrToken)
-                               : host == sPanelHost && !hasEntriesForTokenLocked(sPanelToken);
-    }
-
-    private static boolean handleEmptyStackAfterRemoval() {
-        boolean shouldShutdown;
-        boolean emptyPending;
-        synchronized (SandboxLifecycle.class) {
-            if (!sStack.isEmpty()) return false;
-            emptyPending = sPendingHost != null;
-            shouldShutdown = sPendingHost == null;
-        }
-        if (shouldShutdown) {
-            finishAllHostsIfIdle();
-        } else if (emptyPending) {
-            Log.i(TAG, "Guest stack empty during pending host switch; keeping sandbox alive");
-        }
-        return true;
-    }
-
-    private static void resumeTopIfPaused() {
-        Entry nextTop;
-        StubActivity restoreHost = null;
-        IBinder restoreToken = null;
-        StubActivity oldHostToFinish = null;
-        boolean bringToFront = false;
-        synchronized (SandboxLifecycle.class) {
-            nextTop = sStack.isEmpty() ? null : sStack.get(sStack.size() - 1);
-            if (nextTop == null) return;
-            IBinder topHostToken = sKnownTokens.get(nextTop.token);
-            if (topHostToken != null && topHostToken != sHostToken) {
-                if (topHostToken == sPanelToken && sPanelHost != null && !sPanelHost.isDestroyed()) {
-                    restoreHost = sPanelHost;
-                    restoreToken = sPanelToken;
-                } else if (topHostToken == sVrToken && sVrHost != null && !sVrHost.isDestroyed()) {
-                    restoreHost = sVrHost;
-                    restoreToken = sVrToken;
-                }
-                if (restoreHost != null) {
-                    if (sHost != null && sHost != restoreHost
-                            && !sHost.isFinishing() && !sHost.isDestroyed()
-                            && !hasEntriesForTokenLocked(sHostToken)) {
-                        oldHostToFinish = sHost;
-                    }
-                    sHost = restoreHost;
-                    sHostToken = restoreToken;
-                    bringToFront = true;
-                }
-            }
-        }
-        if (restoreHost != null) {
-            updateNativeHostToken(restoreToken);
-            Log.i(TAG, "Restored host -> " + (restoreHost.isVrMode() ? "VR(StubActivity)" : "2D(StubActivity2D)"));
-            if (oldHostToFinish != null) {
-                StubActivity.finishActivity(oldHostToFinish);
-            }
-            if (bringToFront) {
-                final StubActivity target = restoreHost;
-                new Handler(Looper.getMainLooper()).post(new Runnable() {
-                    @Override public void run() {
-                        if (target.isFinishing() || target.isDestroyed()) return;
-                        try {
-                            target.startActivity(buildHostIntent(target, target.isVrMode(), true));
-                        } catch (RuntimeException e) {
-                            Log.w(TAG, "Bring restored host to front failed: " + e.getMessage());
-                        }
-                    }
-                });
-            }
-        }
-        synchronized (SandboxLifecycle.class) {
-            if (!nextTop.paused || !isTopVirtualToken(nextTop.token)) return;
-            nextTop.paused = false;
-        }
-        try {
-            SandboxTransactions.dispatchResumeTransaction(nextTop.token);
-            Log.i(TAG, "Resumed guest Activity: " + nextTop.className);
-        } catch (Throwable t) {
-            Log.w(TAG, "Resume failed for " + nextTop.className + ": " + t.getMessage());
-        }
-    }
-
-    private static synchronized Entry findEntry(IBinder token) {
-        for (Entry e : sStack) {
-            if (e.token == token) return e;
-        }
-        return null;
+    static ComponentName activityClassForToken(IBinder token) {
+        return sStack.activityClassForToken(token);
     }
 
     static void launchMainActivity(String guestPkg, String mainClass) {
@@ -650,49 +145,59 @@ final class SandboxLifecycle {
     // Invoked from native sandbox_activity.c or launchMainActivity.
     static int launchFromBinder(Intent intent, IBinder resultTo, String resultWho, int reqCode) {
         if (intent == null) return -1;
-        ActivityInfo info = null;
-        ComponentName cn = intent.getComponent();
-        if (cn != null) {
-            info = SandboxPackageStore.findActivityInfo(cn.getClassName());
-        } else {
-            android.content.pm.ResolveInfo ri = SandboxPackageStore.resolveIntent(intent);
-            if (ri != null) {
-                info = ri.activityInfo;
-                if (info != null) intent.setComponent(new ComponentName(info.packageName, info.name));
-            }
-        }
+        ActivityInfo info = resolveActivityInfo(intent);
         if (info == null) {
             Log.w(TAG, "SandboxLifecycle cannot resolve activity for " + intent);
             return -1;
         }
-        StubActivity host;
-        boolean switchHost = false;
-        boolean wantVr;
-        synchronized (SandboxLifecycle.class) {
-            wantVr = needsVrHost(info.packageName, info.name,
-                    SandboxPackageStore.parsedManifest(), sInitialVrMode);
-            host = sHost;
-            if (sPendingHost != null) {
-                if (sPendingHost.targetVr == wantVr) {
-                    sPendingHost.launches.add(makePendingLaunch(
-                            new Intent(intent), resultTo, resultWho, reqCode));
-                    return 0;
-                }
-                switchHost = true;
-            } else if (host == null || host.isVrMode() != wantVr
-                    || host.isFinishing() || host.isDestroyed()) {
-                switchHost = true;
-            }
+        boolean wantVr = SandboxHostPolicy.needsVrHost(info.packageName, info.name,
+                SandboxPackageStore.parsedManifest(), sHosts.isInitialVrMode());
+        Runnable pendingLaunch = makePendingLaunch(new Intent(intent), resultTo, resultWho, reqCode);
+        SandboxHostCoordinator.LaunchRoute route = sHosts.routeLaunch(wantVr, pendingLaunch);
+        if (route.action == SandboxHostCoordinator.LaunchRoute.QUEUED) {
+            return 0;
         }
-        if (switchHost) {
+        if (route.action == SandboxHostCoordinator.LaunchRoute.SWITCH_NEEDED) {
             Log.i(TAG, "Route guest Activity " + info.name + " -> " + (wantVr ? "VR" : "2D")
-                    + " (hostVr=" + (host != null && host.isVrMode()) + ")");
-            return openHostWindow(host, wantVr, intent, resultTo, resultWho, reqCode);
+                    + " (hostVr=" + (route.host != null && route.host.isVrMode()) + ")");
+            return sHosts.openHostWindow(route.host, wantVr, intent, pendingLaunch);
         }
         if (!info.name.equals(SandboxPackageStore.primaryActivity())) {
             Log.i(TAG, "Route guest Activity " + info.name + " -> " + (wantVr ? "VR" : "2D")
-                    + " (hostVr=" + (host != null && host.isVrMode()) + ")");
+                    + " (hostVr=" + (route.host != null && route.host.isVrMode()) + ")");
         }
+        if (dispatchReuseOrClear(intent, info)) {
+            return 0;
+        }
+        return dispatchFreshLaunch(route.host, info, intent, resultTo, resultWho, reqCode);
+    }
+
+    private static ActivityInfo resolveActivityInfo(Intent intent) {
+        ComponentName cn = intent.getComponent();
+        if (cn != null) {
+            return SandboxPackageStore.findActivityInfo(cn.getClassName());
+        }
+        ResolveInfo ri = SandboxPackageStore.resolveIntent(intent);
+        if (ri != null && ri.activityInfo != null) {
+            intent.setComponent(new ComponentName(ri.activityInfo.packageName, ri.activityInfo.name));
+            return ri.activityInfo;
+        }
+        return null;
+    }
+
+    private static Runnable makePendingLaunch(final Intent play, final IBinder caller,
+                                              final String who, final int code) {
+        return new Runnable() {
+            @Override public void run() {
+                if (launchFromBinder(play, caller, who, code) < 0) {
+                    if (sHosts.isIdle()) finishAllHostsIfIdle();
+                    else resumeTopIfPaused();
+                }
+            }
+        };
+    }
+
+    private static boolean dispatchReuseOrClear(Intent intent, ActivityInfo info) {
         int flags = intent.getFlags();
         int mode = info.launchMode;
         boolean singleTop = (mode == ActivityInfo.LAUNCH_SINGLE_TOP)
@@ -703,144 +208,41 @@ final class SandboxLifecycle {
         boolean clearTop = singleTask || (flags & Intent.FLAG_ACTIVITY_CLEAR_TOP) != 0;
         boolean reorderToFront = !clearTop && (flags & Intent.FLAG_ACTIVITY_REORDER_TO_FRONT) != 0;
 
-        List<Entry> toDestroy = new ArrayList<>();
-        Entry reuseTarget = null;
-        Entry pauseTop = null;
-        synchronized (SandboxLifecycle.class) {
-            if (!sStack.isEmpty() && sStack.get(sStack.size() - 1).className.equals(info.name)
-                    && (singleTop || singleTask)) {
-                reuseTarget = sStack.get(sStack.size() - 1);
-            } else if (clearTop) {
-                int hit = -1;
-                for (int i = sStack.size() - 1; i >= 0; --i) {
-                    if (sStack.get(i).className.equals(info.name)) {
-                        hit = i;
-                        break;
-                    }
-                }
-                if (hit >= 0) {
-                    for (int i = sStack.size() - 1; i > hit; --i) {
-                        toDestroy.add(sStack.remove(i));
-                    }
-                    if (singleTask || singleTop) {
-                        reuseTarget = sStack.get(hit);
-                    } else {
-                        toDestroy.add(sStack.remove(hit));
-                    }
-                }
-            } else if (reorderToFront) {
-                int hit = -1;
-                for (int i = sStack.size() - 1; i >= 0; --i) {
-                    if (sStack.get(i).className.equals(info.name)) {
-                        hit = i;
-                        break;
-                    }
-                }
-                if (hit >= 0) {
-                    reuseTarget = sStack.get(hit);
-                    if (hit < sStack.size() - 1) {
-                        pauseTop = sStack.get(sStack.size() - 1);
-                        sStack.remove(hit);
-                        sStack.add(reuseTarget);
-                    }
-                }
-            }
+        SandboxActivityStack.LaunchPlan plan =
+                sStack.planReuseOrClear(info.name, singleTop, singleTask, clearTop, reorderToFront);
+        if (plan.pauseTop != null) {
+            pauseQuietly(plan.pauseTop, "Pause top failed during reorderToFront");
         }
-        boolean needPauseTop = false;
-        synchronized (SandboxLifecycle.class) {
-            if (pauseTop != null && !pauseTop.paused) {
-                pauseTop.paused = true;
-                needPauseTop = true;
-            }
+        destroyEntries(plan.toDestroy, "ClearTop destroy failed");
+        if (!plan.toDestroy.isEmpty()) {
+            sHosts.finishEmptyInactiveHosts();
         }
-        if (needPauseTop) {
+        if (plan.reuseTarget == null) return false;
+        if (sStack.markResumedIfPaused(plan.reuseTarget.token)) {
             try {
-                SandboxTransactions.dispatchPauseTransaction(pauseTop.token);
+                SandboxTransactions.dispatchResumeTransaction(plan.reuseTarget.token);
             } catch (Throwable t) {
-                Log.w(TAG, "Pause top failed during reorderToFront for " + pauseTop.className + ": " + t.getMessage());
+                Log.w(TAG, "Resume reused failed for " + plan.reuseTarget.className + ": " + t.getMessage());
             }
         }
-        for (Entry victim : toDestroy) {
-            try {
-                SandboxTransactions.dispatchDestroyTransaction(victim.token, true);
-            } catch (Throwable t) {
-                Log.w(TAG, "ClearTop destroy failed for " + victim.className + ": " + t.getMessage());
-            }
-        }
-        if (!toDestroy.isEmpty()) {
-            finishEmptyInactiveHosts();
-        }
-        if (reuseTarget != null) {
-            boolean needResumeReused = false;
-            synchronized (SandboxLifecycle.class) {
-                if (reuseTarget.paused) {
-                    reuseTarget.paused = false;
-                    needResumeReused = true;
-                }
-            }
-            if (needResumeReused) {
-                try {
-                    SandboxTransactions.dispatchResumeTransaction(reuseTarget.token);
-                } catch (Throwable t) {
-                    Log.w(TAG, "Resume reused failed for " + reuseTarget.className + ": " + t.getMessage());
-                }
-            }
-            SandboxTransactions.dispatchNewIntent(reuseTarget.token, new Intent(intent));
-            Log.i(TAG, "Reused guest Activity instance: " + reuseTarget.className);
-            return 0;
-        }
+        SandboxTransactions.dispatchNewIntent(plan.reuseTarget.token, new Intent(intent));
+        Log.i(TAG, "Reused guest Activity instance: " + plan.reuseTarget.className);
+        return true;
+    }
 
+    private static int dispatchFreshLaunch(StubActivity host, ActivityInfo info, Intent intent,
+                                           IBinder resultTo, String resultWho, int reqCode) {
         IBinder vtoken = null;
         try {
             vtoken = SandboxBinderBridge.nativeNewVirtualToken();
         } catch (Throwable ignored) {
         }
         final IBinder token = vtoken != null ? vtoken : new Binder();
-        String affinity = (info.taskAffinity != null && !info.taskAffinity.isEmpty())
-                ? info.taskAffinity : info.packageName;
-        boolean forwardResult = (flags & Intent.FLAG_ACTIVITY_FORWARD_RESULT) != 0;
-        Entry prevTop;
-        IBinder effCaller = resultTo;
-        String effWho = resultWho;
-        int effReq = reqCode;
-        synchronized (SandboxLifecycle.class) {
-            if (host != sHost) return -1;
-            sKnownTokens.put(token, sHostToken);
-            prevTop = sStack.isEmpty() ? null : sStack.get(sStack.size() - 1);
-            if (forwardResult) {
-                Entry src = null;
-                if (resultTo != null) {
-                    for (Entry e : sStack) {
-                        if (e.token == resultTo) {
-                            src = e;
-                            break;
-                        }
-                    }
-                } else {
-                    src = prevTop;
-                }
-                if (src != null && src.callerToken != null && src.requestCode >= 0) {
-                    effCaller = src.callerToken;
-                    effWho = src.resultWho;
-                    effReq = src.requestCode;
-                    src.callerToken = null;
-                    src.resultWho = null;
-                    src.requestCode = -1;
-                }
-            }
-            sStack.add(new Entry(token, info.name, affinity, effCaller, effWho, effReq));
-            if (prevTop != null && !prevTop.paused) {
-                prevTop.paused = true;
-            } else {
-                prevTop = null;
-            }
-        }
-        if (prevTop != null) {
-            try {
-                SandboxTransactions.dispatchPauseTransaction(prevTop.token);
-            } catch (Throwable t) {
-                Log.w(TAG, "Pause caller failed before launching " + info.name + ": " + t.getMessage());
-            }
+        SandboxHostCoordinator.PushResult push = sHosts.pushIfHostActive(
+                host, token, info, intent.getFlags(), resultTo, resultWho, reqCode);
+        if (!push.accepted) return -1;
+        if (push.prevTopToPause != null) {
+            pauseQuietly(push.prevTopToPause, "Pause caller failed before launching " + info.name);
         }
         try {
             SandboxTransactions.dispatchLaunchTransaction(host, token, intent, info);
@@ -848,76 +250,71 @@ final class SandboxLifecycle {
             return 0; // ActivityManager.START_SUCCESS
         } catch (Throwable t) {
             Log.e(TAG, "ClientTransaction launch failed for " + info.name, t);
-            synchronized (SandboxLifecycle.class) {
-                for (int i = sStack.size() - 1; i >= 0; --i) {
-                    if (sStack.get(i).token == token) sStack.remove(i);
-                }
-            }
+            sStack.removeByToken(token);
             return -1;
         }
     }
 
-    static boolean finishSubActivityFromBinder(IBinder callerToken, String resultWho, int reqCode) {
-        List<Entry> victims = new ArrayList<>();
-        synchronized (SandboxLifecycle.class) {
-            boolean callerExists = false;
-            for (Entry e : sStack) {
-                if (e.token == callerToken) {
-                    callerExists = true;
-                    break;
-                }
-            }
-            if (!callerExists) return false;
-            for (int i = sStack.size() - 1; i >= 0; --i) {
-                Entry e = sStack.get(i);
-                boolean whoOk = (resultWho == null) ? (e.resultWho == null) : resultWho.equals(e.resultWho);
-                if (e.callerToken == callerToken && e.requestCode == reqCode && whoOk) {
-                    e.callerToken = null;
-                    e.requestCode = -1;
-                    victims.add(sStack.remove(i));
-                }
-            }
+    static void resumeTopIfPaused() {
+        SandboxActivityStack.Entry nextTop = sStack.top();
+        if (nextTop == null) return;
+        sHosts.restoreHostForToken(nextTop.token);
+        if (!sStack.markTopResumedIfPaused(nextTop.token)) return;
+        try {
+            SandboxTransactions.dispatchResumeTransaction(nextTop.token);
+            Log.i(TAG, "Resumed guest Activity: " + nextTop.className);
+        } catch (Throwable t) {
+            Log.w(TAG, "Resume failed for " + nextTop.className + ": " + t.getMessage());
         }
-        for (Entry victim : victims) {
-            try {
-                SandboxTransactions.dispatchDestroyTransaction(victim.token, true);
-            } catch (Throwable t) {
-                Log.w(TAG, "finishSubActivity destroy failed for " + victim.className + ": " + t.getMessage());
-            }
+    }
+
+    static boolean finishAffinityFromBinder(IBinder token) {
+        List<SandboxActivityStack.Entry> victims = sStack.removeAffinity(token);
+        if (victims == null) return false;
+        destroyEntries(victims, "finishAffinity destroy failed");
+        if (sHosts.handleEmptyStackAfterRemoval()) {
+            return true;
         }
         resumeTopIfPaused();
-        finishEmptyInactiveHosts();
+        sHosts.finishEmptyInactiveHosts();
+        return true;
+    }
+
+    static boolean finishSubActivityFromBinder(IBinder callerToken, String resultWho, int reqCode) {
+        List<SandboxActivityStack.Entry> victims = sStack.removeSubActivities(callerToken, resultWho, reqCode);
+        if (victims == null) return false;
+        destroyEntries(victims, "finishSubActivity destroy failed");
+        resumeTopIfPaused();
+        sHosts.finishEmptyInactiveHosts();
         return true;
     }
 
     static boolean finishFromBinder(final IBinder token, final int resultCode, final Intent data) {
-        Entry entry;
-        synchronized (SandboxLifecycle.class) {
-            entry = findEntry(token);
-            if (entry == null) return false;
-            if (sPendingHost != null) {
-                final Intent copy = data != null ? new Intent(data) : null;
-                sPendingHost.finishes.add(new Runnable() {
-                    @Override public void run() {
-                        finishFromBinder(token, resultCode, copy);
-                    }
-                });
-                Log.i(TAG, "Deferring guest Activity finish during pending host switch: " + entry.className);
-                return true;
+        if (sStack.find(token) == null) return false;
+        final Intent copy = data != null ? new Intent(data) : null;
+        if (sHosts.deferFinishIfSwitching(new Runnable() {
+            @Override public void run() { finishFromBinder(token, resultCode, copy); }
+        })) {
+            SandboxActivityStack.Entry pending = sStack.find(token);
+            Log.i(TAG, "Deferring guest Activity finish during pending host switch: "
+                    + (pending != null ? pending.className : token));
+            return true;
+        }
+        // Snapshot caller metadata and mark FINISHED once (mirrors FUN_00258878).
+        SandboxActivityStack.FinishInfo fi = sStack.beginFinish(token);
+        if (fi == null) return false;
+        Log.i(TAG, "Finishing guest Activity: " + fi.className);
+        if (fi.callerToken != null && fi.requestCode >= 0) {
+            try {
+                SandboxTransactions.dispatchActivityResult(fi.callerToken, fi.resultWho,
+                        fi.requestCode, resultCode, data);
+            } catch (Throwable ignored) {
             }
         }
-        Log.i(TAG, "Finishing guest Activity: " + entry.className);
         try {
             SandboxTransactions.dispatchDestroyTransaction(token, true);
         } catch (Throwable t) {
             Log.w(TAG, "Destroy transaction failed: " + t.getMessage());
-        }
-        if (entry.callerToken != null && entry.requestCode >= 0) {
-            try {
-                SandboxTransactions.dispatchActivityResult(entry.callerToken, entry.resultWho,
-                        entry.requestCode, resultCode, data);
-            } catch (Throwable ignored) {
-            }
         }
         boolean handled = onDestroyedFromBinder(token);
         resumeTopIfPaused();
@@ -925,19 +322,9 @@ final class SandboxLifecycle {
     }
 
     static boolean onDestroyedFromBinder(IBinder token) {
-        synchronized (SandboxLifecycle.class) {
-            boolean found = false;
-            for (int i = sStack.size() - 1; i >= 0; --i) {
-                if (sStack.get(i).token == token) {
-                    sStack.remove(i);
-                    found = true;
-                    break;
-                }
-            }
-            if (!found) return false;
-        }
-        if (!handleEmptyStackAfterRemoval()) {
-            finishEmptyInactiveHosts();
+        if (!sStack.removeByToken(token)) return false;
+        if (!sHosts.handleEmptyStackAfterRemoval()) {
+            sHosts.finishEmptyInactiveHosts();
         }
         return true;
     }
@@ -961,11 +348,8 @@ final class SandboxLifecycle {
         return true;
     }
 
-    static synchronized boolean onStoppedFromBinder(IBinder token) {
-        Entry e = findEntry(token);
-        if (e == null) return false;
-        e.paused = true;
-        return true;
+    static boolean onStoppedFromBinder(IBinder token) {
+        return sStack.markStopped(token);
     }
 
     static int requestPermissionsFromBinder(String[] perms, IBinder resultTo,
@@ -978,10 +362,7 @@ final class SandboxLifecycle {
     }
 
     static void onHostActivityResult(int requestCode, int resultCode, Intent data) {
-        Entry top;
-        synchronized (SandboxLifecycle.class) {
-            top = sStack.isEmpty() ? null : sStack.get(sStack.size() - 1);
-        }
+        SandboxActivityStack.Entry top = sStack.top();
         if (top != null) {
             try {
                 SandboxTransactions.dispatchActivityResult(top.token, null, requestCode, resultCode, data);
@@ -991,38 +372,38 @@ final class SandboxLifecycle {
     }
 
     static void onHostPause() {
-        Entry top;
-        synchronized (SandboxLifecycle.class) {
-            top = sStack.isEmpty() ? null : sStack.get(sStack.size() - 1);
-            if (top != null) {
-                top.paused = true;
-            }
-        }
+        SandboxActivityStack.Entry top = sStack.markTopPaused();
         if (top != null) {
-            try {
-                SandboxTransactions.dispatchPauseTransaction(top.token);
-            } catch (Throwable t) {
-                Log.w(TAG, "dispatchPauseTransaction failed: " + t.getMessage());
-            }
+            pauseQuietly(top, "dispatchPauseTransaction failed");
         }
     }
 
     static void onHostResume() {
-        Entry top;
-        boolean shouldResume = false;
-        synchronized (SandboxLifecycle.class) {
-            top = sStack.isEmpty() ? null : sStack.get(sStack.size() - 1);
-            if (top != null && top.paused) {
-                top.paused = false;
-                shouldResume = true;
-            }
-        }
-        if (shouldResume) {
+        SandboxActivityStack.Entry top = sStack.markTopResumedIfPaused();
+        if (top != null) {
             try {
                 SandboxTransactions.dispatchResumeTransaction(top.token);
                 Log.i(TAG, "Resumed guest Activity: " + top.className);
             } catch (Throwable t) {
                 Log.w(TAG, "dispatchResumeTransaction failed: " + t.getMessage());
+            }
+        }
+    }
+
+    private static void pauseQuietly(SandboxActivityStack.Entry entry, String prefix) {
+        try {
+            SandboxTransactions.dispatchPauseTransaction(entry.token);
+        } catch (Throwable t) {
+            Log.w(TAG, prefix + " for " + entry.className + ": " + t.getMessage());
+        }
+    }
+
+    private static void destroyEntries(List<SandboxActivityStack.Entry> entries, String prefix) {
+        for (SandboxActivityStack.Entry entry : entries) {
+            try {
+                SandboxTransactions.dispatchDestroyTransaction(entry.token, true);
+            } catch (Throwable t) {
+                Log.w(TAG, prefix + " for " + entry.className + ": " + t.getMessage());
             }
         }
     }

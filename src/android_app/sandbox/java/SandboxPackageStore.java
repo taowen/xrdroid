@@ -125,7 +125,7 @@ final class SandboxPackageStore {
                 a.packageName = pkg;
                 if (a.processName == null || a.processName.isEmpty()) a.processName = pkg;
                 boolean needsVrMeta = (vrMode && a.name != null && a.name.equals(sPrimaryActivity))
-                        || (a.name != null && SandboxLifecycle.needsVrWindow(pkg, a.name, sParsedManifest));
+                        || (a.name != null && SandboxHostPolicy.needsVrWindow(pkg, a.name, sParsedManifest));
                 if (needsVrMeta) {
                     Bundle md = a.metaData != null ? new Bundle(a.metaData) : new Bundle();
                     md.putString("pvr.app.type", "vr");

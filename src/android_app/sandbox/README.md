@@ -23,7 +23,7 @@ Download/xrdroid/com.fyian.TheThrillOfTheFight/
 
 ## Photon 登录
 
-Photon 不认本地合成的 Meta 令牌，而是用自己的后端换会话。启动 `com.interdime.photon` 前，XRdroid 检查其 Unity PlayerPrefs 里的 `accessToken` / `refreshToken`；缺失或 refresh 令牌即将过期时先打开 WebView 登录页，走 Photon 网页门户的 Meta 登录并换取令牌，把结果写回 guest 的 `shared_prefs` 后再启动游戏。登录成功后游戏自己刷新令牌并拉取资料，60 秒的欢迎等待随资料写入 `User_CreatedAt_UTC` 而结束。
+Photon 用自己的后端换会话，需要 Meta 签发的真实用户令牌。所有沙盒游戏（含本地导入）现在都走在线 Meta 账号：沙盒内 `ovr_User_GetAccessToken` / `ovr_User_GetUserProof` 由 `PlatformService` 的 `CredentialBroker` 使用 XRdroid 已登录的 Meta 账号向 Meta 换取，Photon 自行完成登录、刷新令牌并拉取资料，不再需要 WebView 登录页。
 
 ## 构建和复现
 
@@ -35,9 +35,7 @@ adb -s $env:ANDROID_SERIAL install -r build/windows-android-arm64/apk/xrdroid-1.
 adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActivity
 ```
 
-在 Venture 内支持两条独立路径：
-- **Meta 商店在线路径**：通过 `PlatformService`（`android:exported="false"`）和 `CredentialBroker` 转发 Meta 登录、权益核实、Platform SDK 与 `AssetService`；`headset_play.cpp` 默认为沙盒应用生成 `venture-settings.json`（含 Quest `androidBuild` 身份，除非显式设置为 `device`）。
-- **本地 APK 导入纯离线路径**：`import.cpp` 标记 `plan.local = true`、`account = "local"`，跳过 Meta 权益和在线服务，写入 `offline: true`；`GuestPlatformInit.java` 以 `broker = null` 调用 `nativeAttach`，使用 `src/runtime/hle/ovrplatform/offline_provider.cpp` 提供离线身份与本地回退，零 Binder IPC、零 HTTP。
+在 Venture 内只有一条在线路径：无论 Meta 商店下载还是本地导入（`plan.local`），都通过 `PlatformService`（`android:exported="false"`）和 `CredentialBroker` 以当前登录的 Meta 账号获取真实身份、User Proof 与访问令牌；`headset_play.cpp` 默认为沙盒应用生成 `venture-settings.json`（含 Quest `androidBuild` 身份，除非显式设置为 `device`）。应用商店侧应答（entitlement、IAP、AssetFile、成就与排行榜）保持 `src/runtime/hle/ovrplatform/local_store.cpp` + `offline_provider.cpp` 的本地 arctrl 逻辑，不查询 Meta 商店。
 
 仅支持 `arm64-v8a` 单 ABI 构建。游戏不交给 Android `PackageInstaller`，也不需要另外安装沙盒。应用位置为 `files/virtual/<package>/<build>/`，目录键由版本号与 APK SHA-256 组成。用户可通过 `GameDataDirs` 配置多个数据目录（本机存储或通过 SAF 授权的外置 U 盘），由 `GameDataMounter` 按优先级挂载首个非空 `<packageName>/` 子目录。切换游戏时会自动结束上一个 `:stub1` 进程并重置 `SandboxSession`。
 
@@ -53,7 +51,10 @@ adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActi
 | `SandboxRuntime.java` | 客体启动编排：安装 seccomp-bpf、挂载虚拟文件系统与 `/proc/self/cmdline` 重定向、预建真实客体 `LoadedApk` 并复用系统 `PathClassLoader`（`addDexPath` / `addNativePath`）、`GuestPlatformInit.attachInGuestLoader`、`handleBindApplication` 与主 Activity 启动。 |
 | `SandboxSharedLibs.java` | 对齐 `sanbuff-cpp` `vdesk_pkg_loader.c`（`FUN_00285db8`）：拷贝宿主 `primaryCpuAbi`/`secondaryCpuAbi`，解析 `<uses-library>`（含 `targetSdk < 28` 隐式 `org.apache.http.legacy`）填入 `ApplicationInfo.sharedLibraryInfos` 与 `sharedLibraryFiles`。 |
 | `SandboxGuestBinder.java` | 准备 `meta-framework.jar`（`assets/game/meta/*.dex`），直接作为真实 `PathClassLoader` 挂载到 `sharedLibraryLoadersAfter`，并派发 `ActivityThread.H.BIND_APPLICATION`。 |
-| `SandboxLifecycle.java` | 虚拟 Activity 栈、按 Activity 关联宿主 `WindowToken`（`hostTokenFor`）、双向 2D ↔ VR 动态宿主切换（含过渡期空栈保活）及宿主暂停/恢复同步。 |
+| `SandboxLifecycle.java` | 无锁虚拟 Activity 生命周期门面与 `ClientTransaction` 派发（对齐 `sanbuff-cpp` `vdesk_lifecycle_*.c` / `vdesk_activity_client.c`，委托策略、栈与宿主切换给以下三个模块）。 |
+| `SandboxHostPolicy.java` | 无状态 2D/VR 宿主与窗口分类策略（启动入口与运行期路由共用唯一判定入口）。 |
+| `SandboxActivityStack.java` | 自加锁封装的虚拟 Activity 栈、显式槽位生命周期状态（对齐 `vdesk_activity_state.cpp` `VdActivityStateMgr` / `VdActSlot`）、悬挂 caller 引用清理、任务亲和度与 `token` → 宿主 `WindowToken` 映射。 |
+| `SandboxHostCoordinator.java` | 自加锁封装的双向 2D ↔ VR `StubActivity` 宿主注册表、切换状态机、空栈保活与空闲回收（严格保持 `Coordinator → Stack` 单向锁序，所有 IPC 均在锁外执行）。 |
 | `SandboxPermissions.java` | 运行时权限解析、`REQUEST_PERMISSIONS` / `REQUEST_PERMISSIONS_VR` 路由与 API 30+/33+ 存储权限兼容（从 `SandboxLifecycle.java` 拆分）。 |
 | `SandboxTransactions.java` | 反射派发 `ClientTransaction`（`LaunchActivityItem` 含 `referrer`、`ResumeActivityItem`、`TopResumedActivityChangeItem`、`PauseActivityItem` 设 `dontReport=true`、`DestroyActivityItem`）与 API 30–36 `dispatchActivityResult`。 |
 | `SandboxPackageStore.java` | 缓存客体 `PackageInfo`（含真实签名、`InstallSourceInfo="com.oculus.ocms"`、短类名归一化与组件元数据），供 `sandbox_pm.c` 和 `AppBindData` 查询。 |
