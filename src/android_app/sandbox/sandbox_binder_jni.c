@@ -76,6 +76,8 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.pkg_store_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxPackageStore");
     g_sb_jni.broadcasts_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxBroadcasts");
     g_sb_jni.lifecycle_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxLifecycle");
+    g_sb_jni.stack_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxActivityStack");
+    g_sb_jni.permissions_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxPermissions");
     g_sb_jni.services_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxServices");
     g_sb_jni.pending_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxPendingIntents");
     g_sb_jni.binder_bridge_cls = load_global_class(env, "com/xrdroid/sandbox/SandboxBinderBridge");
@@ -89,7 +91,7 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.gate_cls = load_global_class(env, "com/xrdroid/sandbox/VrmooGateStub");
 
     if (!g_sb_jni.parcel_cls || !g_sb_jni.pkg_store_cls || !g_sb_jni.lifecycle_cls ||
-        !g_sb_jni.binder_bridge_cls) {
+        !g_sb_jni.stack_cls || !g_sb_jni.binder_bridge_cls) {
         __android_log_print(ANDROID_LOG_ERROR, SB_TAG, "sb_init_jni core classes missing");
         g_sb_jni.failed = 1;
         pthread_mutex_unlock(&g_sb_lock);
@@ -239,21 +241,30 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
     g_sb_jni.ps_make_install_source = find_static_method(env, ps, "makeInstallSourceInfo",
                                                          "()Landroid/os/Parcelable;");
 
-    jclass lc = g_sb_jni.lifecycle_cls;
-    g_sb_jni.lc_host_token = find_static_method(env, lc, "hostTokenFor",
+    jclass st = g_sb_jni.stack_cls;
+    g_sb_jni.st_host_token = find_static_method(env, st, "hostTokenFor",
             "(Landroid/os/IBinder;)Landroid/os/IBinder;");
-    g_sb_jni.lc_is_virtual_token = find_static_method(env, lc, "isVirtualToken",
+    g_sb_jni.st_is_virtual_token = find_static_method(env, st, "isVirtualToken",
                                                       "(Landroid/os/IBinder;)Z");
-    g_sb_jni.lc_is_root_token = find_static_method(env, lc, "isRootVirtualToken",
+    g_sb_jni.st_is_root_token = find_static_method(env, st, "isRootVirtualToken",
                                                    "(Landroid/os/IBinder;)Z");
-    g_sb_jni.lc_is_top_token = find_static_method(env, lc, "isTopVirtualToken",
+    g_sb_jni.st_is_top_token = find_static_method(env, st, "isTopVirtualToken",
                                                   "(Landroid/os/IBinder;)Z");
-    g_sb_jni.lc_calling_pkg = find_static_method(env, lc, "callingPackageForToken",
+    g_sb_jni.st_calling_pkg = find_static_method(env, st, "callingPackageForToken",
                                                  "(Landroid/os/IBinder;)Ljava/lang/String;");
-    g_sb_jni.lc_calling_activity = find_static_method(env, lc, "callingActivityForToken",
+    g_sb_jni.st_calling_activity = find_static_method(env, st, "callingActivityForToken",
                                                       "(Landroid/os/IBinder;)Landroid/content/ComponentName;");
-    g_sb_jni.lc_activity_class = find_static_method(env, lc, "activityClassForToken",
+    g_sb_jni.st_activity_class = find_static_method(env, st, "activityClassForToken",
                                                     "(Landroid/os/IBinder;)Landroid/content/ComponentName;");
+    g_sb_jni.st_mark_stopped = find_static_method(env, st, "markStopped",
+                                                  "(Landroid/os/IBinder;)Z");
+    if (g_sb_jni.permissions_cls) {
+        g_sb_jni.perm_request = find_static_method(
+            env, g_sb_jni.permissions_cls, "requestFromBinder",
+            "([Ljava/lang/String;Landroid/os/IBinder;Ljava/lang/String;I)I");
+    }
+
+    jclass lc = g_sb_jni.lifecycle_cls;
     g_sb_jni.lc_finish_affinity = find_static_method(env, lc, "finishAffinityFromBinder",
                                                      "(Landroid/os/IBinder;)Z");
     g_sb_jni.lc_finish_sub_activity = find_static_method(
@@ -268,11 +279,6 @@ SB_HIDDEN int sb_init_jni(JNIEnv *env) {
         env, lc, "onBackPressedFromBinder", "(Landroid/os/IBinder;Landroid/os/IBinder;)Z");
     g_sb_jni.lc_activity_destroyed = find_static_method(
         env, lc, "onDestroyedFromBinder", "(Landroid/os/IBinder;)Z");
-    g_sb_jni.lc_activity_stopped = find_static_method(
-        env, lc, "onStoppedFromBinder", "(Landroid/os/IBinder;)Z");
-    g_sb_jni.lc_request_permissions = find_static_method(
-        env, lc, "requestPermissionsFromBinder",
-        "([Ljava/lang/String;Landroid/os/IBinder;Ljava/lang/String;I)I");
 
     if (g_sb_jni.services_cls) {
         jclass sv = g_sb_jni.services_cls;

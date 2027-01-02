@@ -16,7 +16,7 @@ import java.util.WeakHashMap;
  *
  * This is a pure leaf module: it never calls SandboxLifecycle,
  * SandboxHostCoordinator, Android IPC, or ClientTransaction helpers while
- * holding {@link #lock}.
+ * holding {@link #LOCK}.
  */
 final class SandboxActivityStack {
     // Explicit slot lifecycle states matching VdActSlot::state in vdesk_activity_state.cpp.
@@ -72,80 +72,82 @@ final class SandboxActivityStack {
         }
     }
 
-    private final Object lock = new Object();
-    private final List<Entry> entries = new ArrayList<>();
+    private static final Object LOCK = new Object();
+    private static final List<Entry> ENTRIES = new ArrayList<>();
     // Keep the original window association for late Binder calls during teardown.
-    private final WeakHashMap<IBinder, IBinder> knownTokens = new WeakHashMap<>();
+    private static final WeakHashMap<IBinder, IBinder> KNOWN_TOKENS = new WeakHashMap<>();
 
-    boolean isEmpty() {
-        synchronized (lock) {
-            return entries.isEmpty();
+    private SandboxActivityStack() {}
+
+    static boolean isEmpty() {
+        synchronized (LOCK) {
+            return ENTRIES.isEmpty();
         }
     }
 
-    Entry top() {
-        synchronized (lock) {
+    static Entry top() {
+        synchronized (LOCK) {
             return topLocked();
         }
     }
 
-    IBinder topToken() {
-        synchronized (lock) {
+    static IBinder topToken() {
+        synchronized (LOCK) {
             Entry top = topLocked();
             return top != null ? top.token : null;
         }
     }
 
-    Entry find(IBinder token) {
-        synchronized (lock) {
+    static Entry find(IBinder token) {
+        synchronized (LOCK) {
             return findLocked(token);
         }
     }
 
-    IBinder hostTokenFor(IBinder token) {
-        synchronized (lock) {
-            return knownTokens.get(token);
+    static IBinder hostTokenFor(IBinder token) {
+        synchronized (LOCK) {
+            return KNOWN_TOKENS.get(token);
         }
     }
 
-    boolean hasEntriesForHostToken(IBinder hostToken) {
+    static boolean hasEntriesForHostToken(IBinder hostToken) {
         if (hostToken == null) return false;
-        synchronized (lock) {
-            for (Entry e : entries) {
-                if (knownTokens.get(e.token) == hostToken) return true;
+        synchronized (LOCK) {
+            for (Entry e : ENTRIES) {
+                if (KNOWN_TOKENS.get(e.token) == hostToken) return true;
             }
             return false;
         }
     }
 
-    boolean isVirtualToken(IBinder token) {
-        synchronized (lock) {
-            return token != null && knownTokens.containsKey(token);
+    static boolean isVirtualToken(IBinder token) {
+        synchronized (LOCK) {
+            return token != null && KNOWN_TOKENS.containsKey(token);
         }
     }
 
-    boolean isRootVirtualToken(IBinder token) {
-        synchronized (lock) {
-            return token != null && !entries.isEmpty() && entries.get(0).token == token;
+    static boolean isRootVirtualToken(IBinder token) {
+        synchronized (LOCK) {
+            return token != null && !ENTRIES.isEmpty() && ENTRIES.get(0).token == token;
         }
     }
 
-    boolean isTopVirtualToken(IBinder token) {
-        synchronized (lock) {
-            return token != null && !entries.isEmpty() && entries.get(entries.size() - 1).token == token;
+    static boolean isTopVirtualToken(IBinder token) {
+        synchronized (LOCK) {
+            return token != null && !ENTRIES.isEmpty() && ENTRIES.get(ENTRIES.size() - 1).token == token;
         }
     }
 
-    String callingPackageForToken(IBinder token) {
-        synchronized (lock) {
+    static String callingPackageForToken(IBinder token) {
+        synchronized (LOCK) {
             Entry e = findLocked(token);
             if (e == null || e.callerToken == null || e.requestCode < 0) return null;
             return SandboxPackageStore.guestPackage();
         }
     }
 
-    ComponentName callingActivityForToken(IBinder token) {
-        synchronized (lock) {
+    static ComponentName callingActivityForToken(IBinder token) {
+        synchronized (LOCK) {
             Entry e = findLocked(token);
             if (e == null || e.callerToken == null || e.requestCode < 0) return null;
             Entry caller = findLocked(e.callerToken);
@@ -155,8 +157,8 @@ final class SandboxActivityStack {
         }
     }
 
-    ComponentName activityClassForToken(IBinder token) {
-        synchronized (lock) {
+    static ComponentName activityClassForToken(IBinder token) {
+        synchronized (LOCK) {
             Entry e = findLocked(token);
             String pkg = SandboxPackageStore.guestPackage();
             if (e == null || pkg == null) return null;
@@ -164,39 +166,39 @@ final class SandboxActivityStack {
         }
     }
 
-    LaunchPlan planReuseOrClear(String className, boolean singleTop, boolean singleTask,
-                                boolean clearTop, boolean reorderToFront) {
-        synchronized (lock) {
+    static LaunchPlan planReuseOrClear(String className, boolean singleTop, boolean singleTask,
+                                       boolean clearTop, boolean reorderToFront) {
+        synchronized (LOCK) {
             List<Entry> toDestroy = new ArrayList<>();
             Entry reuseTarget = null;
             Entry pauseTop = null;
-            if (!entries.isEmpty() && entries.get(entries.size() - 1).className.equals(className)
+            if (!ENTRIES.isEmpty() && ENTRIES.get(ENTRIES.size() - 1).className.equals(className)
                     && (singleTop || singleTask)) {
-                reuseTarget = entries.get(entries.size() - 1);
+                reuseTarget = ENTRIES.get(ENTRIES.size() - 1);
             } else if (clearTop) {
                 int hit = findLastIndexByClassLocked(className);
                 if (hit >= 0) {
-                    for (int i = entries.size() - 1; i > hit; --i) {
-                        toDestroy.add(entries.remove(i));
+                    for (int i = ENTRIES.size() - 1; i > hit; --i) {
+                        toDestroy.add(ENTRIES.remove(i));
                     }
                     if (singleTask || singleTop) {
-                        reuseTarget = entries.get(hit);
+                        reuseTarget = ENTRIES.get(hit);
                     } else {
-                        toDestroy.add(entries.remove(hit));
+                        toDestroy.add(ENTRIES.remove(hit));
                     }
                 }
             } else if (reorderToFront) {
                 int hit = findLastIndexByClassLocked(className);
                 if (hit >= 0) {
-                    reuseTarget = entries.get(hit);
-                    if (hit < entries.size() - 1) {
-                        Entry curTop = entries.get(entries.size() - 1);
+                    reuseTarget = ENTRIES.get(hit);
+                    if (hit < ENTRIES.size() - 1) {
+                        Entry curTop = ENTRIES.get(ENTRIES.size() - 1);
                         if (curTop.state != STATE_PAUSED) {
                             curTop.state = STATE_PAUSED;
                             pauseTop = curTop;
                         }
-                        entries.remove(hit);
-                        entries.add(reuseTarget);
+                        ENTRIES.remove(hit);
+                        ENTRIES.add(reuseTarget);
                     }
                 }
             }
@@ -208,10 +210,10 @@ final class SandboxActivityStack {
         }
     }
 
-    Entry pushNew(IBinder token, IBinder hostToken, ActivityInfo info, int flags,
-                  IBinder resultTo, String resultWho, int reqCode) {
-        synchronized (lock) {
-            knownTokens.put(token, hostToken);
+    static Entry pushNew(IBinder token, IBinder hostToken, ActivityInfo info, int flags,
+                         IBinder resultTo, String resultWho, int reqCode) {
+        synchronized (LOCK) {
+            KNOWN_TOKENS.put(token, hostToken);
             String affinity = (info.taskAffinity != null && !info.taskAffinity.isEmpty())
                     ? info.taskAffinity : info.packageName;
             Entry prevTop = topLocked();
@@ -230,7 +232,7 @@ final class SandboxActivityStack {
                     src.requestCode = -1;
                 }
             }
-            entries.add(new Entry(token, info.name, affinity, effCaller, effWho, effReq, STATE_RESUMED));
+            ENTRIES.add(new Entry(token, info.name, affinity, effCaller, effWho, effReq, STATE_RESUMED));
             if (prevTop != null && prevTop.state != STATE_PAUSED) {
                 prevTop.state = STATE_PAUSED;
                 return prevTop;
@@ -240,8 +242,8 @@ final class SandboxActivityStack {
     }
 
     // Snapshot caller metadata and mark FINISHED atomically (mirrors FUN_00258878).
-    FinishInfo beginFinish(IBinder token) {
-        synchronized (lock) {
+    static FinishInfo beginFinish(IBinder token) {
+        synchronized (LOCK) {
             Entry e = findLocked(token);
             if (e == null) return null;
             FinishInfo info = new FinishInfo(e.className, e.callerToken, e.resultWho, e.requestCode);
@@ -253,8 +255,8 @@ final class SandboxActivityStack {
         }
     }
 
-    boolean markResumedIfPaused(IBinder token) {
-        synchronized (lock) {
+    static boolean markResumedIfPaused(IBinder token) {
+        synchronized (LOCK) {
             Entry e = findLocked(token);
             if (e == null || e.state != STATE_PAUSED) return false;
             e.state = STATE_RESUMED;
@@ -262,8 +264,8 @@ final class SandboxActivityStack {
         }
     }
 
-    boolean markTopResumedIfPaused(IBinder expectedToken) {
-        synchronized (lock) {
+    static boolean markTopResumedIfPaused(IBinder expectedToken) {
+        synchronized (LOCK) {
             Entry top = topLocked();
             if (top == null || top.token != expectedToken || top.state != STATE_PAUSED) return false;
             top.state = STATE_RESUMED;
@@ -271,8 +273,8 @@ final class SandboxActivityStack {
         }
     }
 
-    Entry markTopResumedIfPaused() {
-        synchronized (lock) {
+    static Entry markTopResumedIfPaused() {
+        synchronized (LOCK) {
             Entry top = topLocked();
             if (top == null || top.state != STATE_PAUSED) return null;
             top.state = STATE_RESUMED;
@@ -280,8 +282,8 @@ final class SandboxActivityStack {
         }
     }
 
-    Entry markTopPaused() {
-        synchronized (lock) {
+    static Entry markTopPaused() {
+        synchronized (LOCK) {
             Entry top = topLocked();
             if (top == null) return null;
             if (top.state != STATE_FINISHED) {
@@ -291,8 +293,8 @@ final class SandboxActivityStack {
         }
     }
 
-    boolean markStopped(IBinder token) {
-        synchronized (lock) {
+    static boolean markStopped(IBinder token) {
+        synchronized (LOCK) {
             Entry e = findLocked(token);
             if (e == null) return false;
             if (e.state != STATE_FINISHED) {
@@ -302,11 +304,11 @@ final class SandboxActivityStack {
         }
     }
 
-    boolean removeByToken(IBinder token) {
-        synchronized (lock) {
-            for (int i = entries.size() - 1; i >= 0; --i) {
-                if (entries.get(i).token == token) {
-                    entries.remove(i);
+    static boolean removeByToken(IBinder token) {
+        synchronized (LOCK) {
+            for (int i = ENTRIES.size() - 1; i >= 0; --i) {
+                if (ENTRIES.get(i).token == token) {
+                    ENTRIES.remove(i);
                     clearDanglingCallersLocked(token);
                     return true;
                 }
@@ -315,12 +317,12 @@ final class SandboxActivityStack {
         }
     }
 
-    void removeForHostToken(IBinder hostToken, List<Entry> removed) {
+    static void removeForHostToken(IBinder hostToken, List<Entry> removed) {
         if (hostToken == null) return;
-        synchronized (lock) {
-            for (int i = entries.size() - 1; i >= 0; --i) {
-                if (knownTokens.get(entries.get(i).token) == hostToken) {
-                    Entry victim = entries.remove(i);
+        synchronized (LOCK) {
+            for (int i = ENTRIES.size() - 1; i >= 0; --i) {
+                if (KNOWN_TOKENS.get(ENTRIES.get(i).token) == hostToken) {
+                    Entry victim = ENTRIES.remove(i);
                     victim.state = STATE_FINISHED;
                     removed.add(victim);
                     clearDanglingCallersLocked(victim.token);
@@ -329,33 +331,33 @@ final class SandboxActivityStack {
         }
     }
 
-    void drainAll(List<Entry> removed) {
-        synchronized (lock) {
-            for (int i = entries.size() - 1; i >= 0; --i) {
-                Entry victim = entries.remove(i);
+    static void drainAll(List<Entry> removed) {
+        synchronized (LOCK) {
+            for (int i = ENTRIES.size() - 1; i >= 0; --i) {
+                Entry victim = ENTRIES.remove(i);
                 victim.state = STATE_FINISHED;
                 removed.add(victim);
             }
         }
     }
 
-    List<Entry> removeAffinity(IBinder token) {
-        synchronized (lock) {
+    static List<Entry> removeAffinity(IBinder token) {
+        synchronized (LOCK) {
             int idx = -1;
-            for (int i = entries.size() - 1; i >= 0; --i) {
-                if (entries.get(i).token == token) {
+            for (int i = ENTRIES.size() - 1; i >= 0; --i) {
+                if (ENTRIES.get(i).token == token) {
                     idx = i;
                     break;
                 }
             }
             if (idx < 0) return null;
             List<Entry> victims = new ArrayList<>();
-            String aff = entries.get(idx).taskAffinity;
+            String aff = ENTRIES.get(idx).taskAffinity;
             for (int i = idx; i >= 0; --i) {
-                Entry e = entries.get(i);
+                Entry e = ENTRIES.get(i);
                 if (!aff.equals(e.taskAffinity)) break;
                 e.state = STATE_FINISHED;
-                victims.add(entries.remove(i));
+                victims.add(ENTRIES.remove(i));
             }
             for (Entry victim : victims) {
                 clearDanglingCallersLocked(victim.token);
@@ -364,18 +366,18 @@ final class SandboxActivityStack {
         }
     }
 
-    List<Entry> removeSubActivities(IBinder callerToken, String resultWho, int reqCode) {
-        synchronized (lock) {
+    static List<Entry> removeSubActivities(IBinder callerToken, String resultWho, int reqCode) {
+        synchronized (LOCK) {
             if (findLocked(callerToken) == null) return null;
             List<Entry> victims = new ArrayList<>();
-            for (int i = entries.size() - 1; i >= 0; --i) {
-                Entry e = entries.get(i);
+            for (int i = ENTRIES.size() - 1; i >= 0; --i) {
+                Entry e = ENTRIES.get(i);
                 boolean whoOk = (resultWho == null) ? (e.resultWho == null) : resultWho.equals(e.resultWho);
                 if (e.callerToken == callerToken && e.requestCode == reqCode && whoOk) {
                     e.callerToken = null;
                     e.requestCode = -1;
                     e.state = STATE_FINISHED;
-                    victims.add(entries.remove(i));
+                    victims.add(ENTRIES.remove(i));
                 }
             }
             for (Entry victim : victims) {
@@ -385,27 +387,27 @@ final class SandboxActivityStack {
         }
     }
 
-    void clear() {
-        synchronized (lock) {
-            entries.clear();
-            knownTokens.clear();
+    static void clear() {
+        synchronized (LOCK) {
+            ENTRIES.clear();
+            KNOWN_TOKENS.clear();
         }
     }
 
-    private Entry topLocked() {
-        return entries.isEmpty() ? null : entries.get(entries.size() - 1);
+    private static Entry topLocked() {
+        return ENTRIES.isEmpty() ? null : ENTRIES.get(ENTRIES.size() - 1);
     }
 
-    private Entry findLocked(IBinder token) {
-        for (Entry e : entries) {
+    private static Entry findLocked(IBinder token) {
+        for (Entry e : ENTRIES) {
             if (e.token == token) return e;
         }
         return null;
     }
 
     // Mirror FUN_00258a60: drop dangling parent/caller references when a slot is removed.
-    private void clearDanglingCallersLocked(IBinder removedToken) {
-        for (Entry e : entries) {
+    private static void clearDanglingCallersLocked(IBinder removedToken) {
+        for (Entry e : ENTRIES) {
             if (e.callerToken == removedToken) {
                 e.callerToken = null;
                 e.resultWho = null;
@@ -414,9 +416,9 @@ final class SandboxActivityStack {
         }
     }
 
-    private int findLastIndexByClassLocked(String className) {
-        for (int i = entries.size() - 1; i >= 0; --i) {
-            if (entries.get(i).className.equals(className)) return i;
+    private static int findLastIndexByClassLocked(String className) {
+        for (int i = ENTRIES.size() - 1; i >= 0; --i) {
+            if (ENTRIES.get(i).className.equals(className)) return i;
         }
         return -1;
     }

@@ -1886,8 +1886,9 @@ void Core::sandbox_game(const library::Install& install, bool launch, const libr
     account_key = account_key_;
   const bool signed_in = meta::valid_account_key(account_key);
   const auto* game = local ? nullptr : account_game(id, account_key);
-  if (!local && (!game || choice.status == library::LaunchStatus::reconnect))
-    throw std::runtime_error(i18n::tr("Sign in with the Meta account that owns this game."));
+  // No ownership gate: signed in, any installed game launches with the
+  // active Meta account's token; signed out, it falls back to the offline
+  // platform. account_game is only consulted for a known trial grant.
   if (game && game->trial_seconds)
     throw std::runtime_error(i18n::tr("Time-limited trials are not supported in the sandbox."));
   const auto scope = launch && signed_in

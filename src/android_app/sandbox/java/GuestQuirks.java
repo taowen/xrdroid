@@ -54,7 +54,7 @@ final class GuestQuirks {
         final Handler main = new Handler(Looper.getMainLooper());
         main.postDelayed(new Runnable() {
             @Override public void run() {
-                if (SandboxLifecycle.activeHost() != host || host.isFinishing() || host.isDestroyed()) return;
+                if (SandboxHostCoordinator.activeHost() != host || host.isFinishing() || host.isDestroyed()) return;
                 try {
                     AudioManager audio = (AudioManager) host.getSystemService(Context.AUDIO_SERVICE);
                     if (audio == null || hasVideoAudio(host)) return;

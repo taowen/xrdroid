@@ -35,7 +35,7 @@ adb -s $env:ANDROID_SERIAL install -r build/windows-android-arm64/apk/xrdroid-1.
 adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActivity
 ```
 
-在 Venture 内只有一条在线路径：无论 Meta 商店下载还是本地导入（`plan.local`），都通过 `PlatformService`（`android:exported="false"`）和 `CredentialBroker` 以当前登录的 Meta 账号获取真实身份、User Proof 与访问令牌；`headset_play.cpp` 默认为沙盒应用生成 `venture-settings.json`（含 Quest `androidBuild` 身份，除非显式设置为 `device`）。应用商店侧应答（entitlement、IAP、AssetFile、成就与排行榜）保持 `src/runtime/hle/ovrplatform/local_store.cpp` + `offline_provider.cpp` 的本地 arctrl 逻辑，不查询 Meta 商店。
+在 Venture 内只有一条在线路径：无论 Meta 商店下载还是本地导入（`plan.local`），登录了 Meta 账号时都通过 `PlatformService`（`android:exported="false"`）和 `CredentialBroker` 用该账号获取真实身份、User Proof 与访问令牌；未登录时本地导入自动回落到原有的纯离线 Provider（`offline_provider.cpp`，本地假用户、访问令牌与 User Proof），无需登录即可启动。`headset_play.cpp` 默认为沙盒应用生成 `venture-settings.json`（含 Quest `androidBuild` 身份，除非显式设置为 `device`）。应用商店侧应答（entitlement、IAP、AssetFile、成就与排行榜）始终保持 `src/runtime/hle/ovrplatform/local_store.cpp` + `offline_provider.cpp` 的本地 arctrl 逻辑，不查询 Meta 商店。
 
 仅支持 `arm64-v8a` 单 ABI 构建。游戏不交给 Android `PackageInstaller`，也不需要另外安装沙盒。应用位置为 `files/virtual/<package>/<build>/`，目录键由版本号与 APK SHA-256 组成。用户可通过 `GameDataDirs` 配置多个数据目录（本机存储或通过 SAF 授权的外置 U 盘），由 `GameDataMounter` 按优先级挂载首个非空 `<packageName>/` 子目录。切换游戏时会自动结束上一个 `:stub1` 进程并重置 `SandboxSession`。
 
@@ -51,7 +51,7 @@ adb -s $env:ANDROID_SERIAL shell am start -W -n com.xrdroid.venture/.VentureActi
 | `SandboxRuntime.java` | 客体启动编排：安装 seccomp-bpf、挂载虚拟文件系统与 `/proc/self/cmdline` 重定向、预建真实客体 `LoadedApk` 并复用系统 `PathClassLoader`（`addDexPath` / `addNativePath`）、`GuestPlatformInit.attachInGuestLoader`、`handleBindApplication` 与主 Activity 启动。 |
 | `SandboxSharedLibs.java` | 对齐 `sanbuff-cpp` `vdesk_pkg_loader.c`（`FUN_00285db8`）：拷贝宿主 `primaryCpuAbi`/`secondaryCpuAbi`，解析 `<uses-library>`（含 `targetSdk < 28` 隐式 `org.apache.http.legacy`）填入 `ApplicationInfo.sharedLibraryInfos` 与 `sharedLibraryFiles`。 |
 | `SandboxGuestBinder.java` | 准备 `meta-framework.jar`（`assets/game/meta/*.dex`），直接作为真实 `PathClassLoader` 挂载到 `sharedLibraryLoadersAfter`，并派发 `ActivityThread.H.BIND_APPLICATION`。 |
-| `SandboxLifecycle.java` | 无锁虚拟 Activity 生命周期门面与 `ClientTransaction` 派发（对齐 `sanbuff-cpp` `vdesk_lifecycle_*.c` / `vdesk_activity_client.c`，委托策略、栈与宿主切换给以下三个模块）。 |
+| `SandboxLifecycle.java` | 无锁虚拟 Activity `ClientTransaction` 派发器（对齐 `sanbuff-cpp` `vdesk_lifecycle_*.c` / `vdesk_activity_client.c`）；调用方与 JNI 直接访问 `SandboxHostPolicy`、`SandboxActivityStack`、`SandboxHostCoordinator` 与 `SandboxPermissions`。 |
 | `SandboxHostPolicy.java` | 无状态 2D/VR 宿主与窗口分类策略（启动入口与运行期路由共用唯一判定入口）。 |
 | `SandboxActivityStack.java` | 自加锁封装的虚拟 Activity 栈、显式槽位生命周期状态（对齐 `vdesk_activity_state.cpp` `VdActivityStateMgr` / `VdActSlot`）、悬挂 caller 引用清理、任务亲和度与 `token` → 宿主 `WindowToken` 映射。 |
 | `SandboxHostCoordinator.java` | 自加锁封装的双向 2D ↔ VR `StubActivity` 宿主注册表、切换状态机、空栈保活与空闲回收（严格保持 `Coordinator → Stack` 单向锁序，所有 IPC 均在锁外执行）。 |

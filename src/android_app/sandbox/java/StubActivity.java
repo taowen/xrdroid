@@ -54,14 +54,14 @@ public class StubActivity extends Activity {
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                 | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE);
-        boolean transition = SandboxLifecycle.isHostTransition(getIntent())
+        boolean transition = SandboxHostPolicy.isHostTransition(getIntent())
                 || SandboxRuntime.isStarted();
-        SandboxLifecycle.onHostCreated(this);
+        SandboxHostCoordinator.onHostCreated(this);
         // Secondary host containers (2D <-> VR switch) share the live guest
         // Application and :stub1 process and must not re-bind the guest.
         if (transition) return;
         try {
-            SandboxLifecycle.setInitialVrMode(isVrMode());
+            SandboxHostCoordinator.setInitialVrMode(isVrMode());
             SandboxRuntime.startGuest(this);
             bindPlatformServiceOnce(getApplicationContext());
         } catch (Throwable t) {
@@ -82,21 +82,21 @@ public class StubActivity extends Activity {
 
     @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        SandboxLifecycle.onHostRequestPermissionsResult(requestCode, permissions, grantResults);
+        SandboxPermissions.onHostResult(requestCode, permissions, grantResults);
     }
 
     @Override protected void onPause() {
         super.onPause();
-        if (SandboxLifecycle.activeHost(this)) SandboxLifecycle.onHostPause();
+        if (SandboxHostCoordinator.isActiveHost(this)) SandboxLifecycle.onHostPause();
     }
 
     @Override protected void onResume() {
         super.onResume();
-        SandboxLifecycle.onHostResumed(this);
+        SandboxHostCoordinator.onHostResumed(this);
     }
 
     @Override protected void onDestroy() {
-        boolean exitProcess = SandboxLifecycle.onHostDestroyed(this);
+        boolean exitProcess = SandboxHostCoordinator.onHostDestroyed(this);
         super.onDestroy();
         if (!exitProcess) return;
         unbindPlatformService();

@@ -11,128 +11,20 @@ import android.util.Log;
 import java.util.List;
 
 /**
- * Lock-free facade and ClientTransaction dispatcher for the sandboxed virtual
- * Activity lifecycle, aligned with sanbuff-cpp's encapsulated architecture
+ * Lock-free ClientTransaction dispatcher for the sandboxed virtual Activity
+ * lifecycle, aligned with sanbuff-cpp's encapsulated architecture
  * (vdesk_activity_state.cpp, vdesk_lifecycle_launch.c, vdesk_lifecycle_state.c,
  * vdesk_activity_client.c).
  *
  * Host/window classification lives in {@link SandboxHostPolicy}, self-guarded
- * virtual Activity state in {@link SandboxActivityStack}, and 2D/VR host
- * coordination in {@link SandboxHostCoordinator}. All Android IPC and
- * ClientTransaction calls execute in this dispatcher with no shared lock.
+ * virtual Activity state in {@link SandboxActivityStack}, 2D/VR host
+ * coordination in {@link SandboxHostCoordinator}, and runtime permissions in
+ * {@link SandboxPermissions}. Callers invoke those owning classes directly.
  */
 final class SandboxLifecycle {
     private static final String TAG = "XRdroid";
 
-    private static final SandboxActivityStack sStack = new SandboxActivityStack();
-    private static final SandboxHostCoordinator sHosts = new SandboxHostCoordinator(sStack);
-
     private SandboxLifecycle() {}
-
-    static void setInitialVrMode(boolean vrMode) {
-        sHosts.setInitialVrMode(vrMode);
-    }
-
-    static void onHostCreated(StubActivity host) {
-        sHosts.onHostCreated(host);
-    }
-
-    static void attachHost(StubActivity host, IBinder hostToken) {
-        sHosts.attachHost(host, hostToken);
-    }
-
-    static void onHostResumed(StubActivity host) {
-        sHosts.onHostResumed(host, new Runnable() {
-            @Override public void run() { onHostResume(); }
-        });
-    }
-
-    static boolean onHostDestroyed(StubActivity host) {
-        return sHosts.onHostDestroyed(host, new SandboxHostCoordinator.DestroyChildren() {
-            @Override public void destroy(List<SandboxActivityStack.Entry> entries) {
-                destroyEntries(entries, "Destroy child on host teardown failed");
-            }
-        }, new Runnable() {
-            @Override public void run() { resumeTopIfPaused(); }
-        });
-    }
-
-    static StubActivity activeHost() {
-        return sHosts.activeHost();
-    }
-
-    static boolean activeHost(StubActivity host) {
-        return sHosts.isActiveHost(host);
-    }
-
-    static void finishAllHostsIfIdle() {
-        sHosts.finishAllHostsIfIdle();
-    }
-
-    // Policy delegates (preserved for callers and tests).
-    static boolean needsVrWindow(String pkg, String activity, ManifestXml.ParsedManifest manifest) {
-        return SandboxHostPolicy.needsVrWindow(pkg, activity, manifest);
-    }
-
-    static boolean needsVrHost(String pkg, String activity,
-                               ManifestXml.ParsedManifest manifest, boolean initialVrMode) {
-        return SandboxHostPolicy.needsVrHost(pkg, activity, manifest, initialVrMode);
-    }
-
-    static boolean prefersVrLaunch(String pkg, String activity, String selectionReason,
-                                   ManifestXml.ParsedManifest manifest) {
-        return SandboxHostPolicy.prefersVrLaunch(pkg, activity, selectionReason, manifest);
-    }
-
-    static boolean isHostTransition(Intent intent) {
-        return SandboxHostPolicy.isHostTransition(intent);
-    }
-
-    // Test hooks.
-    static boolean isIdleForTest() {
-        return sHosts.isIdle();
-    }
-
-    static void beginPendingSwitchForTest(boolean targetVr) {
-        sHosts.beginPendingSwitch(targetVr);
-    }
-
-    static void clearStateForTest() {
-        sHosts.clear();
-    }
-
-    // Stack & token queries.
-    static IBinder hostTokenFor(IBinder token) {
-        return sStack.hostTokenFor(token);
-    }
-
-    static IBinder topVirtualToken() {
-        return sStack.topToken();
-    }
-
-    static boolean isVirtualToken(IBinder token) {
-        return sStack.isVirtualToken(token);
-    }
-
-    static boolean isRootVirtualToken(IBinder token) {
-        return sStack.isRootVirtualToken(token);
-    }
-
-    static boolean isTopVirtualToken(IBinder token) {
-        return sStack.isTopVirtualToken(token);
-    }
-
-    static String callingPackageForToken(IBinder token) {
-        return sStack.callingPackageForToken(token);
-    }
-
-    static ComponentName callingActivityForToken(IBinder token) {
-        return sStack.callingActivityForToken(token);
-    }
-
-    static ComponentName activityClassForToken(IBinder token) {
-        return sStack.activityClassForToken(token);
-    }
 
     static void launchMainActivity(String guestPkg, String mainClass) {
         Intent intent = new Intent(Intent.ACTION_MAIN);
@@ -151,16 +43,16 @@ final class SandboxLifecycle {
             return -1;
         }
         boolean wantVr = SandboxHostPolicy.needsVrHost(info.packageName, info.name,
-                SandboxPackageStore.parsedManifest(), sHosts.isInitialVrMode());
+                SandboxPackageStore.parsedManifest(), SandboxHostCoordinator.isInitialVrMode());
         Runnable pendingLaunch = makePendingLaunch(new Intent(intent), resultTo, resultWho, reqCode);
-        SandboxHostCoordinator.LaunchRoute route = sHosts.routeLaunch(wantVr, pendingLaunch);
+        SandboxHostCoordinator.LaunchRoute route = SandboxHostCoordinator.routeLaunch(wantVr, pendingLaunch);
         if (route.action == SandboxHostCoordinator.LaunchRoute.QUEUED) {
             return 0;
         }
         if (route.action == SandboxHostCoordinator.LaunchRoute.SWITCH_NEEDED) {
             Log.i(TAG, "Route guest Activity " + info.name + " -> " + (wantVr ? "VR" : "2D")
                     + " (hostVr=" + (route.host != null && route.host.isVrMode()) + ")");
-            return sHosts.openHostWindow(route.host, wantVr, intent, pendingLaunch);
+            return SandboxHostCoordinator.openHostWindow(route.host, wantVr, intent, pendingLaunch);
         }
         if (!info.name.equals(SandboxPackageStore.primaryActivity())) {
             Log.i(TAG, "Route guest Activity " + info.name + " -> " + (wantVr ? "VR" : "2D")
@@ -190,7 +82,7 @@ final class SandboxLifecycle {
         return new Runnable() {
             @Override public void run() {
                 if (launchFromBinder(play, caller, who, code) < 0) {
-                    if (sHosts.isIdle()) finishAllHostsIfIdle();
+                    if (SandboxHostCoordinator.isIdle()) SandboxHostCoordinator.finishAllHostsIfIdle();
                     else resumeTopIfPaused();
                 }
             }
@@ -209,16 +101,16 @@ final class SandboxLifecycle {
         boolean reorderToFront = !clearTop && (flags & Intent.FLAG_ACTIVITY_REORDER_TO_FRONT) != 0;
 
         SandboxActivityStack.LaunchPlan plan =
-                sStack.planReuseOrClear(info.name, singleTop, singleTask, clearTop, reorderToFront);
+                SandboxActivityStack.planReuseOrClear(info.name, singleTop, singleTask, clearTop, reorderToFront);
         if (plan.pauseTop != null) {
             pauseQuietly(plan.pauseTop, "Pause top failed during reorderToFront");
         }
         destroyEntries(plan.toDestroy, "ClearTop destroy failed");
         if (!plan.toDestroy.isEmpty()) {
-            sHosts.finishEmptyInactiveHosts();
+            SandboxHostCoordinator.finishEmptyInactiveHosts();
         }
         if (plan.reuseTarget == null) return false;
-        if (sStack.markResumedIfPaused(plan.reuseTarget.token)) {
+        if (SandboxActivityStack.markResumedIfPaused(plan.reuseTarget.token)) {
             try {
                 SandboxTransactions.dispatchResumeTransaction(plan.reuseTarget.token);
             } catch (Throwable t) {
@@ -238,7 +130,7 @@ final class SandboxLifecycle {
         } catch (Throwable ignored) {
         }
         final IBinder token = vtoken != null ? vtoken : new Binder();
-        SandboxHostCoordinator.PushResult push = sHosts.pushIfHostActive(
+        SandboxHostCoordinator.PushResult push = SandboxHostCoordinator.pushIfHostActive(
                 host, token, info, intent.getFlags(), resultTo, resultWho, reqCode);
         if (!push.accepted) return -1;
         if (push.prevTopToPause != null) {
@@ -250,16 +142,16 @@ final class SandboxLifecycle {
             return 0; // ActivityManager.START_SUCCESS
         } catch (Throwable t) {
             Log.e(TAG, "ClientTransaction launch failed for " + info.name, t);
-            sStack.removeByToken(token);
+            SandboxActivityStack.removeByToken(token);
             return -1;
         }
     }
 
     static void resumeTopIfPaused() {
-        SandboxActivityStack.Entry nextTop = sStack.top();
+        SandboxActivityStack.Entry nextTop = SandboxActivityStack.top();
         if (nextTop == null) return;
-        sHosts.restoreHostForToken(nextTop.token);
-        if (!sStack.markTopResumedIfPaused(nextTop.token)) return;
+        SandboxHostCoordinator.restoreHostForToken(nextTop.token);
+        if (!SandboxActivityStack.markTopResumedIfPaused(nextTop.token)) return;
         try {
             SandboxTransactions.dispatchResumeTransaction(nextTop.token);
             Log.i(TAG, "Resumed guest Activity: " + nextTop.className);
@@ -269,39 +161,40 @@ final class SandboxLifecycle {
     }
 
     static boolean finishAffinityFromBinder(IBinder token) {
-        List<SandboxActivityStack.Entry> victims = sStack.removeAffinity(token);
+        List<SandboxActivityStack.Entry> victims = SandboxActivityStack.removeAffinity(token);
         if (victims == null) return false;
         destroyEntries(victims, "finishAffinity destroy failed");
-        if (sHosts.handleEmptyStackAfterRemoval()) {
+        if (SandboxHostCoordinator.handleEmptyStackAfterRemoval()) {
             return true;
         }
         resumeTopIfPaused();
-        sHosts.finishEmptyInactiveHosts();
+        SandboxHostCoordinator.finishEmptyInactiveHosts();
         return true;
     }
 
     static boolean finishSubActivityFromBinder(IBinder callerToken, String resultWho, int reqCode) {
-        List<SandboxActivityStack.Entry> victims = sStack.removeSubActivities(callerToken, resultWho, reqCode);
+        List<SandboxActivityStack.Entry> victims =
+                SandboxActivityStack.removeSubActivities(callerToken, resultWho, reqCode);
         if (victims == null) return false;
         destroyEntries(victims, "finishSubActivity destroy failed");
         resumeTopIfPaused();
-        sHosts.finishEmptyInactiveHosts();
+        SandboxHostCoordinator.finishEmptyInactiveHosts();
         return true;
     }
 
     static boolean finishFromBinder(final IBinder token, final int resultCode, final Intent data) {
-        if (sStack.find(token) == null) return false;
+        if (SandboxActivityStack.find(token) == null) return false;
         final Intent copy = data != null ? new Intent(data) : null;
-        if (sHosts.deferFinishIfSwitching(new Runnable() {
+        if (SandboxHostCoordinator.deferFinishIfSwitching(new Runnable() {
             @Override public void run() { finishFromBinder(token, resultCode, copy); }
         })) {
-            SandboxActivityStack.Entry pending = sStack.find(token);
+            SandboxActivityStack.Entry pending = SandboxActivityStack.find(token);
             Log.i(TAG, "Deferring guest Activity finish during pending host switch: "
                     + (pending != null ? pending.className : token));
             return true;
         }
         // Snapshot caller metadata and mark FINISHED once (mirrors FUN_00258878).
-        SandboxActivityStack.FinishInfo fi = sStack.beginFinish(token);
+        SandboxActivityStack.FinishInfo fi = SandboxActivityStack.beginFinish(token);
         if (fi == null) return false;
         Log.i(TAG, "Finishing guest Activity: " + fi.className);
         if (fi.callerToken != null && fi.requestCode >= 0) {
@@ -322,15 +215,15 @@ final class SandboxLifecycle {
     }
 
     static boolean onDestroyedFromBinder(IBinder token) {
-        if (!sStack.removeByToken(token)) return false;
-        if (!sHosts.handleEmptyStackAfterRemoval()) {
-            sHosts.finishEmptyInactiveHosts();
+        if (!SandboxActivityStack.removeByToken(token)) return false;
+        if (!SandboxHostCoordinator.handleEmptyStackAfterRemoval()) {
+            SandboxHostCoordinator.finishEmptyInactiveHosts();
         }
         return true;
     }
 
     static boolean onBackPressedFromBinder(IBinder token, IBinder callback) {
-        if (!isVirtualToken(token)) return false;
+        if (!SandboxActivityStack.isVirtualToken(token)) return false;
         Log.i(TAG, "onBackPressedFromBinder for virtual token (callback=" + (callback != null) + ")");
         if (callback == null) {
             finishFromBinder(token, android.app.Activity.RESULT_CANCELED, null);
@@ -348,21 +241,8 @@ final class SandboxLifecycle {
         return true;
     }
 
-    static boolean onStoppedFromBinder(IBinder token) {
-        return sStack.markStopped(token);
-    }
-
-    static int requestPermissionsFromBinder(String[] perms, IBinder resultTo,
-                                            String resultWho, int reqCode) {
-        return SandboxPermissions.requestFromBinder(perms, resultTo, resultWho, reqCode);
-    }
-
-    static void onHostRequestPermissionsResult(int requestCode, String[] perms, int[] grants) {
-        SandboxPermissions.onHostResult(requestCode, perms, grants);
-    }
-
     static void onHostActivityResult(int requestCode, int resultCode, Intent data) {
-        SandboxActivityStack.Entry top = sStack.top();
+        SandboxActivityStack.Entry top = SandboxActivityStack.top();
         if (top != null) {
             try {
                 SandboxTransactions.dispatchActivityResult(top.token, null, requestCode, resultCode, data);
@@ -372,14 +252,14 @@ final class SandboxLifecycle {
     }
 
     static void onHostPause() {
-        SandboxActivityStack.Entry top = sStack.markTopPaused();
+        SandboxActivityStack.Entry top = SandboxActivityStack.markTopPaused();
         if (top != null) {
             pauseQuietly(top, "dispatchPauseTransaction failed");
         }
     }
 
     static void onHostResume() {
-        SandboxActivityStack.Entry top = sStack.markTopResumedIfPaused();
+        SandboxActivityStack.Entry top = SandboxActivityStack.markTopResumedIfPaused();
         if (top != null) {
             try {
                 SandboxTransactions.dispatchResumeTransaction(top.token);
@@ -398,7 +278,7 @@ final class SandboxLifecycle {
         }
     }
 
-    private static void destroyEntries(List<SandboxActivityStack.Entry> entries, String prefix) {
+    static void destroyEntries(List<SandboxActivityStack.Entry> entries, String prefix) {
         for (SandboxActivityStack.Entry entry : entries) {
             try {
                 SandboxTransactions.dispatchDestroyTransaction(entry.token, true);

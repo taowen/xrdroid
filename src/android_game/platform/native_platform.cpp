@@ -119,22 +119,28 @@ void NativePlatform::start() {
   if (identity_.error != ErrorCode::none)
     log::warn("ovrplatform", "the Venture app did not identify this game (error {}); Platform calls will fail",
               static_cast<int>(identity_.error));
-  else
+  const bool signed_in = identity_.error == ErrorCode::none && !identity_.account.empty() &&
+                         identity_.account != "local";
+  if (identity_.error == ErrorCode::none)
     log::info("ovrplatform", "serving {} (app {}) account_selected={}", identity_.app.package, identity_.app.app_id,
-              !identity_.account.empty() && identity_.account != "local");
+              signed_in);
   BrokerCall broker = config.broker;
   if (!broker || identity_.error != ErrorCode::none) {
     const auto error = identity_.error == ErrorCode::none ? ErrorCode::unavailable : identity_.error;
     broker = [error](const Json&) { return Json{{"error", static_cast<int>(error)}}; };
   }
-  // Identity, user proof and access token come from the signed-in Meta
-  // account through the broker. Store-side answers (entitlement, IAP, assets,
-  // achievements, leaderboards) stay on the local arctrl logic.
-  auto provider = brokered_provider(identity_.app, identity_.account, broker, config.http);
+  // With a signed-in Meta account, identity, user proof and access token come
+  // from that account through the broker. A signed-out launch (a local import
+  // started without signing in) keeps the original pure-offline viewer
+  // identity and answers, as does a signed-out store launch the host allows.
+  // Store-side answers (entitlement, IAP, assets, achievements, leaderboards)
+  // stay on the local arctrl logic in both cases.
+  auto provider = signed_in ? brokered_provider(identity_.app, identity_.account, broker, config.http)
+                            : offline_provider();
   session_ = std::make_unique<Session>(identity_.app, provider, std::move(memory));
   if (!config.obb_dir.empty()) seed_local_store_from_plan(*session_, config.obb_dir / "plan.json");
   register_offline_handlers(*session_, config.obb_dir.string());
-  if (identity_.error == ErrorCode::none && broker) {
+  if (signed_in) {
     if (auto assets = obb_asset_service(identity_.app, config, broker))
       register_asset_handlers(*session_, std::move(assets));
   }

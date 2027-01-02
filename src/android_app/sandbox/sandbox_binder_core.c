@@ -120,9 +120,9 @@ SB_HIDDEN void sb_set_host_token(JNIEnv *env, jobject token) {
 // The transaction's JNI local frame owns the returned reference. Keep the
 // original root token stable even when another window is in the foreground.
 SB_HIDDEN jobject sb_get_host_token(JNIEnv *env, jobject guest) {
-    if (guest && g_sb_jni.lc_host_token) {
-        jobject host = (*env)->CallStaticObjectMethod(env, g_sb_jni.lifecycle_cls,
-                                                    g_sb_jni.lc_host_token, guest);
+    if (guest && g_sb_jni.st_host_token) {
+        jobject host = (*env)->CallStaticObjectMethod(env, g_sb_jni.stack_cls,
+                                                    g_sb_jni.st_host_token, guest);
         if ((*env)->ExceptionCheck(env)) sb_log_clear_exc(env, "hostTokenFor");
         else if (host) return host;
     }
@@ -133,11 +133,11 @@ SB_HIDDEN jobject sb_get_host_token(JNIEnv *env, jobject guest) {
 }
 
 SB_HIDDEN int sb_is_virtual_token(JNIEnv *env, jobject token) {
-    if (!token || !g_sb_jni.ready || !g_sb_jni.lc_is_virtual_token) return 0;
-    jboolean r = (*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls,
-                                                 g_sb_jni.lc_is_virtual_token, token);
+    if (!token || !g_sb_jni.ready || !g_sb_jni.st_is_virtual_token) return 0;
+    jboolean r = (*env)->CallStaticBooleanMethod(env, g_sb_jni.stack_cls,
+                                                 g_sb_jni.st_is_virtual_token, token);
     if ((*env)->ExceptionCheck(env)) {
-        sb_log_clear_exc(env, "lc_is_virtual_token");
+        sb_log_clear_exc(env, "st_is_virtual_token");
         return 0;
     }
     return r ? 1 : 0;

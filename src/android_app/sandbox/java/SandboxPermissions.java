@@ -36,7 +36,7 @@ final class SandboxPermissions {
 
     static int requestFromBinder(String[] perms, IBinder resultTo,
                                  String resultWho, int reqCode) {
-        StubActivity host = SandboxLifecycle.activeHost();
+        StubActivity host = SandboxHostCoordinator.activeHost();
         if (host == null || perms == null) return -1;
         // Resolve declared host permissions first. Asking PermissionController for
         // an undeclared or non-runtime permission (e.g. com.oculus.permission.*)
@@ -156,7 +156,7 @@ final class SandboxPermissions {
     private static void deliverPermissionResult(IBinder resultTo, String resultWho, int reqCode,
                                                 String[] perms, int[] grants) {
         IBinder targetToken = (resultTo != null && SandboxTransactions.findActivityByToken(resultTo) != null)
-                ? resultTo : SandboxLifecycle.topVirtualToken();
+                ? resultTo : SandboxActivityStack.topToken();
         if (targetToken == null) return;
         if (resultWho != null) {
             Intent data = new Intent("android.content.pm.action.REQUEST_PERMISSIONS");

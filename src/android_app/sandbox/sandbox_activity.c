@@ -130,7 +130,7 @@ static int handle_start_activity(JNIEnv *env, SbBinderNode *node, transaction_co
     //    standard Android and PICO OS VR permission request actions).
     if (action && (sb_jstring_equals(env, action, "android.content.pm.action.REQUEST_PERMISSIONS")
                    || sb_jstring_equals(env, action, "android.content.pm.action.REQUEST_PERMISSIONS_VR"))
-        && g_sb_jni.intent_get_str_array_extra && g_sb_jni.lc_request_permissions) {
+        && g_sb_jni.intent_get_str_array_extra && g_sb_jni.permissions_cls && g_sb_jni.perm_request) {
         jstring key = (*env)->NewStringUTF(env, "android.content.pm.extra.REQUEST_PERMISSIONS");
         jobjectArray perms = key ? (jobjectArray)(*env)->CallObjectMethod(
             env, intent, g_sb_jni.intent_get_str_array_extra, key) : NULL;
@@ -144,8 +144,8 @@ static int handle_start_activity(JNIEnv *env, SbBinderNode *node, transaction_co
             (*env)->ExceptionClear(env);
         }
         if (perms) {
-            jint rc = (*env)->CallStaticIntMethod(env, g_sb_jni.lifecycle_cls,
-                                                  g_sb_jni.lc_request_permissions,
+            jint rc = (*env)->CallStaticIntMethod(env, g_sb_jni.permissions_cls,
+                                                  g_sb_jni.perm_request,
                                                   perms, result_to, result_who, req_code);
             (*env)->ExceptionClear(env);
             (*env)->DeleteLocalRef(env, perms);
@@ -282,9 +282,9 @@ static int acc_on_move_activity_task_to_back(JNIEnv *env, SbBinderNode *n, trans
         if (token) (*env)->DeleteLocalRef(env, token);
         return 0;
     }
-    if (!non_root && g_sb_jni.lc_is_root_token) {
-        jboolean is_root = (*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls,
-                                                           g_sb_jni.lc_is_root_token, token);
+    if (!non_root && g_sb_jni.st_is_root_token) {
+        jboolean is_root = (*env)->CallStaticBooleanMethod(env, g_sb_jni.stack_cls,
+                                                           g_sb_jni.st_is_root_token, token);
         (*env)->ExceptionClear(env);
         if (!is_root) {
             (*env)->DeleteLocalRef(env, token);
@@ -322,7 +322,9 @@ static int acc_on_activity_stopped(JNIEnv *env, SbBinderNode *n, transaction_cod
     (void)n; (void)c; (void)fwd;
     jobject token = read_virtual_token(env, in, sp);
     if (!token) return 0;
-    (*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls, g_sb_jni.lc_activity_stopped, token);
+    if (g_sb_jni.st_mark_stopped) {
+        (*env)->CallStaticBooleanMethod(env, g_sb_jni.stack_cls, g_sb_jni.st_mark_stopped, token);
+    }
     (*env)->DeleteLocalRef(env, token);
     (*env)->ExceptionClear(env);
     return sb_write_optional_empty_ok(out);
@@ -358,11 +360,11 @@ static int acc_on_get_launched_from_uid(JNIEnv *env, SbBinderNode *n, transactio
 static int acc_on_get_calling_package(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                                       const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)fwd;
-    if (!g_sb_jni.lc_calling_pkg) return 0;
+    if (!g_sb_jni.st_calling_pkg) return 0;
     jobject token = read_virtual_token(env, in, sp);
     if (!token) return 0;
-    jstring pkg = (jstring)(*env)->CallStaticObjectMethod(env, g_sb_jni.lifecycle_cls,
-                                                          g_sb_jni.lc_calling_pkg, token);
+    jstring pkg = (jstring)(*env)->CallStaticObjectMethod(env, g_sb_jni.stack_cls,
+                                                          g_sb_jni.st_calling_pkg, token);
     (*env)->DeleteLocalRef(env, token);
     (*env)->ExceptionClear(env);
     int ok = 0;
@@ -382,7 +384,7 @@ static int acc_on_get_component_for_token(JNIEnv *env, const AParcel *in, int32_
     if (!mid) return 0;
     jobject token = read_virtual_token(env, in, sp);
     if (!token) return 0;
-    jobject cn = (*env)->CallStaticObjectMethod(env, g_sb_jni.lifecycle_cls, mid, token);
+    jobject cn = (*env)->CallStaticObjectMethod(env, g_sb_jni.stack_cls, mid, token);
     (*env)->DeleteLocalRef(env, token);
     (*env)->ExceptionClear(env);
     int ok = sb_write_typed_reply(env, out, cn);
@@ -393,23 +395,23 @@ static int acc_on_get_component_for_token(JNIEnv *env, const AParcel *in, int32_
 static int acc_on_get_calling_activity(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                                        const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)fwd;
-    return acc_on_get_component_for_token(env, in, sp, out, g_sb_jni.lc_calling_activity);
+    return acc_on_get_component_for_token(env, in, sp, out, g_sb_jni.st_calling_activity);
 }
 
 static int acc_on_get_activity_class(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                                      const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)fwd;
-    return acc_on_get_component_for_token(env, in, sp, out, g_sb_jni.lc_activity_class);
+    return acc_on_get_component_for_token(env, in, sp, out, g_sb_jni.st_activity_class);
 }
 
 static int acc_on_is_top_of_task(JNIEnv *env, SbBinderNode *n, transaction_code_t c,
                                  const AParcel *in, int32_t sp, AParcel *fwd, AParcel *out) {
     (void)n; (void)c; (void)fwd;
-    if (!g_sb_jni.lc_is_top_token) return 0;
+    if (!g_sb_jni.st_is_top_token) return 0;
     jobject token = read_virtual_token(env, in, sp);
     if (!token) return 0;
-    jboolean top = (*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls,
-                                                   g_sb_jni.lc_is_top_token, token);
+    jboolean top = (*env)->CallStaticBooleanMethod(env, g_sb_jni.stack_cls,
+                                                   g_sb_jni.st_is_top_token, token);
     (*env)->DeleteLocalRef(env, token);
     (*env)->ExceptionClear(env);
     return sb_write_bool_reply(env, out, top ? 1 : 0) ? 1 : -1;
@@ -430,9 +432,9 @@ static int acc_on_get_task_for_activity(JNIEnv *env, SbBinderNode *n, transactio
         if (token) (*env)->DeleteLocalRef(env, token);
         return 0;
     }
-    if (only_root && g_sb_jni.lc_is_root_token) {
-        jboolean is_root = (*env)->CallStaticBooleanMethod(env, g_sb_jni.lifecycle_cls,
-                                                           g_sb_jni.lc_is_root_token, token);
+    if (only_root && g_sb_jni.st_is_root_token) {
+        jboolean is_root = (*env)->CallStaticBooleanMethod(env, g_sb_jni.stack_cls,
+                                                           g_sb_jni.st_is_root_token, token);
         (*env)->ExceptionClear(env);
         if (!is_root) {
             (*env)->DeleteLocalRef(env, token);

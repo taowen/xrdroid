@@ -81,7 +81,7 @@ final class SandboxRuntime {
         SandboxCompat.nativeInheritHostAppInfo(hostAi, guestInfo.applicationInfo);
 
         // 3) Native libbinder_ndk AIBinder proxies (zero Java reflect Proxy).
-        SandboxLifecycle.attachHost(host, hostToken);
+        SandboxHostCoordinator.attachHost(host, hostToken);
         SandboxBinderBridge.install(appCtx, guestPkg, hostPkg, hostToken);
         SandboxCompat.nativeClearSettingsCaches();
         SandboxCompat.nativeInstallAudioHooks();
