@@ -35,11 +35,12 @@ struct Chain {
   PicoViews views;
   bool external = false;
   bool flip_external = false;
+  enum class SamplerState { untouched, retained, native };
+  xr::SamplerOpenGLES gles{};
+  SamplerState gles_sampler = SamplerState::untouched;
 #ifdef XR_USE_GRAPHICS_API_VULKAN
   XrSwapchainStateSamplerVulkanFB vulkan = xr::default_sampler();
-  enum class Sampler { untouched, retained, native } sampler = Sampler::untouched;
-  xr::SamplerOpenGLES gles{};
-  enum class GlesSampler { untouched, retained, native } gles_sampler = GlesSampler::untouched;
+  SamplerState sampler = SamplerState::untouched;
 #endif
 };
 
@@ -721,9 +722,9 @@ XRAPI_ATTR XrResult XRAPI_CALL update_swapchain(XrSwapchain swapchain, const XrS
   if (chain.instance->pico_sampler && chain.views.vulkan &&
       state->type == XR_TYPE_SWAPCHAIN_STATE_SAMPLER_VULKAN_FB) {
     const auto& sampler = *reinterpret_cast<const XrSwapchainStateSamplerVulkanFB*>(state);
-    if (chain.sampler != Chain::Sampler::native && default_vulkan_sampling(sampler, chain.mip_count)) {
+    if (chain.sampler != Chain::SamplerState::native && default_vulkan_sampling(sampler, chain.mip_count)) {
       chain.vulkan = sampler;
-      chain.sampler = Chain::Sampler::retained;
+      chain.sampler = Chain::SamplerState::retained;
       PICO_LOG_ONCE("shim: kept PICO's default Vulkan sampler");
       return XR_SUCCESS;
     }
@@ -743,29 +744,20 @@ XRAPI_ATTR XrResult XRAPI_CALL update_swapchain(XrSwapchain swapchain, const XrS
     const auto result = update(swapchain, forwarded);
     if (XR_SUCCEEDED(result)) {
       lock.lock();
-      if (auto it = chains.find(swapchain); it != chains.end()) it->second.sampler = Chain::Sampler::native;
+      if (auto it = chains.find(swapchain); it != chains.end()) it->second.sampler = Chain::SamplerState::native;
     }
     return result;
   }
+#endif
   if (chain.instance->pico_sampler && !chain.views.vulkan &&
       state->type == XR_TYPE_SWAPCHAIN_STATE_SAMPLER_OPENGL_ES_FB) {
-    const auto& sampler = *reinterpret_cast<const xr::SamplerOpenGLES*>(state);
-    xr::SamplerOpenGLES normalized = sampler;
-    if (unset_oculus_gles_sampler(normalized)) {
-      normalized.swizzleRed = 0x1903;
-      normalized.swizzleGreen = 0x1904;
-      normalized.swizzleBlue = 0x1905;
-      normalized.swizzleAlpha = 0x1906;
-      if (normalized.minFilter == 0) normalized.minFilter = 0x2601;
-      if (normalized.magFilter == 0) normalized.magFilter = 0x2601;
-      if (normalized.wrapModeS == 0) normalized.wrapModeS = 0x812f;
-      if (normalized.wrapModeT == 0) normalized.wrapModeT = 0x812f;
-      if (normalized.maxAnisotropy < 1.0f) normalized.maxAnisotropy = 1.0f;
+    xr::SamplerOpenGLES normalized = *reinterpret_cast<const xr::SamplerOpenGLES*>(state);
+    if (normalize_oculus_gles_sampler(normalized)) {
       PICO_LOG_ONCE("Restored RGBA for unset Oculus OpenGL ES sampler");
     }
-    if (chain.gles_sampler != Chain::GlesSampler::native && default_gles_sampling(normalized)) {
+    if (chain.gles_sampler != Chain::SamplerState::native && default_gles_sampling(normalized)) {
       chain.gles = normalized;
-      chain.gles_sampler = Chain::GlesSampler::retained;
+      chain.gles_sampler = Chain::SamplerState::retained;
       PICO_LOG_ONCE("shim: kept PICO's default OpenGL ES sampler");
       return XR_SUCCESS;
     }
@@ -774,11 +766,10 @@ XRAPI_ATTR XrResult XRAPI_CALL update_swapchain(XrSwapchain swapchain, const XrS
     const auto result = update(swapchain, reinterpret_cast<const XrSwapchainStateBaseHeaderFB*>(&normalized));
     if (XR_SUCCEEDED(result)) {
       lock.lock();
-      if (auto it = chains.find(swapchain); it != chains.end()) it->second.gles_sampler = Chain::GlesSampler::native;
+      if (auto it = chains.find(swapchain); it != chains.end()) it->second.gles_sampler = Chain::SamplerState::native;
     }
     return result;
   }
-#endif
   auto update = chain.instance->update_chain;
   lock.unlock();
   return update ? update(swapchain, state) : XR_ERROR_VALIDATION_FAILURE;
@@ -792,16 +783,16 @@ XRAPI_ATTR XrResult XRAPI_CALL read_swapchain(XrSwapchain swapchain, XrSwapchain
   if (!state) return XR_ERROR_VALIDATION_FAILURE;
 #ifdef XR_USE_GRAPHICS_API_VULKAN
   if (!state->next && state->type == XR_TYPE_SWAPCHAIN_STATE_SAMPLER_VULKAN_FB &&
-      chain.sampler == Chain::Sampler::retained) {
+      chain.sampler == Chain::SamplerState::retained) {
     *reinterpret_cast<XrSwapchainStateSamplerVulkanFB*>(state) = chain.vulkan;
     return XR_SUCCESS;
   }
+#endif
   if (!state->next && state->type == XR_TYPE_SWAPCHAIN_STATE_SAMPLER_OPENGL_ES_FB &&
-      chain.gles_sampler == Chain::GlesSampler::retained) {
+      chain.gles_sampler == Chain::SamplerState::retained) {
     *reinterpret_cast<xr::SamplerOpenGLES*>(state) = chain.gles;
     return XR_SUCCESS;
   }
-#endif
   auto read = chain.instance->read_chain;
   lock.unlock();
   return read ? read(swapchain, state) : XR_ERROR_VALIDATION_FAILURE;

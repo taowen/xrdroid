@@ -72,6 +72,43 @@ inline bool align_parallel_stereo_views(XrView* views, std::uint32_t count, floa
   return true;
 }
 
+inline constexpr std::uint32_t kGlLinear = 0x2601;
+inline constexpr std::uint32_t kGlClampToEdge = 0x812f;
+inline constexpr std::uint32_t kGlRed = 0x1903;
+inline constexpr std::uint32_t kGlGreen = 0x1904;
+inline constexpr std::uint32_t kGlBlue = 0x1905;
+inline constexpr std::uint32_t kGlAlpha = 0x1906;
+
+inline bool default_gles_sampling(const xr::SamplerOpenGLES& s) {
+  return !s.next && s.minFilter == kGlLinear && s.magFilter == kGlLinear &&
+         s.wrapModeS == kGlClampToEdge && s.wrapModeT == kGlClampToEdge &&
+         s.swizzleRed == kGlRed && s.swizzleGreen == kGlGreen &&
+         s.swizzleBlue == kGlBlue && s.swizzleAlpha == kGlAlpha &&
+         std::isfinite(s.maxAnisotropy) && s.maxAnisotropy <= 1.0f;
+}
+
+// Oculus/Meta Quest GLES apps (e.g. Virtual Desktop) can leave the four
+// swizzle fields zero-initialized. PICO interprets GL_ZERO literally, turning
+// every channel black.
+inline bool unset_oculus_gles_sampler(const xr::SamplerOpenGLES& s) {
+  return s.swizzleRed == 0 && s.swizzleGreen == 0 &&
+         s.swizzleBlue == 0 && s.swizzleAlpha == 0;
+}
+
+inline bool normalize_oculus_gles_sampler(xr::SamplerOpenGLES& s) {
+  if (!unset_oculus_gles_sampler(s)) return false;
+  s.swizzleRed = kGlRed;
+  s.swizzleGreen = kGlGreen;
+  s.swizzleBlue = kGlBlue;
+  s.swizzleAlpha = kGlAlpha;
+  if (s.minFilter == 0) s.minFilter = kGlLinear;
+  if (s.magFilter == 0) s.magFilter = kGlLinear;
+  if (s.wrapModeS == 0) s.wrapModeS = kGlClampToEdge;
+  if (s.wrapModeT == 0) s.wrapModeT = kGlClampToEdge;
+  if (s.maxAnisotropy < 1.0f) s.maxAnisotropy = 1.0f;
+  return true;
+}
+
 #ifdef XR_USE_GRAPHICS_API_VULKAN
 // On PICO, OVRPlugin setting the default Vulkan sampler can turn every
 // channel black (Vulkan IDENTITY and GL_ZERO both have value zero). Leave
@@ -94,22 +131,6 @@ inline bool unset_oculus_vulkan_sampler(const XrSwapchainStateSamplerVulkanFB& s
          s.swizzleGreen == VK_COMPONENT_SWIZZLE_ZERO &&
          s.swizzleBlue == VK_COMPONENT_SWIZZLE_ZERO &&
          s.swizzleAlpha == VK_COMPONENT_SWIZZLE_ZERO;
-}
-
-inline bool default_gles_sampling(const xr::SamplerOpenGLES& s) {
-  return !s.next && s.minFilter == 0x2601 && s.magFilter == 0x2601 &&
-         s.wrapModeS == 0x812f && s.wrapModeT == 0x812f &&
-         s.swizzleRed == 0x1903 && s.swizzleGreen == 0x1904 &&
-         s.swizzleBlue == 0x1905 && s.swizzleAlpha == 0x1906 &&
-         std::isfinite(s.maxAnisotropy) && s.maxAnisotropy <= 1.0f;
-}
-
-// Oculus/Meta Quest GLES apps (e.g. Virtual Desktop) can leave the four
-// swizzle fields zero-initialized. PICO interprets GL_ZERO literally, turning
-// every channel black.
-inline bool unset_oculus_gles_sampler(const xr::SamplerOpenGLES& s) {
-  return s.swizzleRed == 0 && s.swizzleGreen == 0 &&
-         s.swizzleBlue == 0 && s.swizzleAlpha == 0;
 }
 #endif
 
