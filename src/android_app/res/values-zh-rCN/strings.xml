@@ -4,14 +4,5 @@
     <string name="download_active">XRdroid 正在下载游戏</string>
     <string name="sign_in_unavailable">无法加载 Meta 登录页面。请检查网络连接和系统 WebView 后重试。</string>
     <string name="sign_in_retry">重试</string>
-    <string name="photon_sign_in_checking_network">正在检查网络…</string>
-    <string name="photon_sign_in_opening">正在打开 Photon 登录…</string>
-    <string name="photon_sign_in_exchanging">正在换取会话…</string>
-    <string name="photon_sign_in_network_unavailable">网络不可用</string>
-    <string name="photon_sign_in_network_help">无法访问 Photon 登录服务 photon-xr.com 或 Meta 登录服务 auth.oculus.com。\n请在头显里打开 VPN（确认已连接），然后点下方按钮重试。</string>
-    <string name="photon_sign_in_vpn_title">需要先连接 VPN</string>
-    <string name="photon_sign_in_check_again">重新检测网络</string>
-    <string name="photon_sign_in_missing_params">登录回调缺少参数，请重试</string>
-    <string name="photon_sign_in_exchange_failed">换取会话失败：%1$s</string>
-    <string name="photon_sign_in_store_failed">保存会话失败，请检查存储空间</string>
+    <string name="quest_checkout_notice">请用同一 Meta 账号在 Quest 3 上购买。已购买请重启游戏。</string>
 </resources>

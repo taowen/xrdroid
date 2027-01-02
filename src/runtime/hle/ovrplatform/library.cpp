@@ -7,6 +7,7 @@
 #include "hle/ovrplatform/broker.h"
 #include "hle/ovrplatform/emulated.h"
 #include "hle/ovrplatform/hle.h"
+#include "hle/ovrplatform/local_store.h"
 #include "hle/ovrplatform/progression.h"
 
 namespace venture::ovrplatform {
@@ -28,6 +29,7 @@ std::unique_ptr<Session> make_runtime_session(
               "readable by game code. Use the launcher for credential isolation.");
   auto session = make_runtime_session(app, provider);
   if (!install.empty()) {
+    seed_local_store_from_plan(*session, install / "plan.json");
     auto state = paths::data_dir() / "accounts" / process_config().account_key /
                  "platform" / app.app_id / "language.json";
     register_asset_handlers(

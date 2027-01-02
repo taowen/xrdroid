@@ -11,6 +11,8 @@ import android.os.Looper;
 import android.os.Parcel;
 import android.os.Process;
 import android.os.RemoteException;
+import android.os.SystemClock;
+import android.widget.Toast;
 import com.xrdroid.sandbox.GameStore;
 import java.util.List;
 
@@ -39,6 +41,21 @@ public final class PlatformService extends Service {
         return refusedGuest.getAndSet(false);
     }
 
+    // Only the registered guest can request this fixed, non-interactive notice.
+    // A modal Android dialog can trap controller focus in an immersive game.
+    private long nextCheckoutNotice;
+
+    private void showCheckoutNotice(final int pid, final IBinder client) {
+        new Handler(Looper.getMainLooper()).post(new Runnable() {
+            @Override public void run() {
+                long now = SystemClock.elapsedRealtime();
+                if (now < nextCheckoutNotice || SandboxSession.registration(pid, client) == null) return;
+                nextCheckoutNotice = now + 6000;
+                Toast.makeText(PlatformService.this, R.string.quest_checkout_notice, Toast.LENGTH_LONG).show();
+            }
+        });
+    }
+
     private final Binder binder = new Binder() {
         @Override
         protected boolean onTransact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
@@ -62,8 +79,14 @@ public final class PlatformService extends Service {
                 if (record != null) {
                     long identity = Binder.clearCallingIdentity();
                     try {
-                        Native.ensure(PlatformService.this);
-                        String result = Native.sandboxRequest(record, request);
+                        String result;
+                        if ("{\"op\":\"checkout_notice\"}".equals(request)) {
+                            showCheckoutNotice(pid, client);
+                            result = "{\"error\":0}";
+                        } else {
+                            Native.ensure(PlatformService.this);
+                            result = Native.sandboxRequest(record, request);
+                        }
                         if (record.equals(SandboxSession.registration(pid, client)))
                             answer = result != null ? result : NO_REGISTRATION;
                     } finally {

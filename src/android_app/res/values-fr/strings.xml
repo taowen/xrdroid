@@ -4,14 +4,5 @@
     <string name="download_active">XRdroid télécharge des jeux</string>
     <string name="sign_in_unavailable">Impossible de charger la connexion Meta. Vérifiez le réseau et Android System WebView.</string>
     <string name="sign_in_retry">Réessayer</string>
-    <string name="photon_sign_in_checking_network">Vérification du réseau…</string>
-    <string name="photon_sign_in_opening">Ouverture de la connexion Photon…</string>
-    <string name="photon_sign_in_exchanging">Échange de la session…</string>
-    <string name="photon_sign_in_network_unavailable">Réseau indisponible</string>
-    <string name="photon_sign_in_network_help">La connexion Photon (photon-xr.com) ou le service de connexion Meta (auth.oculus.com) est inaccessible.\nActivez le VPN dans le casque, vérifiez qu\'il est connecté, puis touchez le bouton ci-dessous.</string>
-    <string name="photon_sign_in_vpn_title">Activez d\'abord le VPN</string>
-    <string name="photon_sign_in_check_again">Vérifier à nouveau</string>
-    <string name="photon_sign_in_missing_params">Le retour de connexion ne contenait pas les paramètres attendus</string>
-    <string name="photon_sign_in_exchange_failed">Impossible d\'échanger la session : %1$s</string>
-    <string name="photon_sign_in_store_failed">Impossible d\'enregistrer la session</string>
+    <string name="quest_checkout_notice">Achetez sur Quest 3 avec le même compte Meta. Déjà acheté ? Relancez le jeu.</string>
 </resources>

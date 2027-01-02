@@ -16,6 +16,7 @@
 #include "common/android/game_adapter.h"
 #include "common/android/headset_games.h"
 #include "common/android/pico_scene.h"
+#include "common/download/asset_files.h"
 #include "common/download/manager.h"
 #include "common/game_cache.h"
 #include "common/json.h"
@@ -38,6 +39,7 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -393,6 +395,19 @@ struct AssetRoute {
 };
 std::mutex g_routes_mutex;
 std::map<std::string, AssetRoute, std::less<>> g_routes;
+std::mutex g_asset_manager_mutex;
+std::shared_ptr<download::Manager> g_asset_manager;
+fs::path g_asset_manager_data;
+
+std::shared_ptr<download::Manager> asset_manager(const fs::path& data) {
+  std::lock_guard lock(g_asset_manager_mutex);
+  if (!g_asset_manager || g_asset_manager_data != data) {
+    g_asset_manager = std::make_shared<download::Manager>(
+        data, [] {}, download::Manager::Services{}, /*persistent=*/false);
+    g_asset_manager_data = data;
+  }
+  return g_asset_manager;
+}
 // Default every sandboxed Quest app to the selected Quest Build identity unless
 // explicitly overridden to "device", so apps (including Xamarin/Mono OpenXR apps
 // like Virtual Desktop) do not detect "Pico" and try to load libpxrplatformloader.
@@ -401,6 +416,15 @@ std::map<std::string, AssetRoute, std::less<>> g_routes;
 void serve_assets(std::string package, fs::path install, std::function<Json(const Json&)> handler, bool sandbox) {
   std::lock_guard lock(g_routes_mutex);
   g_routes[std::move(package)] = {std::move(install), std::move(handler), sandbox};
+}
+
+void serve_assets(std::string package, fs::path data, fs::path root, fs::path install, std::string account,
+                  bool sandbox) {
+  auto mgr = asset_manager(data);
+  auto inner = download::asset_launcher_handler(*mgr, std::move(data), std::move(root), install, std::move(account));
+  serve_assets(std::move(package), std::move(install),
+               [mgr = std::move(mgr), inner = std::move(inner)](const Json& request) { return inner(request); },
+               sandbox);
 }
 
 static fs::path game_obb(std::string_view package);
@@ -425,6 +449,16 @@ std::optional<Json> asset_request(std::string_view package, const Json& request)
           if (!fs::is_regular_file(src, ec)) return;
           fs::create_directories(obb, ec);
           const auto dst = obb / src.filename();
+          const auto src_size = fs::file_size(src, ec);
+          const auto src_time = ec ? fs::file_time_type{} : fs::last_write_time(src, ec);
+          if (!ec) {
+            std::error_code dst_ec;
+            if (fs::is_regular_file(dst, dst_ec) && !dst_ec) {
+              const auto dst_size = fs::file_size(dst, dst_ec);
+              const auto dst_time = dst_ec ? fs::file_time_type{} : fs::last_write_time(dst, dst_ec);
+              if (!dst_ec && dst_size == src_size && dst_time >= src_time) return;
+            }
+          }
           const auto tmp = obb / (src.filename().string() + ".tmp");
           fs::copy_file(src, tmp, fs::copy_options::overwrite_existing);
           fs::rename(tmp, dst);
@@ -577,27 +611,30 @@ GameSettings write_game_settings(const library::Install& install, const fs::path
   // OVRPlugin reports a generic Unity application name. Select the launch
   // policy here, where the imported Android package is known.
   if (install.plan.package == "com.ubisoft.justdancevr") effective["alignLocalAndFloor"] = true;
+  // CALIVERSE anchors its store and video screens to STAGE forward; start the
+  // stage under the launch pose so the app opens in front of the player.
+  if (install.plan.package == "com.caliverse.caliversevr") effective["alignStage"] = true;
   paths::atomic_write(config, effective.dump());
   return {config, std::move(effective)};
 }
 
 void install_in_sandbox(const library::Install& install, bool launch, const std::string& owner_scope,
                         const std::string& account, const Json& settings) {
-  const bool offline = install.plan.local;
-  if (launch && !offline && owner_scope.empty())
+  const bool signed_in = !account.empty() && account != "local";
+  if (launch && signed_in && owner_scope.empty())
     throw std::runtime_error("Missing sandbox owner session.");
   const auto* apk = first(install.plan, "apk");
   if (!apk || std::ranges::count(install.plan.files, "apk", &meta::File::kind) != 1)
     throw std::runtime_error("The sandbox requires a single game APK.");
   Json request{{"package", install.plan.package}, {"launch", launch},
-               {"ownerScope", offline ? std::string{} : owner_scope},
+               {"ownerScope", owner_scope},
                {"files", Json::array()},
                {"size", apk->size}, {"versionCode", install.plan.version_code}};
   if (launch) {
     request["appId"] = install.plan.app_id;
     request["binaryId"] = install.plan.binary_id;
     request["versionName"] = install.plan.version;
-    request["account"] = (offline || account.empty()) ? "local" : account;
+    request["account"] = signed_in ? account : std::string("local");
   }
   fs::path apk_source;
   for (const auto& file : install.plan.files) {
@@ -623,7 +660,7 @@ void install_in_sandbox(const library::Install& install, bool launch, const std:
   }
   if (launch && !apk_source.empty()) {
     auto effective_settings = settings.is_object() ? settings : Json::object();
-    effective_settings["offline"] = offline;
+    effective_settings.erase("offline");
     const auto written = write_game_settings(install, apk_source, effective_settings, host_identity());
     request["files"].push_back(paths::utf8(written.path));
   }

@@ -87,7 +87,6 @@ public final class GuestPlatformInit extends PlatformInit.WithOpenXr {
                                                         String obbDir, String buildKey) {
         if (attached) return;
         activeBuildKey = buildKey;
-        boolean offline = false;
         try {
             File noBackup = hostContext.getNoBackupFilesDir();
             if (noBackup != null) {
@@ -104,7 +103,6 @@ public final class GuestPlatformInit extends PlatformInit.WithOpenXr {
             }
             org.json.JSONObject settings = readGameSettings(new File(obbDir));
             if (settings != null) {
-                offline = settings.optBoolean("offline", false);
                 applyGameLanguage(hostContext, settings);
                 if (settings.optJSONObject("androidBuild") != null) {
                     applyGameBuild(settings);
@@ -140,24 +138,16 @@ public final class GuestPlatformInit extends PlatformInit.WithOpenXr {
                     "nativeAttach", Context.class, String.class, String.class,
                     String.class, String.class, int.class, Class.class);
             attach.setAccessible(true);
-            if (offline) {
-                attach.invoke(null, hostContext.getApplicationContext(),
-                        filesDir, cacheDir, extFilesDir, obbDir,
-                        Integer.valueOf(Build.VERSION.SDK_INT), null);
-                attached = true;
-                Log.i("XRdroid", "Platform loader attached in pure-offline mode (imported APK) " + filesDir);
-            } else {
-                Class<?> brokerCls = Class.forName("org.venture_emu.game.PlatformBroker");
-                attach.invoke(null, hostContext.getApplicationContext(),
-                        filesDir, cacheDir, extFilesDir, obbDir,
-                        Integer.valueOf(Build.VERSION.SDK_INT), brokerCls);
-                java.lang.reflect.Method start = brokerCls.getDeclaredMethod(
-                        "start", Context.class, String.class);
-                start.setAccessible(true);
-                start.invoke(null, hostContext, buildKey);
-                attached = true;
-                Log.i("XRdroid", "Platform game storage " + filesDir);
-            }
+            Class<?> brokerCls = Class.forName("org.venture_emu.game.PlatformBroker");
+            attach.invoke(null, hostContext.getApplicationContext(),
+                    filesDir, cacheDir, extFilesDir, obbDir,
+                    Integer.valueOf(Build.VERSION.SDK_INT), brokerCls);
+            java.lang.reflect.Method start = brokerCls.getDeclaredMethod(
+                    "start", Context.class, String.class);
+            start.setAccessible(true);
+            start.invoke(null, hostContext, buildKey);
+            attached = true;
+            Log.i("XRdroid", "Platform game storage " + filesDir);
         } catch (Throwable t) {
             Log.w("XRdroid", "Platform loader attach unavailable", t);
         }

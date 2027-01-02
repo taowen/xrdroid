@@ -94,10 +94,11 @@ extern "C" JNIEXPORT jstring JNICALL Java_com_xrdroid_venture_Native_sandboxRequ
                               str(record, "account")};
     const auto launch = str(record, "launch");
     const bool local_import = game.binary_id.empty();
+    // A local import has no Meta binary id; its placeholder appId is the
+    // package name until the guest declares the real Meta app id.
     if (!paths::safe_package(game.package) ||
         !(game.account == "local" || meta::valid_account_key(game.account)) ||
-        (local_import ? (!game.app_id.empty() && !ovrplatform::valid_id(game.app_id))
-                      : (!ovrplatform::valid_id(game.app_id) || !ovrplatform::valid_id(game.binary_id))) ||
+        (!local_import && (!ovrplatform::valid_id(game.app_id) || !ovrplatform::valid_id(game.binary_id))) ||
         game.version_code <= 0 || launch.size() != 36) return nullptr;
     const auto query = parse_json(android::utf8(env, request));
     auto reply = answer(game, query, launch);

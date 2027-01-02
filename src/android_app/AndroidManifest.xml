@@ -120,14 +120,6 @@
             android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
             android:theme="@android:style/Theme.DeviceDefault.NoActionBar" />
 
-        <activity android:name=".PhotonLoginActivity" android:exported="false"
-            android:excludeFromRecents="true"
-            android:launchMode="singleTop"
-            android:screenOrientation="userLandscape"
-            android:taskAffinity="com.xrdroid.venture.photonlogin"
-            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|smallestScreenSize|screenLayout|density|uiMode"
-            android:theme="@android:style/Theme.Material.NoActionBar" />
-
         <!-- The library and Meta sign-in stay in Venture's default process. -->
         <provider android:name="com.xrdroid.sandbox.GuestPlatformInit"
             android:authorities="com.xrdroid.venture.xr" android:process=":stub1"

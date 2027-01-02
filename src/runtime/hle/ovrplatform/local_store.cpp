@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
@@ -20,6 +21,8 @@
 
 #include "common/environment.h"
 #include "common/log.h"
+#include "common/meta/store.h"
+#include "common/paths.h"
 #include "hle/ovrplatform/session.h"
 
 // The Quest platform store half of the HLE: entitlements, products, purchases
@@ -411,10 +414,26 @@ HandlerSpec store_handler(std::shared_ptr<LocalStore> store,
           },
           std::move(payload_kind)};
 }
+
+// The local store each session registered, so a plan.json catalog can grant
+// its add-on SKUs before the game names any of them. Weak: the handlers own
+// the store for as long as the session lives.
+std::mutex g_stores_mutex;
+std::map<const Session*, std::weak_ptr<LocalStore>> g_stores;
 }  // namespace
 
 void register_local_store_handlers(Session& session, const AppIdentity& app) {
   auto store = std::make_shared<LocalStore>(app);
+  {
+    std::lock_guard lock(g_stores_mutex);
+    for (auto it = g_stores.begin(); it != g_stores.end();) {
+      if (it->second.expired())
+        it = g_stores.erase(it);
+      else
+        ++it;
+    }
+    g_stores[&session] = store;
+  }
   // Grant viewer entitlement locally while keeping Meta account identity.
   session.register_handler("ovr_Entitlement_GetIsViewerEntitled",
                            {[](Provider&, const RequestArgs& args,
@@ -444,5 +463,30 @@ void register_local_store_handlers(Session& session, const AppIdentity& app) {
   session.register_handler(
       "ovr_IAP_ConsumePurchase",
       store_handler(store, "Purchase", consume_purchase));
+}
+
+void seed_local_store_from_plan(Session& session,
+                                const std::filesystem::path& plan_path) {
+  std::shared_ptr<LocalStore> store;
+  {
+    std::lock_guard lock(g_stores_mutex);
+    auto it = g_stores.find(&session);
+    if (it != g_stores.end()) store = it->second.lock();
+  }
+  if (!store) return;
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(plan_path, ec)) return;
+  try {
+    const auto plan = meta::parse_plan(paths::read_json(plan_path));
+    std::size_t seeded = 0;
+    for (const auto& file : plan.files)
+      if (file.kind == "asset" && !file.sku.empty()) {
+        store->own(file.sku);
+        ++seeded;
+      }
+    log::info("ovrplatform", "local store seeded with {} SKUs from {}", seeded, paths::utf8(plan_path.filename()));
+  } catch (const std::exception& e) {
+    log::warn("ovrplatform", "could not seed the local store from plan.json: {}", e.what());
+  }
 }
 }  // namespace venture::ovrplatform

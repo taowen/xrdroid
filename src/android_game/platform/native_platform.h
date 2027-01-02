@@ -34,8 +34,6 @@ struct NativePlatformConfig {
   std::filesystem::path obb_dir;
   // Where the chosen language pack is remembered.
   std::filesystem::path language_state;
-  // Pure-offline mode for locally imported APKs (zero Broker IPC / HTTP).
-  bool offline = false;
   // Handlers this host implements itself, over the shared table's (the
   // microphone on the headset's own audio).
   std::span<const Export> extra_exports;

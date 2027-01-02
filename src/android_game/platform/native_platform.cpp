@@ -2,15 +2,18 @@
 
 #include <atomic>
 #include <cstdlib>
+#include <memory>
 #include <set>
 #include <unordered_map>
 
 #include "common/log.h"
+#include "common/meta/store.h"
+#include "common/paths.h"
 #include "cpu/native_entry.h"
 #include "hle/ovrplatform/asset_service.h"
 #include "hle/ovrplatform/hle.h"
+#include "hle/ovrplatform/local_store.h"
 #include "hle/ovrplatform/offline_provider.h"
-#include "hle/ovrplatform/progression.h"
 
 namespace venture::ovrplatform {
 namespace {
@@ -31,6 +34,41 @@ ErrorCode error_code(const Json& reply) {
   const auto& value = field(reply, "error");
   if (!value.is_number_integer()) return ErrorCode::invalid_response;
   return static_cast<ErrorCode>(value.get<std::int32_t>());
+}
+
+// The game's asset catalog in its OBB folder (plan.json). Store installs run
+// downloads through the launcher (the broker's asset.* ops reach its download
+// manager); files already in the OBB folder are installed. Local imports ship
+// every file they list in the folder and keep the local "always installed"
+// answer instead.
+std::shared_ptr<AssetService> obb_asset_service(const AppIdentity& app, const NativePlatformConfig& config,
+                                                const BrokerCall& broker) {
+  if (config.obb_dir.empty() || !config.broker) return {};
+  try {
+    const auto plan = meta::parse_plan(paths::read_json(config.obb_dir / "plan.json"));
+    if (plan.local) return {};
+    // Entitlement and purchases are answered locally (local_store.cpp), so the
+    // catalog's add-on SKUs are treated as owned here too; the CDN still
+    // decides whether a download is actually served.
+    auto skus = std::make_shared<std::set<std::string>>();
+    for (const auto& f : plan.files)
+      if (f.kind == "asset" && !f.sku.empty()) skus->insert(f.sku);
+    AssetOwnershipReader ownership = [skus](std::stop_token) {
+      AssetOwnership owned;
+      owned.skus = *skus;
+      return owned;
+    };
+    AssetLauncherCall call = [broker](const Json& request) { return broker(request); };
+    auto service = std::make_shared<AssetService>(app, config.obb_dir, config.obb_dir.string(),
+                                                  std::move(ownership), std::move(call),
+                                                  config.language_state);
+    log::info("ovrplatform", "serving {} asset files from the OBB catalog ({} add-on SKUs)", plan.files.size(),
+              skus->size());
+    return service;
+  } catch (const std::exception& e) {
+    log::warn("ovrplatform", "asset catalog is unusable: {}", e.what());
+    return {};
+  }
 }
 }  // namespace
 
@@ -77,45 +115,31 @@ void NativePlatform::start() {
       [](std::size_t size) { return static_cast<Handle>(reinterpret_cast<std::uintptr_t>(std::calloc(1, size))); },
       [](Handle address) { std::free(reinterpret_cast<void*>(static_cast<std::uintptr_t>(address))); },
   };
-  if (config.offline) {
-    identity_ = {};
-    session_ = std::make_unique<Session>(AppIdentity{}, offline_provider(), std::move(memory));
-    register_offline_handlers(*session_, config.obb_dir.string());
-    if (!config.cloud_dir.empty())
-      register_cloud_storage_handler(*session_, config.cloud_dir.string(), config.cloud_dir);
-    log::info("ovrplatform", "serving pure-offline local import (no Meta broker/network)");
-  } else {
-    identity_ = broker_identity(config.broker);
-    if (identity_.error != ErrorCode::none)
-      log::warn("ovrplatform", "the Venture app did not identify this game (error {}); Platform calls will fail",
-                static_cast<int>(identity_.error));
-    else
-      log::info("ovrplatform", "serving {} (app {}) account_selected={}", identity_.app.package, identity_.app.app_id,
-                !identity_.account.empty() && identity_.account != "local");
-    BrokerCall broker = config.broker;
-    if (!broker || identity_.error != ErrorCode::none) {
-      const auto error = identity_.error == ErrorCode::none ? ErrorCode::unavailable : identity_.error;
-      broker = [error](const Json&) { return Json{{"error", static_cast<int>(error)}}; };
-    }
-    auto provider = brokered_provider(identity_.app, identity_.account, broker, config.http);
-    session_ = std::make_unique<Session>(identity_.app, provider, std::move(memory));
-    register_progression_handlers(*session_);
-    // Asset files: the catalog the Venture app copied beside the OBBs. Without
-    // it (or for another build's) the asset calls stay unanswered, as the HLE
-    // leaves them without an install.
-    if (std::error_code ec; !config.obb_dir.empty() && std::filesystem::is_regular_file(config.obb_dir / "plan.json", ec)) {
-      try {
-        register_asset_handlers(
-            *session_, std::make_shared<AssetService>(identity_.app, config.obb_dir, config.obb_dir.string(),
-                                                      asset_ownership_reader(provider, config.http),
-                                                      AssetLauncherCall(broker), config.language_state));
-      } catch (const std::exception& e) {
-        log::warn("ovrplatform", "asset files are unavailable: {}", e.what());
-      }
-    }
-    if (!config.cloud_dir.empty())
-      register_cloud_storage_handler(*session_, config.cloud_dir.string(), config.cloud_dir);
+  identity_ = broker_identity(config.broker);
+  if (identity_.error != ErrorCode::none)
+    log::warn("ovrplatform", "the Venture app did not identify this game (error {}); Platform calls will fail",
+              static_cast<int>(identity_.error));
+  else
+    log::info("ovrplatform", "serving {} (app {}) account_selected={}", identity_.app.package, identity_.app.app_id,
+              !identity_.account.empty() && identity_.account != "local");
+  BrokerCall broker = config.broker;
+  if (!broker || identity_.error != ErrorCode::none) {
+    const auto error = identity_.error == ErrorCode::none ? ErrorCode::unavailable : identity_.error;
+    broker = [error](const Json&) { return Json{{"error", static_cast<int>(error)}}; };
   }
+  // Identity, user proof and access token come from the signed-in Meta
+  // account through the broker. Store-side answers (entitlement, IAP, assets,
+  // achievements, leaderboards) stay on the local arctrl logic.
+  auto provider = brokered_provider(identity_.app, identity_.account, broker, config.http);
+  session_ = std::make_unique<Session>(identity_.app, provider, std::move(memory));
+  if (!config.obb_dir.empty()) seed_local_store_from_plan(*session_, config.obb_dir / "plan.json");
+  register_offline_handlers(*session_, config.obb_dir.string());
+  if (identity_.error == ErrorCode::none && broker) {
+    if (auto assets = obb_asset_service(identity_.app, config, broker))
+      register_asset_handlers(*session_, std::move(assets));
+  }
+  if (!config.cloud_dir.empty())
+    register_cloud_storage_handler(*session_, config.cloud_dir.string(), config.cloud_dir);
 
   std::unordered_map<std::string_view, hle::Handler> handlers;
   for (const auto& entry : exports()) handlers.emplace(entry.name, entry.handler);

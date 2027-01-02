@@ -1877,46 +1877,20 @@ void Core::install_all_owned_addons(std::string_view app) {
 }
 void Core::play(const meta::Game &g) { play_as(g.id, play_key(g.id)); }
 #ifdef __ANDROID__
-// Check the selected account on the launcher worker. This verifies ownership
-// only. It never registers a Binder caller or issues a guest credential.
-static void check_sandbox_entitlement(const meta::Plan& plan, const std::string& account,
-                                      std::stop_token stop) {
-  using namespace ovrplatform;
-  if (account.empty() || !valid_id(plan.app_id) || plan.package.empty())
-    throw std::runtime_error(i18n::tr("Missing Meta account or app information. Refresh your library."));
-  auto provider = owned_library_provider(
-      AppIdentity{plan.app_id, plan.package, plan.binary_id, std::stoll(plan.version_code), plan.version},
-      runtime_secret_store(account), meta_http_transport());
-  auto result = provider->prepare();
-  if (!result && !stop.stop_requested()) result = provider->entitlement(stop).error;
-  if (stop.stop_requested()) return;
-  log::info("platform", "sandbox ownership {} result {}", plan.package, static_cast<int>(result.code));
-  switch (result.code) {
-    case ErrorCode::none: return;
-    case ErrorCode::unauthenticated:
-      throw std::runtime_error(i18n::tr("Meta sign-in has expired. Sign in again before launching."));
-    case ErrorCode::not_entitled:
-      throw std::runtime_error(i18n::tr("Meta did not confirm that the selected account owns this game. Check the chosen account."));
-    case ErrorCode::identity_mismatch:
-      throw std::runtime_error(i18n::tr("Meta account, package name, or platform does not match. Refresh your library."));
-    case ErrorCode::unavailable:
-      throw std::runtime_error(i18n::tr("Could not reach Meta right now. Check your network and try again."));
-    default:
-      throw std::runtime_error(i18n::tr("Meta returned incomplete entitlement data. Could not verify game ownership."));
-  }
-}
-
 void Core::sandbox_game(const library::Install& install, bool launch, const library::LaunchChoice& choice) {
   const std::string id = install.id();
   if (launch_pending_.contains(id)) throw std::runtime_error(i18n::tr("This game is still being installed in the sandbox."));
-  const bool offline = install.plan.local;
-  const std::string account_key = offline ? std::string("local") : choice.account_key;
-  const auto* game = offline ? nullptr : account_game(id, account_key);
-  if (!offline && (!game || choice.status == library::LaunchStatus::reconnect))
+  const bool local = install.plan.local;
+  std::string account_key = choice.account_key;
+  if (account_key.empty() && local && meta::valid_account_key(account_key_))
+    account_key = account_key_;
+  const bool signed_in = meta::valid_account_key(account_key);
+  const auto* game = local ? nullptr : account_game(id, account_key);
+  if (!local && (!game || choice.status == library::LaunchStatus::reconnect))
     throw std::runtime_error(i18n::tr("Sign in with the Meta account that owns this game."));
   if (game && game->trial_seconds)
     throw std::runtime_error(i18n::tr("Time-limited trials are not supported in the sandbox."));
-  const auto scope = launch && !offline
+  const auto scope = launch && signed_in
                          ? headset::sandbox_owner_scope(account_key, false) : std::string{};
   Json headset_settings = Json::object();
   if (launch) {
@@ -1932,23 +1906,16 @@ void Core::sandbox_game(const library::Install& install, bool launch, const libr
                             {"resolution", library::resolution_environment(display)},
                             {"rate", library::frame_rate_environment(display)},
                             {"scale", library::eye_scale_environment(display)},
-                            {"overlay", library::overlay_environment(display)},
-                            {"offline", offline}};
+                            {"overlay", library::overlay_environment(display)}};
   }
   launch_pending_.insert(id);
-  notice_ = launch && !offline ? i18n::tr("Checking game entitlement with Meta\xE2\x80\xA6")
-                               : i18n::tr("Installing in sandbox\xE2\x80\xA6");
-  headset_worker_->submit([this, install, id, launch, offline, scope, key = account_key,
+  notice_ = i18n::tr("Installing in sandbox\xE2\x80\xA6");
+  headset_worker_->submit([this, install, id, launch, local, scope, key = account_key,
                            headset_settings = std::move(headset_settings)](std::stop_token stop) -> Worker::Completion {
     std::string failure;
     try {
-      if (launch && !offline && !stop.stop_requested())
-        check_sandbox_entitlement(install.plan, key, stop);
-      if (launch && !offline && downloads_)
-        headset::serve_assets(
-            install.plan.package, install.directory,
-            download::asset_launcher_handler(*downloads_, data_, root_of(install), install.directory, key),
-            true);
+      if (launch && !local)
+        headset::serve_assets(install.plan.package, data_, root_of(install), install.directory, key, true);
       if (!stop.stop_requested()) headset::install_in_sandbox(install, launch, scope, key, headset_settings);
     } catch (...) {
       failure = exception_text();
@@ -2053,16 +2020,9 @@ void Core::launch_game(std::string_view id, std::string_view requested,
                        const LaunchDetails& details, std::shared_ptr<LaunchRequest> reply) {
   const std::string game_id(id);
   auto i = installed(game_id);
-#ifdef __ANDROID__
-  if (i && i->plan.local) {
-    sandbox_game(*i, true, library::LaunchChoice{});
-    return;
-  }
-#endif
   // Any installed game launches; the account only decides whose platform
-  // answers the game gets.
-  auto choice = requested == "local" ? library::LaunchChoice{}
-                                     : launch_choice(id, requested);
+  // answers the game gets. Local imports use the active signed-in account too.
+  auto choice = launch_choice(id, requested == "local" ? std::string_view{} : requested);
   if (choice.status == library::LaunchStatus::reconnect)
     throw std::runtime_error(i18n::tr("Reconnect that account before playing, or choose another."));
   if (!i) {

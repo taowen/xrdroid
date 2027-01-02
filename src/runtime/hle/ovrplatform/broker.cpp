@@ -205,7 +205,19 @@ public:
   }
   Result service(std::string_view name, const RequestArgs& args,
                  std::stop_token stop) override {
-    if (name == "ovr_IAP_LaunchCheckoutFlow") return {unsupported_operation(name)};
+    if (name == "ovr_IAP_LaunchCheckoutFlow") {
+#ifdef __ANDROID__
+      // Advisory only. A UI failure must not change the SDK checkout result.
+      if (!args.error && !stop.stop_requested()) {
+        try {
+          channel_(venture::Json{{"op", "checkout_notice"}});
+        } catch (...) {
+          log::warn("ovrplatform", "Could not display checkout notice");
+        }
+      }
+#endif
+      return {unsupported_operation(name)};
+    }
     if (args.error) return {args.error};
     try {
       const bool purchases = name == "ovr_IAP_GetViewerPurchases" ||

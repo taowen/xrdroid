@@ -144,6 +144,9 @@ std::vector<meta::File> AssetService::allowed(std::stop_token stop) const {
     return f.kind != "asset" || (gated(f) && (owned.error || f.sku.empty() ||
                                               !owned.skus.contains(f.sku)));
   });
+  if (p.files.empty())
+    log::info("facts", "No visible assets: owned SKUs={}, ownership error={}",
+              owned.skus.size(), static_cast<int>(owned.error.code));
   // Store bundles can alias the same content ID under different filenames.
   // ID selectors/list entries prefer an installed, owned alias; name selectors
   // still address the exact catalog filename.

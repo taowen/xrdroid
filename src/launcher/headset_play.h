@@ -53,6 +53,8 @@ void play(const library::Install& install, const std::string& account, const std
 // opened (the game then reports downloads as unavailable).
 void serve_assets(std::string package, std::filesystem::path install,
                   std::function<Json(const Json&)> handler, bool sandbox = false);
+void serve_assets(std::string package, std::filesystem::path data, std::filesystem::path root,
+                  std::filesystem::path install, std::string account, bool sandbox = false);
 std::optional<Json> asset_request(std::string_view package, const Json& request);
 
 // The headset check for the debug report (headset_check.h): this headset's

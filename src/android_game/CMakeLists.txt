@@ -35,6 +35,7 @@ add_library(venture_platform_loader SHARED
   game_log.cpp
   unity_translation.cpp
   platform/loader.cpp
+  platform/photon_preload.cpp
   ${PROJECT_SOURCE_DIR}/src/runtime/java/natives/horizon_bridge.cpp
   platform/native_platform.cpp
   platform/microphone.cpp
@@ -51,6 +52,12 @@ target_compile_definitions(venture_platform_loader PRIVATE VENTURE_PLATFORM_NATI
 target_include_directories(venture_platform_loader PRIVATE ${PROJECT_SOURCE_DIR}/src ${PROJECT_SOURCE_DIR}/src/runtime
   ${platform_generated})
 target_link_libraries(venture_platform_loader PRIVATE venture_ovrplatform venture_common log aaudio)
+if(ANDROID_ABI STREQUAL "arm64-v8a")
+  # IL2CPP hook for Photon's next-video decoder preload is arm64-only.
+  target_include_directories(venture_platform_loader PRIVATE ${PROJECT_SOURCE_DIR}/third_party/dobby)
+  target_link_libraries(venture_platform_loader PRIVATE
+    ${PROJECT_SOURCE_DIR}/third_party/dobby/arm64-v8a/libdobby.a ${CMAKE_DL_LIBS})
+endif()
 # Only the Platform SDK's functions and the JNI entry points are exported
 # (platform/exports.map).
 target_link_options(venture_platform_loader PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,ALL

@@ -7,59 +7,14 @@
 #include <string_view>
 #include <utility>
 
-#ifdef __ANDROID__
-#include <sys/system_properties.h>
-#endif
-
-#include "common/environment.h"
 #include "hle/ovrplatform/model.h"
 #include "hle/ovrplatform/request_args.h"
 
 namespace venture::ovrplatform {
 namespace {
 
-constexpr std::uint64_t kOfflineUserId = 10000000000000001ULL;
-constexpr char kOfflineOculusId[] = "10000000000000001";
-constexpr char kOfflineDisplayName[] = "Player";
-constexpr char kOfflineAccessToken[] = "OC|10000000000000001|";
-// arctrl hands out a non-empty nonce ("1") so titles that require a User Proof
-// before logging in (Photon's SendLoginRequestWhenAllReady) can proceed.
-constexpr char kOfflineUserProofNonce[] = "1";
 constexpr std::int32_t kOfflineLeaderboardErrorCode = 1001;
 constexpr char kOfflineLeaderboardErrorMessage[] = "No signed-in Meta user";
-
-User offline_user() { return {kOfflineUserId, kOfflineOculusId, kOfflineDisplayName}; }
-
-std::string quest_setting(const char* property, const char* environment_name) {
-#ifdef __ANDROID__
-  char value[PROP_VALUE_MAX] = {};
-  if (__system_property_get(property, value) > 0) return value;
-#endif
-  if (const char* value = environment::getenv(environment_name); value && *value)
-    return value;
-  return {};
-}
-
-// The sandbox cannot mint a Meta-signed access token, but a title that trades
-// one for its own session can be handed a real token without a rebuild:
-//   adb shell setprop debug.arctrl.quest.access_token "<token>"
-std::string offline_access_token() {
-  auto token = quest_setting("debug.arctrl.quest.access_token", "VENTURE_QUEST_ACCESS_TOKEN");
-  return token.empty() ? std::string(kOfflineAccessToken) : token;
-}
-
-// Mirrors arctrl's QuestPlatformUserGet*: every optional user field resolves
-// to an empty string (or online presence) instead of a null pointer so games
-// that marshal them unconditionally do not crash.
-Model offline_user_model() {
-  auto user = user_model(kOfflineUserId, kOfflineOculusId, kOfflineDisplayName);
-  for (const char* field : {"ImageUrl", "SmallImageUrl", "InviteToken", "Presence",
-                            "PresenceDeeplinkMessage", "PresenceDestinationApiName",
-                            "PresenceLobbySessionId", "PresenceMatchSessionId"})
-    user.fields.emplace(field, std::string{});
-  user.fields.emplace("PresenceStatus", std::uint32_t{1});  // ovrUserPresenceStatus_Online
-  return user;
-}
 
 template <class T>
 const T* argument(const RequestArgs& args, std::size_t index) {
@@ -169,62 +124,7 @@ void register_each(Session& session, std::initializer_list<const char*> names,
   for (const char* name : names) session.register_handler(name, spec);
 }
 
-class OfflineProvider final : public Provider {
- public:
-  Error prepare() override { return {}; }
-  Result entitlement(std::stop_token) override { return {}; }
-  Result logged_in_user(std::stop_token) override {
-    Result result;
-    result.user = offline_user();
-    result.model = offline_user_model();
-    return result;
-  }
-  Result access_token(std::stop_token) override {
-    Result result;
-    result.user = offline_user();
-    result.text = offline_access_token();
-    result.model = {"String", {{"Value", result.text}}};
-    return result;
-  }
-  Result user_proof(std::stop_token) override {
-    Result result;
-    result.text = kOfflineUserProofNonce;
-    result.model = {"UserProof", {{"Nonce", std::string{kOfflineUserProofNonce}}}};
-    return result;
-  }
-  Result heartbeat(std::string_view, std::stop_token) override {
-    // Return identity_mismatch so Session's presence thread stops immediately without retrying.
-    return {failure(ErrorCode::identity_mismatch)};
-  }
-  HttpResponse graph_request(HttpRequest, std::stop_token) override {
-    return {0, {}, failure(ErrorCode::unauthenticated)};
-  }
-  Result service(std::string_view name, const RequestArgs& args, std::stop_token) override {
-    if (args.error) return {args.error};
-    if (name == "ovr_UserAgeCategory_Get") {
-      Result r;
-      r.model = {"UserAccountAgeCategory", {{"AgeCategory", std::int32_t(0)}}};
-      return r;
-    }
-    if (name == "ovr_User_Get") {
-      Result r;
-      r.model = offline_user_model();
-      return r;
-    }
-    if (name == "ovr_User_GetOrgScopedID") {
-      Result r;
-      r.model = {"OrgScopedID", {{"ID", kOfflineUserId}}};
-      return r;
-    }
-    return {unsupported_operation(name)};
-  }
-};
-
 }  // namespace
-
-std::shared_ptr<Provider> offline_provider() {
-  return std::make_shared<OfflineProvider>();
-}
 
 void register_offline_handlers(Session& session, std::string asset_root) {
   // Downloadable assets. arctrl answers every status query "installed" so a
