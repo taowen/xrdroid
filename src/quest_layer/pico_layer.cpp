@@ -582,9 +582,11 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
     if (!enabled(ext)) names.push_back(ext);
     return true;
   };
-  state->impress_home = std::string_view(info->applicationInfo.applicationName) ==
-                            "com.google.android.apps.youtube.vr.oculus" &&
-                        std::string_view(info->applicationInfo.engineName) == "Impress";
+  const std::string_view app_name(info->applicationInfo.applicationName);
+  state->align_local_origin =
+      (app_name == "com.google.android.apps.youtube.vr.oculus" &&
+       std::string_view(info->applicationInfo.engineName) == "Impress") ||
+      app_name == "VirtualDesktop.Android";
   state->has_pico_controller = enable_if_present("XR_BD_controller_interaction");
   state->has_palm_pose = enabled("XR_EXT_palm_pose");
   // Floor spaces and the clock the layer needs to emulate them when the
@@ -647,7 +649,9 @@ XRAPI_ATTR XrResult XRAPI_CALL create_api_layer_instance(const XrInstanceCreateI
   }
   const bool vulkan = available.contains("XR_FB_swapchain_update_state_vulkan") &&
                       (has_ext(*info, "XR_KHR_vulkan_enable") || has_ext(*info, "XR_KHR_vulkan_enable2"));
-  if (vulkan && has_ext(*info, "XR_FB_swapchain_update_state")) {
+  const bool gles = available.contains("XR_FB_swapchain_update_state_opengl_es") &&
+                    has_ext(*info, "XR_KHR_opengl_es_enable");
+  if ((vulkan || gles) && has_ext(*info, "XR_FB_swapchain_update_state")) {
     resolve(next, *handle, "xrUpdateSwapchainFB", state->update_chain);
     resolve(next, *handle, "xrGetSwapchainStateFB", state->read_chain);
     state->pico_sampler = state->update_chain && state->read_chain;

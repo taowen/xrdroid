@@ -38,6 +38,8 @@ struct Chain {
 #ifdef XR_USE_GRAPHICS_API_VULKAN
   XrSwapchainStateSamplerVulkanFB vulkan = xr::default_sampler();
   enum class Sampler { untouched, retained, native } sampler = Sampler::untouched;
+  xr::SamplerOpenGLES gles{};
+  enum class GlesSampler { untouched, retained, native } gles_sampler = GlesSampler::untouched;
 #endif
 };
 
@@ -541,7 +543,7 @@ static XrPosef launch_origin(Instance& instance, XrSession session) {
       const float yaw = std::atan2(2 * (q.x*q.z + q.w*q.y), 1 - 2 * (q.x*q.x + q.y*q.y));
       origin.orientation = {0, std::sin(yaw/2), 0, std::cos(yaw/2)};
       origin.position = loc.pose.position;
-      pico_log::write("Impress LOCAL launch yaw " + std::to_string(yaw));
+      pico_log::write("LOCAL launch yaw " + std::to_string(yaw));
     }
     instance.destroy_space(view);
   }
@@ -610,7 +612,7 @@ XRAPI_ATTR XrResult XRAPI_CALL create_reference_space(XrSession session, const X
     }
     return result;
   }
-  if (instance->impress_home && info && info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL) {
+  if (instance->align_local_origin && info && info->referenceSpaceType == XR_REFERENCE_SPACE_TYPE_LOCAL) {
     auto owner = find_session_state(session);
     if (!owner) return XR_ERROR_HANDLE_INVALID;
     std::call_once(owner->home_origin_once, [&] { owner->home_origin = launch_origin(*instance, session); });
@@ -745,6 +747,37 @@ XRAPI_ATTR XrResult XRAPI_CALL update_swapchain(XrSwapchain swapchain, const XrS
     }
     return result;
   }
+  if (chain.instance->pico_sampler && !chain.views.vulkan &&
+      state->type == XR_TYPE_SWAPCHAIN_STATE_SAMPLER_OPENGL_ES_FB) {
+    const auto& sampler = *reinterpret_cast<const xr::SamplerOpenGLES*>(state);
+    xr::SamplerOpenGLES normalized = sampler;
+    if (unset_oculus_gles_sampler(normalized)) {
+      normalized.swizzleRed = 0x1903;
+      normalized.swizzleGreen = 0x1904;
+      normalized.swizzleBlue = 0x1905;
+      normalized.swizzleAlpha = 0x1906;
+      if (normalized.minFilter == 0) normalized.minFilter = 0x2601;
+      if (normalized.magFilter == 0) normalized.magFilter = 0x2601;
+      if (normalized.wrapModeS == 0) normalized.wrapModeS = 0x812f;
+      if (normalized.wrapModeT == 0) normalized.wrapModeT = 0x812f;
+      if (normalized.maxAnisotropy < 1.0f) normalized.maxAnisotropy = 1.0f;
+      PICO_LOG_ONCE("Restored RGBA for unset Oculus OpenGL ES sampler");
+    }
+    if (chain.gles_sampler != Chain::GlesSampler::native && default_gles_sampling(normalized)) {
+      chain.gles = normalized;
+      chain.gles_sampler = Chain::GlesSampler::retained;
+      PICO_LOG_ONCE("shim: kept PICO's default OpenGL ES sampler");
+      return XR_SUCCESS;
+    }
+    auto update = chain.instance->update_chain;
+    lock.unlock();
+    const auto result = update(swapchain, reinterpret_cast<const XrSwapchainStateBaseHeaderFB*>(&normalized));
+    if (XR_SUCCEEDED(result)) {
+      lock.lock();
+      if (auto it = chains.find(swapchain); it != chains.end()) it->second.gles_sampler = Chain::GlesSampler::native;
+    }
+    return result;
+  }
 #endif
   auto update = chain.instance->update_chain;
   lock.unlock();
@@ -761,6 +794,11 @@ XRAPI_ATTR XrResult XRAPI_CALL read_swapchain(XrSwapchain swapchain, XrSwapchain
   if (!state->next && state->type == XR_TYPE_SWAPCHAIN_STATE_SAMPLER_VULKAN_FB &&
       chain.sampler == Chain::Sampler::retained) {
     *reinterpret_cast<XrSwapchainStateSamplerVulkanFB*>(state) = chain.vulkan;
+    return XR_SUCCESS;
+  }
+  if (!state->next && state->type == XR_TYPE_SWAPCHAIN_STATE_SAMPLER_OPENGL_ES_FB &&
+      chain.gles_sampler == Chain::GlesSampler::retained) {
+    *reinterpret_cast<xr::SamplerOpenGLES*>(state) = chain.gles;
     return XR_SUCCESS;
   }
 #endif

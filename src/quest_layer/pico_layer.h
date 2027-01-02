@@ -38,7 +38,7 @@
 namespace venture::quest_layer {
 
 struct Instance {
-  bool impress_home = false;
+  bool align_local_origin = false;
   XrInstance handle = XR_NULL_HANDLE;
   PFN_xrGetInstanceProcAddr next = nullptr;
   std::set<std::string, std::less<>> emulated;
