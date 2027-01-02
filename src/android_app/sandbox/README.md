@@ -21,6 +21,10 @@ Download/xrdroid/com.fyian.TheThrillOfTheFight/
 
 该游戏的适配器在 Unity 主线程上为匹配的 TextMeshPro 标签设置中文字体和译文。译文文件为 UTF-8，每行以制表符分隔原文和译文。未匹配的文本保留原文。适配器不执行数据目录中的脚本，也不需要关闭 Frida 过滤。
 
+## Photon 登录
+
+Photon 不认本地合成的 Meta 令牌，而是用自己的后端换会话。启动 `com.interdime.photon` 前，XRdroid 检查其 Unity PlayerPrefs 里的 `accessToken` / `refreshToken`；缺失或 refresh 令牌即将过期时先打开 WebView 登录页，走 Photon 网页门户的 Meta 登录并换取令牌，把结果写回 guest 的 `shared_prefs` 后再启动游戏。登录成功后游戏自己刷新令牌并拉取资料，60 秒的欢迎等待随资料写入 `User_CreatedAt_UTC` 而结束。
+
 ## 构建和复现
 
 在仓库根目录执行（PowerShell）。先将 `ANDROID_SERIAL` 设为目标设备序列号，`ANDROID_HOME` 设为 Android SDK 路径。

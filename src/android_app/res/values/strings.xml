@@ -5,4 +5,14 @@
     <string name="download_active">XRdroid is downloading games</string>
     <string name="sign_in_unavailable">Cannot load Meta sign-in. Check your connection and Android System WebView, then try again.</string>
     <string name="sign_in_retry">Retry</string>
+    <string name="photon_sign_in_checking_network">Checking the network…</string>
+    <string name="photon_sign_in_opening">Opening Photon sign-in…</string>
+    <string name="photon_sign_in_exchanging">Exchanging the session…</string>
+    <string name="photon_sign_in_network_unavailable">Network unavailable</string>
+    <string name="photon_sign_in_network_help">Photon sign-in (photon-xr.com) or Meta\'s sign-in service (auth.oculus.com) is unreachable.\nTurn on the VPN in the headset, confirm it is connected, then tap the button below.</string>
+    <string name="photon_sign_in_vpn_title">Turn on the VPN first</string>
+    <string name="photon_sign_in_check_again">Check again</string>
+    <string name="photon_sign_in_missing_params">The sign-in callback was missing parameters</string>
+    <string name="photon_sign_in_exchange_failed">Could not exchange the session: %1$s</string>
+    <string name="photon_sign_in_store_failed">Could not store the session</string>
 </resources>

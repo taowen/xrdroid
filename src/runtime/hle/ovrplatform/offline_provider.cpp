@@ -22,6 +22,9 @@ constexpr std::uint64_t kOfflineUserId = 10000000000000001ULL;
 constexpr char kOfflineOculusId[] = "10000000000000001";
 constexpr char kOfflineDisplayName[] = "Player";
 constexpr char kOfflineAccessToken[] = "OC|10000000000000001|";
+// arctrl hands out a non-empty nonce ("1") so titles that require a User Proof
+// before logging in (Photon's SendLoginRequestWhenAllReady) can proceed.
+constexpr char kOfflineUserProofNonce[] = "1";
 constexpr std::int32_t kOfflineLeaderboardErrorCode = 1001;
 constexpr char kOfflineLeaderboardErrorMessage[] = "No signed-in Meta user";
 
@@ -183,7 +186,12 @@ class OfflineProvider final : public Provider {
     result.model = {"String", {{"Value", result.text}}};
     return result;
   }
-  Result user_proof(std::stop_token) override { return {{}, {}, {}}; }
+  Result user_proof(std::stop_token) override {
+    Result result;
+    result.text = kOfflineUserProofNonce;
+    result.model = {"UserProof", {{"Nonce", std::string{kOfflineUserProofNonce}}}};
+    return result;
+  }
   Result heartbeat(std::string_view, std::stop_token) override {
     // Return identity_mismatch so Session's presence thread stops immediately without retrying.
     return {failure(ErrorCode::identity_mismatch)};
@@ -219,18 +227,6 @@ std::shared_ptr<Provider> offline_provider() {
 }
 
 void register_offline_handlers(Session& session, std::string asset_root) {
-  // Override proof_handler's non-empty check so local guests receive an empty
-  // UserProof nonce without blocking initialization (matching arctrl).
-  session.register_handler(
-      "ovr_User_GetUserProof",
-      {[](Provider&, const RequestArgs& args, std::stop_token) -> Result {
-         if (args.error) return {args.error};
-         Result r;
-         r.model = {"UserProof", {{"Nonce", std::string{}}}};
-         return r;
-       },
-       "UserProof"});
-
   // Downloadable assets. arctrl answers every status query "installed" so a
   // title does not send the player to a store download it cannot perform.
   register_each(session, {"ovr_AssetFile_GetList"}, empty_model_handler("AssetDetailsArray"));

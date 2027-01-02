@@ -32,6 +32,8 @@ public final class GameStore {
     private static final String HOST = "com.xrdroid.venture";
     private static final String PACKAGE = "[A-Za-z0-9_]+([.][A-Za-z0-9_]+)+";
     private static volatile boolean sLaunching;
+    // The install request whose launch waits for the Photon WebView sign-in.
+    private static String pendingPhotonLaunch;
 
     public static boolean isLaunching() {
         return sLaunching;
@@ -383,6 +385,12 @@ public final class GameStore {
             boolean launch = info.getBoolean("launch");
             Log.i("XRdroid", "Venture game ready " + pkg + " launch=" + launch);
             if (launch) {
+                if (PhotonSession.needsSignIn(context, pkg)) {
+                    pendingPhotonLaunch = request;
+                    Log.i("XRdroid", "Photon needs a WebView sign-in before launch");
+                    context.startActivity(com.xrdroid.venture.PhotonLoginActivity.intent(context));
+                    return null;
+                }
                 String scope = info.getString("ownerScope");
                 sLaunching = true;
                 try {
@@ -410,6 +418,18 @@ public final class GameStore {
             Log.e("XRdroid", "Venture game installation failed", e);
             return "游戏安装或启动失败 " + e.getMessage();
         }
+    }
+
+    /** Continues the launch that waited for the Photon WebView sign-in. */
+    public static synchronized String resumePhotonLaunch(Context context) {
+        String request = pendingPhotonLaunch;
+        pendingPhotonLaunch = null;
+        if (request == null) return null;
+        return install(context, request);
+    }
+
+    public static synchronized void clearPendingPhotonLaunch() {
+        pendingPhotonLaunch = null;
     }
 
     private static Intent buildStubLaunchIntent(Context context, File guestDir) {
