@@ -705,6 +705,22 @@ public final class PackagedGuestTest {
     }
 
     private static void checkHybridWindows() {
+        ManifestXml.ParsedManifest immersive = new ManifestXml.ParsedManifest();
+        immersive.vrApplicationMode = "vr_only";
+        immersive.requiresHeadtracking = true;
+        ManifestXml.ActivityEntry unity = new ManifestXml.ActivityEntry();
+        unity.name = "com.unity3d.player.UnityPlayerGameActivity";
+        unity.hasLayout = true;
+        unity.allCategories.add("com.oculus.intent.category.VR");
+        immersive.activities.add(unity);
+        check(SandboxLifecycle.needsVrHost(GAME, unity.name, immersive, true),
+                "VR-only Unity launcher with layout must keep its VR host");
+        check(SandboxLifecycle.needsVrWindow(GAME, unity.name, immersive),
+                "VR-only Unity launcher with layout needs VR window metadata");
+        unity.allCategories.add("com.oculus.intent.category.2D");
+        check(!SandboxLifecycle.needsVrHost(GAME, unity.name, immersive, true),
+                "explicit 2D activity must keep its panel");
+
         ManifestXml.ParsedManifest manifest = new ManifestXml.ParsedManifest();
         ManifestXml.ActivityEntry panel = new ManifestXml.ActivityEntry();
         panel.name = "com.google.android.apps.youtube.vr.activities.YouTubeVrPanel2Activity";

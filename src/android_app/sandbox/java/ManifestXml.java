@@ -454,7 +454,7 @@ final class ManifestXml {
                 || CATEGORY_OPENXR_VR.equals(cat);
     }
 
-    private static boolean hasVrCategory(Set<String> cats) {
+    static boolean hasVrCategory(Set<String> cats) {
         for (String c : cats) {
             if (isVrCategory(c)) return true;
         }

@@ -129,16 +129,18 @@ final class SandboxLifecycle {
         for (ManifestXml.ActivityEntry entry : manifest.activities) {
             boolean matches = activity.equals(entry.name)
                     || (entry.alias && activity.equals(entry.targetActivity));
-            if (!matches || entry.hasLayout) continue;
-            if (entry.allCategories.contains("com.oculus.intent.category.2D")) continue;
-            if (entry.hasVrMeta
-                    || entry.allCategories.contains("com.oculus.intent.category.VR")
-                    || entry.allCategories.contains("org.khronos.openxr.intent.category.IMMERSIVE_HMD")
-                    || entry.allCategories.contains("com.picovr.intent.category.VR")) {
-                return true;
-            }
+            if (!matches || isPanelEntry(entry, manifest)) continue;
+            if (entry.hasVrMeta || ManifestXml.hasVrCategory(entry.allCategories)) return true;
         }
         return false;
+    }
+
+    private static boolean isPanelEntry(ManifestXml.ActivityEntry entry, ManifestXml.ParsedManifest manifest) {
+        if (entry.allCategories.contains("com.oculus.intent.category.2D")) return true;
+        // Unity GameActivity can declare window dimensions even on a VR-only launcher.
+        // A VR alias alone must not override a separate panel's layout.
+        return entry.hasLayout && !("vr_only".equalsIgnoreCase(manifest.vrApplicationMode)
+                && ManifestXml.hasVrCategory(entry.allCategories));
     }
 
     private static boolean isExplicitPanelWindow(String pkg, String activity,
@@ -146,8 +148,7 @@ final class SandboxLifecycle {
         if (manifest == null || activity == null) return false;
         for (ManifestXml.ActivityEntry entry : manifest.activities) {
             if (!activity.equals(entry.name)) continue;
-            return entry.hasLayout
-                    || entry.allCategories.contains("com.oculus.intent.category.2D");
+            return isPanelEntry(entry, manifest);
         }
         return false;
     }
